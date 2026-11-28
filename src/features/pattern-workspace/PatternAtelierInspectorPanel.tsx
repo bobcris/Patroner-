@@ -49,7 +49,9 @@ import type {
   ResolvedSpatialDiagnostic,
   SpatialMappingOutcome
 } from './spatial-diagnostics';
-import { AssemblyInspectionPanel } from './AssemblyInspectionPanel';
+import { InspectorAssemblyTab, InspectorGradingTab } from './inspector/InspectorTabRegistry';
+import { analyzeGradedNest } from './grading-nest-analysis';
+import { buildUnifiedAssemblyGraph } from './unified-assembly-graph';
 import { PatternContourEditInspectorSection } from './PatternContourEditInspectorSection';
 import { PatternSeamInspectorSection } from './PatternSeamInspectorSection';
 import { PatternConstructionInspectorSection } from './PatternConstructionInspectorSection';
@@ -1010,8 +1012,8 @@ export const PatternAtelierInspectorPanel: React.FC = () => {
   };
 
   const effectiveViewMode =
-    (currentSpec.garmentCategory !== 'bodice' ||
-      (cadViewMode === 'grading' && !gradedPatternSet)) &&
+    (!isCadSupported ||
+      (cadViewMode === 'fit' && currentSpec.garmentCategory !== 'bodice')) &&
     cadViewMode !== 'pieces' &&
     cadViewMode !== 'simulation'
       ? 'pieces'
@@ -1165,6 +1167,50 @@ export const PatternAtelierInspectorPanel: React.FC = () => {
     [sleeveEaseStrategy, workspaceFabric]
   );
 
+  const gradedNestReport = useMemo(
+    () =>
+      analyzeGradedNest({
+        garmentCategory: currentSpec.garmentCategory,
+        gradedPatternSet,
+        enabledSizes: enabledGradingSizes,
+        stackAnchor: atelier?.gradingStackAnchor ?? 'center-axis-waist',
+        compareToSize: atelier?.gradingCompareToSize ?? 'XL',
+        sourceArtifact: activeArtifact,
+        proposalState
+      }),
+    [
+      currentSpec.garmentCategory,
+      gradedPatternSet,
+      enabledGradingSizes,
+      atelier?.gradingStackAnchor,
+      atelier?.gradingCompareToSize,
+      activeArtifact,
+      proposalState
+    ]
+  );
+
+  const unifiedAssemblyReport = useMemo(
+    () =>
+      buildUnifiedAssemblyGraph({
+        garmentCategory: currentSpec.garmentCategory,
+        sourceArtifact: activeArtifact,
+        assemblyResult,
+        proposalState,
+        wpAState: atelier?.wpAState ?? null,
+        boardState: atelier?.boardState ?? null,
+        resolvedDiagnostics: atelier?.resolvedDiagnostics ?? null
+      }),
+    [
+      currentSpec.garmentCategory,
+      activeArtifact,
+      assemblyResult,
+      proposalState,
+      atelier?.wpAState,
+      atelier?.boardState,
+      atelier?.resolvedDiagnostics
+    ]
+  );
+
   if (!isCadSupported) {
     return (
       <section className="space-y-2.5" data-testid="inspector-atelier-unsupported">
@@ -1179,115 +1225,46 @@ export const PatternAtelierInspectorPanel: React.FC = () => {
 
   if (effectiveViewMode === 'assembly') {
     return (
-      <div className="space-y-3" data-testid="inspector-atelier-assembly">
-        <AssemblyInspectionPanel
-          assemblyResult={assemblyResult}
-          assemblyError={assemblyError}
-          scenario={assemblyScenario}
-          onChangeScenario={next => atelier?.setAssemblyScenario(next)}
-          requireApprovedGovernance={requireApprovedGovernance}
-          onToggleRequireApprovedGovernance={setRequireApprovedGovernance}
-          strictUncertaintyGate={strictUncertaintyGate}
-          onToggleStrictUncertaintyGate={setStrictUncertaintyGate}
-          onNavigateToMeasurements={() => openDockTab('sizing-ease')}
-        />
-      </div>
+      <InspectorAssemblyTab
+        assemblyResult={currentSpec.garmentCategory === 'bodice' ? assemblyResult : undefined}
+        assemblyError={currentSpec.garmentCategory === 'bodice' ? assemblyError : undefined}
+        assemblyScenario={assemblyScenario}
+        onChangeScenario={next => atelier?.setAssemblyScenario(next)}
+        requireApprovedGovernance={requireApprovedGovernance}
+        onToggleRequireApprovedGovernance={setRequireApprovedGovernance}
+        strictUncertaintyGate={strictUncertaintyGate}
+        onToggleStrictUncertaintyGate={setStrictUncertaintyGate}
+        onNavigateToMeasurements={() => openDockTab('sizing-ease')}
+        unifiedAssemblyReport={unifiedAssemblyReport}
+        focusedAssemblyNodeId={atelier?.focusedAssemblyNodeId ?? null}
+        onFocusAssemblyNode={node => {
+          atelier?.setFocusedAssemblyNodeId(node ? node.nodeId : null);
+          if (node?.focusPointBoardCm) {
+            atelier?.requestBoardFocusPointCm(node.focusPointBoardCm);
+          }
+        }}
+        onSelectDiagnosticKey={key => {
+          atelier?.setCadViewMode('pieces');
+          atelier?.locateDiagnosticOnCanvas(key);
+        }}
+      />
     );
   }
 
-  if (effectiveViewMode === 'grading' && gradedPatternSet) {
+  if (effectiveViewMode === 'grading') {
     return (
-      <div className="space-y-4 text-xs" data-testid="inspector-atelier-grading">
-        <section className="space-y-2.5">
-          <div className="flex items-center justify-between border-b border-neutral-200 pb-2">
-            <div>
-              <h3 className="text-xs font-semibold text-neutral-900">Cross-Size Grading Suite</h3>
-              <p className="text-[11px] text-neutral-500">
-                Base {gradedPatternSet.baseSize} · Direct regeneration · isProductionReady: false
-              </p>
-            </div>
-            <span
-              className={`font-mono text-[10px] font-semibold ${
-                gradedPatternSet.isAllValid ? 'text-emerald-700' : 'text-rose-700'
-              }`}
-            >
-              {gradedPatternSet.isAllValid ? '6/6 Valid' : 'Flagged'}
-            </span>
-          </div>
-
-          <div className="space-y-1">
-            {DEFAULT_SIZE_RANGE.map(sz => {
-              const szRes = gradedPatternSet.sizeResults[sz];
-              const isEnabled = enabledGradingSizes[sz];
-              const totalEase = szRes?.assemblyResult?.ease.totalEaseCm;
-              return (
-                <button
-                  key={sz}
-                  type="button"
-                  onClick={() => atelier?.toggleGradingSize(sz)}
-                  className={`w-full px-2 py-1.5 rounded-xs border text-left flex items-center justify-between transition-colors cursor-pointer ${
-                    isEnabled
-                      ? 'bg-white border-neutral-300 text-neutral-900'
-                      : 'bg-neutral-50 border-neutral-200 text-neutral-400'
-                  }`}
-                >
-                  <span className="flex items-center gap-2 font-mono tabular-nums">
-                    <span
-                      className="w-2.5 h-2.5 rounded-xs shrink-0"
-                      style={{ backgroundColor: SIZE_STROKE[sz] ?? '#18181b' }}
-                    />
-                    <span className="font-semibold">{sz}</span>
-                    <span className="text-[10px] text-neutral-500">
-                      Bust {szRes?.measurements.bust} cm
-                      {totalEase !== undefined ? ` · ${formatSignedCm(totalEase)}` : ''}
-                    </span>
-                  </span>
-                  <span
-                    className={`font-mono text-[10px] font-semibold ${
-                      szRes?.isValid ? 'text-emerald-700' : 'text-rose-700'
-                    }`}
-                  >
-                    {szRes?.isValid ? 'Valid' : 'Invalid'}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        <section className="pt-3 border-t border-neutral-200 space-y-2">
-          <div className="flex items-center justify-between">
-            <h4 className="text-[11px] font-semibold text-neutral-500">Continuity Checks</h4>
-            <span
-              className={`font-mono text-[10px] font-semibold ${
-                gradedPatternSet.integrityReport.isOverallGradingValid
-                  ? 'text-emerald-700'
-                  : 'text-rose-700'
-              }`}
-            >
-              {gradedPatternSet.integrityReport.isOverallGradingValid ? 'Passed' : 'Failed'}
-            </span>
-          </div>
-          {gradedPatternSet.integrityReport.checks.slice(0, 6).map(chk => (
-            <div
-              key={chk.id}
-              className="py-1.5 border-b border-neutral-100 last:border-b-0 space-y-0.5"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-neutral-800">{chk.name}</span>
-                <span
-                  className={`font-mono text-[10px] font-semibold ${
-                    chk.status === 'pass' ? 'text-emerald-700' : 'text-rose-700'
-                  }`}
-                >
-                  {chk.status}
-                </span>
-              </div>
-              <p className="text-[11px] text-neutral-600">{chk.message}</p>
-            </div>
-          ))}
-        </section>
-      </div>
+      <InspectorGradingTab
+        report={gradedNestReport}
+        gradedPatternSet={gradedPatternSet ?? undefined}
+        enabledGradingSizes={enabledGradingSizes}
+        onToggleGradingSize={sz => atelier?.toggleGradingSize(sz)}
+        stackAnchor={atelier?.gradingStackAnchor ?? 'center-axis-waist'}
+        onChangeStackAnchor={anchor => atelier?.setGradingStackAnchor(anchor)}
+        showCardinalVectors={atelier?.showGradingCardinalVectors ?? true}
+        onToggleCardinalVectors={() => atelier?.toggleGradingCardinalVectors()}
+        compareToSize={atelier?.gradingCompareToSize ?? 'XL'}
+        onChangeCompareToSize={sz => atelier?.setGradingCompareToSize(sz)}
+      />
     );
   }
 

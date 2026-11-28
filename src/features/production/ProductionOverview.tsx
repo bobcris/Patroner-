@@ -40,6 +40,10 @@ import {
   ProductionWorkspaceBomControls
 } from '../../engine/production';
 import { ProductionPackagePanel, ProductionBomControlState } from './ProductionPackagePanel';
+import { useOptionalPatternCommittedProposal } from '../pattern-workspace/PatternAtelierViewContext';
+import { useOptionalPatternProposalSummary } from '../pattern-workspace/PatternProposalSummaryContext';
+import { buildManufacturingPreflightReport } from '../pattern-workspace/manufacturing-preflight';
+import { ProductionProposalPreflightPanel } from '../pattern-workspace/ProductionProposalPreflightPanel';
 
 interface ProductionOverviewProps {
   currentSpec: DesignSpecification;
@@ -126,6 +130,24 @@ export const ProductionOverview: React.FC<ProductionOverviewProps> = ({
   } = workspaceBundle;
 
   const pieces: PatternPiece[] = [...bundlePieces];
+  const committedProposal = useOptionalPatternCommittedProposal();
+  const proposalSummary = useOptionalPatternProposalSummary();
+
+  const manufacturingPreflightReport = React.useMemo(
+    () =>
+      buildManufacturingPreflightReport({
+        workspaceBundle,
+        sourceArtifact: committedProposal?.activeArtifact ?? null,
+        proposalState: committedProposal?.proposalState ?? null,
+        wpAState: committedProposal?.wpAState ?? null
+      }),
+    [
+      workspaceBundle,
+      committedProposal?.activeArtifact,
+      committedProposal?.proposalState,
+      committedProposal?.wpAState
+    ]
+  );
 
   const dims = currentSpec.garmentCategory === 'bodice'
     ? calculateBodiceGarmentDimensions(measurements, currentSpec.easeProfile, currentSpec.fabric, {
@@ -346,6 +368,15 @@ export const ProductionOverview: React.FC<ProductionOverviewProps> = ({
           </Badge>
           <Badge variant="neutral" size="sm">isProductionReady: false</Badge>
         </div>
+      </div>
+
+      {/* WP-B3: Strictly Read-Only Advisory Manufacturing Pre-Flight (Never Mutates Canonical M05) */}
+      <div className="print:hidden">
+        <ProductionProposalPreflightPanel
+          report={manufacturingPreflightReport}
+          onInspectPayloadV3={proposalSummary?.openPayloadV3Drawer}
+          onNavigateToPatternAtelier={onNavigateToCAD}
+        />
       </div>
 
       {/* Milestone 05.1: Authoritative Pattern Revision Lifecycle & Acyclic Fingerprint Hierarchy */}

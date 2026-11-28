@@ -44,6 +44,10 @@ import {
 } from '../../engine/simulation';
 import { BodiceSleeveAssemblyResult } from '../../engine/assembly';
 import { Ac09PhysicalValidationPanel } from './Ac09PhysicalValidationPanel';
+import { useOptionalPatternProposalSummary } from '../pattern-workspace/PatternProposalSummaryContext';
+import { buildSimulationProposalDivergenceReport } from '../pattern-workspace/simulation-proposal-bridge';
+import { SimulationProposalAdvisoryBanner } from '../pattern-workspace/SimulationProposalAdvisoryBanner';
+import { BenchmarkQualificationCard } from '../pattern-workspace/BenchmarkQualificationCard';
 
 export type ViewportHeatmapMode = 'strain' | 'pressure' | 'ease' | 'seams';
 
@@ -57,6 +61,7 @@ interface SimulationFitPanelProps {
   sleeveEaseStrategy: SleeveEaseStrategy;
   constructionDocRef?: string;
   onApplyOptimizationProposal?: (proposal: BoundedOptimizationProposal) => void;
+  onReturnToPatternAtelier?: () => void;
 }
 
 export const SimulationFitPanel: React.FC<SimulationFitPanelProps> = ({
@@ -68,8 +73,10 @@ export const SimulationFitPanel: React.FC<SimulationFitPanelProps> = ({
   bodiceDartStyle,
   sleeveEaseStrategy,
   constructionDocRef,
-  onApplyOptimizationProposal
+  onApplyOptimizationProposal,
+  onReturnToPatternAtelier
 }) => {
+  const proposalSummary = useOptionalPatternProposalSummary();
   const [poseId, setPoseId] = useState<AvatarPoseId>('CANONICAL_A_POSE');
   const [heatmapMode, setHeatmapMode] = useState<ViewportHeatmapMode>('strain');
   const [yawDeg, setYawDeg] = useState<number>(28);
@@ -392,8 +399,27 @@ export const SimulationFitPanel: React.FC<SimulationFitPanelProps> = ({
     onApplyOptimizationProposal?.(proposal);
   };
 
+  const simulationDivergenceReport = useMemo(
+    () =>
+      buildSimulationProposalDivergenceReport({
+        proposalSummary: proposalSummary?.summary ?? null,
+        benchmarkQualification: simulation.benchmarkQualification
+      }),
+    [proposalSummary?.summary, simulation.benchmarkQualification]
+  );
+
   return (
     <div className="space-y-6" data-testid="m06-simulation-panel">
+      {/* WP-B4: Baseline-Only 3D Geometry Disclosure & Proposal Divergence Advisory */}
+      <SimulationProposalAdvisoryBanner
+        report={simulationDivergenceReport}
+        onReturnToPatternAtelier={onReturnToPatternAtelier}
+        onInspectPayloadV3={proposalSummary?.openPayloadV3Drawer}
+      />
+
+      {/* WP-B4: Analytical Benchmark Provenance (B1-B4) & AC-09 Hardware Qualification Separation */}
+      <BenchmarkQualificationCard report={simulationDivergenceReport} />
+
       {/* Governance & Provenance Top Banner */}
       <div className="bg-white border border-neutral-200 rounded-sm p-4 shadow-2xs space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-neutral-100 pb-3">

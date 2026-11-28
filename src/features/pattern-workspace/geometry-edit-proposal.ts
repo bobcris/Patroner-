@@ -32,6 +32,10 @@
  *   values, and read-only without any backend submission or endpoint claims (D5).
  */
 
+import {
+  canonicalizeJsonValue,
+  findNonFiniteValuePath
+} from './proposal/proposal-serialization';
 import type {
   GeometryAuthorityTier,
   PatternArtifactBundle,
@@ -3345,44 +3349,11 @@ export function evaluateProposalIntegrity(
 // ---------------------------------------------------------------------------
 
 function findNonFinitePath(value: unknown, currentPath: string): string | null {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? null : currentPath;
-  }
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i += 1) {
-      const bad = findNonFinitePath(value[i], `${currentPath}[${i}]`);
-      if (bad) return bad;
-    }
-    return null;
-  }
-  if (value !== null && typeof value === 'object') {
-    for (const [k, v] of Object.entries(value)) {
-      const bad = findNonFinitePath(v, `${currentPath}.${k}`);
-      if (bad) return bad;
-    }
-  }
-  return null;
+  return findNonFiniteValuePath(value, currentPath);
 }
 
 function canonicalizeForDeterministicJson(value: unknown): unknown {
-  if (typeof value === 'number') {
-    return normalizeZero(value);
-  }
-  if (Array.isArray(value)) {
-    return value.map(canonicalizeForDeterministicJson);
-  }
-  if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    const keys = Object.keys(value as Record<string, unknown>).sort();
-    for (const k of keys) {
-      const v = (value as Record<string, unknown>)[k];
-      if (v !== undefined) {
-        out[k] = canonicalizeForDeterministicJson(v);
-      }
-    }
-    return out;
-  }
-  return value;
+  return canonicalizeJsonValue(value);
 }
 
 export function stringifyProposalPayloadDeterministic(

@@ -18,6 +18,9 @@ import { WorkspaceErrorBoundary } from '../layout/WorkspaceErrorBoundary';
 import { SimulationFitPanel } from '../../features/simulation/SimulationFitPanel';
 import { StudioPerfBoundary } from '../../features/creative-studio/perf-probe';
 import { useOptionalPatternAtelierCamera } from '../../features/pattern-workspace/PatternAtelierViewContext';
+import { useOptionalPatternProposalSummary } from '../../features/pattern-workspace/PatternProposalSummaryContext';
+import { WorkspaceProposalStatusStrip } from '../../features/pattern-workspace/WorkspaceProposalStatusStrip';
+import { PayloadV3AuditDrawer } from '../../features/pattern-workspace/PayloadV3AuditDrawer';
 
 const StudioStripZoomReadout: React.FC<{
   readonly activeEnvironment: StudioEnvironment;
@@ -79,6 +82,7 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
 
   const {
     activeEnvironment,
+    setEnvironment,
     simProdSubView,
     setSimProdSubView,
     selectedEntity,
@@ -90,6 +94,7 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
     removeEphemeralOverlay
   } = useViewportInteraction();
 
+  const proposalSummary = useOptionalPatternProposalSummary();
   const envMeta = ENV_CONTEXT_COPY[activeEnvironment];
   const pieces = workspaceBundle.pieces;
   const activeEnvNotes = ephemeralOverlays.filter(n => n.environment === activeEnvironment);
@@ -318,6 +323,17 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
               </div>
             )}
 
+            {/* WP-B5: Cross-Environment Read-Only Proposal & Revision Drift Status Strip */}
+            {proposalSummary && (
+              <WorkspaceProposalStatusStrip
+                summary={proposalSummary.summary}
+                driftReport={proposalSummary.driftReport}
+                isCurrentEnvironmentPatternAtelier={activeEnvironment === 'pattern-atelier'}
+                onOpenPayloadV3Drawer={proposalSummary.openPayloadV3Drawer}
+                onJumpToPatternAtelier={() => setEnvironment('pattern-atelier')}
+              />
+            )}
+
             <WorkspaceErrorBoundary onResetWorkspace={resetWorkspace}>
               {activeEnvironment === 'creative-studio' && (
                 <div
@@ -402,6 +418,7 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
                             }
                             updateSpec(proposal.proposedDesignSpec);
                           }}
+                          onReturnToPatternAtelier={() => setEnvironment('pattern-atelier')}
                         />
                       ) : (
                         <div className="p-6 bg-white border border-neutral-200 rounded-sm text-xs text-neutral-600 space-y-2">
@@ -429,6 +446,18 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
           <ContextualInspector />
         </StudioPerfBoundary>
       </div>
+
+      {/* WP-B5: Read-Only Additive Payload v3 & Drift Audit Drawer */}
+      {proposalSummary && (
+        <PayloadV3AuditDrawer
+          isOpen={proposalSummary.payloadV3DrawerOpen}
+          onClose={proposalSummary.closePayloadV3Drawer}
+          summary={proposalSummary.summary}
+          driftReport={proposalSummary.driftReport}
+          buildPayloadV3Snapshot={proposalSummary.buildPayloadV3Snapshot}
+          onAcknowledgeDriftBaseline={proposalSummary.acknowledgeDriftOrigin}
+        />
+      )}
     </div>
   );
 };

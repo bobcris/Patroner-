@@ -26,6 +26,7 @@ import {
   transitionMeasurementProvenance,
   validateMeasurementProvenanceEvidence
 } from '../../engine/production';
+import { useOptionalPatternProposalSummary } from '../pattern-workspace/PatternProposalSummaryContext';
 
 interface MeasurementWorkspaceProps {
   currentMeasurements: BodyMeasurements;
@@ -185,6 +186,12 @@ export const MeasurementWorkspace: React.FC<MeasurementWorkspaceProps> = ({
     onUpdateMeasurementProvenance?.(transitionResult.nextOrigin, transitionResult.evidence);
   };
 
+  const proposalSummary = useOptionalPatternProposalSummary();
+  const hasActiveAtelierProposal = Boolean(proposalSummary?.summary.hasActiveProposal);
+  const isAtelierProposalDrifted = Boolean(
+    proposalSummary && proposalSummary.summary.driftStatus !== 'aligned'
+  );
+
   return (
     <div className="max-w-7xl mx-auto px-4 lg:px-8 py-8 space-y-8">
       {/* Header */}
@@ -213,6 +220,40 @@ export const MeasurementWorkspace: React.FC<MeasurementWorkspaceProps> = ({
           Draft in Pattern CAD <ArrowRight className="w-3.5 h-3.5 ml-1" />
         </Button>
       </div>
+
+      {/* WP-B5: Read-Only Cross-Environment Revision Drift Disclosure */}
+      {(hasActiveAtelierProposal || isAtelierProposalDrifted) && proposalSummary && (
+        <div
+          data-testid="wpb5-measurement-drift-notice"
+          className={`border p-3 text-xs flex flex-wrap items-center justify-between gap-2 ${
+            isAtelierProposalDrifted
+              ? 'border-amber-400 bg-amber-50 text-amber-950'
+              : 'border-indigo-200 bg-indigo-50/70 text-indigo-950'
+          }`}
+        >
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+            <div className="space-y-0.5">
+              <div className="font-semibold uppercase tracking-wider text-[10px]">
+                {isAtelierProposalDrifted
+                  ? 'Pattern Atelier Proposal Stale After Source Change'
+                  : 'Active Pattern Atelier Proposal Present'}
+              </div>
+              <p className="text-[11px] leading-snug">
+                {proposalSummary.summary.driftSummaryMessage} Changing body measurements or active size marks
+                downstream proposals stale without silently rewriting or discarding proposal history.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={proposalSummary.openPayloadV3Drawer}
+            className="border border-stone-800 bg-stone-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-stone-800 shrink-0"
+          >
+            Inspect Drift &amp; Payload v3
+          </button>
+        </div>
+      )}
 
       {!isCadDraftingSupportedCategory(currentSpec.garmentCategory) && (
         <div className="bg-amber-50 border border-amber-300 rounded-sm p-4 text-xs font-mono text-amber-950">

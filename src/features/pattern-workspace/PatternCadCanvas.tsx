@@ -32,7 +32,17 @@ import {
   useOptionalPatternAtelierCursor,
   useOptionalPatternAtelierView
 } from './PatternAtelierViewContext';
-import { PatternDiagnosticsOverlay } from './PatternDiagnosticsOverlay';
+import { CanvasOverlayStack } from './canvas/CanvasOverlayStack';
+import { PatternGradedNestOverlay } from './PatternGradedNestOverlay';
+import { PatternAssemblyLinkOverlay } from './PatternAssemblyLinkOverlay';
+import {
+  computeVisibleWorldRectCm,
+  cullProjectedDiagnosticsForViewport
+} from './viewport-culling';
+import type {
+  GradedNestAnalysisReport,
+  UnifiedAssemblySeamNode
+} from './contracts/wp-b-shared-contracts';
 import type { BodiceSleeveAssemblyResult } from '../../engine/assembly';
 import { formatSignedCm } from '../../engine/assembly';
 import { DEFAULT_SIZE_RANGE } from '../../engine/grading';
@@ -225,6 +235,11 @@ export interface PatternCadCanvasProps {
   readonly onCancelPendingApproximatePreview?: () => void;
   readonly onUndoProposal?: () => void;
   readonly onRedoProposal?: () => void;
+  // WP-B1, WP-B2 & WP-B6 advisory grading nest, assembly focus, and viewport culling
+  readonly gradedNestReport?: GradedNestAnalysisReport | null;
+  readonly showGradingCardinalVectors?: boolean;
+  readonly focusedAssemblyNode?: UnifiedAssemblySeamNode | null;
+  readonly boardFocusRequest?: { readonly pointCm: RenderPoint2D; readonly version: number } | null;
 }
 
 const MeasurePendingPreviewLine: React.FC<{
@@ -364,7 +379,11 @@ export const PatternCadCanvas: React.FC<PatternCadCanvasProps> = ({
   onCommitMoveBezierHandle,
   onCancelPendingApproximatePreview,
   onUndoProposal,
-  onRedoProposal
+  onRedoProposal,
+  gradedNestReport = null,
+  showGradingCardinalVectors = true,
+  focusedAssemblyNode = null,
+  boardFocusRequest = null
 }) => {
   const contextCamera = useOptionalPatternAtelierCamera();
   const atelierView = useOptionalPatternAtelierView();
@@ -779,6 +798,35 @@ export const PatternCadCanvas: React.FC<PatternCadCanvasProps> = ({
     viewportSize.width,
     viewportSize.height,
     projection,
+    onChangeCamera
+  ]);
+
+  // WP-B2: Camera-only focus for clicked Unified Assembly seam node (never touches boardHistory)
+  const lastBoardFocusVersionRef = useRef<number>(0);
+  useEffect(() => {
+    if (
+      !boardFocusRequest ||
+      boardFocusRequest.version === lastBoardFocusVersionRef.current ||
+      viewportSize.width < 120 ||
+      viewportSize.height < 120
+    ) {
+      return;
+    }
+    lastBoardFocusVersionRef.current = boardFocusRequest.version;
+    const boundedZoom = clampCadZoom(Math.max(1.25, Math.min(2.4, camera.zoom)));
+    const scale = getPixelsPerCm(boundedZoom, BASE_PX_PER_CM);
+    const ySign = projection.yAxisDirection === 'cartesian-y-up' ? -1 : 1;
+    onChangeCamera({
+      zoom: boundedZoom,
+      panX: viewportSize.width / 2 - boardFocusRequest.pointCm.x * scale,
+      panY: viewportSize.height / 2 - boardFocusRequest.pointCm.y * ySign * scale
+    });
+  }, [
+    boardFocusRequest,
+    camera.zoom,
+    viewportSize.width,
+    viewportSize.height,
+    projection.yAxisDirection,
     onChangeCamera
   ]);
 
@@ -2803,7 +2851,7 @@ export const PatternCadCanvas: React.FC<PatternCadCanvasProps> = ({
       };
     }
 
-    return projectDiagnosticsForCanvas(
+    const rawProjected = projectDiagnosticsForCanvas(
       resolvedDiagnostics,
       offsetsMap,
       layerVisibility,
@@ -2817,6 +2865,14 @@ export const PatternCadCanvas: React.FC<PatternCadCanvasProps> = ({
         hoveredDiagnosticKey
       }
     );
+
+    // WP-B6: Bounded SVG frustum culling with CRITICAL_BLOCKING/ERROR safety margins & selection retention
+    return cullProjectedDiagnosticsForViewport(
+      rawProjected,
+      camera,
+      viewportSize,
+      projection.yAxisDirection
+    ).projected;
   }, [
     effectiveViewMode,
     showDiagnosticsOverlay,
@@ -2832,6 +2888,11 @@ export const PatternCadCanvas: React.FC<PatternCadCanvasProps> = ({
     selectedDiagnosticKey,
     hoveredDiagnosticKey
   ]);
+
+  const visibleWorldRectCm = useMemo(
+    () => computeVisibleWorldRectCm(camera, viewportSize, projection.yAxisDirection),
+    [camera, viewportSize, projection.yAxisDirection]
+  );
 
   const canInteractWithDiagnostics =
     effectiveViewMode === 'pieces' &&
@@ -3046,6 +3107,41 @@ export const PatternCadCanvas: React.FC<PatternCadCanvasProps> = ({
                     BACK SCYE ASSEMBLY · {formatSignedCm(assemblyResult.ease.backEaseCm)}
                   </text>
                 </g>
+                {/* WP-B2: Optional click-to-focus assembly pin */}
+                {focusedAssemblyNode && (
+                  <PatternAssemblyLinkOverlay
+                    focusedNode={focusedAssemblyNode}
+                    invScale={invScale}
+                    isYUp={isYUp}
+                  />
+                )}
+              </g>
+            ) : effectiveViewMode === 'assembly' ? (
+              <g data-testid="cad-mode-assembly-unified">
+                {orderedVisiblePieces.map(piece => renderStandardPiece(piece))}
+                {focusedAssemblyNode && (
+                  <PatternAssemblyLinkOverlay
+                    focusedNode={focusedAssemblyNode}
+                    invScale={invScale}
+                    isYUp={isYUp}
+                  />
+                )}
+              </g>
+            ) : effectiveViewMode === 'grading' && gradedNestReport?.supported ? (
+              <PatternGradedNestOverlay
+                report={gradedNestReport}
+                invScale={invScale}
+                zoom={camera.zoom}
+                isYUp={isYUp}
+                showSewLines={layerVisibility.showSewLines}
+                showCardinalVectors={showGradingCardinalVectors}
+                visibleWorldRectCm={visibleWorldRectCm}
+                sourceArtifact={artifact}
+                proposalState={proposalState}
+              />
+            ) : effectiveViewMode === 'grading' && gradedNestReport && !gradedNestReport.supported ? (
+              <g data-testid="cad-mode-grading-unsupported">
+                <g opacity="0.35">{orderedVisiblePieces.map(piece => renderStandardPiece(piece))}</g>
               </g>
             ) : effectiveViewMode === 'grading' && gradedPatternSet ? (
               <g data-testid="cad-mode-grading">
@@ -3074,16 +3170,6 @@ export const PatternCadCanvas: React.FC<PatternCadCanvasProps> = ({
                             strokeWidth={isBase ? 1.8 * invScale : 1.1 * invScale}
                             strokeDasharray={isBase ? undefined : `${4 * invScale} ${2 * invScale}`}
                           />
-                          {layerVisibility.showSewLines && fPiece.sewPathData && (
-                            <path
-                              d={fPiece.sewPathData}
-                              fill="none"
-                              stroke={pal.stroke}
-                              strokeWidth={0.7 * invScale}
-                              strokeDasharray={`${2.5 * invScale} ${2 * invScale}`}
-                              opacity="0.55"
-                            />
-                          )}
                         </g>
                       )}
                       {bPiece && (
@@ -3096,16 +3182,6 @@ export const PatternCadCanvas: React.FC<PatternCadCanvasProps> = ({
                             strokeWidth={isBase ? 1.8 * invScale : 1.1 * invScale}
                             strokeDasharray={isBase ? undefined : `${4 * invScale} ${2 * invScale}`}
                           />
-                          {layerVisibility.showSewLines && bPiece.sewPathData && (
-                            <path
-                              d={bPiece.sewPathData}
-                              fill="none"
-                              stroke={pal.stroke}
-                              strokeWidth={0.7 * invScale}
-                              strokeDasharray={`${2.5 * invScale} ${2 * invScale}`}
-                              opacity="0.55"
-                            />
-                          )}
                         </g>
                       )}
                       {sPiece && (
@@ -3118,16 +3194,6 @@ export const PatternCadCanvas: React.FC<PatternCadCanvasProps> = ({
                             strokeWidth={isBase ? 1.8 * invScale : 1.1 * invScale}
                             strokeDasharray={isBase ? undefined : `${4 * invScale} ${2 * invScale}`}
                           />
-                          {layerVisibility.showSewLines && sPiece.sewPathData && (
-                            <path
-                              d={sPiece.sewPathData}
-                              fill="none"
-                              stroke={pal.stroke}
-                              strokeWidth={0.7 * invScale}
-                              strokeDasharray={`${2.5 * invScale} ${2 * invScale}`}
-                              opacity="0.55"
-                            />
-                          )}
                         </g>
                       )}
                     </g>
@@ -3418,142 +3484,23 @@ export const PatternCadCanvas: React.FC<PatternCadCanvasProps> = ({
                 {/* UX-2.3.3.2: Dedicated Advisory Precision Measurement Overlay (pointer-events-none) */}
                 {renderMeasurementOverlay()}
 
-                {/* UX-2.3.3.3: Spatial Diagnostic Mapping Overlay (read-only presentation localization) */}
-                {shouldRenderDiagnosticsOverlay && (
-                  <PatternDiagnosticsOverlay
-                    projectedDiagnostics={projectedDiagnostics}
-                    invScale={invScale}
-                    isYUp={isYUp}
-                    canInteractWithDiagnostics={canInteractWithDiagnostics}
-                    selectedDiagnosticKey={selectedDiagnosticKey}
-                    onSelectDiagnostic={onSelectDiagnostic}
-                    onHoverDiagnostic={onHoverDiagnostic}
-                  />
-                )}
-
-                {/* Visual Overlap Advisory Overlays (Advisory Only — Never Certification) */}
-                {overlapAdvisories.length > 0 && (
-                  <g data-testid="cad-overlap-overlays" className="pointer-events-none">
-                    {overlapAdvisories.map(adv => {
-                      if (!adv.overlapBoundsCm) return null;
-                      const b = adv.overlapBoundsCm;
-                      const style =
-                        adv.classification === 'unintentional-overlap'
-                          ? { fill: 'rgba(225, 29, 72, 0.14)', stroke: '#e11d48', tag: 'OVERLAP · ADVISORY' }
-                          : adv.classification === 'intentional-overlap'
-                            ? { fill: 'rgba(79, 70, 229, 0.08)', stroke: '#4f46e5', tag: 'INTENTIONAL' }
-                            : adv.classification === 'containment'
-                              ? { fill: 'rgba(217, 119, 6, 0.10)', stroke: '#d97706', tag: 'CONTAINED' }
-                              : adv.classification === 'touching-boundaries'
-                                ? { fill: 'none', stroke: '#059669', tag: 'TOUCHING' }
-                                : { fill: 'rgba(245, 158, 11, 0.12)', stroke: '#b45309', tag: 'UNRESOLVED' };
-
-                      const w = Math.max(0.6, b.maxX - b.minX);
-                      const h = Math.max(0.6, b.maxY - b.minY);
-                      return (
-                        <g
-                          key={adv.id}
-                          data-testid={`cad-overlap-${adv.classification}`}
-                        >
-                          <rect
-                            x={b.minX}
-                            y={b.minY}
-                            width={w}
-                            height={h}
-                            fill={style.fill}
-                            stroke={style.stroke}
-                            strokeWidth={1.4 * invScale}
-                            strokeDasharray={`${3 * invScale} ${2 * invScale}`}
-                          />
-                          <text
-                            x={b.minX + w * 0.5}
-                            y={b.minY + Math.min(h * 0.5, labelFontCm * 1.1)}
-                            textAnchor="middle"
-                            fontSize={subLabelFontCm * 0.9}
-                            fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-                            fontWeight="700"
-                            fill={style.stroke}
-                          >
-                            {style.tag}
-                          </text>
-                        </g>
-                      );
-                    })}
-                  </g>
-                )}
-
-                {/* Live Centimeter Snap Alignment Guides */}
-                {activeSnapGuides.length > 0 && (
-                  <g data-testid="cad-snap-guides" className="pointer-events-none">
-                    {activeSnapGuides.map((g, idx) => {
-                      const stroke = g.kind === 'feature' ? '#0284c7' : '#0ea5e9';
-                      if (g.axis === 'vertical') {
-                        return (
-                          <g key={`snap-v-${idx}`}>
-                            <line
-                              x1={g.positionCm}
-                              y1={g.startCm}
-                              x2={g.positionCm}
-                              y2={g.endCm}
-                              stroke={stroke}
-                              strokeWidth={1.3 * invScale}
-                              strokeDasharray={g.kind === 'grid' ? `${3 * invScale} ${3 * invScale}` : undefined}
-                            />
-                            <text
-                              x={g.positionCm + 0.6}
-                              y={g.startCm + labelFontCm}
-                              fontSize={subLabelFontCm * 0.9}
-                              fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-                              fontWeight="600"
-                              fill={stroke}
-                            >
-                              {g.label}
-                            </text>
-                          </g>
-                        );
-                      }
-                      return (
-                        <g key={`snap-h-${idx}`}>
-                          <line
-                            x1={g.startCm}
-                            y1={g.positionCm}
-                            x2={g.endCm}
-                            y2={g.positionCm}
-                            stroke={stroke}
-                            strokeWidth={1.3 * invScale}
-                            strokeDasharray={g.kind === 'grid' ? `${3 * invScale} ${3 * invScale}` : undefined}
-                          />
-                          <text
-                            x={g.startCm + 0.6}
-                            y={g.positionCm - 0.5}
-                            fontSize={subLabelFontCm * 0.9}
-                            fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-                            fontWeight="600"
-                            fill={stroke}
-                          >
-                            {g.label}
-                          </text>
-                        </g>
-                      );
-                    })}
-                  </g>
-                )}
-
-                {/* Marquee Selection Rectangle */}
-                {marqueePreviewCm && (
-                  <rect
-                    data-testid="cad-selection-marquee"
-                    x={Math.min(marqueePreviewCm.start.x, marqueePreviewCm.current.x)}
-                    y={Math.min(marqueePreviewCm.start.y, marqueePreviewCm.current.y)}
-                    width={Math.abs(marqueePreviewCm.current.x - marqueePreviewCm.start.x)}
-                    height={Math.abs(marqueePreviewCm.current.y - marqueePreviewCm.start.y)}
-                    fill="rgba(37, 99, 235, 0.08)"
-                    stroke="#2563eb"
-                    strokeWidth={1.2 * invScale}
-                    strokeDasharray={`${4 * invScale} ${2.5 * invScale}`}
-                    className="pointer-events-none"
-                  />
-                )}
+                {/* WP-B0 / WP-B2 / WP-B6: Modular Canvas Overlay Stack */}
+                <CanvasOverlayStack
+                  shouldRenderDiagnosticsOverlay={shouldRenderDiagnosticsOverlay}
+                  projectedDiagnostics={projectedDiagnostics}
+                  invScale={invScale}
+                  isYUp={isYUp}
+                  labelFontCm={labelFontCm}
+                  subLabelFontCm={subLabelFontCm}
+                  canInteractWithDiagnostics={canInteractWithDiagnostics}
+                  selectedDiagnosticKey={selectedDiagnosticKey}
+                  onSelectDiagnostic={onSelectDiagnostic}
+                  onHoverDiagnostic={onHoverDiagnostic}
+                  focusedAssemblyNode={focusedAssemblyNode}
+                  overlapAdvisories={overlapAdvisories}
+                  activeSnapGuides={activeSnapGuides}
+                  marqueePreviewCm={marqueePreviewCm}
+                />
               </g>
             )}
           </g>

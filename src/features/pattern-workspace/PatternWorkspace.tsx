@@ -28,7 +28,8 @@ import {
   getUnsupportedCategoryMessage
 } from '../../engine/production';
 import type { ProductionBomControlState } from '../production/ProductionPackagePanel';
-import { SimulationFitPanel } from '../simulation/SimulationFitPanel';
+import { analyzeGradedNest } from './grading-nest-analysis';
+import { buildUnifiedAssemblyGraph } from './unified-assembly-graph';
 import type { AssemblyScenarioMode } from './AssemblyInspectionPanel';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
@@ -485,12 +486,58 @@ export const PatternWorkspace: React.FC<PatternWorkspaceProps> = ({
   const selectedPiece = pieces.find(p => p.id === primaryBoardSelectedId) ?? pieces[0];
 
   const effectiveViewMode: PatternCadViewMode =
-    (currentSpec.garmentCategory !== 'bodice' ||
-      (cadViewMode === 'grading' && !gradedPatternSet)) &&
+    (!isCadSupported ||
+      (cadViewMode === 'fit' && currentSpec.garmentCategory !== 'bodice')) &&
     cadViewMode !== 'pieces' &&
     cadViewMode !== 'simulation'
       ? 'pieces'
       : cadViewMode;
+
+  const gradedNestReport = useMemo(
+    () =>
+      analyzeGradedNest({
+        garmentCategory: currentSpec.garmentCategory,
+        gradedPatternSet,
+        enabledSizes: enabledGradingSizes,
+        stackAnchor: atelierCtx?.gradingStackAnchor ?? 'center-axis-waist',
+        compareToSize: atelierCtx?.gradingCompareToSize ?? 'XL',
+        sourceArtifact: renderArtifact,
+        proposalState: atelierCtx?.proposalState ?? null
+      }),
+    [
+      currentSpec.garmentCategory,
+      gradedPatternSet,
+      enabledGradingSizes,
+      atelierCtx?.gradingStackAnchor,
+      atelierCtx?.gradingCompareToSize,
+      renderArtifact,
+      atelierCtx?.proposalState
+    ]
+  );
+
+  const focusedAssemblyNode = useMemo(() => {
+    const focusedId = atelierCtx?.focusedAssemblyNodeId;
+    if (!focusedId) return null;
+    const graph = buildUnifiedAssemblyGraph({
+      garmentCategory: currentSpec.garmentCategory,
+      sourceArtifact: renderArtifact,
+      assemblyResult,
+      proposalState: atelierCtx?.proposalState ?? null,
+      wpAState: atelierCtx?.wpAState ?? null,
+      boardState: atelierCtx?.boardState ?? null,
+      resolvedDiagnostics
+    });
+    return graph.seamNodes.find(n => n.nodeId === focusedId) ?? null;
+  }, [
+    atelierCtx?.focusedAssemblyNodeId,
+    currentSpec.garmentCategory,
+    renderArtifact,
+    assemblyResult,
+    atelierCtx?.proposalState,
+    atelierCtx?.wpAState,
+    atelierCtx?.boardState,
+    resolvedDiagnostics
+  ]);
 
   const atelierZoomByFactor = atelierCtx?.zoomByFactor;
   const handleZoomIn = useCallback(() => {
@@ -752,7 +799,7 @@ export const PatternWorkspace: React.FC<PatternWorkspaceProps> = ({
               Pieces ({pieces.length})
             </button>
 
-            {currentSpec.garmentCategory === 'bodice' && (
+            {isCadSupported && (
               <>
                 <button
                   type="button"
@@ -768,36 +815,36 @@ export const PatternWorkspace: React.FC<PatternWorkspaceProps> = ({
                 >
                   Assembly
                 </button>
-                {gradedPatternSet && (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={effectiveViewMode === 'grading'}
-                    data-testid="cad-mode-grading"
-                    onClick={() => setCadViewMode('grading')}
-                    className={`px-2 py-0.5 rounded-xs text-[11px] font-medium cursor-pointer transition-colors ${
-                      effectiveViewMode === 'grading'
-                        ? 'bg-neutral-900 text-white'
-                        : 'text-neutral-600 hover:text-neutral-900'
-                    }`}
-                  >
-                    Grading
-                  </button>
-                )}
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={effectiveViewMode === 'fit'}
-                  data-testid="cad-mode-fit"
-                  onClick={() => setCadViewMode('fit')}
+                  aria-selected={effectiveViewMode === 'grading'}
+                  data-testid="cad-mode-grading"
+                  onClick={() => setCadViewMode('grading')}
                   className={`px-2 py-0.5 rounded-xs text-[11px] font-medium cursor-pointer transition-colors ${
-                    effectiveViewMode === 'fit'
+                    effectiveViewMode === 'grading'
                       ? 'bg-neutral-900 text-white'
                       : 'text-neutral-600 hover:text-neutral-900'
                   }`}
                 >
-                  Fit
+                  Grading
                 </button>
+                {currentSpec.garmentCategory === 'bodice' && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveViewMode === 'fit'}
+                    data-testid="cad-mode-fit"
+                    onClick={() => setCadViewMode('fit')}
+                    className={`px-2 py-0.5 rounded-xs text-[11px] font-medium cursor-pointer transition-colors ${
+                      effectiveViewMode === 'fit'
+                        ? 'bg-neutral-900 text-white'
+                        : 'text-neutral-600 hover:text-neutral-900'
+                    }`}
+                  >
+                    Fit
+                  </button>
+                )}
               </>
             )}
 
@@ -806,7 +853,15 @@ export const PatternWorkspace: React.FC<PatternWorkspaceProps> = ({
               role="tab"
               aria-selected={effectiveViewMode === 'simulation'}
               data-testid="cad-mode-simulation"
-              onClick={() => setCadViewMode('simulation')}
+              onClick={() => {
+                if (viewportCtx) {
+                  // WP-B4: Route to the single authoritative SimulationFitPanel in VisualStudioShell
+                  viewportCtx.setEnvironment('simulation-production');
+                  viewportCtx.setSimProdSubView('prototype-drape-3d');
+                } else {
+                  setCadViewMode('simulation');
+                }
+              }}
               className={`px-2 py-0.5 rounded-xs text-[11px] font-medium cursor-pointer transition-colors ${
                 effectiveViewMode === 'simulation'
                   ? 'bg-neutral-900 text-white'
@@ -1208,25 +1263,40 @@ export const PatternWorkspace: React.FC<PatternWorkspaceProps> = ({
       {/* Dominant Center Viewport Surface */}
       {effectiveViewMode === 'simulation' ? (
         <div
-          data-testid="pattern-atelier-simulation-stage"
-          className="flex-1 min-h-0 overflow-y-auto px-4 lg:px-6 py-4"
+          data-testid="pattern-atelier-simulation-handoff"
+          className="flex-1 min-h-0 overflow-y-auto px-4 lg:px-6 py-8"
         >
-          <div className="max-w-6xl mx-auto">
-            <SimulationFitPanel
-              currentSpec={currentSpec}
-              measurements={measurements}
-              pieces={pieces}
-              assemblyResult={assemblyResult}
-              approvedPatternRevisionId={liveSnapshot?.revisionId}
-              bodiceDartStyle={bodiceDartStyle}
-              sleeveEaseStrategy={sleeveEaseStrategy}
-              onApplyOptimizationProposal={proposal => {
-                if (proposal.proposedDesignSpec.sleeveEaseStrategy) {
-                  setSleeveEaseStrategy(proposal.proposedDesignSpec.sleeveEaseStrategy);
-                }
-                onUpdateSpec?.(proposal.proposedDesignSpec);
-              }}
-            />
+          <div className="max-w-xl mx-auto border border-stone-300 bg-white p-5 space-y-3 text-xs text-stone-700">
+            <div className="font-semibold uppercase tracking-wider text-[11px] text-stone-900">
+              3D Prototype Drape Hosted in Simulation &amp; Production Environment
+            </div>
+            <p className="leading-relaxed">
+              To avoid duplicate CST-XPBD physics execution and split AC-09 hardware-qualification records, the single
+              authoritative 3D Drape environment runs in <strong>Simulation &amp; Production → 3D Prototype Drape</strong>.
+            </p>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  if (viewportCtx) {
+                    viewportCtx.setEnvironment('simulation-production');
+                    viewportCtx.setSimProdSubView('prototype-drape-3d');
+                  } else {
+                    onNavigateToProduction();
+                  }
+                }}
+                className="border border-stone-900 bg-stone-900 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-stone-800"
+              >
+                Open 3D Prototype Drape
+              </button>
+              <button
+                type="button"
+                onClick={() => setCadViewMode('pieces')}
+                className="border border-stone-300 bg-white px-3 py-1.5 text-[11px] font-medium text-stone-800 hover:bg-stone-50"
+              >
+                Return to Pieces Canvas
+              </button>
+            </div>
           </div>
         </div>
       ) : (
@@ -1321,6 +1391,10 @@ export const PatternWorkspace: React.FC<PatternWorkspaceProps> = ({
               onCancelPendingApproximatePreview={atelierCtx?.cancelPendingApproximateOperation}
               onUndoProposal={atelierCtx?.undoProposal}
               onRedoProposal={atelierCtx?.redoProposal}
+              gradedNestReport={gradedNestReport}
+              showGradingCardinalVectors={atelierCtx?.showGradingCardinalVectors ?? true}
+              focusedAssemblyNode={focusedAssemblyNode}
+              boardFocusRequest={atelierCtx?.boardFocusRequest ?? null}
             />
           </div>
 

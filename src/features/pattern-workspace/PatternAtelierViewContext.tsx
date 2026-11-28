@@ -16,6 +16,7 @@ import type {
   PatternArtifactBundle,
   RenderPoint2D
 } from './contracts/pattern-render-artifact';
+import type { GradeNestStackAnchor } from './contracts/wp-b-shared-contracts';
 import type { AssemblyScenarioMode } from './AssemblyInspectionPanel';
 import {
   alignBoardPieces,
@@ -177,6 +178,17 @@ export interface PatternAtelierViewContextValue {
   readonly setSelectedPrototypeId: (id: string) => void;
   readonly enabledGradingSizes: Readonly<Record<string, boolean>>;
   readonly toggleGradingSize: (size: string) => void;
+  // WP-B1 & WP-B2 view-only advisory controls (never mutate any undo stack)
+  readonly gradingStackAnchor: GradeNestStackAnchor;
+  readonly setGradingStackAnchor: (anchor: GradeNestStackAnchor) => void;
+  readonly showGradingCardinalVectors: boolean;
+  readonly toggleGradingCardinalVectors: () => void;
+  readonly gradingCompareToSize: string | null;
+  readonly setGradingCompareToSize: (size: string | null) => void;
+  readonly focusedAssemblyNodeId: string | null;
+  readonly setFocusedAssemblyNodeId: (nodeId: string | null) => void;
+  readonly boardFocusRequest: { readonly pointCm: RenderPoint2D; readonly version: number } | null;
+  readonly requestBoardFocusPointCm: (pointCm: RenderPoint2D) => void;
 
   // Display layer toggles (cut, sew, grain, notches, darts, dimensions)
   readonly layerVisibility: PatternCadLayerVisibility;
@@ -418,7 +430,16 @@ interface PatternAtelierCameraActions {
   readonly resetCameraTo100: () => void;
 }
 
+export interface PatternCommittedProposalContextValue {
+  readonly activeArtifact: PatternArtifactBundle | null;
+  readonly proposalHistory: GeometryProposalHistoryState | null;
+  readonly proposalState: PatternGeometryProposalState | null;
+  readonly wpAState: WpAEngineeringState | null;
+}
+
 const PatternAtelierViewContext = createContext<PatternAtelierViewContextValue | null>(null);
+const PatternCommittedProposalContext =
+  createContext<PatternCommittedProposalContextValue | null>(null);
 const PatternAtelierCameraContext = createContext<CadCamera | null>(null);
 const PatternAtelierCameraActionsContext = createContext<PatternAtelierCameraActions | null>(null);
 const PatternAtelierCursorContext = createContext<RenderPoint2D | null>(null);
@@ -522,6 +543,23 @@ const PatternAtelierViewStateProvider: React.FC<{ children: React.ReactNode }> =
   const [selectedPrototypeId, setSelectedPrototypeId] = useState<string>('PROTO-BOD-2026-M-01');
   const [enabledGradingSizes, setEnabledGradingSizes] =
     useState<Record<string, boolean>>(DEFAULT_GRADING_SIZES);
+  // WP-B1 & WP-B2 view-only advisory controls (never mutate any undo stack)
+  const [gradingStackAnchor, setGradingStackAnchor] =
+    useState<GradeNestStackAnchor>('center-axis-waist');
+  const [showGradingCardinalVectors, setShowGradingCardinalVectors] = useState<boolean>(true);
+  const [gradingCompareToSize, setGradingCompareToSize] = useState<string | null>('XL');
+  const [focusedAssemblyNodeId, setFocusedAssemblyNodeId] = useState<string | null>(null);
+  const [boardFocusRequest, setBoardFocusRequest] = useState<{
+    readonly pointCm: RenderPoint2D;
+    readonly version: number;
+  } | null>(null);
+  const toggleGradingCardinalVectors = useCallback(() => {
+    setShowGradingCardinalVectors(prev => !prev);
+  }, []);
+  const requestBoardFocusPointCm = useCallback((pointCm: RenderPoint2D) => {
+    if (!Number.isFinite(pointCm.x) || !Number.isFinite(pointCm.y)) return;
+    setBoardFocusRequest(prev => ({ pointCm, version: (prev?.version ?? 0) + 1 }));
+  }, []);
   const [layerVisibility, setLayerVisibility] =
     useState<PatternCadLayerVisibility>(DEFAULT_LAYER_VISIBILITY);
 
@@ -1475,6 +1513,16 @@ const PatternAtelierViewStateProvider: React.FC<{ children: React.ReactNode }> =
       setSelectedPrototypeId,
       enabledGradingSizes,
       toggleGradingSize,
+      gradingStackAnchor,
+      setGradingStackAnchor,
+      showGradingCardinalVectors,
+      toggleGradingCardinalVectors,
+      gradingCompareToSize,
+      setGradingCompareToSize,
+      focusedAssemblyNodeId,
+      setFocusedAssemblyNodeId,
+      boardFocusRequest,
+      requestBoardFocusPointCm,
       layerVisibility,
       toggleLayerVisibility,
       activeArtifact,
@@ -1621,6 +1669,13 @@ const PatternAtelierViewStateProvider: React.FC<{ children: React.ReactNode }> =
       selectedPrototypeId,
       enabledGradingSizes,
       toggleGradingSize,
+      gradingStackAnchor,
+      showGradingCardinalVectors,
+      toggleGradingCardinalVectors,
+      gradingCompareToSize,
+      focusedAssemblyNodeId,
+      boardFocusRequest,
+      requestBoardFocusPointCm,
       layerVisibility,
       toggleLayerVisibility,
       activeArtifact,
@@ -1728,10 +1783,22 @@ const PatternAtelierViewStateProvider: React.FC<{ children: React.ReactNode }> =
     ]
   );
 
+  const committedProposalValue = useMemo<PatternCommittedProposalContextValue>(
+    () => ({
+      activeArtifact,
+      proposalHistory,
+      proposalState,
+      wpAState
+    }),
+    [activeArtifact, proposalHistory, proposalState, wpAState]
+  );
+
   return (
-    <PatternAtelierViewContext.Provider value={value}>
-      {children}
-    </PatternAtelierViewContext.Provider>
+    <PatternCommittedProposalContext.Provider value={committedProposalValue}>
+      <PatternAtelierViewContext.Provider value={value}>
+        {children}
+      </PatternAtelierViewContext.Provider>
+    </PatternCommittedProposalContext.Provider>
   );
 };
 
@@ -1744,6 +1811,10 @@ export const PatternAtelierViewProvider: React.FC<{ children: React.ReactNode }>
     </PatternAtelierCursorProvider>
   </PatternAtelierCameraProvider>
 );
+
+export function useOptionalPatternCommittedProposal(): PatternCommittedProposalContextValue | null {
+  return useContext(PatternCommittedProposalContext);
+}
 
 export function useOptionalPatternAtelierCamera(): CadCamera | null {
   return useContext(PatternAtelierCameraContext);
