@@ -25,7 +25,10 @@
 
 import type { AuthoritativeProductionWorkspaceBundle } from '../../engine/production';
 import type { PatternArtifactBundle } from './contracts/pattern-render-artifact';
-import type { WpAEngineeringState } from './contracts/wp-a-shared-contracts';
+import type {
+  ParametricProposalOp,
+  WpAEngineeringState
+} from './contracts/wp-a-shared-contracts';
 import {
   createWpBAdvisoryDisclosure,
   WP_B_CONTRACTS_SCHEMA_VERSION,
@@ -35,6 +38,11 @@ import {
 } from './contracts/wp-b-shared-contracts';
 import type { PatternGeometryProposalState } from './geometry-edit-proposal';
 import { normalizeCanonicalZero } from './proposal/proposal-serialization';
+import {
+  classifyPieceAllowanceRuleBaseline,
+  getBaselineCutQuantityNote,
+  mapSegmentRoleToAllowanceRole
+} from './seam-allowance-rules';
 
 function roundCm(val: number, digits = 3): number {
   if (!Number.isFinite(val)) return 0;
@@ -44,6 +52,37 @@ function roundCm(val: number, digits = 3): number {
 
 function normalizeRoleKey(role: string): string {
   return role.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
+}
+
+function normalizeConflictSegmentKey(targetRef: string | undefined): string | null {
+  if (!targetRef) return null;
+  if (targetRef.startsWith('seg:')) return targetRef.slice(4);
+  if (targetRef.startsWith('piece:') || targetRef.startsWith('vtx:')) return null;
+  return targetRef;
+}
+
+/**
+ * Fail-closed check for whether a WP-A operation is genuinely enabled and actively applied.
+ * Disabled, invalidated-upstream, failed, cycle-rejected, or stale operations return false.
+ */
+export function isWpAOperationActivelyApplied(
+  op: ParametricProposalOp,
+  wpAState: WpAEngineeringState
+): boolean {
+  if (!op.enabled) return false;
+  const replay = wpAState.replayStatuses[op.opId];
+  if (replay) {
+    return replay.status === 'applied';
+  }
+  const diag = wpAState.graphDiagnostic;
+  if (
+    diag.invalidatedOpIds.includes(op.opId) ||
+    diag.failedOpIds.includes(op.opId) ||
+    diag.cycleOpIds.includes(op.opId)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export interface BuildManufacturingPreflightInput {
@@ -133,6 +172,41 @@ export function buildManufacturingPreflightReport(
             : null
         }));
 
+  // Index enabled & actively applied WP-A4 allowance / annotation operations (fail-closed)
+  const activeDefaultSaPieces = new Set<string>();
+  const activeSegmentSaTargetsByPiece = new Map<string, Set<string>>();
+  const activeAnnotationPieces = new Set<string>();
+
+  if (wpAState) {
+    for (const op of wpAState.operations) {
+      if (!isWpAOperationActivelyApplied(op, wpAState)) continue;
+      if (op.kind === 'set-piece-default-allowance') {
+        activeDefaultSaPieces.add(op.pieceId);
+      } else if (op.kind === 'set-segment-allowance-rule') {
+        const segId = op.params.rule?.segmentId;
+        if (segId) {
+          // Verify segment is not stale against active sew segments (fail-closed on stale targets)
+          const srcPiece = artifactPieceById.get(op.pieceId);
+          const propSegs = proposalState?.pieceProposals[op.pieceId]?.sewSegments;
+          const activeSegs = propSegs ?? srcPiece?.sewSegments ?? [];
+          const lineage = proposalState?.pieceProposals[op.pieceId]?.segmentLineage;
+          const targetExists =
+            activeSegs.length === 0 ||
+            activeSegs.some(
+              s => s.id === segId || Boolean(lineage?.[s.id]?.baseSegmentIds.includes(segId))
+            );
+          if (targetExists) {
+            const set = activeSegmentSaTargetsByPiece.get(op.pieceId) ?? new Set<string>();
+            set.add(segId);
+            activeSegmentSaTargetsByPiece.set(op.pieceId, set);
+          }
+        }
+      } else if (op.kind === 'set-production-annotation') {
+        activeAnnotationPieces.add(op.pieceId);
+      }
+    }
+  }
+
   // Count WP-A2 internal lines per piece
   const internalLinesByPiece = new Map<string, number>();
   if (wpAState) {
@@ -151,16 +225,35 @@ export function buildManufacturingPreflightReport(
   let staleCutPieceCount = 0;
 
   for (const piece of orderedPieces) {
+    const artifactPiece = artifactPieceById.get(piece.pieceId) ?? null;
     const pieceProp = proposalState?.pieceProposals[piece.pieceId];
     const eng = wpAState?.pieceEngineering[piece.pieceId];
     const sewContourEdited = Boolean(pieceProp?.modifiedFromOriginal);
     const cutContourPotentiallyStale = Boolean(pieceProp?.cutContourPotentiallyStale);
     if (cutContourPotentiallyStale) staleCutPieceCount += 1;
 
-    const baselineRoles =
+    const m05BaselineRoles =
       baselineRolesByPiece.get(piece.pieceId) ??
       baselineRolesByPiece.get(piece.pieceCode) ??
       [];
+    const baselineRoles =
+      m05BaselineRoles.length > 0
+        ? m05BaselineRoles
+        : (artifactPiece?.seamAllowances ?? []).map(r => {
+            const srcSeg = artifactPiece?.sewSegments.find(s => s.id === r.segmentId);
+            const isFold =
+              Boolean(srcSeg && (srcSeg.role === 'fold' || srcSeg.isFold)) ||
+              r.joinStyle === 'fold' ||
+              r.distanceCm === 0;
+            const roleLabel = srcSeg
+              ? `${r.segmentId} (${mapSegmentRoleToAllowanceRole(srcSeg)})`
+              : r.segmentId;
+            return {
+              role: roleLabel,
+              allowanceCm: isFold ? 0 : roundCm(r.distanceCm, 3)
+            };
+          });
+
     const baselineDefault =
       piece.defaultAllowanceCm ??
       baselineDefaultByPiece.get(piece.pieceId) ??
@@ -168,7 +261,7 @@ export function buildManufacturingPreflightReport(
       null;
 
     const baselineByNormRole = new Map<string, number>();
-    for (const r of baselineRoles) {
+    for (const r of m05BaselineRoles) {
       const k = normalizeRoleKey(r.role);
       if (!baselineByNormRole.has(k)) {
         baselineByNormRole.set(k, r.allowanceCm);
@@ -176,17 +269,28 @@ export function buildManufacturingPreflightReport(
     }
 
     const allowanceRulesProp = eng?.allowanceRules ?? null;
-    const proposedDefaultAllowanceCm =
+    const rawProposedDefault =
       allowanceRulesProp && Number.isFinite(allowanceRulesProp.defaultAllowanceCm)
         ? roundCm(allowanceRulesProp.defaultAllowanceCm, 3)
         : null;
+    const isDefaultAllowanceModified =
+      rawProposedDefault !== null &&
+      (activeDefaultSaPieces.has(piece.pieceId) ||
+        baselineDefault === null ||
+        Math.abs(rawProposedDefault - baselineDefault) > 1e-4);
+    const proposedDefaultAllowanceCm = isDefaultAllowanceModified ? rawProposedDefault : null;
 
+    // Collect genuine SA rule conflicts (normalizing `seg:` prefixes and tracking non-segment conflicts)
+    const allEvaluationConflicts = eng?.allowanceEvaluation?.conflicts ?? [];
     const conflictsBySegment = new Map<string, number>();
-    for (const c of eng?.allowanceEvaluation?.conflicts ?? []) {
-      const segKey = c.targetRef ?? '__piece__';
-      conflictsBySegment.set(segKey, (conflictsBySegment.get(segKey) ?? 0) + 1);
+    for (const c of allEvaluationConflicts) {
+      const segKey = normalizeConflictSegmentKey(c.targetRef);
+      if (segKey) {
+        conflictsBySegment.set(segKey, (conflictsBySegment.get(segKey) ?? 0) + 1);
+      }
     }
 
+    const activeSegOps = activeSegmentSaTargetsByPiece.get(piece.pieceId);
     const proposedAllowanceComparisons: AllowanceRuleComparisonItem[] = [];
     const sortedRules = allowanceRulesProp?.segmentRuleOverrides
       ? Object.values(allowanceRulesProp.segmentRuleOverrides).sort((a, b) =>
@@ -195,11 +299,32 @@ export function buildManufacturingPreflightReport(
       : [];
 
     for (const rule of sortedRules) {
+      const baselineCmp = artifactPiece
+        ? classifyPieceAllowanceRuleBaseline(artifactPiece, rule)
+        : null;
+
+      // 1. Prefer exact source-artifact baseline matched by segmentId;
+      // 2. Only fall back to role/default when no matching segment baseline exists.
       const matchedBaseline =
-        baselineByNormRole.get(normalizeRoleKey(rule.edgeRole)) ?? baselineDefault;
+        baselineCmp?.hasSourceSegmentBaseline && baselineCmp.baselineDistanceCm !== null
+          ? roundCm(baselineCmp.baselineDistanceCm, 3)
+          : (baselineByNormRole.get(normalizeRoleKey(rule.edgeRole)) ?? baselineDefault);
+
       const proposedCm = roundCm(rule.distanceCm, 3);
       const deltaCm =
         matchedBaseline !== null ? roundCm(proposedCm - matchedBaseline, 3) : null;
+      const segConflictCount = conflictsBySegment.get(rule.segmentId) ?? 0;
+      const hasActiveSegmentOp = Boolean(activeSegOps?.has(rule.segmentId));
+      const isModifiedFromBaseline = baselineCmp
+        ? baselineCmp.isModifiedFromBaseline
+        : deltaCm !== null && Math.abs(deltaCm) > 1e-4;
+
+      // Classify as a proposed override / surfaced conflict ONLY when supported by actual evidence
+      // (enabled applied WP-A4 op, genuine baseline divergence, or genuine SA rule conflict).
+      // Automatically seeded baseline rules without modifications or conflicts are NOT proposal deltas.
+      if (!hasActiveSegmentOp && !isModifiedFromBaseline && segConflictCount === 0) {
+        continue;
+      }
 
       proposedAllowanceComparisons.push({
         ruleId: `sa::${piece.pieceId}::${rule.segmentId}`,
@@ -209,7 +334,7 @@ export function buildManufacturingPreflightReport(
         proposedAllowanceCm: proposedCm,
         deltaCm,
         cornerJoinStyle: rule.joinStyle,
-        conflictCount: conflictsBySegment.get(rule.segmentId) ?? 0
+        conflictCount: segConflictCount
       });
     }
 
@@ -222,12 +347,25 @@ export function buildManufacturingPreflightReport(
       eng?.proposedDrillHoles.filter(d => d.origin === 'proposal-authored').length ?? 0;
     const internalLineCount = internalLinesByPiece.get(piece.pieceId) ?? 0;
 
+    // Exclude automatically seeded baseline cutQuantityNote / onFoldDeclared unless modified or user-authored
+    const hasActiveAnnotationOp = activeAnnotationPieces.has(piece.pieceId);
+    const defaultCutQtyNote = artifactPiece ? getBaselineCutQuantityNote(artifactPiece) : null;
+    const rawCutQtyNote = allowanceRulesProp?.cutQuantityNote ?? null;
+    const isCutQtyModified =
+      rawCutQtyNote !== null &&
+      (hasActiveAnnotationOp || defaultCutQtyNote === null || rawCutQtyNote !== defaultCutQtyNote);
+
+    const rawOnFold =
+      typeof allowanceRulesProp?.onFoldDeclared === 'boolean'
+        ? allowanceRulesProp.onFoldDeclared
+        : null;
+    const isOnFoldModified =
+      rawOnFold !== null &&
+      (hasActiveAnnotationOp || artifactPiece === null || rawOnFold !== artifactPiece.onFold);
+
     const proposedAnnotationSummary = {
-      cutQuantityNote: allowanceRulesProp?.cutQuantityNote ?? null,
-      onFoldDeclared:
-        typeof allowanceRulesProp?.onFoldDeclared === 'boolean'
-          ? allowanceRulesProp.onFoldDeclared
-          : null,
+      cutQuantityNote: isCutQtyModified ? rawCutQtyNote : null,
+      onFoldDeclared: isOnFoldModified ? rawOnFold : null,
       fabricNote: allowanceRulesProp?.fabricNote ?? null,
       interfacingNote: allowanceRulesProp?.interfacingNote ?? null,
       productionNotes: allowanceRulesProp?.productionNotes ?? null,
@@ -255,14 +393,24 @@ export function buildManufacturingPreflightReport(
     if (!artifactPieceById.has(piece.pieceId) && sourceArtifact) {
       unresolvedNotes.push('Piece absent from current Pattern Atelier render artifact.');
     }
-    if (proposedAllowanceComparisons.some(r => r.conflictCount > 0)) {
-      unresolvedNotes.push('One or more declarative seam-allowance rules have advisory conflicts.');
+    if (allEvaluationConflicts.length > 0 || proposedAllowanceComparisons.some(r => r.conflictCount > 0)) {
+      const totalConflicts = Math.max(
+        allEvaluationConflicts.length,
+        proposedAllowanceComparisons.reduce((sum, r) => sum + r.conflictCount, 0)
+      );
+      unresolvedNotes.push(
+        `${totalConflicts} advisory SA Rule Conflict${totalConflicts === 1 ? '' : 's'} detected (unverified; requires resolution before Python M02e offset generation).`
+      );
     }
 
     const pieceHasAnyProposal =
       sewContourEdited ||
       proposedDefaultAllowanceCm !== null ||
-      proposedAllowanceComparisons.length > 0 ||
+      proposedAllowanceComparisons.some(r => {
+        const srcRule = allowanceRulesProp?.segmentRuleOverrides[r.segmentId];
+        const cmp = artifactPiece && srcRule ? classifyPieceAllowanceRuleBaseline(artifactPiece, srcRule) : null;
+        return Boolean(activeSegOps?.has(r.segmentId)) || (cmp ? cmp.isModifiedFromBaseline : true);
+      }) ||
       cornerOverrideCount > 0 ||
       proposedNotchCount > 0 ||
       proposedDrillCount > 0 ||

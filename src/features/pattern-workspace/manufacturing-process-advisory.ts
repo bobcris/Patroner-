@@ -31,6 +31,7 @@ import {
   WP_C_CONTRACTS_SCHEMA_VERSION,
   WP_C_UNVERIFIED_SEW_CONTOUR_LABEL,
   type FabricWorkmanshipAdvisory,
+  type ManufacturingAllowanceConflictDetail,
   type ManufacturingAllowanceDelta,
   type ManufacturingBomAdvisoryDelta,
   type ManufacturingNotchDelta,
@@ -42,9 +43,13 @@ import {
   type PieceSewPerimeterThreadEstimate
 } from './contracts/wp-c-shared-contracts';
 import type { PatternGeometryProposalState } from './geometry-edit-proposal';
-import { buildManufacturingPreflightReport } from './manufacturing-preflight';
+import {
+  buildManufacturingPreflightReport,
+  isWpAOperationActivelyApplied
+} from './manufacturing-preflight';
 import { evaluateSegmentArcLengthCm } from './seam-correspondence';
 import { normalizeCanonicalZero } from './proposal/proposal-serialization';
+import { classifyPieceAllowanceRuleBaseline } from './seam-allowance-rules';
 
 /**
  * Verified verbatim constants from frozen `src/engine/production/bom-engine.ts` (lines 32-33):
@@ -246,14 +251,32 @@ export function buildManufacturingProcessAdvisoryReport(
   const m05 = workspaceBundle.m05Package;
   const supported = workspaceBundle.isCadSupported;
 
-  // 1. Collect proposal operation deltas across the 4 stages
+  // 1. Collect proposal operation deltas and genuine SA conflicts across the 4 stages
   const operationDeltas: ManufacturingOperationDelta[] = [];
   const notchDeltas: ManufacturingNotchDelta[] = [];
   const allowanceDeltas: ManufacturingAllowanceDelta[] = [];
+  const allAllowanceConflicts: ManufacturingAllowanceConflictDetail[] = [];
 
   const pieceCodeById = new Map<string, string>();
   for (const p of workspaceBundle.pieces) pieceCodeById.set(p.id, p.pieceCode);
   for (const p of sourceArtifact?.pieces ?? []) pieceCodeById.set(p.pieceId, p.pieceCode);
+
+  const artifactPieceById = new Map(
+    (sourceArtifact?.pieces ?? []).map(p => [p.pieceId, p])
+  );
+
+  // Track genuinely enabled & applied WP-A4 segment operations (fail-closed)
+  const activeSegmentOpsByPiece = new Map<string, Set<string>>();
+  if (wpAState) {
+    for (const op of wpAState.operations) {
+      if (!isWpAOperationActivelyApplied(op, wpAState)) continue;
+      if (op.kind === 'set-segment-allowance-rule' && op.params.rule?.segmentId) {
+        const set = activeSegmentOpsByPiece.get(op.pieceId) ?? new Set<string>();
+        set.add(op.params.rule.segmentId);
+        activeSegmentOpsByPiece.set(op.pieceId, set);
+      }
+    }
+  }
 
   // Proposal darts → sub-assembly deltas
   if (wpAState) {
@@ -307,8 +330,11 @@ export function buildManufacturingProcessAdvisoryReport(
     }
   }
 
-  // Allowance & notch deltas from WP-B3 preflight
+  // Allowance & notch deltas from WP-B3 preflight (distinct baseline vs overrides vs conflicts)
   for (const diff of preflight.pieceDiffs) {
+    const artifactPiece = artifactPieceById.get(diff.pieceId) ?? null;
+    const eng = wpAState?.pieceEngineering[diff.pieceId];
+    const activeSegOps = activeSegmentOpsByPiece.get(diff.pieceId);
     const addedNotches = Math.max(0, diff.proposedNotchCount - diff.baselineNotchCount);
     const details: string[] = [];
     if (addedNotches > 0) details.push(`+${addedNotches} proposal-authored notch(es)`);
@@ -324,23 +350,93 @@ export function buildManufacturingProcessAdvisoryReport(
       details
     });
 
-    const saConflictCount = diff.proposedAllowanceComparisons.reduce(
-      (sum, item) => sum + item.conflictCount,
-      0
-    );
+    // 1. Baseline Per-Edge SA Schedule count (inherited source-artifact rules — NOT proposal deltas)
+    const baselineSegmentRuleCount =
+      artifactPiece?.seamAllowances.length ?? diff.baselineSeamAllowanceRoles.length;
 
-    const divergedAllowanceOverrides = diff.proposedAllowanceComparisons.filter(
-      item => (item.deltaCm !== null && Math.abs(item.deltaCm) > 1e-4) || item.conflictCount > 0
+    // 2. Genuine WP-A4 Proposed SA Overrides (Unverified) — decoupled from conflict detection
+    const comparisonBySegmentId = new Map(
+      diff.proposedAllowanceComparisons.map(item => [item.segmentId, item])
     );
+    const genuineOverrides = diff.proposedAllowanceComparisons.filter(item => {
+      const hasActiveOp = Boolean(activeSegOps?.has(item.segmentId));
+      const rawRule = eng?.allowanceRules?.segmentRuleOverrides[item.segmentId];
+      if (artifactPiece && rawRule) {
+        const cmp = classifyPieceAllowanceRuleBaseline(artifactPiece, rawRule);
+        // Only classify as override if user-authored op OR genuinely modified property
+        return hasActiveOp || cmp.isModifiedFromBaseline;
+      }
+      return hasActiveOp || (item.deltaCm !== null && Math.abs(item.deltaCm) > 1e-4);
+    });
+
+    // 3. Genuine SA Rule Conflicts — tracked separately, detectable even when deltaCm === 0
+    const pieceConflicts: ManufacturingAllowanceConflictDetail[] = [];
+    const evalConflicts = eng?.allowanceEvaluation?.conflicts ?? [];
+    for (const c of evalConflicts) {
+      const segId = c.targetRef.startsWith('seg:')
+        ? c.targetRef.slice(4)
+        : !c.targetRef.startsWith('piece:') && !c.targetRef.startsWith('vtx:')
+          ? c.targetRef
+          : null;
+      const cmpItem = segId ? comparisonBySegmentId.get(segId) : undefined;
+      pieceConflicts.push({
+        id: c.id,
+        pieceId: diff.pieceId,
+        pieceCode: diff.pieceCode,
+        targetRef: c.targetRef,
+        segmentId: segId,
+        code: c.code,
+        severity: c.severity,
+        message: c.message,
+        deltaCm: cmpItem?.deltaCm ?? 0,
+        navigationTarget: {
+          targetId: `nav-c4-sa-conflict-${c.id}`,
+          label: `Inspect ${diff.pieceCode}`,
+          environment: 'pattern-atelier',
+          pieceId: diff.pieceId,
+          pieceCode: diff.pieceCode
+        }
+      });
+    }
+
+    // Fallback: preserve preflight segment conflict counts if a precomputed report had conflicts without wpAState
+    if (pieceConflicts.length === 0) {
+      for (const item of diff.proposedAllowanceComparisons) {
+        if (item.conflictCount > 0) {
+          pieceConflicts.push({
+            id: `conflict::${diff.pieceId}::${item.segmentId}`,
+            pieceId: diff.pieceId,
+            pieceCode: diff.pieceCode,
+            targetRef: `seg:${item.segmentId}`,
+            segmentId: item.segmentId,
+            code: 'DECLARATIVE_SA_CONFLICT',
+            severity: 'error',
+            message: `${item.conflictCount} advisory seam-allowance rule conflict(s) on segment "${item.segmentId}" (${item.edgeRole}).`,
+            deltaCm: item.deltaCm,
+            navigationTarget: {
+              targetId: `nav-c4-sa-conflict-${diff.pieceId}-${item.segmentId}`,
+              label: `Inspect ${diff.pieceCode}`,
+              environment: 'pattern-atelier',
+              pieceId: diff.pieceId,
+              pieceCode: diff.pieceCode
+            }
+          });
+        }
+      }
+    }
+
+    allAllowanceConflicts.push(...pieceConflicts);
 
     allowanceDeltas.push({
       pieceId: diff.pieceId,
       pieceCode: diff.pieceCode,
       baselineDefaultCm: diff.baselineDefaultAllowanceCm,
       proposedDefaultCm: diff.proposedDefaultAllowanceCm,
-      segmentOverrideCount: divergedAllowanceOverrides.length,
+      baselineSegmentRuleCount,
+      segmentOverrideCount: genuineOverrides.length,
       cornerOverrideCount: diff.cornerOverrideCount,
-      conflictCount: saConflictCount,
+      conflictCount: pieceConflicts.length,
+      conflicts: pieceConflicts,
       cutContourPotentiallyStale: diff.cutContourPotentiallyStale
     });
 
@@ -364,24 +460,37 @@ export function buildManufacturingProcessAdvisoryReport(
       });
     }
 
+    const hasGenuineDefaultOverride =
+      diff.proposedDefaultAllowanceCm !== null &&
+      (diff.baselineDefaultAllowanceCm === null ||
+        Math.abs(diff.proposedDefaultAllowanceCm - diff.baselineDefaultAllowanceCm) > 1e-4);
+
     if (
-      divergedAllowanceOverrides.length > 0 ||
+      genuineOverrides.length > 0 ||
       diff.cornerOverrideCount > 0 ||
-      (diff.proposedDefaultAllowanceCm !== null &&
-        diff.baselineDefaultAllowanceCm !== null &&
-        Math.abs(diff.proposedDefaultAllowanceCm - diff.baselineDefaultAllowanceCm) > 1e-4)
+      hasGenuineDefaultOverride
     ) {
+      const overrideParts: string[] = [];
+      if (genuineOverrides.length > 0) {
+        overrideParts.push(`${genuineOverrides.length} WP-A4 segment override(s)`);
+      }
+      if (diff.cornerOverrideCount > 0) {
+        overrideParts.push(`${diff.cornerOverrideCount} corner override(s)`);
+      }
+      if (hasGenuineDefaultOverride && diff.proposedDefaultAllowanceCm !== null) {
+        overrideParts.push(`piece default SA → ${diff.proposedDefaultAllowanceCm.toFixed(2)} cm`);
+      }
       operationDeltas.push({
         deltaId: `delta-sa-${diff.pieceId}`,
         stageId: 'main-assembly',
         kind: 'updated-seam-allowance',
         pieceId: diff.pieceId,
         pieceCode: diff.pieceCode,
-        title: `Declarative SA rule delta on ${diff.pieceCode}`,
+        title: `WP-A4 Proposed SA Overrides (Unverified) on ${diff.pieceCode}`,
         summary:
-          `${divergedAllowanceOverrides.length} diverged segment override(s), ${diff.cornerOverrideCount} corner override(s). ` +
+          `${overrideParts.join(', ')}. ` +
           'Cutting contour offsets NOT regenerated in TypeScript (cutOffsetSynthesizedInTs: false).',
-        advisoryOnlyNote: 'Declarative rule metadata only — requires Python M02e for cutting contours.',
+        advisoryOnlyNote: 'Unverified declarative WP-A4 proposal metadata only — requires Python M02e for cutting contours.',
         navigationTarget: {
           targetId: `nav-c4-sa-${diff.pieceId}`,
           label: `Inspect ${diff.pieceCode}`,
@@ -520,7 +629,7 @@ export function buildManufacturingProcessAdvisoryReport(
       'Fabric yield/yardage is NOT recalculated from proposed sew contours because cutting-offset contours and 2D marker nesting (M02e/M02h) are NOT synthesized in TypeScript. Canonical M05 BOM yardage remains strictly bound to C0-Legacy baseline.'
   };
 
-  // 3. Organize Baseline M05 Sewing Operations & Proposal Deltas into the 4 Stages
+  // 3. Organize Baseline M05 Sewing Operations, Proposal Deltas, and SA Rule Conflicts into the 4 Stages
   const baselineSeq = m05?.manufacturingDocs?.sewingSequence ?? [];
   const stages: ManufacturingProcessStageSummary[] = STAGE_METADATA.map(meta => ({
     stageId: meta.stageId,
@@ -536,7 +645,8 @@ export function buildManufacturingProcessAdvisoryReport(
         seamAllowanceCm: op.seamAllowanceCm,
         traceablePieceIds: [...op.traceablePieceIds]
       })),
-    proposalDeltas: operationDeltas.filter(d => d.stageId === meta.stageId)
+    proposalDeltas: operationDeltas.filter(d => d.stageId === meta.stageId),
+    allowanceConflicts: meta.stageId === 'main-assembly' ? allAllowanceConflicts : []
   }));
 
   // 4. DEC-11 QC Checkpoints (read-only projection from M05)
@@ -564,10 +674,11 @@ export function buildManufacturingProcessAdvisoryReport(
   });
 
   const fabricWorkmanship = buildFabricWorkmanshipAdvisory(currentSpec);
+  const hasActiveProposalDeltas = preflight.hasAnyProposalChanges || operationDeltas.length > 0;
 
   return {
     ...createWpCAuthorityPosture(
-      preflight.hasAnyProposalChanges
+      hasActiveProposalDeltas || allAllowanceConflicts.length > 0
         ? 'UNVERIFIED_VISUAL_PROPOSAL'
         : 'C0_LEGACY_PROTOTYPE_ADVISORY',
       'Manufacturing Process Advisory is strictly read-only and non-authoritative. Canonical DXF, BOM, and M05 production sheets are untouched, and cutting offsets are never synthesized in TypeScript.'
@@ -577,13 +688,15 @@ export function buildManufacturingProcessAdvisoryReport(
     canonicalProductionRecordsUntouched: true,
     canonicalDxfUntouched: true,
     canonicalBomUntouched: true,
-    hasActiveProposalDeltas: preflight.hasAnyProposalChanges || operationDeltas.length > 0,
+    hasActiveProposalDeltas,
     garmentCategory: currentSpec.garmentCategory,
     supported,
     stages,
     operationDeltas,
     notchDeltas,
     allowanceDeltas,
+    allowanceConflicts: allAllowanceConflicts,
+    totalAllowanceConflictCount: allAllowanceConflicts.length,
     bomAdvisoryDelta,
     fabricWorkmanship,
     qcCheckpoints,

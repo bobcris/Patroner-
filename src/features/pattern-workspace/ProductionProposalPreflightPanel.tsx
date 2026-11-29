@@ -29,9 +29,16 @@ const PieceDiffRow: React.FC<{ readonly diff: PieceManufacturingPreflightDiff }>
     diff.cutContourPotentiallyStale || diff.proposedAllowanceComparisons.length > 0
   );
 
+  const conflictTotal = diff.proposedAllowanceComparisons.reduce(
+    (sum, item) => sum + item.conflictCount,
+    0
+  );
+
   const hasChanges =
     diff.sewContourEdited ||
+    diff.proposedDefaultAllowanceCm !== null ||
     diff.proposedAllowanceComparisons.length > 0 ||
+    diff.cornerOverrideCount > 0 ||
     diff.proposedNotchCount > 0 ||
     diff.proposedDrillCount > 0 ||
     diff.internalLineCount > 0 ||
@@ -66,19 +73,27 @@ const PieceDiffRow: React.FC<{ readonly diff: PieceManufacturingPreflightDiff }>
           <span className="truncate text-stone-700">{diff.pieceName}</span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2 font-mono text-[10px]">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 font-mono text-[10px]">
           {diff.cutContourPotentiallyStale && (
             <span className="border border-amber-400 bg-amber-50 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-900">
               Cut Potentially Stale
             </span>
           )}
+          {conflictTotal > 0 && (
+            <span
+              data-testid={`wpb3-piece-conflicts-${diff.pieceCode}`}
+              className="border border-red-300 bg-red-50 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-red-900"
+            >
+              SA Rule Conflicts: {conflictTotal}
+            </span>
+          )}
           <span className="text-stone-500">
-            SA Rules: {diff.proposedAllowanceComparisons.length}
+            WP-A4 Overrides: {diff.proposedAllowanceComparisons.length}
           </span>
           <span className="text-stone-500">
             Notches: {diff.baselineNotchCount}→{diff.baselineNotchCount + diff.proposedNotchCount}
           </span>
-          {!hasChanges && (
+          {!hasChanges && conflictTotal === 0 && (
             <span className="text-[9px] uppercase text-stone-400">Baseline Match</span>
           )}
         </div>
@@ -113,45 +128,72 @@ const PieceDiffRow: React.FC<{ readonly diff: PieceManufacturingPreflightDiff }>
             </div>
           </div>
 
+          {diff.baselineSeamAllowanceRoles.length > 0 && (
+            <div className="border border-stone-200 bg-white px-2.5 py-2 text-[10px]">
+              <div className="font-mono text-[9px] font-semibold uppercase tracking-wider text-stone-500">
+                Baseline Per-Edge SA Schedule ({diff.baselineSeamAllowanceRoles.length})
+              </div>
+              <div className="mt-1 flex flex-wrap gap-1.5 font-mono text-[9.5px] text-stone-700">
+                {diff.baselineSeamAllowanceRoles.map((entry, idx) => (
+                  <span
+                    key={`${entry.role}-${idx}`}
+                    className="border border-stone-200 bg-stone-50 px-1.5 py-0.5"
+                  >
+                    {entry.role}: {entry.allowanceCm.toFixed(2)} cm
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           {diff.proposedAllowanceComparisons.length > 0 && (
-            <div className="overflow-x-auto border border-stone-200 bg-white">
-              <table className="w-full border-collapse text-left font-mono text-[10px] tabular-nums">
-                <thead>
-                  <tr className="border-b border-stone-200 bg-stone-100 text-[9px] uppercase text-stone-600">
-                    <th className="px-2 py-1">Segment</th>
-                    <th className="px-2 py-1">Role</th>
-                    <th className="px-2 py-1">M05 Baseline</th>
-                    <th className="px-2 py-1">WP-A4 Rule</th>
-                    <th className="px-2 py-1">Delta</th>
-                    <th className="px-2 py-1">Join</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {diff.proposedAllowanceComparisons.map(item => (
-                    <tr key={item.ruleId} className="border-b border-stone-100 last:border-b-0">
-                      <td className="px-2 py-1 text-stone-700">{item.segmentId}</td>
-                      <td className="px-2 py-1 uppercase text-stone-700">{item.edgeRole}</td>
-                      <td className="px-2 py-1 text-stone-600">
-                        {item.baselineAllowanceCm !== null
-                          ? `${item.baselineAllowanceCm.toFixed(2)} cm`
-                          : '—'}
-                      </td>
-                      <td className="px-2 py-1 font-semibold text-stone-900">
-                        {item.proposedAllowanceCm.toFixed(2)} cm
-                      </td>
-                      <td className="px-2 py-1 text-indigo-800">
-                        {item.deltaCm !== null
-                          ? `${item.deltaCm >= 0 ? '+' : ''}${item.deltaCm.toFixed(2)} cm`
-                          : '—'}
-                      </td>
-                      <td className="px-2 py-1 uppercase text-stone-600">
-                        {item.cornerJoinStyle}
-                        {item.conflictCount > 0 ? ` (${item.conflictCount} conflict)` : ''}
-                      </td>
+            <div className="space-y-1">
+              <div className="font-mono text-[9px] font-semibold uppercase tracking-wider text-indigo-900">
+                WP-A4 Proposed SA Overrides (Unverified) ({diff.proposedAllowanceComparisons.length})
+              </div>
+              <div className="overflow-x-auto border border-stone-200 bg-white">
+                <table className="w-full border-collapse text-left font-mono text-[10px] tabular-nums">
+                  <thead>
+                    <tr className="border-b border-stone-200 bg-stone-100 text-[9px] uppercase text-stone-600">
+                      <th className="px-2 py-1">Segment</th>
+                      <th className="px-2 py-1">Role</th>
+                      <th className="px-2 py-1">Baseline SA</th>
+                      <th className="px-2 py-1">WP-A4 Override</th>
+                      <th className="px-2 py-1">Delta</th>
+                      <th className="px-2 py-1">Join / Conflicts</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {diff.proposedAllowanceComparisons.map(item => (
+                      <tr key={item.ruleId} className="border-b border-stone-100 last:border-b-0">
+                        <td className="px-2 py-1 text-stone-700">{item.segmentId}</td>
+                        <td className="px-2 py-1 uppercase text-stone-700">{item.edgeRole}</td>
+                        <td className="px-2 py-1 text-stone-600">
+                          {item.baselineAllowanceCm !== null
+                            ? `${item.baselineAllowanceCm.toFixed(2)} cm`
+                            : '—'}
+                        </td>
+                        <td className="px-2 py-1 font-semibold text-stone-900">
+                          {item.proposedAllowanceCm.toFixed(2)} cm
+                        </td>
+                        <td className="px-2 py-1 text-indigo-800">
+                          {item.deltaCm !== null
+                            ? `${item.deltaCm >= 0 ? '+' : ''}${item.deltaCm.toFixed(2)} cm`
+                            : '—'}
+                        </td>
+                        <td className="px-2 py-1 uppercase text-stone-600">
+                          <span>{item.cornerJoinStyle}</span>
+                          {item.conflictCount > 0 && (
+                            <span className="ml-1.5 border border-red-300 bg-red-50 px-1 py-0.5 text-[9px] font-semibold text-red-900">
+                              SA Rule Conflicts: {item.conflictCount}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 

@@ -48,16 +48,120 @@ export function mapSegmentRoleToAllowanceRole(seg: RenderCurveSegment): Declarat
   return 'seam-edge';
 }
 
+export function getBaselineDefaultAllowanceCm(piece: PatternPieceRenderModel): number {
+  if (Number.isFinite(piece.seamAllowanceWidthCm) && piece.seamAllowanceWidthCm >= 0) {
+    return piece.seamAllowanceWidthCm;
+  }
+  const firstNonFoldRule = piece.seamAllowances.find(
+    (r) => r.joinStyle !== 'fold' && Number.isFinite(r.distanceCm) && r.distanceCm > 0
+  );
+  if (firstNonFoldRule) {
+    return firstNonFoldRule.distanceCm;
+  }
+  const firstRule = piece.seamAllowances[0];
+  if (firstRule && Number.isFinite(firstRule.distanceCm) && firstRule.distanceCm >= 0) {
+    return firstRule.distanceCm;
+  }
+  return DEFAULT_PIECE_SEAM_ALLOWANCE_CM;
+}
+
+export function getBaselineCutQuantityNote(piece: PatternPieceRenderModel): string {
+  return piece.onFold ? `Cut ${piece.cutCount} on Fold` : `Cut ${piece.cutCount}`;
+}
+
+export interface PieceAllowanceRuleBaselineComparison {
+  readonly hasSourceSegmentBaseline: boolean;
+  readonly baselineDistanceCm: number | null;
+  readonly baselineEdgeRole: DeclarativeAllowanceEdgeRole | null;
+  readonly baselineJoinStyle: CornerJoinStyle | null;
+  readonly baselineIsFoldEdge: boolean | null;
+  readonly distanceModified: boolean;
+  readonly edgeRoleModified: boolean;
+  readonly joinStyleModified: boolean;
+  readonly otherPropertyModified: boolean;
+  readonly isModifiedFromBaseline: boolean;
+}
+
+/**
+ * Compares a declarative seam-allowance rule against the piece's own immutable
+ * source-artifact `piece.seamAllowances` baseline by `segmentId`.
+ * Automatically seeded baseline entries produce `isModifiedFromBaseline: false`.
+ */
+export function classifyPieceAllowanceRuleBaseline(
+  piece: PatternPieceRenderModel,
+  rule: DeclarativeSeamAllowanceRule
+): PieceAllowanceRuleBaselineComparison {
+  const srcRule = piece.seamAllowances.find((r) => r.segmentId === rule.segmentId);
+  if (!srcRule) {
+    return {
+      hasSourceSegmentBaseline: false,
+      baselineDistanceCm: null,
+      baselineEdgeRole: null,
+      baselineJoinStyle: null,
+      baselineIsFoldEdge: null,
+      distanceModified: true,
+      edgeRoleModified: false,
+      joinStyleModified: false,
+      otherPropertyModified: false,
+      isModifiedFromBaseline: true
+    };
+  }
+
+  const srcSeg = piece.sewSegments.find((s) => s.id === rule.segmentId);
+  const baselineIsFoldEdge =
+    Boolean(srcSeg && (srcSeg.role === 'fold' || srcSeg.isFold)) ||
+    srcRule.joinStyle === 'fold' ||
+    srcRule.distanceCm === 0;
+  const baselineDistanceCm = baselineIsFoldEdge ? 0 : srcRule.distanceCm;
+  const baselineEdgeRole: DeclarativeAllowanceEdgeRole = srcSeg
+    ? mapSegmentRoleToAllowanceRole(srcSeg)
+    : 'seam-edge';
+  const baselineJoinStyle = srcRule.joinStyle;
+  const baselineMiterLimit = srcRule.miterLimit;
+  const baselineDirectionSign = srcRule.directionSign;
+
+  const distanceModified =
+    !Number.isFinite(rule.distanceCm) ||
+    Math.abs(rule.distanceCm - baselineDistanceCm) > 1e-4 ||
+    typeof rule.endDistanceCm === 'number';
+  const edgeRoleModified = rule.edgeRole !== baselineEdgeRole;
+  const joinStyleModified = rule.joinStyle !== baselineJoinStyle;
+  const otherPropertyModified =
+    rule.isFoldEdge !== baselineIsFoldEdge ||
+    !Number.isFinite(rule.miterLimit) ||
+    Math.abs(rule.miterLimit - baselineMiterLimit) > 1e-4 ||
+    rule.directionSign !== baselineDirectionSign ||
+    rule.hemTurnUpCount !== undefined ||
+    rule.hemFirstFoldCm !== undefined ||
+    Boolean(rule.note?.trim());
+
+  return {
+    hasSourceSegmentBaseline: true,
+    baselineDistanceCm,
+    baselineEdgeRole,
+    baselineJoinStyle,
+    baselineIsFoldEdge,
+    distanceModified,
+    edgeRoleModified,
+    joinStyleModified,
+    otherPropertyModified,
+    isModifiedFromBaseline:
+      distanceModified || edgeRoleModified || joinStyleModified || otherPropertyModified
+  };
+}
+
+export function isRuleModifiedFromPieceBaseline(
+  piece: PatternPieceRenderModel,
+  rule: DeclarativeSeamAllowanceRule | undefined | null
+): boolean {
+  if (!rule) return false;
+  return classifyPieceAllowanceRuleBaseline(piece, rule).isModifiedFromBaseline;
+}
+
 export function createDefaultPieceAnnotationProposal(
   piece: PatternPieceRenderModel
 ): PieceProductionAnnotationProposal {
-  const firstRule = piece.seamAllowances[0];
-  const defaultAllowanceCm =
-    firstRule && Number.isFinite(firstRule.distanceCm) && firstRule.distanceCm >= 0
-      ? firstRule.distanceCm
-      : Number.isFinite(piece.seamAllowanceWidthCm) && piece.seamAllowanceWidthCm >= 0
-        ? piece.seamAllowanceWidthCm
-        : DEFAULT_PIECE_SEAM_ALLOWANCE_CM;
+  const defaultAllowanceCm = getBaselineDefaultAllowanceCm(piece);
 
   const segmentRuleOverrides: Record<string, DeclarativeSeamAllowanceRule> = {};
   for (const r of piece.seamAllowances) {
@@ -81,7 +185,7 @@ export function createDefaultPieceAnnotationProposal(
     defaultAllowanceCm,
     segmentRuleOverrides,
     vertexCornerOverrides: {},
-    cutQuantityNote: piece.onFold ? `Cut ${piece.cutCount} on Fold` : `Cut ${piece.cutCount}`,
+    cutQuantityNote: getBaselineCutQuantityNote(piece),
     onFoldDeclared: piece.onFold
   };
 }

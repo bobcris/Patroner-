@@ -18,7 +18,10 @@ import type {
   DeclarativeAllowanceEdgeRole,
   ExtendedPieceEngineeringOverlay
 } from './contracts/wp-a-shared-contracts';
-import { formatDeclarativeRuleBadge } from './seam-allowance-rules';
+import {
+  formatDeclarativeRuleBadge,
+  isRuleModifiedFromPieceBaseline
+} from './seam-allowance-rules';
 import { evaluateSegmentPointExact } from './spatial-diagnostics';
 
 export interface PatternAllowanceRuleOverlayProps {
@@ -99,7 +102,10 @@ export const PatternAllowanceRuleOverlay: React.FC<PatternAllowanceRuleOverlayPr
                 const mid = evaluateSegmentPointExact(seg, 0.5);
                 const badgeText = formatDeclarativeRuleBadge(rule);
 
-                const hasExplicitOverride = Boolean(proposal?.segmentRuleOverrides?.[seg.id]);
+                const hasExplicitOverride = isRuleModifiedFromPieceBaseline(
+                  piece,
+                  proposal?.segmentRuleOverrides?.[seg.id]
+                );
                 const segChordCm = Math.hypot(seg.p3.x - seg.p0.x, seg.p3.y - seg.p0.y);
                 const showBadgeForSeg =
                   Boolean(mid) &&

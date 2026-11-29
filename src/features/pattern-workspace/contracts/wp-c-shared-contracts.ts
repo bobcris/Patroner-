@@ -437,6 +437,19 @@ export type ManufacturingProcessStageId =
   | 'main-assembly'
   | 'finishing';
 
+export interface ManufacturingAllowanceConflictDetail {
+  readonly id: string;
+  readonly pieceId: string;
+  readonly pieceCode: string;
+  readonly targetRef: string;
+  readonly segmentId: string | null;
+  readonly code: string;
+  readonly severity: 'warning' | 'error';
+  readonly message: string;
+  readonly deltaCm: number | null;
+  readonly navigationTarget?: WorkflowNavigationTarget;
+}
+
 export interface ManufacturingProcessStageSummary {
   readonly stageId: ManufacturingProcessStageId;
   readonly label: string;
@@ -450,6 +463,7 @@ export interface ManufacturingProcessStageSummary {
     readonly traceablePieceIds: readonly string[];
   }[];
   readonly proposalDeltas: readonly ManufacturingOperationDelta[];
+  readonly allowanceConflicts: readonly ManufacturingAllowanceConflictDetail[];
 }
 
 export interface ManufacturingOperationDelta {
@@ -484,9 +498,14 @@ export interface ManufacturingAllowanceDelta {
   readonly pieceCode: string;
   readonly baselineDefaultCm: number | null;
   readonly proposedDefaultCm: number | null;
+  /** Inherited source-artifact per-edge baseline seam-allowance rules (not proposal deltas) */
+  readonly baselineSegmentRuleCount: number;
+  /** Genuine user-authored or demonstrably modified WP-A4 segment rule overrides */
   readonly segmentOverrideCount: number;
   readonly cornerOverrideCount: number;
+  /** Genuine declarative seam-allowance rule conflicts (tracked separately from distance divergence) */
   readonly conflictCount: number;
+  readonly conflicts: readonly ManufacturingAllowanceConflictDetail[];
   readonly cutContourPotentiallyStale: boolean;
 }
 
@@ -560,6 +579,9 @@ export interface ManufacturingProcessAdvisoryReport extends WpCAuthorityPosture 
   readonly operationDeltas: readonly ManufacturingOperationDelta[];
   readonly notchDeltas: readonly ManufacturingNotchDelta[];
   readonly allowanceDeltas: readonly ManufacturingAllowanceDelta[];
+  /** Dedicated SA rule conflict list (independent of distance divergence) */
+  readonly allowanceConflicts: readonly ManufacturingAllowanceConflictDetail[];
+  readonly totalAllowanceConflictCount: number;
   readonly bomAdvisoryDelta: ManufacturingBomAdvisoryDelta;
   readonly fabricWorkmanship: FabricWorkmanshipAdvisory;
   readonly qcCheckpoints: readonly ManufacturingQcReference[];

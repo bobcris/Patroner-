@@ -82,9 +82,20 @@ export const ManufacturingProcessAdvisoryPanel: React.FC<
         </div>
 
         <div className="flex flex-wrap items-center gap-1 font-mono text-[9.5px]">
-          <span className="px-1.5 py-0.5 rounded-xs bg-neutral-100 border border-neutral-200 text-neutral-700">
+          <span
+            data-testid="mfg-advisory-status-badge"
+            className="px-1.5 py-0.5 rounded-xs bg-neutral-100 border border-neutral-200 text-neutral-700"
+          >
             {report.hasActiveProposalDeltas ? 'PROPOSAL DELTAS DETECTED' : 'BASELINE ALIGNED'}
           </span>
+          {report.totalAllowanceConflictCount > 0 && (
+            <span
+              data-testid="mfg-advisory-conflict-badge"
+              className="px-1.5 py-0.5 rounded-xs bg-red-50 border border-red-300 text-red-900 font-semibold"
+            >
+              SA Rule Conflicts: {report.totalAllowanceConflictCount}
+            </span>
+          )}
           <span className="px-1.5 py-0.5 rounded-xs bg-amber-50 border border-amber-300 text-amber-950">
             isProductionReady: false
           </span>
@@ -141,7 +152,7 @@ export const ManufacturingProcessAdvisoryPanel: React.FC<
               >
                 <div className="font-semibold text-[11px]">{stage.label}</div>
                 <div
-                  className={`font-mono text-[9.5px] flex items-center gap-1.5 ${
+                  className={`font-mono text-[9.5px] flex flex-wrap items-center gap-1.5 ${
                     active ? 'text-neutral-300' : 'text-neutral-500'
                   }`}
                 >
@@ -158,6 +169,20 @@ export const ManufacturingProcessAdvisoryPanel: React.FC<
                   >
                     {stage.proposalDeltas.length} Deltas
                   </span>
+                  {stage.allowanceConflicts.length > 0 && (
+                    <>
+                      <span>·</span>
+                      <span
+                        className={
+                          active
+                            ? 'text-red-300 font-semibold'
+                            : 'text-red-700 font-semibold'
+                        }
+                      >
+                        {stage.allowanceConflicts.length} Conflicts
+                      </span>
+                    </>
+                  )}
                 </div>
               </button>
             );
@@ -203,14 +228,14 @@ export const ManufacturingProcessAdvisoryPanel: React.FC<
                 )}
               </div>
 
-              {/* Proposal Operation Deltas */}
+              {/* WP-A4 Proposed Overrides & Advisory Proposal Deltas */}
               <div className="space-y-1.5">
                 <div className="font-mono text-[9.5px] font-semibold uppercase text-amber-900">
-                  Advisory Proposal Deltas ({activeStage.proposalDeltas.length})
+                  WP-A4 Proposed SA Overrides (Unverified) &amp; Advisory Deltas ({activeStage.proposalDeltas.length})
                 </div>
                 {activeStage.proposalDeltas.length === 0 ? (
                   <div className="p-2 rounded-xs border border-neutral-200 bg-white text-[10.5px] text-neutral-500">
-                    No active WP-A proposal deltas affecting this stage.
+                    No active WP-A proposal deltas affecting this stage. Inherited Baseline Per-Edge SA Schedule remains unchanged.
                   </div>
                 ) : (
                   <div className="space-y-1">
@@ -247,6 +272,62 @@ export const ManufacturingProcessAdvisoryPanel: React.FC<
                         <div className="text-[9.5px] text-amber-900">{delta.advisoryOnlyNote}</div>
                       </div>
                     ))}
+                  </div>
+                )}
+
+                {/* Dedicated SA Rule Conflicts (independent of distance deviation) */}
+                {activeStage.allowanceConflicts.length > 0 && (
+                  <div
+                    data-testid="mfg-stage-sa-conflicts"
+                    className="mt-2 rounded-xs border border-red-300 bg-red-50/80 p-2 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 font-mono text-[9.5px] font-bold uppercase text-red-900">
+                      <span className="inline-flex items-center gap-1">
+                        <AlertTriangle className="w-3.5 h-3.5 text-red-700 shrink-0" />
+                        <span>SA Rule Conflicts ({activeStage.allowanceConflicts.length})</span>
+                      </span>
+                      <span className="text-[9px] font-normal text-red-800">
+                        Advisory Only · Uncertified
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      {activeStage.allowanceConflicts.map(conflict => (
+                        <div
+                          key={conflict.id}
+                          data-testid={`mfg-sa-conflict-${conflict.id}`}
+                          className="p-1.5 rounded-xs border border-red-200 bg-white space-y-0.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className="px-1 py-0.25 rounded-xs bg-red-700 text-white font-mono text-[9px]">
+                                  {conflict.pieceCode}
+                                </span>
+                                <span className="font-mono text-[9.5px] font-semibold text-red-950">
+                                  {conflict.code}
+                                </span>
+                                <span className="font-mono text-[9px] text-neutral-500">
+                                  ({conflict.targetRef})
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-red-950 leading-snug">
+                                {conflict.message}
+                              </p>
+                            </div>
+                            {conflict.navigationTarget && onNavigateTarget && (
+                              <button
+                                type="button"
+                                onClick={() => onNavigateTarget(conflict.navigationTarget!)}
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-xs border border-red-300 bg-red-50 hover:bg-red-100 font-mono text-[9px] text-red-900 shrink-0 cursor-pointer"
+                              >
+                                <span>Inspect</span>
+                                <ArrowUpRight className="w-2.5 h-2.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
@@ -432,12 +513,32 @@ export const ManufacturingProcessAdvisoryPanel: React.FC<
             ))}
           </div>
 
-          {/* Notch & Declarative Seam Allowance Summary */}
+          {/* Baseline Per-Edge SA Schedule, WP-A4 Proposed Overrides & SA Rule Conflicts Footer Summary */}
           {(report.notchDeltas.length > 0 || report.allowanceDeltas.length > 0) && (
-            <div className="pt-1.5 border-t border-neutral-200 flex flex-wrap gap-2 font-mono text-[9.5px] text-neutral-600">
-              <span>Notch-tracked pieces: {report.notchDeltas.length}</span>
+            <div
+              data-testid="mfg-sa-footer-summary"
+              className="pt-1.5 border-t border-neutral-200 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[9.5px] text-neutral-600"
+            >
+              <span>
+                Baseline Per-Edge SA Schedule:{' '}
+                {report.allowanceDeltas.reduce((sum, a) => sum + a.baselineSegmentRuleCount, 0)} edge rules
+              </span>
               <span>·</span>
-              <span>Declarative SA pieces: {report.allowanceDeltas.length}</span>
+              <span>
+                WP-A4 Proposed SA Overrides (Unverified):{' '}
+                {report.allowanceDeltas.reduce((sum, a) => sum + a.segmentOverrideCount, 0)}
+              </span>
+              <span>·</span>
+              <span
+                data-testid="mfg-sa-footer-conflict-count"
+                className={
+                  report.totalAllowanceConflictCount > 0
+                    ? 'px-1 py-0.25 rounded-xs bg-red-50 border border-red-300 text-red-900 font-semibold'
+                    : ''
+                }
+              >
+                SA Rule Conflicts: {report.totalAllowanceConflictCount}
+              </span>
               <span>·</span>
               <span>
                 Stale cut notices:{' '}
