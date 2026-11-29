@@ -242,6 +242,7 @@ export const StudioLayersPanel: React.FC<StudioLayersPanelProps> = React.memo(
     const {
       layersPanelOpen,
       setLayersPanelOpen,
+      responsivePolicy,
       selectedLayerIds,
       setSelectedLayerIds,
       toggleLayerSelection,
@@ -343,18 +344,31 @@ export const StudioLayersPanel: React.FC<StudioLayersPanelProps> = React.memo(
     const singleSelectedLayer =
       selectedLayerIds.length === 1 ? studioDoc.layersById[selectedLayerIds[0]] : null;
 
+    const isSlideOver = responsivePolicy.organizerMode === 'slide-over';
+    const widthClass =
+      responsivePolicy.organizerWidthPx >= 280
+        ? 'w-[280px]'
+        : responsivePolicy.organizerWidthPx >= 256
+          ? 'w-[256px]'
+          : 'w-[224px]';
+
     return (
       <>
-        {/* Backdrop on compact viewports (< 1280px) */}
-        <div
-          className="absolute inset-0 bg-neutral-950/20 z-20 xl:hidden"
-          onClick={() => setLayersPanelOpen(false)}
-          aria-hidden="true"
-        />
+        {/* Backdrop when organizer is in slide-over mode (< 1280px) */}
+        {isSlideOver && (
+          <div
+            className="absolute inset-0 bg-neutral-950/20 z-20"
+            onClick={() => setLayersPanelOpen(false)}
+            aria-hidden="true"
+          />
+        )}
         <aside
           aria-label="Creative Studio Layers and Library"
           data-testid="studio-layers-panel"
-          className="absolute inset-y-0 left-0 z-30 w-[244px] shadow-xl xl:static xl:shadow-none shrink-0 bg-white border-r border-neutral-200 flex flex-col overflow-hidden"
+          data-panel-mode={responsivePolicy.organizerMode}
+          className={`${
+            isSlideOver ? 'absolute inset-y-0 left-0 z-30 shadow-xl' : 'relative z-10'
+          } ${widthClass} shrink-0 bg-white border-r border-neutral-200 flex flex-col overflow-hidden`}
         >
           {/* Top Tab Switcher */}
           <div className="h-10 px-2 border-b border-neutral-200 bg-neutral-50 flex items-center justify-between gap-1 shrink-0">

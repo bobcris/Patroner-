@@ -46,6 +46,8 @@ import {
   useOptionalPatternAtelierView
 } from '../../features/pattern-workspace/PatternAtelierViewContext';
 import { PatternAtelierInspectorPanel } from '../../features/pattern-workspace/PatternAtelierInspectorPanel';
+import { SimulationInspectorSection } from '../../features/simulation-3d/SimulationInspectorSection';
+import { ProductionInspectorSection } from '../../features/production/ProductionInspectorSection';
 import type {
   AlignmentAxis,
   PaletteSwatch,
@@ -113,6 +115,9 @@ export const ContextualInspector: React.FC = React.memo(() => {
 
   const {
     activeEnvironment,
+    canonicalEnvironment,
+    splitView2d3d,
+    responsivePolicy,
     selectedEntity,
     selectEntity,
     selectedLayerIds,
@@ -121,7 +126,6 @@ export const ContextualInspector: React.FC = React.memo(() => {
     inspectorOpen,
     setInspectorOpen,
     setEnvironment,
-    setSimProdSubView,
     openDockTab,
     camera,
     ephemeralOverlays,
@@ -134,12 +138,25 @@ export const ContextualInspector: React.FC = React.memo(() => {
 
   if (!inspectorOpen) return null;
 
-  const isStudioEnv = activeEnvironment === 'creative-studio' && Boolean(studio);
-  const isPatternAtelierEnv = activeEnvironment === 'pattern-atelier';
+  const isStudioEnv = canonicalEnvironment === 'creative-studio' && Boolean(studio);
+  const isPatternAtelierEnv = canonicalEnvironment === 'pattern-atelier';
+  const isSimulation3dEnv =
+    canonicalEnvironment === 'simulation-3d' ||
+    (splitView2d3d &&
+      (selectedEntity?.kind === 'simulation-panel' ||
+        selectedEntity?.kind === 'simulation-pin' ||
+        selectedEntity?.kind === 'avatar-zone' ||
+        selectedEntity?.kind === 'simulation-entity'));
+  const isProductionEnv = canonicalEnvironment === 'production';
+
   const showConsolidatedPatternInspector =
     isPatternAtelierEnv &&
+    !isSimulation3dEnv &&
     (!selectedEntity ||
       selectedEntity.kind === 'pattern-piece' ||
+      selectedEntity.kind === 'pattern-vertex' ||
+      selectedEntity.kind === 'pattern-segment' ||
+      selectedEntity.kind === 'pattern-feature' ||
       selectedEntity.kind === 'seam' ||
       selectedEntity.kind === 'garment-element');
   const selectedStudioLayers: StudioLayer[] =
@@ -154,7 +171,9 @@ export const ContextualInspector: React.FC = React.memo(() => {
 
   const pieces = workspaceBundle.pieces;
   const activePiece =
-    selectedEntity?.kind === 'pattern-piece' || selectedEntity?.kind === 'seam'
+    selectedEntity?.kind === 'pattern-piece' ||
+    selectedEntity?.kind === 'seam' ||
+    selectedEntity?.kind === 'simulation-panel'
       ? pieces.find(p => p.id === selectedEntity.pieceId)
       : selectedEntity?.kind === 'simulation-entity' && selectedEntity.pieceId
         ? pieces.find(p => p.id === selectedEntity.pieceId)
@@ -163,6 +182,8 @@ export const ContextualInspector: React.FC = React.memo(() => {
           : undefined;
 
   const envNotes = ephemeralOverlays.filter(note => note.environment === activeEnvironment);
+  const isSlideOver = responsivePolicy.inspectorMode === 'slide-over';
+  const inspectorWidthPx = responsivePolicy.inspectorWidthPx;
 
   const entityKindLabel = (entity: SelectedEntity | null): string => {
     if (isStudioEnv && isMultiStudioSelection) {
@@ -218,16 +239,42 @@ export const ContextualInspector: React.FC = React.memo(() => {
       }
       return 'Pattern Piece';
     }
+    if (isSimulation3dEnv) {
+      if (entity?.kind === 'simulation-pin') return '3D Cloth Pin';
+      if (entity?.kind === 'avatar-zone') return 'Avatar Fit Zone';
+      if (entity?.kind === 'simulation-panel') return `3D Panel · ${entity.pieceCode ?? 'Cloth'}`;
+      return '3D Simulation';
+    }
+    if (isProductionEnv) {
+      if (entity?.kind === 'production-entity') return 'Production Artifact';
+      return 'Production Workbench';
+    }
     if (!entity) return 'Project Overview';
     switch (entity.kind) {
+      case 'studio-layer':
+        return 'Studio Layer';
       case 'reference-image':
         return 'Reference Image';
       case 'garment-element':
         return 'Garment Concept';
       case 'pattern-piece':
         return 'Pattern Piece';
+      case 'pattern-vertex':
+        return 'Pattern Vertex';
+      case 'pattern-segment':
+        return 'Pattern Segment';
+      case 'pattern-feature':
+        return 'Pattern Feature';
       case 'seam':
         return 'Seamline';
+      case 'simulation-panel':
+        return '3D Garment Panel';
+      case 'simulation-pin':
+        return '3D Cloth Pin';
+      case 'avatar-zone':
+        return 'Avatar Fit Zone';
+      case 'diagnostic-finding':
+        return 'Diagnostic Finding';
       case 'simulation-entity':
         return 'Prototype Simulation';
       case 'production-entity':
@@ -259,17 +306,24 @@ export const ContextualInspector: React.FC = React.memo(() => {
 
   return (
     <>
-      {/* Tablet backdrop when inspector renders as slide-over (< 1024px) */}
-      <div
-        className="fixed inset-0 bg-neutral-950/30 z-20 lg:hidden"
-        onClick={() => setInspectorOpen(false)}
-        aria-hidden="true"
-      />
+      {/* Slide-over backdrop governed by single authoritative responsivePolicy (< 1024px) */}
+      {isSlideOver && (
+        <div
+          className="fixed inset-0 bg-neutral-950/30 z-20"
+          onClick={() => setInspectorOpen(false)}
+          aria-hidden="true"
+        />
+      )}
 
       <aside
         aria-label="Contextual Object Inspector"
         data-testid="contextual-inspector"
-        className="fixed right-0 top-12 bottom-0 z-30 w-[280px] shadow-2xl lg:static lg:shadow-none lg:w-[272px] xl:w-[292px] shrink-0 bg-white border-l border-neutral-200 flex flex-col overflow-hidden"
+        style={{ width: `${inspectorWidthPx}px` }}
+        className={
+          isSlideOver
+            ? 'fixed right-0 top-11 bottom-[26px] z-30 shadow-2xl shrink-0 bg-white border-l border-neutral-200 flex flex-col overflow-hidden'
+            : 'h-full shrink-0 bg-white border-l border-neutral-200 flex flex-col overflow-hidden'
+        }
       >
         {/* Inspector Header */}
         <div className="h-10 px-3.5 border-b border-neutral-200 flex items-center justify-between gap-2 shrink-0 bg-neutral-50">
@@ -1080,8 +1134,14 @@ export const ContextualInspector: React.FC = React.memo(() => {
           {/* 0C. Consolidated Pattern Atelier Inspector (UX-2.3.1) */}
           {showConsolidatedPatternInspector && <PatternAtelierInspectorPanel />}
 
-          {/* 1. Selected Entity Details (Non-Studio OR No Studio Layer Selected) */}
-          {!showConsolidatedPatternInspector && !primaryStudioLayer && !isMultiStudioSelection && !selectedEntity && (
+          {/* 0D. Dedicated 3D Simulation Inspector (NP2-W3) */}
+          {isSimulation3dEnv && <SimulationInspectorSection />}
+
+          {/* 0E. Dedicated Production Workbench Inspector (NP2-W4) */}
+          {isProductionEnv && <ProductionInspectorSection />}
+
+          {/* 1. Selected Entity Details (Fallback when outside dedicated env sections) */}
+          {!showConsolidatedPatternInspector && !isSimulation3dEnv && !isProductionEnv && !primaryStudioLayer && !isMultiStudioSelection && !selectedEntity && (
             <section className="space-y-2.5">
               <h3 className="text-[11px] font-semibold text-neutral-500 tracking-wide">
                 Active Garment
@@ -1369,7 +1429,7 @@ export const ContextualInspector: React.FC = React.memo(() => {
             </section>
           )}
 
-          {!primaryStudioLayer && !isMultiStudioSelection && selectedEntity?.kind === 'simulation-entity' && (
+          {!isSimulation3dEnv && !primaryStudioLayer && !isMultiStudioSelection && selectedEntity?.kind === 'simulation-entity' && (
             <section className="space-y-3" data-testid="inspector-simulation-entity">
               <div className="flex items-center gap-2 text-neutral-900 font-medium">
                 <Box className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
@@ -1392,18 +1452,15 @@ export const ContextualInspector: React.FC = React.memo(() => {
               </dl>
               <button
                 type="button"
-                onClick={() => {
-                  setEnvironment('simulation-production');
-                  setSimProdSubView('prototype-drape-3d');
-                }}
+                onClick={() => setEnvironment('simulation-3d')}
                 className="px-2.5 py-1.5 text-xs font-medium bg-neutral-900 hover:bg-neutral-800 text-white rounded-sm cursor-pointer transition-colors"
               >
-                Open Prototype Drape View
+                Open 3D Simulation
               </button>
             </section>
           )}
 
-          {!primaryStudioLayer && !isMultiStudioSelection && selectedEntity?.kind === 'production-entity' && (
+          {!isProductionEnv && !primaryStudioLayer && !isMultiStudioSelection && selectedEntity?.kind === 'production-entity' && (
             <section className="space-y-3" data-testid="inspector-production-entity">
               <div className="flex items-center gap-2 text-neutral-900 font-medium">
                 <FileCheck2 className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
@@ -1426,18 +1483,13 @@ export const ContextualInspector: React.FC = React.memo(() => {
                   <dd className="text-amber-800 font-medium">Pending physical toile sign-off</dd>
                 </div>
               </dl>
-              {activeEnvironment !== 'simulation-production' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEnvironment('simulation-production');
-                    setSimProdSubView('production-overview');
-                  }}
-                  className="px-2.5 py-1.5 text-xs font-medium bg-neutral-900 hover:bg-neutral-800 text-white rounded-sm cursor-pointer transition-colors"
-                >
-                  Open Production View
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setEnvironment('production')}
+                className="px-2.5 py-1.5 text-xs font-medium bg-neutral-900 hover:bg-neutral-800 text-white rounded-sm cursor-pointer transition-colors"
+              >
+                Open Production Workbench
+              </button>
             </section>
           )}
 

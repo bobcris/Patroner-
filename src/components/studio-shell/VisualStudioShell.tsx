@@ -3,55 +3,46 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect } from 'react';
-import { StickyNote, X, Box, ShieldCheck } from 'lucide-react';
+import React, { useEffect, useMemo } from 'react';
+import { StickyNote, X } from 'lucide-react';
 import { useProjectWorkspace } from '../../state/ProjectWorkspaceContext';
 import {
-  useViewportInteraction,
-  StudioEnvironment
-} from '../../state/ViewportInteractionContext';
+  CanonicalEnvironment,
+  isTextEditingTarget,
+  resolveActiveHistoryStack,
+  resolveGlobalShortcut
+} from '../../state/interaction-contract';
+import { useViewportInteraction } from '../../state/ViewportInteractionContext';
 import { StudioTopBar } from './StudioTopBar';
 import { ContextualToolRail } from './ContextualToolRail';
 import { ContextualInspector } from './ContextualInspector';
 import { CollapsibleBottomDock } from './CollapsibleBottomDock';
+import { UnifiedBottomStatusBar } from './UnifiedBottomStatusBar';
+import { WorkspaceAlertBanner } from './WorkspaceAlertBanner';
+import { CommandPalette } from './CommandPalette';
+import { Split2D3DWorkspace } from './Split2D3DWorkspace';
 import { WorkspaceErrorBoundary } from '../layout/WorkspaceErrorBoundary';
-import { SimulationFitPanel } from '../../features/simulation/SimulationFitPanel';
 import { StudioPerfBoundary } from '../../features/creative-studio/perf-probe';
-import {
-  useOptionalPatternAtelierCamera,
-  useOptionalPatternAtelierView
-} from '../../features/pattern-workspace/PatternAtelierViewContext';
+import { useOptionalCreativeStudio } from '../../features/creative-studio/CreativeStudioContext';
+import { useOptionalPatternAtelierView } from '../../features/pattern-workspace/PatternAtelierViewContext';
 import { useOptionalPatternProposalSummary } from '../../features/pattern-workspace/PatternProposalSummaryContext';
 import { useOptionalWorkspaceIntelligence } from '../../features/pattern-workspace/WorkspaceIntelligenceContext';
-import { WorkspaceProposalStatusStrip } from '../../features/pattern-workspace/WorkspaceProposalStatusStrip';
 import { PayloadV3AuditDrawer } from '../../features/pattern-workspace/PayloadV3AuditDrawer';
-
-const StudioStripZoomReadout: React.FC<{
-  readonly activeEnvironment: StudioEnvironment;
-  readonly fallbackZoom: number;
-}> = React.memo(({ activeEnvironment, fallbackZoom }) => {
-  const atelierCamera = useOptionalPatternAtelierCamera();
-  const zoomPct =
-    activeEnvironment === 'pattern-atelier' && atelierCamera
-      ? Math.round(atelierCamera.zoom * 100)
-      : Math.round(fallbackZoom * 100);
-  return (
-    <span className="font-mono tabular-nums text-[10px] text-neutral-500 pl-1 whitespace-nowrap shrink-0">
-      {zoomPct}%
-    </span>
-  );
-});
-StudioStripZoomReadout.displayName = 'StudioStripZoomReadout';
+import { useOptionalSimulationRuntime } from '../../features/simulation-3d/runtime/SimulationRuntimeContext';
 
 export interface VisualStudioShellProps {
   renderCreativeStudio: () => React.ReactNode;
   renderPatternAtelier: () => React.ReactNode;
+  renderSimulation3D?: (options: { readonly compactSplitMode: boolean }) => React.ReactNode;
+  renderProductionWorkbench?: () => React.ReactNode;
   renderProductionOverview: () => React.ReactNode;
 }
 
-const ENV_CONTEXT_COPY: Record<
-  StudioEnvironment,
-  { title: string; disclosure: string }
+/**
+ * Authoritative disclosure strings preserved across all four Patroner environments.
+ */
+export const ENVIRONMENT_AUTHORITY_DISCLOSURES: Readonly<
+  Record<CanonicalEnvironment, { readonly title: string; readonly disclosure: string }>
 > = {
   'creative-studio': {
     title: 'Creative Studio',
@@ -61,59 +52,70 @@ const ENV_CONTEXT_COPY: Record<
     title: 'Pattern Atelier',
     disclosure: 'C0-Legacy TypeScript Prototype Geometry · Non-authoritative drafting preview'
   },
-  'simulation-production': {
-    title: '3D Simulation & Production',
+  'simulation-3d': {
+    title: '3D Simulation',
     disclosure: 'Prototype Simulation · Physical AC-09 Validation Pending · isProductionReady: false'
+  },
+  production: {
+    title: 'Production',
+    disclosure: 'Production Engineering Workbench · Physical AC-09 Validation Pending · isProductionReady: false'
   }
 };
 
 export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
   renderCreativeStudio,
   renderPatternAtelier,
+  renderSimulation3D,
+  renderProductionWorkbench,
   renderProductionOverview
 }) => {
-  const {
-    currentSpec,
-    updateSpec,
-    measurements,
-    referenceImage,
-    bodiceDartStyle,
-    sleeveEaseStrategy,
-    setSleeveEaseStrategy,
-    workspaceBundle,
-    resetWorkspace
-  } = useProjectWorkspace();
+  const { workspaceBundle, resetWorkspace } = useProjectWorkspace();
 
   const {
     activeEnvironment,
+    canonicalEnvironment,
+    splitView2d3d,
+    commandPaletteOpen,
+    setCommandPaletteOpen,
+    toggleCommandPalette,
     setEnvironment,
-    simProdSubView,
     setSimProdSubView,
+    toggleSplitView2d3d,
+    toggleLayersPanel,
+    toggleInspector,
+    toggleDock,
     openDockTab,
-    selectedEntity,
-    selectedPieceId,
+    activeTool,
+    setActiveTool,
     selectEntity,
-    setHoveredEntity,
     camera,
     ephemeralOverlays,
-    removeEphemeralOverlay
+    removeEphemeralOverlay,
+    undo: undoViewport,
+    redo: redoViewport
   } = useViewportInteraction();
 
+  const studio = useOptionalCreativeStudio();
   const proposalSummary = useOptionalPatternProposalSummary();
   const intelligence = useOptionalWorkspaceIntelligence();
   const atelierView = useOptionalPatternAtelierView();
-  const envMeta = ENV_CONTEXT_COPY[activeEnvironment];
+  const simRuntime = useOptionalSimulationRuntime();
+
   const pieces = workspaceBundle.pieces;
   const activeEnvNotes = ephemeralOverlays.filter(n => n.environment === activeEnvironment);
-  const isFullBleedEnv =
-    activeEnvironment === 'creative-studio' || activeEnvironment === 'pattern-atelier';
 
-  // WP-C5: Cross-environment deep-link dispatcher (never creates a 4th history stack)
+  // WP-C5 + NP-2: Cross-environment deep-link dispatcher (never creates a 4th history stack)
   useEffect(() => {
     if (!intelligence) return;
     return intelligence.registerNavigationHandler(plan => {
       if (plan.environment) {
-        setEnvironment(plan.environment);
+        if (plan.environment === 'simulation-production') {
+          setEnvironment(
+            plan.simProdSubView === 'prototype-drape-3d' ? 'simulation-3d' : 'production'
+          );
+        } else {
+          setEnvironment(plan.environment);
+        }
       }
       if (plan.simProdSubView) {
         setSimProdSubView(plan.simProdSubView);
@@ -149,19 +151,161 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
     selectEntity
   ]);
 
+  // NP2-W0/W5: Single authoritative global keyboard shortcut dispatcher with text-input protection
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const isTextFocused = isTextEditingTarget(event.target as HTMLElement | null);
+      const intent = resolveGlobalShortcut(
+        {
+          key: event.key,
+          metaKey: event.metaKey,
+          ctrlKey: event.ctrlKey,
+          shiftKey: event.shiftKey,
+          altKey: event.altKey
+        },
+        { isTextInputFocused: isTextFocused }
+      );
+      if (!intent) return;
+
+      switch (intent.type) {
+        case 'OPEN_COMMAND_PALETTE':
+          event.preventDefault();
+          toggleCommandPalette();
+          return;
+        case 'SWITCH_ENVIRONMENT':
+          event.preventDefault();
+          setEnvironment(intent.environment);
+          return;
+        case 'TOGGLE_SPLIT_2D_3D':
+          event.preventDefault();
+          toggleSplitView2d3d();
+          return;
+        case 'TOGGLE_ORGANIZER':
+          event.preventDefault();
+          toggleLayersPanel();
+          return;
+        case 'TOGGLE_INSPECTOR':
+          event.preventDefault();
+          toggleInspector();
+          return;
+        case 'TOGGLE_DOCK':
+          event.preventDefault();
+          toggleDock();
+          return;
+        case 'HISTORY_UNDO':
+        case 'HISTORY_REDO': {
+          event.preventDefault();
+          const isUndo = intent.type === 'HISTORY_UNDO';
+          const resolved = resolveActiveHistoryStack({
+            canonicalEnvironment,
+            activeTool,
+            cadViewMode: atelierView?.cadViewMode
+          });
+          if (resolved.stack === 'creative-studio' && studio) {
+            if (isUndo) studio.undoStudio();
+            else studio.redoStudio();
+          } else if (resolved.stack === 'pattern-proposal' && atelierView) {
+            if (isUndo) atelierView.undoProposal();
+            else atelierView.redoProposal();
+          } else if (resolved.stack === 'pattern-board' && atelierView) {
+            if (isUndo) atelierView.undoBoard();
+            else atelierView.redoBoard();
+          } else {
+            if (isUndo) undoViewport();
+            else redoViewport();
+          }
+          return;
+        }
+        case 'ESCAPE_CANCEL': {
+          // Progressive Escape: Command Palette -> Benchmarks Drawer -> Payload v3 Drawer -> Active non-select tool
+          if (commandPaletteOpen) {
+            setCommandPaletteOpen(false);
+            return;
+          }
+          if (simRuntime?.benchmarksDrawerOpen) {
+            simRuntime.setBenchmarksDrawerOpen(false);
+            return;
+          }
+          if (proposalSummary?.payloadV3DrawerOpen) {
+            proposalSummary.closePayloadV3Drawer();
+            return;
+          }
+          if (activeTool !== 'select' && !isTextFocused) {
+            setActiveTool('select');
+          }
+          return;
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    canonicalEnvironment,
+    activeTool,
+    commandPaletteOpen,
+    atelierView,
+    studio,
+    simRuntime,
+    proposalSummary,
+    toggleCommandPalette,
+    setCommandPaletteOpen,
+    setEnvironment,
+    toggleSplitView2d3d,
+    toggleLayersPanel,
+    toggleInspector,
+    toggleDock,
+    setActiveTool,
+    undoViewport,
+    redoViewport
+  ]);
+
+  const simulationTelemetry = useMemo(() => {
+    if (!simRuntime) return null;
+    const backendLabel =
+      simRuntime.capabilities.backend === 'webgpu'
+        ? 'Three.js WebGPU'
+        : simRuntime.capabilities.isSoftwareGl
+          ? 'Three.js WebGL2 (SW)'
+          : 'Three.js WebGL2';
+    return {
+      backendLabel,
+      isRunning: simRuntime.isRunning,
+      fps: simRuntime.fps,
+      triangleCount: simRuntime.metrics.triangleCount,
+      meshSource: simRuntime.meshSource
+    };
+  }, [simRuntime]);
+
+  const paletteSimActions = useMemo(() => {
+    if (!simRuntime) return null;
+    return {
+      isRunning: simRuntime.isRunning,
+      togglePlayPause: simRuntime.togglePlayPause,
+      resetSimulation: simRuntime.resetSimulation,
+      openBenchmarksDrawer: () => simRuntime.setBenchmarksDrawerOpen(true)
+    };
+  }, [simRuntime]);
+
+  const effectiveSim3D = (opts: { readonly compactSplitMode: boolean }) =>
+    renderSimulation3D ? renderSimulation3D(opts) : null;
+
+  const effectiveProduction = () =>
+    renderProductionWorkbench ? renderProductionWorkbench() : renderProductionOverview();
+
   return (
     <div
       data-testid="visual-studio-shell"
       className="studio-viewport-frame w-full flex flex-col bg-[#F5F4F0] text-neutral-900 font-sans antialiased selection:bg-neutral-900 selection:text-white"
     >
-      {/* Persistent Top Studio Bar (48px) */}
+      {/* Persistent Compact 44px Top Studio Bar */}
       <StudioPerfBoundary id="StudioTopBar">
         <StudioTopBar />
       </StudioPerfBoundary>
 
-      {/* Main Horizontal Workspace Frame: Tool Rail + Dominant Center Viewport + Right Inspector */}
+      {/* Main Horizontal Workspace Frame: 44px Tool Rail + Dominant Center Viewport + Right Inspector */}
       <div className="flex-1 min-h-0 flex relative overflow-hidden">
-        {/* Contextual Left Tool Rail (48px) */}
+        {/* Contextual Left Tool Rail (44px) */}
         <ContextualToolRail />
 
         {/* Dominant Center Visual Viewport Column */}
@@ -169,184 +313,19 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
           data-testid="primary-workspace-viewport"
           className="flex-1 min-w-0 h-full flex flex-col overflow-hidden"
         >
-          {/* Slim Environment Context & Shared Entity Selection Strip */}
-          <div
-            data-testid="environment-context-strip"
-            className="min-h-9 px-3 py-1.5 bg-[#ECEAE4] border-b border-neutral-300/90 flex flex-wrap items-center justify-between gap-2 shrink-0 text-[11px]"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="font-semibold text-neutral-900 whitespace-nowrap shrink-0">
-                {envMeta.title}
-              </span>
-              <span className="text-neutral-400 shrink-0" aria-hidden="true">
-                ·
-              </span>
-              <span className="text-neutral-600 truncate" title={envMeta.disclosure}>
-                {envMeta.disclosure}
-              </span>
-            </div>
-
-            {/* Synchronized Entity Selection Controls (Shared Across Environments) */}
-            <div
-              className="flex items-center gap-1.5 overflow-x-auto max-w-full"
-              aria-label="Synchronized Project Entities"
-              data-testid="shared-entity-bar"
-            >
-              <button
-                type="button"
-                data-testid="select-entity-garment"
-                onClick={() =>
-                  selectEntity({
-                    kind: 'garment-element',
-                    id: `garment:${currentSpec.id}`,
-                    label: currentSpec.name,
-                    category: currentSpec.garmentCategory,
-                    silhouette: currentSpec.silhouette,
-                    pieceId: pieces[0]?.id
-                  })
-                }
-                onMouseEnter={() =>
-                  setHoveredEntity({
-                    kind: 'garment-element',
-                    id: `garment:${currentSpec.id}`,
-                    label: currentSpec.name
-                  })
-                }
-                onMouseLeave={() => setHoveredEntity(null)}
-                className={`px-2 py-0.5 rounded-xs border text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                  selectedEntity?.kind === 'garment-element'
-                    ? 'bg-neutral-900 text-white border-neutral-900'
-                    : 'bg-white text-neutral-700 border-neutral-300 hover:border-neutral-500'
-                }`}
-              >
-                Garment
-              </button>
-
-              {referenceImage && (
-                <button
-                  type="button"
-                  data-testid="select-entity-reference"
-                  onClick={() =>
-                    selectEntity({
-                      kind: 'reference-image',
-                      id: `ref:${referenceImage.name}`,
-                      label: referenceImage.name,
-                      name: referenceImage.name,
-                      sizeBytes: referenceImage.sizeBytes
-                    })
-                  }
-                  className={`px-2 py-0.5 rounded-xs border text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    selectedEntity?.kind === 'reference-image'
-                      ? 'bg-neutral-900 text-white border-neutral-900'
-                      : 'bg-white text-neutral-700 border-neutral-300 hover:border-neutral-500'
-                  }`}
-                >
-                  Ref: {referenceImage.name.slice(0, 14)}
-                </button>
-              )}
-
-              {pieces.slice(0, 3).map(piece => {
-                const isPieceSelected = selectedPieceId === piece.id;
-                return (
-                  <button
-                    key={piece.id}
-                    type="button"
-                    data-testid={`select-entity-piece-${piece.id}`}
-                    onClick={() =>
-                      selectEntity({
-                        kind: 'pattern-piece',
-                        id: piece.id,
-                        pieceId: piece.id,
-                        pieceCode: piece.pieceCode,
-                        label: piece.name
-                      })
-                    }
-                    className={`px-2 py-0.5 rounded-xs border text-[11px] font-mono whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                      isPieceSelected
-                        ? 'bg-neutral-900 text-white border-neutral-900'
-                        : 'bg-white text-neutral-700 border-neutral-300 hover:border-neutral-500'
-                    }`}
-                  >
-                    {piece.pieceCode}
-                  </button>
-                );
-              })}
-
-              {activeEnvironment === 'simulation-production' && (
-                <>
-                  <button
-                    type="button"
-                    data-testid="select-entity-simulation"
-                    onClick={() =>
-                      selectEntity({
-                        kind: 'simulation-entity',
-                        id: `sim-drape:${currentSpec.id}`,
-                        pieceId: selectedPieceId ?? pieces[0]?.id,
-                        label: `${currentSpec.name} Prototype Drape`,
-                        prototypeMode: 'prototype-drape'
-                      })
-                    }
-                    className={`px-2 py-0.5 rounded-xs border text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                      selectedEntity?.kind === 'simulation-entity'
-                        ? 'bg-neutral-900 text-white border-neutral-900'
-                        : 'bg-white text-neutral-700 border-neutral-300 hover:border-neutral-500'
-                    }`}
-                  >
-                    Drape Sim
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="select-entity-production"
-                    onClick={() =>
-                      selectEntity({
-                        kind: 'production-entity',
-                        id: `prod-pkg:${currentSpec.id}`,
-                        pieceId: selectedPieceId ?? pieces[0]?.id,
-                        label: 'Production Package & Export Gate',
-                        artifactType: 'validation-gate'
-                      })
-                    }
-                    className={`px-2 py-0.5 rounded-xs border text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                      selectedEntity?.kind === 'production-entity'
-                        ? 'bg-neutral-900 text-white border-neutral-900'
-                        : 'bg-white text-neutral-700 border-neutral-300 hover:border-neutral-500'
-                    }`}
-                  >
-                    Prod Gate
-                  </button>
-                </>
-              )}
-
-              <StudioStripZoomReadout
-                activeEnvironment={activeEnvironment}
-                fallbackZoom={camera.zoom}
-              />
-            </div>
-          </div>
+          {/* Conditional 28px Workspace Alert Banner (Zero Height When Nominal) */}
+          <WorkspaceAlertBanner />
 
           {/* Main Environment Work Surface (Internal Scroll Only — Zero Document Scroll) */}
           <main
             data-testid="workspace-stage-main"
-            className={`flex-1 min-h-0 relative ${
-              isFullBleedEnv
-                ? 'overflow-hidden flex flex-col'
-                : 'overflow-y-auto overflow-x-hidden'
-            }`}
-            style={
-              !isFullBleedEnv && camera.showGrid
-                ? {
-                    backgroundImage:
-                      'radial-gradient(rgba(24, 24, 27, 0.08) 1px, transparent 1px)',
-                    backgroundSize: '20px 20px'
-                  }
-                : undefined
-            }
+            className="flex-1 min-h-0 relative overflow-hidden flex flex-col"
           >
-            {/* Ephemeral Unverified Visual Overlay Bar (strictly non-canonical) */}
+            {/* Ephemeral Unverified Visual Overlay Bar (strictly non-canonical, conditional) */}
             {camera.showOverlayNotes && activeEnvNotes.length > 0 && (
               <div
                 data-testid="ephemeral-overlay-banner"
-                className="sticky top-0 z-10 px-3 py-1.5 bg-amber-50/95 border-b border-amber-200 flex flex-wrap items-center gap-2 text-[11px]"
+                className="shrink-0 z-10 px-3 py-1 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center gap-2 text-[11px]"
               >
                 <span className="font-medium text-amber-900">
                   Unverified Visual Notes (Non-Canonical):
@@ -371,129 +350,59 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
               </div>
             )}
 
-            {/* WP-B5: Cross-Environment Read-Only Proposal & Revision Drift Status Strip */}
-            {proposalSummary && (
-              <WorkspaceProposalStatusStrip
-                summary={proposalSummary.summary}
-                driftReport={proposalSummary.driftReport}
-                isCurrentEnvironmentPatternAtelier={activeEnvironment === 'pattern-atelier'}
-                onOpenPayloadV3Drawer={proposalSummary.openPayloadV3Drawer}
-                onJumpToPatternAtelier={() => setEnvironment('pattern-atelier')}
-              />
-            )}
-
             <WorkspaceErrorBoundary onResetWorkspace={resetWorkspace}>
-              {activeEnvironment === 'creative-studio' && (
+              {splitView2d3d ? (
+                <Split2D3DWorkspace
+                  renderPatternAtelier={renderPatternAtelier}
+                  renderSimulation3D={effectiveSim3D}
+                />
+              ) : canonicalEnvironment === 'creative-studio' ? (
                 <div
                   data-testid="env-surface-creative-studio"
                   className="w-full h-full flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
                 >
                   {renderCreativeStudio()}
                 </div>
-              )}
-
-              {activeEnvironment === 'pattern-atelier' && (
+              ) : canonicalEnvironment === 'pattern-atelier' ? (
                 <div
                   data-testid="env-surface-pattern-atelier"
                   className="w-full h-full flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
                 >
                   {renderPatternAtelier()}
                 </div>
-              )}
-
-              {activeEnvironment === 'simulation-production' && (
-                <div data-testid="env-surface-simulation-production" className="flex flex-col w-full min-w-0">
-                  {/* Unified 3D Simulation & Production Sub-View Switcher */}
-                  <div className="px-4 lg:px-8 pt-4 flex flex-wrap items-center justify-between gap-2">
-                    <div
-                      role="tablist"
-                      aria-label="Simulation and Production Sub-View"
-                      className="inline-flex items-center bg-white border border-neutral-200 rounded-md p-0.5"
-                    >
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={simProdSubView === 'production-overview'}
-                        data-testid="simprod-tab-production"
-                        onClick={() => setSimProdSubView('production-overview')}
-                        className={`px-3 py-1.5 rounded-sm text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
-                          simProdSubView === 'production-overview'
-                            ? 'bg-neutral-900 text-white'
-                            : 'text-neutral-600 hover:text-neutral-900'
-                        }`}
-                      >
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        Production &amp; Export Gates
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={simProdSubView === 'prototype-drape-3d'}
-                        data-testid="simprod-tab-drape"
-                        onClick={() => setSimProdSubView('prototype-drape-3d')}
-                        className={`px-3 py-1.5 rounded-sm text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
-                          simProdSubView === 'prototype-drape-3d'
-                            ? 'bg-neutral-900 text-white'
-                            : 'text-neutral-600 hover:text-neutral-900'
-                        }`}
-                      >
-                        <Box className="w-3.5 h-3.5" />
-                        Prototype 3D Drape &amp; AC-09
-                      </button>
-                    </div>
-
-                    <span className="text-[11px] text-neutral-500">
-                      Prototype simulation only — physical toile fit validation remains pending.
-                    </span>
-                  </div>
-
-                  {simProdSubView === 'production-overview' ? (
-                    renderProductionOverview()
-                  ) : (
-                    <div className="max-w-7xl w-full mx-auto px-4 lg:px-8 py-6">
-                      {workspaceBundle.isCadSupported && workspaceBundle.pieces.length > 0 ? (
-                        <SimulationFitPanel
-                          currentSpec={currentSpec}
-                          measurements={measurements}
-                          pieces={[...workspaceBundle.pieces]}
-                          assemblyResult={workspaceBundle.assemblyResult ?? undefined}
-                          approvedPatternRevisionId={workspaceBundle.liveSnapshot?.revisionId}
-                          bodiceDartStyle={bodiceDartStyle}
-                          sleeveEaseStrategy={sleeveEaseStrategy}
-                          onApplyOptimizationProposal={proposal => {
-                            if (proposal.proposedDesignSpec.sleeveEaseStrategy) {
-                              setSleeveEaseStrategy(proposal.proposedDesignSpec.sleeveEaseStrategy);
-                            }
-                            updateSpec(proposal.proposedDesignSpec);
-                          }}
-                          onReturnToPatternAtelier={() => setEnvironment('pattern-atelier')}
-                        />
-                      ) : (
-                        <div className="p-6 bg-white border border-neutral-200 rounded-sm text-xs text-neutral-600 space-y-2">
-                          <h3 className="text-sm font-semibold text-neutral-900">
-                            Prototype 3D Drape Unavailable for {currentSpec.garmentCategory}
-                          </h3>
-                          <p>
-                            This category does not have an active CAD block (Specs Only). Switch to a skirt or bodice specification to inspect prototype drape simulation.
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                  )}
+              ) : canonicalEnvironment === 'simulation-3d' ? (
+                <div
+                  data-testid="env-surface-simulation-3d"
+                  className="w-full h-full flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
+                >
+                  {effectiveSim3D({ compactSplitMode: false })}
+                </div>
+              ) : (
+                <div
+                  data-testid="env-surface-production"
+                  className="w-full h-full flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
+                >
+                  {effectiveProduction()}
                 </div>
               )}
             </WorkspaceErrorBoundary>
           </main>
 
-          {/* Collapsible Bottom Dock (Tech Spec, Sizing & Ease, Viewport History, Engineering Health) */}
-          <CollapsibleBottomDock />
+          {/* Collapsible Bottom Dock Content (header tabs merged into UnifiedBottomStatusBar) */}
+          <CollapsibleBottomDock hideHeaderBar />
         </div>
 
-        {/* Contextual Right Inspector (Desktop Docked / Tablet Slide-Over) */}
+        {/* Contextual Right Inspector (Docked / Slide-Over per responsivePolicy) */}
         <StudioPerfBoundary id="ContextualInspector">
           <ContextualInspector />
         </StudioPerfBoundary>
       </div>
+
+      {/* Unified 26px Bottom Status & Dock Bar */}
+      <UnifiedBottomStatusBar simulationTelemetry={simulationTelemetry} />
+
+      {/* Cmd/Ctrl+K Command Palette */}
+      <CommandPalette simulationActions={paletteSimActions} />
 
       {/* WP-B5: Read-Only Additive Payload v3 & Drift Audit Drawer */}
       {proposalSummary && (

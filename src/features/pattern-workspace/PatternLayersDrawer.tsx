@@ -17,6 +17,7 @@ import {
   X
 } from 'lucide-react';
 import { usePatternAtelierView } from './PatternAtelierViewContext';
+import { useOptionalViewportInteraction } from '../../state/ViewportInteractionContext';
 import type { PatternPieceRenderModel } from './contracts/pattern-render-artifact';
 import type { BoardOverlapAdvisory } from './board-arrangement';
 
@@ -36,23 +37,23 @@ function getOverlapSeverityColor(advisories: readonly BoardOverlapAdvisory[]): s
 }
 
 /**
- * UX-2.3.2 — Pattern-Piece Layers Drawer.
+ * UX-2.3.2 / NP2-W2 — Pattern-Piece Layers Drawer.
  *
  * Derived strictly from the single authoritative `PatternAtelierViewContext` board
  * state and active read-only `PatternArtifactBundle` (zero duplicate piece registries).
- * Controls visual board visibility, layer stacking order, group hierarchy, and
- * synchronized selection without mutating original drafting geometry.
+ * Synchronizes visibility & responsive slide-over/docked policy with `ViewportInteractionContext`.
  */
 export const PatternLayersDrawer: React.FC<PatternLayersDrawerProps> = React.memo(
   ({ isCadSupported, garmentCategory, onSyncPrimaryPiece }) => {
+    const viewportCtx = useOptionalViewportInteraction();
     const {
       activeArtifact,
       boardState,
       overlapAdvisories,
       resolvedDiagnostics,
       locateDiagnosticOnCanvas,
-      layersDrawerOpen,
-      setLayersDrawerOpen,
+      layersDrawerOpen: localLayersOpen,
+      setLayersDrawerOpen: setLocalLayersOpen,
       selectPiece,
       toggleSelectPiece,
       groupSelectedPieces,
@@ -66,7 +67,15 @@ export const PatternLayersDrawer: React.FC<PatternLayersDrawerProps> = React.mem
       toggleLayerVisibility
     } = usePatternAtelierView();
 
-    if (!layersDrawerOpen) return null;
+    const isOpen = viewportCtx ? viewportCtx.layersPanelOpen : localLayersOpen;
+    const setOpen = (next: boolean) => {
+      if (viewportCtx) {
+        viewportCtx.setLayersPanelOpen(next);
+      }
+      setLocalLayersOpen(next);
+    };
+
+    if (!isOpen) return null;
 
     const piecesById = new Map<string, PatternPieceRenderModel>();
     if (activeArtifact) {
@@ -255,19 +264,35 @@ export const PatternLayersDrawer: React.FC<PatternLayersDrawerProps> = React.mem
       );
     };
 
+    const isSlideOver = viewportCtx
+      ? viewportCtx.responsivePolicy.organizerMode === 'slide-over'
+      : false;
+    const widthClass = viewportCtx
+      ? viewportCtx.responsivePolicy.organizerWidthPx >= 280
+        ? 'w-[280px]'
+        : viewportCtx.responsivePolicy.organizerWidthPx >= 256
+          ? 'w-[256px]'
+          : 'w-[224px]'
+      : 'w-[224px]';
+
     return (
       <>
-        {/* Tablet backdrop when drawer overlays canvas (< 1024px) */}
-        <div
-          className="absolute inset-0 bg-neutral-950/25 z-20 lg:hidden"
-          onClick={() => setLayersDrawerOpen(false)}
-          aria-hidden="true"
-        />
+        {/* Backdrop when organizer is in slide-over mode (< 1280px) */}
+        {isSlideOver && (
+          <div
+            className="absolute inset-0 bg-neutral-950/25 z-20"
+            onClick={() => setOpen(false)}
+            aria-hidden="true"
+          />
+        )}
 
         <aside
           aria-label="Pattern Piece Layers Drawer"
           data-testid="pattern-layers-drawer"
-          className="absolute inset-y-0 left-0 z-30 w-[236px] shadow-xl lg:static lg:shadow-none lg:w-[228px] shrink-0 bg-[#F7F6F2] border-r border-neutral-300/90 flex flex-col overflow-hidden select-none"
+          data-panel-mode={isSlideOver ? 'slide-over' : 'docked'}
+          className={`${
+            isSlideOver ? 'absolute inset-y-0 left-0 z-30 shadow-xl' : 'relative z-10'
+          } ${widthClass} shrink-0 bg-[#F7F6F2] border-r border-neutral-300/90 flex flex-col overflow-hidden select-none`}
         >
           {/* Drawer Header */}
           <div className="h-9 px-2.5 border-b border-neutral-300/80 flex items-center justify-between gap-1.5 shrink-0 bg-[#EFECE5]">
@@ -292,7 +317,7 @@ export const PatternLayersDrawer: React.FC<PatternLayersDrawerProps> = React.mem
               )}
               <button
                 type="button"
-                onClick={() => setLayersDrawerOpen(false)}
+                onClick={() => setOpen(false)}
                 data-testid="layers-close-btn"
                 aria-label="Close piece layers drawer"
                 className="p-1 rounded-xs text-neutral-600 hover:bg-neutral-200 hover:text-neutral-900 cursor-pointer"

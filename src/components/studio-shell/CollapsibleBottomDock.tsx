@@ -38,7 +38,13 @@ const DOCK_TABS: ReadonlyArray<{
   { id: 'engineering', label: 'Engineering Health', icon: ShieldAlert }
 ];
 
-export const CollapsibleBottomDock: React.FC = () => {
+export interface CollapsibleBottomDockProps {
+  readonly hideHeaderBar?: boolean;
+}
+
+export const CollapsibleBottomDock: React.FC<CollapsibleBottomDockProps> = ({
+  hideHeaderBar = false
+}) => {
   const {
     currentSpec,
     updateSpec,
@@ -63,7 +69,6 @@ export const CollapsibleBottomDock: React.FC = () => {
     activeDockTab,
     openDockTab,
     setEnvironment,
-    setSimProdSubView,
     historyPast,
     historyFuture,
     canUndo,
@@ -82,52 +87,98 @@ export const CollapsibleBottomDock: React.FC = () => {
   const { isCadSupported, approvalVerification, draftValidation, exportValidation } =
     workspaceBundle;
 
+  if (hideHeaderBar && !dockOpen) {
+    return null;
+  }
+
   return (
     <section
       aria-label="Workspace Bottom Dock"
       data-testid="collapsible-bottom-dock"
       className="shrink-0 border-t border-neutral-300 bg-white flex flex-col z-10"
     >
-      {/* Persistent Slim Dock Tab Bar (32px) */}
-      <div className="h-8 px-2.5 bg-[#ECEAE4] border-b border-neutral-200/80 flex items-center justify-between gap-2 shrink-0">
-        <div role="tablist" aria-label="Bottom Dock Panels" className="flex items-center gap-1 overflow-x-auto">
-          {DOCK_TABS.map(tab => {
-            const Icon = tab.icon;
-            const isActive = dockOpen && activeDockTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                data-testid={`dock-tab-${tab.id}`}
-                onClick={() => {
-                  if (dockOpen && activeDockTab === tab.id) {
-                    toggleDock();
-                  } else {
-                    openDockTab(tab.id);
-                  }
-                }}
-                className={`h-6 px-2.5 rounded-xs text-[11px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                  isActive
-                    ? 'bg-white text-neutral-950 shadow-2xs border border-neutral-300'
-                    : 'text-neutral-600 hover:text-neutral-950 hover:bg-white/60'
-                }`}
-              >
-                <Icon className="w-3 h-3 shrink-0" />
-                <span>{tab.label}</span>
-                {tab.id === 'history' && historyPast.length > 0 && (
-                  <span className="font-mono tabular-nums text-[10px] text-neutral-500">
-                    ({historyPast.length})
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+      {/* Persistent Slim Dock Tab Bar (shown when standalone, or slim controls bar when merged into UnifiedBottomStatusBar) */}
+      {!hideHeaderBar ? (
+        <div className="h-8 px-2.5 bg-[#ECEAE4] border-b border-neutral-200/80 flex items-center justify-between gap-2 shrink-0">
+          <div role="tablist" aria-label="Bottom Dock Panels" className="flex items-center gap-1 overflow-x-auto">
+            {DOCK_TABS.map(tab => {
+              const Icon = tab.icon;
+              const isActive = dockOpen && activeDockTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  data-testid={`dock-tab-${tab.id}`}
+                  onClick={() => {
+                    if (dockOpen && activeDockTab === tab.id) {
+                      toggleDock();
+                    } else {
+                      openDockTab(tab.id);
+                    }
+                  }}
+                  className={`h-6 px-2.5 rounded-xs text-[11px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    isActive
+                      ? 'bg-white text-neutral-950 shadow-2xs border border-neutral-300'
+                      : 'text-neutral-600 hover:text-neutral-950 hover:bg-white/60'
+                  }`}
+                >
+                  <Icon className="w-3 h-3 shrink-0" />
+                  <span>{tab.label}</span>
+                  {tab.id === 'history' && historyPast.length > 0 && (
+                    <span className="font-mono tabular-nums text-[10px] text-neutral-500">
+                      ({historyPast.length})
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
 
-        <div className="flex items-center gap-1 shrink-0">
-          {dockOpen && (
+          <div className="flex items-center gap-1 shrink-0">
+            {dockOpen && (
+              <button
+                type="button"
+                onClick={() =>
+                  setDockHeightMode(prev => (prev === 'standard' ? 'expanded' : 'standard'))
+                }
+                data-testid="bottom-dock-height-toggle"
+                aria-pressed={dockHeightMode === 'expanded'}
+                aria-label={
+                  dockHeightMode === 'expanded'
+                    ? 'Switch bottom dock to standard height'
+                    : 'Expand bottom dock height'
+                }
+                className="h-6 px-2 rounded-xs text-[11px] text-neutral-600 hover:text-neutral-950 hover:bg-white/60 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {dockHeightMode === 'expanded' ? (
+                  <Minimize2 className="w-3 h-3" />
+                ) : (
+                  <Maximize2 className="w-3 h-3" />
+                )}
+                <span>{dockHeightMode === 'expanded' ? 'Standard' : 'Expanded'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={toggleDock}
+              data-testid="dock-expand-collapse-btn"
+              aria-expanded={dockOpen}
+              aria-label={dockOpen ? 'Collapse bottom dock' : 'Expand bottom dock'}
+              className="h-6 px-2 rounded-xs text-[11px] text-neutral-600 hover:text-neutral-950 hover:bg-white/60 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>{dockOpen ? 'Collapse' : 'Expand'}</span>
+              {dockOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="h-6 px-2.5 bg-[#F2F0EA] border-b border-neutral-200 flex items-center justify-between gap-2 shrink-0 text-[10px]">
+          <span className="font-semibold text-neutral-700 uppercase tracking-wider">
+            {DOCK_TABS.find(t => t.id === activeDockTab)?.label ?? 'Dock'}
+          </span>
+          <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() =>
@@ -135,34 +186,26 @@ export const CollapsibleBottomDock: React.FC = () => {
               }
               data-testid="bottom-dock-height-toggle"
               aria-pressed={dockHeightMode === 'expanded'}
-              aria-label={
-                dockHeightMode === 'expanded'
-                  ? 'Switch bottom dock to standard height'
-                  : 'Expand bottom dock height'
-              }
-              className="h-6 px-2 rounded-xs text-[11px] text-neutral-600 hover:text-neutral-950 hover:bg-white/60 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              className="h-5 px-1.5 rounded-xs text-neutral-600 hover:text-neutral-950 hover:bg-white/80 inline-flex items-center gap-1 cursor-pointer"
             >
               {dockHeightMode === 'expanded' ? (
-                <Minimize2 className="w-3 h-3" />
+                <Minimize2 className="w-2.5 h-2.5" />
               ) : (
-                <Maximize2 className="w-3 h-3" />
+                <Maximize2 className="w-2.5 h-2.5" />
               )}
               <span>{dockHeightMode === 'expanded' ? 'Standard' : 'Expanded'}</span>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={toggleDock}
-            data-testid="dock-expand-collapse-btn"
-            aria-expanded={dockOpen}
-            aria-label={dockOpen ? 'Collapse bottom dock' : 'Expand bottom dock'}
-            className="h-6 px-2 rounded-xs text-[11px] text-neutral-600 hover:text-neutral-950 hover:bg-white/60 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <span>{dockOpen ? 'Collapse' : 'Expand'}</span>
-            {dockOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
-          </button>
+            <button
+              type="button"
+              onClick={toggleDock}
+              className="h-5 px-1.5 rounded-xs text-neutral-600 hover:text-neutral-950 hover:bg-white/80 inline-flex items-center gap-0.5 cursor-pointer"
+            >
+              <span>Collapse</span>
+              <ChevronDown className="w-3 h-3" />
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Expandable Dock Panel Body (Bounded height so 100dvh never overflows) */}
       {dockOpen && (
@@ -171,8 +214,8 @@ export const CollapsibleBottomDock: React.FC = () => {
           data-dock-height-mode={dockHeightMode}
           className={`${
             dockHeightMode === 'expanded'
-              ? 'h-[65dvh] max-h-[72dvh]'
-              : 'h-[290px] max-h-[42dvh]'
+              ? 'h-[62dvh] max-h-[68dvh]'
+              : 'h-[280px] max-h-[40dvh]'
           } overflow-y-auto overflow-x-hidden bg-[#FAF9F6] transition-[height] duration-150`}
         >
           {activeDockTab === 'tech-spec' && (
@@ -353,8 +396,7 @@ export const CollapsibleBottomDock: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      setEnvironment('simulation-production');
-                      setSimProdSubView('production-overview');
+                      setEnvironment('production');
                     }}
                     className="px-3 py-1.5 rounded-xs bg-neutral-900 text-white font-medium hover:bg-neutral-800 cursor-pointer"
                   >

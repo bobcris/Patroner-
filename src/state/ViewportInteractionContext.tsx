@@ -5,77 +5,41 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef } from 'react';
 import type { WorkspaceTab } from '../components/layout/Header';
+import {
+  CanonicalEnvironment,
+  LayoutBreakpointClass,
+  ResponsivePanelPolicy,
+  SelectedEntity,
+  SimulationProductionSubView,
+  StudioEnvironment,
+  UnifiedEntityKind,
+  computeResponsivePanelPolicy,
+  resolveCanonicalEnvironment
+} from './interaction-contract';
+
+export type {
+  CanonicalEnvironment,
+  LayoutBreakpointClass,
+  ResponsivePanelPolicy,
+  SelectedEntity,
+  SimulationProductionSubView,
+  StudioEnvironment,
+  UnifiedEntityKind
+};
+export { computeResponsivePanelPolicy, resolveCanonicalEnvironment };
 
 /**
- * UX-2.1 Ephemeral Viewport & Interaction State Foundation
+ * UX-2.1 / NP2-W0 Ephemeral Viewport & Interaction State Foundation
  *
- * MANDATORY ARCHITECTURAL BOUNDARY (Section 3D):
+ * MANDATORY ARCHITECTURAL BOUNDARY:
  * All state managed in this module is strictly ephemeral UI/viewport state.
  * None of these fields may enter canonical garment hashes, measurement approval hashes,
  * geometry certification records, provenance manifests, or production evidence.
  */
 
-export type StudioEnvironment = 'creative-studio' | 'pattern-atelier' | 'simulation-production';
-
-export type SimulationProductionSubView = 'production-overview' | 'prototype-drape-3d';
-
 export type DockTabId = 'tech-spec' | 'sizing-ease' | 'history' | 'engineering';
 
-export type SelectedEntityKind =
-  | 'reference-image'
-  | 'garment-element'
-  | 'pattern-piece'
-  | 'seam'
-  | 'simulation-entity'
-  | 'production-entity';
-
-export type SelectedEntity =
-  | {
-      kind: 'reference-image';
-      id: string;
-      label: string;
-      name: string;
-      sizeBytes: number;
-    }
-  | {
-      kind: 'garment-element';
-      id: string;
-      label: string;
-      category: string;
-      silhouette: string;
-      pieceId?: string;
-    }
-  | {
-      kind: 'pattern-piece';
-      id: string;
-      pieceId: string;
-      pieceCode: string;
-      label: string;
-    }
-  | {
-      kind: 'seam';
-      id: string;
-      pieceId: string;
-      seamId: string;
-      label: string;
-      lengthCm?: number;
-      pairedSeamName?: string;
-    }
-  | {
-      kind: 'simulation-entity';
-      id: string;
-      pieceId?: string;
-      label: string;
-      zone?: string;
-      prototypeMode: 'prototype-drape' | 'avatar-parametric' | 'fit-zone';
-    }
-  | {
-      kind: 'production-entity';
-      id: string;
-      pieceId?: string;
-      label: string;
-      artifactType: 'tech-pack' | 'dxf-export' | 'bom' | 'piece-sheet' | 'validation-gate';
-    };
+export type SelectedEntityKind = UnifiedEntityKind;
 
 export interface HoveredEntityRef {
   kind: SelectedEntityKind;
@@ -87,6 +51,7 @@ export type WorkspaceToolId =
   | 'select'
   | 'inspect-entity'
   | 'pan'
+  | 'zoom-marquee'
   | 'zoom-in'
   | 'zoom-out'
   | 'visual-note'
@@ -104,16 +69,42 @@ export type WorkspaceToolId =
   | 'dart-author'
   | 'allowance-rule'
   | 'orbit-camera'
-  | 'inspect-fit';
+  | 'inspect-fit'
+  | 'cloth-pin'
+  | 'production-audit';
+
+export type ToolFlyoutGroupId =
+  | 'select-navigate'
+  | 'inspect-measure'
+  | 'contour-curves'
+  | 'internal-construction'
+  | 'shaping'
+  | 'production-rules'
+  | 'studio-draw'
+  | 'studio-assets'
+  | 'sim-navigate'
+  | 'sim-drape'
+  | 'sim-review'
+  | 'prod-review';
 
 export interface ToolDefinition {
-  id: WorkspaceToolId | 'bezier-pen-upcoming' | 'dart-tool-upcoming' | 'cloth-pin-upcoming';
+  id:
+    | WorkspaceToolId
+    | 'bezier-pen-upcoming'
+    | 'dart-tool-upcoming'
+    | 'cloth-pin-upcoming'
+    | 'draft-curve-upcoming'
+    | 'grainline-fold-upcoming'
+    | 'pleat-fullness-upcoming'
+    | 'grade-rule-upcoming'
+    | 'piece-trace-upcoming';
   label: string;
   shortKey?: string;
   description: string;
   available: boolean;
   unavailableReason?: string;
   actionType: 'mode' | 'instant';
+  flyoutGroup?: ToolFlyoutGroupId;
 }
 
 export const ENVIRONMENT_TOOLS: Record<StudioEnvironment, readonly ToolDefinition[]> = {
@@ -198,7 +189,35 @@ export const ENVIRONMENT_TOOLS: Record<StudioEnvironment, readonly ToolDefinitio
       shortKey: 'V',
       description: 'Select, drag, group, or marquee-select pattern pieces on the CAD board',
       available: true,
-      actionType: 'mode'
+      actionType: 'mode',
+      flyoutGroup: 'select-navigate'
+    },
+    {
+      id: 'pan',
+      label: 'Pan Viewport',
+      shortKey: 'H',
+      description: 'Pan pattern drafting viewport (or hold Space + drag)',
+      available: true,
+      actionType: 'mode',
+      flyoutGroup: 'select-navigate'
+    },
+    {
+      id: 'zoom-in',
+      label: 'Zoom In',
+      shortKey: '+',
+      description: 'Zoom into 2D pattern canvas (+20%)',
+      available: true,
+      actionType: 'instant',
+      flyoutGroup: 'select-navigate'
+    },
+    {
+      id: 'zoom-out',
+      label: 'Zoom Out',
+      shortKey: '-',
+      description: 'Zoom out of 2D pattern canvas (-20%)',
+      available: true,
+      actionType: 'instant',
+      flyoutGroup: 'select-navigate'
     },
     {
       id: 'inspect-entity',
@@ -206,7 +225,8 @@ export const ENVIRONMENT_TOOLS: Record<StudioEnvironment, readonly ToolDefinitio
       shortKey: 'I',
       description: 'Read-only inspection of vertices, edges, cubic curves, control handles, notches & darts',
       available: true,
-      actionType: 'mode'
+      actionType: 'mode',
+      flyoutGroup: 'inspect-measure'
     },
     {
       id: 'measure-preview',
@@ -214,47 +234,8 @@ export const ENVIRONMENT_TOOLS: Record<StudioEnvironment, readonly ToolDefinitio
       shortKey: 'M',
       description: 'Advisory drafting measurements: pair distances, straight edges, vertex angles & cubic arc lengths (non-certified)',
       available: true,
-      actionType: 'mode'
-    },
-    {
-      id: 'pan',
-      label: 'Pan Viewport',
-      shortKey: 'H',
-      description: 'Pan pattern drafting viewport',
-      available: true,
-      actionType: 'mode'
-    },
-    {
-      id: 'zoom-in',
-      label: 'Zoom In',
-      shortKey: '+',
-      description: 'Zoom into 2D pattern canvas (+15%)',
-      available: true,
-      actionType: 'instant'
-    },
-    {
-      id: 'zoom-out',
-      label: 'Zoom Out',
-      shortKey: '-',
-      description: 'Zoom out of 2D pattern canvas (-15%)',
-      available: true,
-      actionType: 'instant'
-    },
-    {
-      id: 'visual-note',
-      label: 'Drafting Guide Note',
-      shortKey: 'G',
-      description: 'Add an unverified drafting callout note (undoable, non-canonical)',
-      available: true,
-      actionType: 'instant'
-    },
-    {
-      id: 'edit-contour',
-      label: 'Edit Contour',
-      shortKey: 'A',
-      description: 'Proposal-based sew-contour vertex, Bézier handle, subdivision & controlled approximation editing (unverified visual proposal)',
-      available: true,
-      actionType: 'mode'
+      actionType: 'mode',
+      flyoutGroup: 'inspect-measure'
     },
     {
       id: 'seam-walk',
@@ -262,7 +243,27 @@ export const ENVIRONMENT_TOOLS: Record<StudioEnvironment, readonly ToolDefinitio
       shortKey: 'W',
       description: 'Seam correspondence pairing, interactive walking, ease comparison & advisory sew-contour endpoint trueing',
       available: true,
-      actionType: 'mode'
+      actionType: 'mode',
+      flyoutGroup: 'inspect-measure'
+    },
+    {
+      id: 'edit-contour',
+      label: 'Edit Contour',
+      shortKey: 'A',
+      description: 'Proposal-based sew-contour vertex, Bézier handle, subdivision & controlled approximation editing (unverified visual proposal)',
+      available: true,
+      actionType: 'mode',
+      flyoutGroup: 'contour-curves'
+    },
+    {
+      id: 'draft-curve-upcoming',
+      label: 'Draft Curve',
+      shortKey: 'P',
+      description: 'Interactive freeform cubic curve drafting into proposal layer',
+      available: false,
+      unavailableReason: 'Not yet implemented — requires proposal-layer curve drafting tool',
+      actionType: 'mode',
+      flyoutGroup: 'contour-curves'
     },
     {
       id: 'construction-draw',
@@ -270,7 +271,8 @@ export const ENVIRONMENT_TOOLS: Record<StudioEnvironment, readonly ToolDefinitio
       shortKey: 'L',
       description: 'Author non-cutting construction lines, reference axes, circles, internal lines & geometric constraints',
       available: true,
-      actionType: 'mode'
+      actionType: 'mode',
+      flyoutGroup: 'internal-construction'
     },
     {
       id: 'notch-drill',
@@ -278,7 +280,26 @@ export const ENVIRONMENT_TOOLS: Record<StudioEnvironment, readonly ToolDefinitio
       shortKey: 'N',
       description: 'Place anchored sew-edge notches and interior drill holes with lineage reprojection',
       available: true,
-      actionType: 'mode'
+      actionType: 'mode',
+      flyoutGroup: 'internal-construction'
+    },
+    {
+      id: 'grainline-fold-upcoming',
+      label: 'Grainline / Fold',
+      shortKey: 'G',
+      description: 'Edit piece grainline orientation and fold-edge annotations',
+      available: false,
+      unavailableReason: 'Not yet implemented — baseline grainlines remain read-only from C0 source',
+      actionType: 'mode',
+      flyoutGroup: 'internal-construction'
+    },
+    {
+      id: 'visual-note',
+      label: 'Drafting Guide Note',
+      description: 'Add an unverified drafting callout note (undoable, non-canonical)',
+      available: true,
+      actionType: 'instant',
+      flyoutGroup: 'internal-construction'
     },
     {
       id: 'dart-author',
@@ -286,7 +307,18 @@ export const ENVIRONMENT_TOOLS: Record<StudioEnvironment, readonly ToolDefinitio
       shortKey: 'D',
       description: 'Author proposal darts, slash-and-spread transfer, C0 bodice dart bridge & conservation checks',
       available: true,
-      actionType: 'mode'
+      actionType: 'mode',
+      flyoutGroup: 'shaping'
+    },
+    {
+      id: 'pleat-fullness-upcoming',
+      label: 'Pleat / Fullness',
+      shortKey: 'E',
+      description: 'Slash-and-spread pleats and gather fullness manipulation',
+      available: false,
+      unavailableReason: 'Not yet implemented — planned beyond NP-2 baseline scope',
+      actionType: 'mode',
+      flyoutGroup: 'shaping'
     },
     {
       id: 'allowance-rule',
@@ -294,7 +326,113 @@ export const ENVIRONMENT_TOOLS: Record<StudioEnvironment, readonly ToolDefinitio
       shortKey: 'S',
       description: 'Declarative per-piece/per-segment allowance rules, corner join styles & production annotations (no TS cut offsets)',
       available: true,
-      actionType: 'mode'
+      actionType: 'mode',
+      flyoutGroup: 'production-rules'
+    },
+    {
+      id: 'grade-rule-upcoming',
+      label: 'Grade Rule Editor',
+      shortKey: 'K',
+      description: 'Edit per-vertex cardinal grading deltas (advisory grading view is available via Grading mode)',
+      available: false,
+      unavailableReason: 'Read-only advisory grading nest is active; direct grade-rule authoring is gated behind Gate Auth-2',
+      actionType: 'mode',
+      flyoutGroup: 'production-rules'
+    },
+    {
+      id: 'piece-trace-upcoming',
+      label: 'Piece Trace',
+      shortKey: 'T',
+      description: 'Trace closed internal regions into extracted facing or lining pieces',
+      available: false,
+      unavailableReason: 'Not yet implemented — requires closed-region extraction kernel',
+      actionType: 'mode',
+      flyoutGroup: 'production-rules'
+    }
+  ],
+  'simulation-3d': [
+    {
+      id: 'select',
+      label: 'Select 3D Panel',
+      shortKey: 'V',
+      description: 'Select garment mesh panels or avatar zones in the 3D viewport',
+      available: true,
+      actionType: 'mode',
+      flyoutGroup: 'sim-navigate'
+    },
+    {
+      id: 'orbit-camera',
+      label: 'Orbit Camera',
+      shortKey: 'O',
+      description: 'Orbit the 3D camera around the garment and parametric avatar',
+      available: true,
+      actionType: 'mode',
+      flyoutGroup: 'sim-navigate'
+    },
+    {
+      id: 'pan',
+      label: 'Pan 3D Camera',
+      shortKey: 'H',
+      description: 'Pan the 3D viewport camera',
+      available: true,
+      actionType: 'mode',
+      flyoutGroup: 'sim-navigate'
+    },
+    {
+      id: 'cloth-pin',
+      label: '3D Cloth Pin',
+      shortKey: 'P',
+      description: 'Pin or release cloth vertices on the advisory 3D garment mesh (asynchronous worker solver)',
+      available: true,
+      actionType: 'mode',
+      flyoutGroup: 'sim-drape'
+    },
+    {
+      id: 'inspect-fit',
+      label: 'Inspect Advisory Fit',
+      shortKey: 'F',
+      description: 'Inspect strain, pressure, ease clearance, and AC-09 physical validation records',
+      available: true,
+      actionType: 'mode',
+      flyoutGroup: 'sim-review'
+    },
+    {
+      id: 'visual-note',
+      label: 'Fit Review Note',
+      shortKey: 'N',
+      description: 'Add an unverified review note (undoable, non-canonical)',
+      available: true,
+      actionType: 'instant',
+      flyoutGroup: 'sim-review'
+    }
+  ],
+  production: [
+    {
+      id: 'select',
+      label: 'Select Production Entity',
+      shortKey: 'V',
+      description: 'Inspect garment pieces, BOM items, or release gates',
+      available: true,
+      actionType: 'mode',
+      flyoutGroup: 'prod-review'
+    },
+    {
+      id: 'production-audit',
+      label: 'Preflight & Release Audit',
+      shortKey: 'A',
+      description: 'Review manufacturing preflight, SA disclosures, and fail-closed export gates',
+      available: true,
+      actionType: 'mode',
+      flyoutGroup: 'prod-review'
+    },
+    {
+      id: 'visual-note',
+      label: 'Production Review Note',
+      shortKey: 'N',
+      description: 'Add an unverified review note (undoable, non-canonical)',
+      available: true,
+      actionType: 'instant',
+      flyoutGroup: 'prod-review'
     }
   ],
   'simulation-production': [
@@ -318,7 +456,15 @@ export const ENVIRONMENT_TOOLS: Record<StudioEnvironment, readonly ToolDefinitio
       id: 'inspect-fit',
       label: 'Inspect Prototype Fit',
       shortKey: 'F',
-      description: 'Switch to prototype 3D drape & AC-09 physical validation view',
+      description: 'Switch to dedicated 3D Simulation environment',
+      available: true,
+      actionType: 'mode'
+    },
+    {
+      id: 'cloth-pin',
+      label: '3D Cloth Pin',
+      shortKey: 'P',
+      description: 'Pin or release vertices in the 3D Simulation environment',
       available: true,
       actionType: 'mode'
     },
@@ -329,14 +475,6 @@ export const ENVIRONMENT_TOOLS: Record<StudioEnvironment, readonly ToolDefinitio
       description: 'Add an unverified review note (undoable, non-canonical)',
       available: true,
       actionType: 'instant'
-    },
-    {
-      id: 'cloth-pin-upcoming',
-      label: '3D Cloth Pinning',
-      description: 'Interactive Three.js garment pinning planned for UX-2.4',
-      available: false,
-      unavailableReason: 'Planned for UX-2.4 3D Simulation',
-      actionType: 'mode'
     }
   ]
 };
@@ -379,6 +517,9 @@ export interface ViewportHistoryEntry {
 export interface ViewportInteractionState {
   activeEnvironment: StudioEnvironment;
   simProdSubView: SimulationProductionSubView;
+  splitView2d3d: boolean;
+  commandPaletteOpen: boolean;
+  viewportWidth: number;
   selectedEntity: SelectedEntity | null;
   hoveredEntity: HoveredEntityRef | null;
   selectedLayerIds: readonly string[];
@@ -417,7 +558,7 @@ export function resolveEnvironmentForWorkspaceTab(tab: WorkspaceTab): {
     case 'pattern-cad':
       return { environment: 'pattern-atelier' };
     case 'production':
-      return { environment: 'simulation-production' };
+      return { environment: 'production' };
     case 'specification':
       return { environment: 'pattern-atelier', dockOpen: true, dockTab: 'tech-spec' };
     case 'measurements':
@@ -431,6 +572,8 @@ export function resolveWorkspaceTabForEnvironment(env: StudioEnvironment): Works
       return 'studio';
     case 'pattern-atelier':
       return 'pattern-cad';
+    case 'simulation-3d':
+    case 'production':
     case 'simulation-production':
       return 'production';
   }
@@ -438,28 +581,50 @@ export function resolveWorkspaceTabForEnvironment(env: StudioEnvironment): Works
 
 export function extractSelectedPieceId(entity: SelectedEntity | null): string | null {
   if (!entity) return null;
-  if (entity.kind === 'pattern-piece') return entity.pieceId;
-  if (entity.kind === 'seam') return entity.pieceId;
-  if (entity.kind === 'garment-element' && entity.pieceId) return entity.pieceId;
-  if (entity.kind === 'simulation-entity' && entity.pieceId) return entity.pieceId;
-  if (entity.kind === 'production-entity' && entity.pieceId) return entity.pieceId;
-  return null;
+  switch (entity.kind) {
+    case 'pattern-piece':
+    case 'pattern-vertex':
+    case 'pattern-segment':
+    case 'pattern-feature':
+    case 'seam':
+    case 'simulation-panel':
+      return entity.pieceId;
+    case 'garment-element':
+    case 'simulation-entity':
+    case 'simulation-pin':
+    case 'production-entity':
+    case 'diagnostic-finding':
+      return entity.pieceId ?? null;
+    default:
+      return null;
+  }
 }
 
 export function createInitialViewportState(options?: {
   initialEnvironment?: StudioEnvironment;
   initialInspectorOpen?: boolean;
   initialLayersPanelOpen?: boolean;
+  initialViewportWidth?: number;
 }): ViewportInteractionState {
+  const initialEnv = options?.initialEnvironment ?? 'creative-studio';
+  const viewportWidth = options?.initialViewportWidth ?? 1440;
+  const canonical = resolveCanonicalEnvironment(initialEnv, 'production-overview');
+  const policy = computeResponsivePanelPolicy(viewportWidth, canonical);
+
   return {
-    activeEnvironment: options?.initialEnvironment ?? 'creative-studio',
+    activeEnvironment: initialEnv,
     simProdSubView: 'production-overview',
+    splitView2d3d: false,
+    commandPaletteOpen: false,
+    viewportWidth,
     selectedEntity: null,
     hoveredEntity: null,
     selectedLayerIds: [],
     activeToolByEnv: {
       'creative-studio': 'select',
       'pattern-atelier': 'select',
+      'simulation-3d': 'select',
+      production: 'select',
       'simulation-production': 'select'
     },
     camera: {
@@ -471,8 +636,8 @@ export function createInitialViewportState(options?: {
       showGrid: true,
       showOverlayNotes: true
     },
-    inspectorOpen: options?.initialInspectorOpen ?? true,
-    layersPanelOpen: options?.initialLayersPanelOpen ?? true,
+    inspectorOpen: options?.initialInspectorOpen ?? policy.defaultInspectorOpen,
+    layersPanelOpen: options?.initialLayersPanelOpen ?? policy.defaultOrganizerOpen,
     briefDrawerOpen: false,
     snapEnabled: true,
     gridMode: 'dots',
@@ -513,6 +678,11 @@ function pushUndoHistory(
 export type ViewportInteractionAction =
   | { type: 'SET_ENVIRONMENT'; environment: StudioEnvironment }
   | { type: 'SET_SIM_PROD_SUBVIEW'; subView: SimulationProductionSubView }
+  | { type: 'SET_SPLIT_VIEW_2D_3D'; enabled: boolean }
+  | { type: 'TOGGLE_SPLIT_VIEW_2D_3D' }
+  | { type: 'SET_COMMAND_PALETTE_OPEN'; open: boolean }
+  | { type: 'TOGGLE_COMMAND_PALETTE' }
+  | { type: 'SET_VIEWPORT_WIDTH'; width: number }
   | { type: 'SELECT_ENTITY'; entity: SelectedEntity | null; recordHistory?: boolean }
   | { type: 'SET_HOVERED_ENTITY'; entity: HoveredEntityRef | null }
   | { type: 'SET_SELECTED_LAYER_IDS'; layerIds: readonly string[] }
@@ -555,19 +725,111 @@ export function viewportInteractionReducer(
 ): ViewportInteractionState {
   switch (action.type) {
     case 'SET_ENVIRONMENT': {
-      if (state.activeEnvironment === action.environment) return state;
+      const nextCanonical = resolveCanonicalEnvironment(action.environment, state.simProdSubView);
+      const prevCanonical = resolveCanonicalEnvironment(state.activeEnvironment, state.simProdSubView);
+      const nextPolicy = computeResponsivePanelPolicy(state.viewportWidth, nextCanonical);
+      const nextSplit =
+        state.splitView2d3d &&
+        (nextCanonical === 'pattern-atelier' || nextCanonical === 'simulation-3d');
+
+      // When entering Pattern Atelier, collapse organizer by default so CAD canvas gets >=72% area
+      const nextLayersOpen =
+        nextCanonical !== prevCanonical
+          ? nextCanonical === 'pattern-atelier'
+            ? false
+            : nextPolicy.defaultOrganizerOpen
+          : state.layersPanelOpen;
+
+      if (state.activeEnvironment === action.environment && state.splitView2d3d === nextSplit) {
+        return state;
+      }
       return {
         ...state,
         activeEnvironment: action.environment,
+        simProdSubView:
+          action.environment === 'simulation-3d'
+            ? 'prototype-drape-3d'
+            : action.environment === 'production'
+              ? 'production-overview'
+              : state.simProdSubView,
+        splitView2d3d: nextSplit,
+        layersPanelOpen: nextLayersOpen,
         hoveredEntity: null
       };
     }
 
     case 'SET_SIM_PROD_SUBVIEW': {
-      if (state.simProdSubView === action.subView) return state;
+      const nextEnv: StudioEnvironment =
+        state.activeEnvironment === 'simulation-production'
+          ? 'simulation-production'
+          : action.subView === 'prototype-drape-3d'
+            ? 'simulation-3d'
+            : 'production';
+      if (state.simProdSubView === action.subView && state.activeEnvironment === nextEnv) {
+        return state;
+      }
       return {
         ...state,
+        activeEnvironment: nextEnv,
         simProdSubView: action.subView
+      };
+    }
+
+    case 'SET_SPLIT_VIEW_2D_3D': {
+      const canonical = resolveCanonicalEnvironment(state.activeEnvironment, state.simProdSubView);
+      const nextEnv: StudioEnvironment =
+        action.enabled && canonical !== 'pattern-atelier' && canonical !== 'simulation-3d'
+          ? 'pattern-atelier'
+          : state.activeEnvironment;
+      return {
+        ...state,
+        activeEnvironment: nextEnv,
+        splitView2d3d: action.enabled,
+        layersPanelOpen: action.enabled ? false : state.layersPanelOpen
+      };
+    }
+
+    case 'TOGGLE_SPLIT_VIEW_2D_3D': {
+      const nextEnabled = !state.splitView2d3d;
+      const canonical = resolveCanonicalEnvironment(state.activeEnvironment, state.simProdSubView);
+      const nextEnv: StudioEnvironment =
+        nextEnabled && canonical !== 'pattern-atelier' && canonical !== 'simulation-3d'
+          ? 'pattern-atelier'
+          : state.activeEnvironment;
+      return {
+        ...state,
+        activeEnvironment: nextEnv,
+        splitView2d3d: nextEnabled,
+        layersPanelOpen: nextEnabled ? false : state.layersPanelOpen
+      };
+    }
+
+    case 'SET_COMMAND_PALETTE_OPEN':
+      return state.commandPaletteOpen === action.open
+        ? state
+        : { ...state, commandPaletteOpen: action.open };
+
+    case 'TOGGLE_COMMAND_PALETTE':
+      return { ...state, commandPaletteOpen: !state.commandPaletteOpen };
+
+    case 'SET_VIEWPORT_WIDTH': {
+      const prevWidth = state.viewportWidth;
+      const nextWidth = action.width;
+      if (prevWidth === nextWidth) return state;
+      let nextLayers = state.layersPanelOpen;
+      let nextInspector = state.inspectorOpen;
+      if (prevWidth >= 1280 && nextWidth < 1280) {
+        nextLayers = false;
+      }
+      if (prevWidth >= 1024 && nextWidth < 1024) {
+        nextInspector = false;
+        nextLayers = false;
+      }
+      return {
+        ...state,
+        viewportWidth: nextWidth,
+        layersPanelOpen: nextLayers,
+        inspectorOpen: nextInspector
       };
     }
 
@@ -675,21 +937,55 @@ export function viewportInteractionReducer(
       };
     }
 
-    case 'SET_INSPECTOR_OPEN':
-      return state.inspectorOpen === action.open
-        ? state
-        : { ...state, inspectorOpen: action.open };
+    case 'SET_INSPECTOR_OPEN': {
+      const canonical = resolveCanonicalEnvironment(state.activeEnvironment, state.simProdSubView);
+      const policy = computeResponsivePanelPolicy(state.viewportWidth, canonical);
+      const closeLayers = action.open && policy.mutuallyExclusiveDrawers;
+      if (state.inspectorOpen === action.open && (!closeLayers || !state.layersPanelOpen)) {
+        return state;
+      }
+      return {
+        ...state,
+        inspectorOpen: action.open,
+        layersPanelOpen: closeLayers ? false : state.layersPanelOpen
+      };
+    }
 
-    case 'TOGGLE_INSPECTOR':
-      return { ...state, inspectorOpen: !state.inspectorOpen };
+    case 'TOGGLE_INSPECTOR': {
+      const nextOpen = !state.inspectorOpen;
+      const canonical = resolveCanonicalEnvironment(state.activeEnvironment, state.simProdSubView);
+      const policy = computeResponsivePanelPolicy(state.viewportWidth, canonical);
+      return {
+        ...state,
+        inspectorOpen: nextOpen,
+        layersPanelOpen: nextOpen && policy.mutuallyExclusiveDrawers ? false : state.layersPanelOpen
+      };
+    }
 
-    case 'SET_LAYERS_PANEL_OPEN':
-      return state.layersPanelOpen === action.open
-        ? state
-        : { ...state, layersPanelOpen: action.open };
+    case 'SET_LAYERS_PANEL_OPEN': {
+      const canonical = resolveCanonicalEnvironment(state.activeEnvironment, state.simProdSubView);
+      const policy = computeResponsivePanelPolicy(state.viewportWidth, canonical);
+      const closeInspector = action.open && policy.mutuallyExclusiveDrawers;
+      if (state.layersPanelOpen === action.open && (!closeInspector || !state.inspectorOpen)) {
+        return state;
+      }
+      return {
+        ...state,
+        layersPanelOpen: action.open,
+        inspectorOpen: closeInspector ? false : state.inspectorOpen
+      };
+    }
 
-    case 'TOGGLE_LAYERS_PANEL':
-      return { ...state, layersPanelOpen: !state.layersPanelOpen };
+    case 'TOGGLE_LAYERS_PANEL': {
+      const nextOpen = !state.layersPanelOpen;
+      const canonical = resolveCanonicalEnvironment(state.activeEnvironment, state.simProdSubView);
+      const policy = computeResponsivePanelPolicy(state.viewportWidth, canonical);
+      return {
+        ...state,
+        layersPanelOpen: nextOpen,
+        inspectorOpen: nextOpen && policy.mutuallyExclusiveDrawers ? false : state.inspectorOpen
+      };
+    }
 
     case 'SET_BRIEF_DRAWER_OPEN':
       return state.briefDrawerOpen === action.open
@@ -830,7 +1126,12 @@ export function viewportInteractionReducer(
 export interface ViewportInteractionContextValue {
   state: ViewportInteractionState;
   activeEnvironment: StudioEnvironment;
+  canonicalEnvironment: CanonicalEnvironment;
   simProdSubView: SimulationProductionSubView;
+  splitView2d3d: boolean;
+  commandPaletteOpen: boolean;
+  viewportWidth: number;
+  responsivePolicy: ResponsivePanelPolicy;
   selectedEntity: SelectedEntity | null;
   selectedPieceId: string | null;
   hoveredEntity: HoveredEntityRef | null;
@@ -852,6 +1153,10 @@ export interface ViewportInteractionContextValue {
 
   setEnvironment: (env: StudioEnvironment) => void;
   setSimProdSubView: (subView: SimulationProductionSubView) => void;
+  setSplitView2d3d: (enabled: boolean) => void;
+  toggleSplitView2d3d: () => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  toggleCommandPalette: () => void;
   selectEntity: (entity: SelectedEntity | null, recordHistory?: boolean) => void;
   setHoveredEntity: (entity: HoveredEntityRef | null) => void;
   setSelectedLayerIds: (layerIds: readonly string[]) => void;
@@ -882,14 +1187,9 @@ export interface ViewportInteractionContextValue {
 
 const ViewportInteractionContext = createContext<ViewportInteractionContextValue | null>(null);
 
-function detectDesktopInitialInspector(): boolean {
-  if (typeof window === 'undefined') return true;
-  return window.innerWidth >= 1024;
-}
-
-function detectDesktopInitialLayersPanel(): boolean {
-  if (typeof window === 'undefined') return true;
-  return window.innerWidth >= 1280;
+function detectInitialViewportWidth(): number {
+  if (typeof window === 'undefined') return 1440;
+  return window.innerWidth;
 }
 
 export interface ViewportInteractionProviderProps {
@@ -905,28 +1205,20 @@ export const ViewportInteractionProvider: React.FC<ViewportInteractionProviderPr
     viewportInteractionReducer,
     {
       initialEnvironment,
-      initialInspectorOpen: detectDesktopInitialInspector(),
-      initialLayersPanelOpen: detectDesktopInitialLayersPanel()
+      initialViewportWidth: detectInitialViewportWidth()
     },
     createInitialViewportState
   );
 
-  const prevWidthRef = useRef<number>(
-    typeof window !== 'undefined' ? window.innerWidth : 1440
-  );
+  const prevWidthRef = useRef<number>(detectInitialViewportWidth());
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onResize = () => {
       const nextWidth = window.innerWidth;
-      const prevWidth = prevWidthRef.current;
+      if (nextWidth === prevWidthRef.current) return;
       prevWidthRef.current = nextWidth;
-      if (prevWidth >= 1280 && nextWidth < 1280) {
-        dispatch({ type: 'SET_LAYERS_PANEL_OPEN', open: false });
-      }
-      if (prevWidth >= 1024 && nextWidth < 1024) {
-        dispatch({ type: 'SET_INSPECTOR_OPEN', open: false });
-      }
+      dispatch({ type: 'SET_VIEWPORT_WIDTH', width: nextWidth });
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
@@ -938,6 +1230,22 @@ export const ViewportInteractionProvider: React.FC<ViewportInteractionProviderPr
 
   const setSimProdSubView = useCallback((subView: SimulationProductionSubView) => {
     dispatch({ type: 'SET_SIM_PROD_SUBVIEW', subView });
+  }, []);
+
+  const setSplitView2d3d = useCallback((enabled: boolean) => {
+    dispatch({ type: 'SET_SPLIT_VIEW_2D_3D', enabled });
+  }, []);
+
+  const toggleSplitView2d3d = useCallback(() => {
+    dispatch({ type: 'TOGGLE_SPLIT_VIEW_2D_3D' });
+  }, []);
+
+  const setCommandPaletteOpen = useCallback((open: boolean) => {
+    dispatch({ type: 'SET_COMMAND_PALETTE_OPEN', open });
+  }, []);
+
+  const toggleCommandPalette = useCallback(() => {
+    dispatch({ type: 'TOGGLE_COMMAND_PALETTE' });
   }, []);
 
   const selectEntity = useCallback((entity: SelectedEntity | null, recordHistory?: boolean) => {
@@ -1044,16 +1352,33 @@ export const ViewportInteractionProvider: React.FC<ViewportInteractionProviderPr
     dispatch({ type: 'RESET_EPHEMERAL_STATE' });
   }, []);
 
+  const canonicalEnvironment = resolveCanonicalEnvironment(
+    state.activeEnvironment,
+    state.simProdSubView
+  );
+  const responsivePolicy = useMemo(
+    () => computeResponsivePanelPolicy(state.viewportWidth, canonicalEnvironment),
+    [state.viewportWidth, canonicalEnvironment]
+  );
+
   const value = useMemo<ViewportInteractionContextValue>(
     () => ({
       state,
       activeEnvironment: state.activeEnvironment,
+      canonicalEnvironment,
       simProdSubView: state.simProdSubView,
+      splitView2d3d: state.splitView2d3d,
+      commandPaletteOpen: state.commandPaletteOpen,
+      viewportWidth: state.viewportWidth,
+      responsivePolicy,
       selectedEntity: state.selectedEntity,
       selectedPieceId: extractSelectedPieceId(state.selectedEntity),
       hoveredEntity: state.hoveredEntity,
       selectedLayerIds: state.selectedLayerIds,
-      activeTool: state.activeToolByEnv[state.activeEnvironment],
+      activeTool:
+        state.activeToolByEnv[canonicalEnvironment] ??
+        state.activeToolByEnv[state.activeEnvironment] ??
+        'select',
       camera: state.camera,
       inspectorOpen: state.inspectorOpen,
       layersPanelOpen: state.layersPanelOpen,
@@ -1069,6 +1394,10 @@ export const ViewportInteractionProvider: React.FC<ViewportInteractionProviderPr
       historyFuture: state.historyFuture,
       setEnvironment,
       setSimProdSubView,
+      setSplitView2d3d,
+      toggleSplitView2d3d,
+      setCommandPaletteOpen,
+      toggleCommandPalette,
       selectEntity,
       setHoveredEntity,
       setSelectedLayerIds,
@@ -1098,8 +1427,14 @@ export const ViewportInteractionProvider: React.FC<ViewportInteractionProviderPr
     }),
     [
       state,
+      canonicalEnvironment,
+      responsivePolicy,
       setEnvironment,
       setSimProdSubView,
+      setSplitView2d3d,
+      toggleSplitView2d3d,
+      setCommandPaletteOpen,
+      toggleCommandPalette,
       selectEntity,
       setHoveredEntity,
       setSelectedLayerIds,

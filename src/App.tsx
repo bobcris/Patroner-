@@ -16,7 +16,10 @@ import { PatternWorkspace } from './features/pattern-workspace/PatternWorkspace'
 import { PatternAtelierViewProvider } from './features/pattern-workspace/PatternAtelierViewContext';
 import { PatternProposalSummaryProvider } from './features/pattern-workspace/PatternProposalSummaryContext';
 import { WorkspaceIntelligenceProvider } from './features/pattern-workspace/WorkspaceIntelligenceContext';
+import { SimulationRuntimeProvider } from './features/simulation-3d/runtime/SimulationRuntimeContext';
+import { Simulation3DWorkspace } from './features/simulation-3d/Simulation3DWorkspace';
 import { ProductionOverview } from './features/production/ProductionOverview';
+import { ProductionWorkspace } from './features/production/ProductionWorkspace';
 
 const ConnectedVisualWorkspace: React.FC = () => {
   const {
@@ -50,13 +53,29 @@ const ConnectedVisualWorkspace: React.FC = () => {
   const {
     activeTool,
     setEnvironment,
-    setSimProdSubView,
     openDockTab,
     selectedPieceId,
     selectEntity,
     camera,
     updateCamera
   } = useViewportInteraction();
+
+  const renderProductionOverview = () => (
+    <ProductionOverview
+      currentSpec={currentSpec}
+      measurements={measurements}
+      activeSize={activeSize}
+      measurementProvenance={measurementProvenance}
+      measurementApprovalState={measurementApprovalState}
+      measurementProvenanceEvidence={measurementProvenanceEvidence}
+      workspaceBundle={workspaceBundle}
+      bomControls={bomControls}
+      onChangeBomControls={setBomControls}
+      onCommitProductionBaseline={commitProductionBaseline}
+      onSyncWorkingDraftSnapshot={syncWorkingDraftSnapshot}
+      onNavigateToCAD={() => setEnvironment('pattern-atelier')}
+    />
+  );
 
   return (
     <VisualStudioShell
@@ -103,10 +122,7 @@ const ConnectedVisualWorkspace: React.FC = () => {
           onToggleRequireApprovedGovernance={setRequireApprovedGovernance}
           onCommitProductionBaseline={commitProductionBaseline}
           onSyncWorkingDraftSnapshot={syncWorkingDraftSnapshot}
-          onNavigateToProduction={() => {
-            setEnvironment('simulation-production');
-            setSimProdSubView('production-overview');
-          }}
+          onNavigateToProduction={() => setEnvironment('production')}
           onNavigateToMeasurements={() => openDockTab('sizing-ease')}
           onUpdateSpec={updateSpec}
           selectedPieceId={selectedPieceId}
@@ -134,27 +150,20 @@ const ConnectedVisualWorkspace: React.FC = () => {
             });
           }}
           externalZoom={camera.zoom}
-          onChangeZoom={nextZoom => updateCamera({ zoom: nextZoom }, `Set zoom ${Math.round(nextZoom * 100)}%`)}
+          onChangeZoom={nextZoom =>
+            updateCamera({ zoom: nextZoom }, `Set zoom ${Math.round(nextZoom * 100)}%`)
+          }
           activeTool={activeTool}
           showGrid={camera.showGrid}
         />
       )}
-      renderProductionOverview={() => (
-        <ProductionOverview
-          currentSpec={currentSpec}
-          measurements={measurements}
-          activeSize={activeSize}
-          measurementProvenance={measurementProvenance}
-          measurementApprovalState={measurementApprovalState}
-          measurementProvenanceEvidence={measurementProvenanceEvidence}
-          workspaceBundle={workspaceBundle}
-          bomControls={bomControls}
-          onChangeBomControls={setBomControls}
-          onCommitProductionBaseline={commitProductionBaseline}
-          onSyncWorkingDraftSnapshot={syncWorkingDraftSnapshot}
-          onNavigateToCAD={() => setEnvironment('pattern-atelier')}
-        />
+      renderSimulation3D={({ compactSplitMode }) => (
+        <Simulation3DWorkspace compactSplitMode={compactSplitMode} />
       )}
+      renderProductionWorkbench={() => (
+        <ProductionWorkspace renderProductionOverview={renderProductionOverview} />
+      )}
+      renderProductionOverview={renderProductionOverview}
     />
   );
 };
@@ -166,9 +175,11 @@ export default function App() {
         <PatternAtelierViewProvider>
           <PatternProposalSummaryProvider>
             <WorkspaceIntelligenceProvider>
-              <ViewportInteractionProvider>
-                <ConnectedVisualWorkspace />
-              </ViewportInteractionProvider>
+              <SimulationRuntimeProvider>
+                <ViewportInteractionProvider>
+                  <ConnectedVisualWorkspace />
+                </ViewportInteractionProvider>
+              </SimulationRuntimeProvider>
             </WorkspaceIntelligenceProvider>
           </PatternProposalSummaryProvider>
         </PatternAtelierViewProvider>

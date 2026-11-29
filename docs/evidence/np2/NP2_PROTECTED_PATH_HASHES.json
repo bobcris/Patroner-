@@ -1,0 +1,59 @@
+{
+  "program": "NP-2",
+  "date": "2026-11-29",
+  "hashingProcedure": "Sorted POSIX-relative file paths across each root set; per-file SHA-256 hex digest formatted as '<sha256>  <relpath>\\n'; outer SHA-256 computed over UTF-8 manifest string.",
+  "m00ProtectedPaths": {
+    "roots": [
+      "services/geometry-engine",
+      "packages/contracts",
+      "plan"
+    ],
+    "fileCount": 57,
+    "baselineSha256": "df8cb4e81550951432ada8fa1641cc088d32950fcc06ba823689acc9a7ef17a2",
+    "postNp2Sha256": "df8cb4e81550951432ada8fa1641cc088d32950fcc06ba823689acc9a7ef17a2",
+    "match": true
+  },
+  "allFrozenPaths": {
+    "roots": [
+      "services/geometry-engine",
+      "packages/contracts",
+      "plan",
+      "src/engine/drafting",
+      "src/engine/grading",
+      "src/engine/assembly",
+      "src/engine/production",
+      "src/engine/simulation",
+      "src/engine/fabric",
+      "src/engine/measurements",
+      "src/engine/prototype",
+      "src/engine/validation",
+      "src/features/pattern-workspace/contracts"
+    ],
+    "fileCount": 150,
+    "baselineSha256": "30c7b3332e98ae1038143a8c8f8153f08e7d92da0dd297b7f6623ab87b2fef7a",
+    "postNp2Sha256": "30c7b3332e98ae1038143a8c8f8153f08e7d92da0dd297b7f6623ab87b2fef7a",
+    "match": true
+  },
+  "preservedIndividualFiles": {
+    "src/features/fashion-studio/FashionStudio.tsx": {
+      "baselineSha256": "40fcee5d2471dbe129febf93d7f82833e313c28120a5ce15001e0996e2cc4fa3",
+      "postNp2Sha256": "40fcee5d2471dbe129febf93d7f82833e313c28120a5ce15001e0996e2cc4fa3",
+      "match": true
+    },
+    "src/components/layout/PlatformTopBar.tsx": {
+      "baselineSha256": "d5f4796fb3099cf44b873c75a31514703a6a5e573e28a0fd58a9a9c34aade22",
+      "postNp2Sha256": "d5f4796fb3099cf44b873c75a31514703a6a5e573e28a0fd58a9a9c34aade22",
+      "match": true
+    },
+    "src/components/layout/Header.tsx": {
+      "baselineSha256": "8e0cfac5d8d679bd52634e702acf1b4851092387b813c92547eb7f347d158ced",
+      "postNp2Sha256": "8e0cfac5d8d679bd52634e702acf1b4851092387b813c92547eb7f347d158ced",
+      "match": true
+    },
+    "src/features/production/ProductionOverview.tsx": {
+      "baselineSha256": "4a4079a40ddfc3606cdc7e5c958cec544fe8d870f8314b4e2edd3e89284f60ca",
+      "postNp2Sha256": "4a4079a40ddfc3606cdc7e5c958cec544fe8d870f8314b4e2edd3e89284f60ca",
+      "match": true
+    }
+  }
+}

@@ -33,21 +33,7 @@ import { buildUnifiedAssemblyGraph } from './unified-assembly-graph';
 import type { AssemblyScenarioMode } from './AssemblyInspectionPanel';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
-import {
-  AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
-  Compass,
-  Crosshair,
-  FolderPlus,
-  Layers,
-  Magnet,
-  PenTool,
-  Redo2,
-  Ruler,
-  Undo2,
-  Ungroup
-} from 'lucide-react';
+import { AlertTriangle, Compass } from 'lucide-react';
 import {
   SYNTHETIC_TEST_PROTOTYPE_CONFORMING,
   SYNTHETIC_TEST_PROTOTYPE_DISCREPANT
@@ -64,14 +50,15 @@ import {
 import { PatternCadCanvas } from './PatternCadCanvas';
 import { PatternAtelierStatusBar } from './PatternAtelierStatusBar';
 import { PatternLayersDrawer } from './PatternLayersDrawer';
-import { SNAP_INTERVAL_OPTIONS_CM } from './board-arrangement';
+import { PatternFloatingToolBar } from './PatternFloatingToolBar';
+import { PatternLayerVisibilityPopover } from './PatternLayerVisibilityPopover';
+import { PatternNumericHud } from './PatternNumericHud';
 import type { RenderPoint2D } from './contracts/pattern-render-artifact';
 import { useDevArtifactOverride } from './dev-artifact-override';
 import type { CadInspectableEntity } from './entity-hit-test';
 import {
   EMPTY_MEASUREMENT_SESSION,
   MeasureToolSubMode,
-  MeasurementEvaluation,
   MeasurementSession,
   applyMeasurementEntityClick,
   evaluateMeasurementSession,
@@ -134,19 +121,6 @@ const DEFAULT_LOCAL_LAYERS: PatternCadLayerVisibility = {
   showAllowanceRuleBadges: true,
   showProductionAnnotations: true
 };
-
-const LAYER_TOGGLE_ITEMS: ReadonlyArray<{
-  key: keyof PatternCadLayerVisibility;
-  label: string;
-  title: string;
-}> = [
-  { key: 'showSeamAllowance', label: 'Cut', title: 'Toggle seam allowance cut line' },
-  { key: 'showSewLines', label: 'Sew', title: 'Toggle stitch / sew line' },
-  { key: 'showGrainline', label: 'Grain', title: 'Toggle grainline arrows' },
-  { key: 'showNotches', label: 'Notch', title: 'Toggle seam notches' },
-  { key: 'showDarts', label: 'Dart', title: 'Toggle dart intake paths' },
-  { key: 'showDimensions', label: 'Dim', title: 'Toggle piece dimensions' }
-];
 
 export const PatternWorkspace: React.FC<PatternWorkspaceProps> = ({
   currentSpec,
@@ -641,614 +615,36 @@ export const PatternWorkspace: React.FC<PatternWorkspaceProps> = ({
   );
   const overlapCount = atelierCtx?.overlapAdvisories.length ?? 0;
 
+  const selectedPlacement =
+    selectedPiece && atelierCtx?.boardState.placementsByPieceId[selectedPiece.id]
+      ? atelierCtx.boardState.placementsByPieceId[selectedPiece.id]
+      : null;
+
+  const isLayersDrawerOpen = viewportCtx
+    ? viewportCtx.layersPanelOpen
+    : Boolean(atelierCtx?.layersDrawerOpen);
+
+  const handleToggleLayersDrawer = () => {
+    if (viewportCtx) {
+      viewportCtx.toggleLayersPanel();
+    } else if (atelierCtx) {
+      atelierCtx.setLayersDrawerOpen(!atelierCtx.layersDrawerOpen);
+    }
+  };
+
+  const handleOpenSimulation3D = () => {
+    if (viewportCtx) {
+      viewportCtx.setEnvironment('simulation-3d');
+    } else {
+      setCadViewMode('simulation');
+    }
+  };
+
   return (
     <div
       data-testid="pattern-atelier-workspace"
       className="w-full h-full flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-[#F5F4F0]"
     >
-      {/* Compact CAD Sub-Bar */}
-      <div
-        data-testid="pattern-atelier-subbar"
-        className="min-h-9 px-3 py-1 bg-[#F7F6F2] border-b border-neutral-300/90 flex flex-wrap items-center justify-between gap-2 shrink-0 text-[11px]"
-      >
-        {/* Left: Layers Drawer Toggle, View Mode Switcher & Contextual Controls */}
-        <div className="flex items-center gap-2 flex-wrap">
-          {atelierCtx && effectiveViewMode === 'pieces' && (
-            <button
-              type="button"
-              aria-pressed={atelierCtx.layersDrawerOpen}
-              data-testid="atelier-toggle-layers-btn"
-              onClick={() => atelierCtx.setLayersDrawerOpen(!atelierCtx.layersDrawerOpen)}
-              className={`px-2 py-0.5 rounded-xs border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                atelierCtx.layersDrawerOpen
-                  ? 'bg-neutral-900 text-white border-neutral-900'
-                  : 'bg-white text-neutral-700 border-neutral-300 hover:text-neutral-900'
-              }`}
-              title="Toggle Pattern-Piece Layers Drawer"
-            >
-              <Layers className="w-3 h-3" />
-              <span>Layers</span>
-            </button>
-          )}
-
-          {viewportCtx && effectiveViewMode === 'pieces' && (
-            <>
-              <button
-                type="button"
-                aria-pressed={activeTool === 'inspect-entity'}
-                data-testid="atelier-inspect-mode-btn"
-                onClick={() =>
-                  viewportCtx.setActiveTool(
-                    activeTool === 'inspect-entity' ? 'select' : 'inspect-entity',
-                    'pattern-atelier'
-                  )
-                }
-                className={`px-2 py-0.5 rounded-xs border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                  activeTool === 'inspect-entity'
-                    ? 'bg-teal-700 text-white border-teal-700'
-                    : 'bg-white text-neutral-700 border-neutral-300 hover:text-neutral-900'
-                }`}
-                title="Toggle Read-Only Geometry Inspection Mode (I)"
-              >
-                <Crosshair className="w-3 h-3" />
-                <span>{activeTool === 'inspect-entity' ? 'Inspecting (Read-Only)' : 'Inspect'}</span>
-              </button>
-
-              <button
-                type="button"
-                aria-pressed={activeTool === 'measure-preview'}
-                data-testid="atelier-measure-mode-btn"
-                onClick={() =>
-                  viewportCtx.setActiveTool(
-                    activeTool === 'measure-preview' ? 'select' : 'measure-preview',
-                    'pattern-atelier'
-                  )
-                }
-                className={`px-2 py-0.5 rounded-xs border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                  activeTool === 'measure-preview'
-                    ? 'bg-amber-700 text-white border-amber-700'
-                    : 'bg-white text-neutral-700 border-neutral-300 hover:text-neutral-900'
-                }`}
-                title="Toggle Advisory Precision Measurement Mode (M) — Non-certified"
-              >
-                <Ruler className="w-3 h-3" />
-                <span>{activeTool === 'measure-preview' ? 'Measuring (Advisory)' : 'Measure'}</span>
-              </button>
-
-              <button
-                type="button"
-                aria-pressed={activeTool === 'edit-contour'}
-                data-testid="atelier-edit-contour-mode-btn"
-                onClick={() =>
-                  viewportCtx.setActiveTool(
-                    activeTool === 'edit-contour' ? 'select' : 'edit-contour',
-                    'pattern-atelier'
-                  )
-                }
-                className={`px-2 py-0.5 rounded-xs border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                  activeTool === 'edit-contour'
-                    ? 'bg-indigo-700 text-white border-indigo-700'
-                    : atelierCtx?.proposalState?.hasEdits
-                      ? 'bg-indigo-50 text-indigo-900 border-indigo-300 hover:bg-indigo-100'
-                      : 'bg-white text-neutral-700 border-neutral-300 hover:text-neutral-900'
-                }`}
-                title="Toggle Proposal-Based Sew Contour Editing (A) — Unverified Visual Proposal"
-              >
-                <PenTool className="w-3 h-3" />
-                <span>
-                  {activeTool === 'edit-contour'
-                    ? 'Editing Contour (Proposal)'
-                    : atelierCtx?.proposalState?.hasEdits
-                      ? 'Edit Contour (Proposal)'
-                      : 'Edit Contour'}
-                </span>
-              </button>
-
-              {activeTool === 'measure-preview' && (
-                <div
-                  role="group"
-                  aria-label="Measurement target mode"
-                  data-testid="atelier-measure-submode-group"
-                  className="inline-flex items-center bg-white border border-amber-300 rounded-xs p-0.5"
-                >
-                  {(
-                    [
-                      { id: 'auto', label: 'Auto', title: 'Edges & curves measure directly; points start A→B distance (click vertex again to lock angle)' },
-                      { id: 'pair-distance', label: 'A→B', title: 'Measure point-to-point distance between any two clicked anchors' },
-                      { id: 'single-feature', label: 'Feature', title: 'Measure single vertex angle, straight edge, or cubic curve directly' }
-                    ] as const
-                  ).map(opt => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      aria-pressed={measureSubMode === opt.id}
-                      data-testid={`atelier-measure-submode-${opt.id}`}
-                      onClick={() => setMeasureSubMode(opt.id)}
-                      title={opt.title}
-                      className={`px-1.5 py-0.5 rounded-xs text-[10px] font-medium cursor-pointer transition-colors ${
-                        measureSubMode === opt.id
-                          ? 'bg-amber-700 text-white'
-                          : 'text-neutral-600 hover:text-neutral-900'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </>
-          )}
-
-          <div
-            role="tablist"
-            aria-label="Pattern Atelier View Mode"
-            className="inline-flex items-center bg-white border border-neutral-300 rounded-xs p-0.5"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveViewMode === 'pieces'}
-              data-testid="cad-mode-pieces"
-              onClick={() => setCadViewMode('pieces')}
-              className={`px-2 py-0.5 rounded-xs text-[11px] font-medium cursor-pointer transition-colors ${
-                effectiveViewMode === 'pieces'
-                  ? 'bg-neutral-900 text-white'
-                  : 'text-neutral-600 hover:text-neutral-900'
-              }`}
-            >
-              Pieces ({pieces.length})
-            </button>
-
-            {isCadSupported && (
-              <>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={effectiveViewMode === 'assembly'}
-                  data-testid="cad-mode-assembly"
-                  onClick={() => setCadViewMode('assembly')}
-                  className={`px-2 py-0.5 rounded-xs text-[11px] font-medium cursor-pointer transition-colors ${
-                    effectiveViewMode === 'assembly'
-                      ? 'bg-neutral-900 text-white'
-                      : 'text-neutral-600 hover:text-neutral-900'
-                  }`}
-                >
-                  Assembly
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={effectiveViewMode === 'grading'}
-                  data-testid="cad-mode-grading"
-                  onClick={() => setCadViewMode('grading')}
-                  className={`px-2 py-0.5 rounded-xs text-[11px] font-medium cursor-pointer transition-colors ${
-                    effectiveViewMode === 'grading'
-                      ? 'bg-neutral-900 text-white'
-                      : 'text-neutral-600 hover:text-neutral-900'
-                  }`}
-                >
-                  Grading
-                </button>
-                {currentSpec.garmentCategory === 'bodice' && (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={effectiveViewMode === 'fit'}
-                    data-testid="cad-mode-fit"
-                    onClick={() => setCadViewMode('fit')}
-                    className={`px-2 py-0.5 rounded-xs text-[11px] font-medium cursor-pointer transition-colors ${
-                      effectiveViewMode === 'fit'
-                        ? 'bg-neutral-900 text-white'
-                        : 'text-neutral-600 hover:text-neutral-900'
-                    }`}
-                  >
-                    Fit
-                  </button>
-                )}
-              </>
-            )}
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveViewMode === 'simulation'}
-              data-testid="cad-mode-simulation"
-              onClick={() => {
-                if (viewportCtx) {
-                  // WP-B4: Route to the single authoritative SimulationFitPanel in VisualStudioShell
-                  viewportCtx.setEnvironment('simulation-production');
-                  viewportCtx.setSimProdSubView('prototype-drape-3d');
-                } else {
-                  setCadViewMode('simulation');
-                }
-              }}
-              className={`px-2 py-0.5 rounded-xs text-[11px] font-medium cursor-pointer transition-colors ${
-                effectiveViewMode === 'simulation'
-                  ? 'bg-neutral-900 text-white'
-                  : 'text-neutral-600 hover:text-neutral-900'
-              }`}
-            >
-              3D Drape
-            </button>
-          </div>
-
-          {/* Dedicated Board Arrangement Undo/Redo & Centimeter Snapping Controls (Pieces Mode) */}
-          {atelierCtx && effectiveViewMode === 'pieces' && (
-            <div className="flex items-center gap-1 border-l border-neutral-300 pl-2">
-              <button
-                type="button"
-                disabled={!atelierCtx.canUndoBoard}
-                onClick={atelierCtx.undoBoard}
-                data-testid="atelier-undo-btn"
-                title="Undo CAD board arrangement (does not alter pattern geometry)"
-                aria-label="Undo board arrangement"
-                className={`p-1 rounded-xs border transition-colors ${
-                  atelierCtx.canUndoBoard
-                    ? 'bg-white text-neutral-800 border-neutral-300 hover:bg-neutral-100 cursor-pointer'
-                    : 'bg-neutral-100 text-neutral-400 border-neutral-200 cursor-not-allowed'
-                }`}
-              >
-                <Undo2 className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                disabled={!atelierCtx.canRedoBoard}
-                onClick={atelierCtx.redoBoard}
-                data-testid="atelier-redo-btn"
-                title="Redo CAD board arrangement"
-                aria-label="Redo board arrangement"
-                className={`p-1 rounded-xs border transition-colors ${
-                  atelierCtx.canRedoBoard
-                    ? 'bg-white text-neutral-800 border-neutral-300 hover:bg-neutral-100 cursor-pointer'
-                    : 'bg-neutral-100 text-neutral-400 border-neutral-200 cursor-not-allowed'
-                }`}
-              >
-                <Redo2 className="w-3 h-3" />
-              </button>
-
-              {(activeTool === 'edit-contour' || atelierCtx.proposalState?.hasEdits) && (
-                <>
-                  <span className="text-neutral-300 mx-0.5" aria-hidden="true">|</span>
-                  <div
-                    className="inline-flex items-center gap-1"
-                    data-testid="atelier-proposal-history-controls"
-                  >
-                    <span className="text-[10px] font-mono uppercase tracking-tight text-indigo-800 font-semibold">
-                      Proposal
-                    </span>
-                    <button
-                      type="button"
-                      disabled={!atelierCtx.canUndoProposal}
-                      onClick={atelierCtx.undoProposal}
-                      data-testid="atelier-proposal-undo-btn"
-                      title="Undo geometry proposal edit (Ctrl/Cmd+Z in Edit Contour mode)"
-                      aria-label="Undo geometry proposal"
-                      className={`p-1 rounded-xs border transition-colors ${
-                        atelierCtx.canUndoProposal
-                          ? 'bg-indigo-50 text-indigo-900 border-indigo-300 hover:bg-indigo-100 cursor-pointer'
-                          : 'bg-neutral-100 text-neutral-400 border-neutral-200 cursor-not-allowed'
-                      }`}
-                    >
-                      <Undo2 className="w-3 h-3" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!atelierCtx.canRedoProposal}
-                      onClick={atelierCtx.redoProposal}
-                      data-testid="atelier-proposal-redo-btn"
-                      title="Redo geometry proposal edit (Ctrl/Cmd+Shift+Z in Edit Contour mode)"
-                      aria-label="Redo geometry proposal"
-                      className={`p-1 rounded-xs border transition-colors ${
-                        atelierCtx.canRedoProposal
-                          ? 'bg-indigo-50 text-indigo-900 border-indigo-300 hover:bg-indigo-100 cursor-pointer'
-                          : 'bg-neutral-100 text-neutral-400 border-neutral-200 cursor-not-allowed'
-                      }`}
-                    >
-                      <Redo2 className="w-3 h-3" />
-                    </button>
-                    {atelierCtx.proposalState &&
-                      atelierCtx.proposalState.reconciliationStatus !== 'aligned' && (
-                        <span
-                          data-testid="atelier-stale-proposal-pill"
-                          className="px-1.5 py-0.5 rounded-xs border border-amber-400 bg-amber-100 text-amber-950 font-mono text-[10px] font-semibold"
-                        >
-                          Stale Proposal
-                        </span>
-                      )}
-                  </div>
-                </>
-              )}
-
-              <span className="text-neutral-300 mx-0.5" aria-hidden="true">|</span>
-
-              <button
-                type="button"
-                aria-pressed={atelierCtx.snapConfig.enabled}
-                data-testid="atelier-snap-toggle"
-                onClick={() =>
-                  atelierCtx.updateSnapConfig({ enabled: !atelierCtx.snapConfig.enabled })
-                }
-                title="Toggle centimeter grid & feature snapping (hold Alt while dragging to bypass)"
-                className={`px-1.5 py-0.5 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                  atelierCtx.snapConfig.enabled
-                    ? 'bg-neutral-900 text-white border-neutral-900'
-                    : 'bg-white text-neutral-500 border-neutral-300 hover:text-neutral-900'
-                }`}
-              >
-                <Magnet className="w-3 h-3" />
-                <span>Snap</span>
-              </button>
-              <select
-                aria-label="Snap grid interval in centimeters"
-                data-testid="atelier-snap-interval"
-                value={atelierCtx.snapConfig.gridIntervalCm}
-                disabled={!atelierCtx.snapConfig.enabled}
-                onChange={e =>
-                  atelierCtx.updateSnapConfig({ gridIntervalCm: Number(e.target.value) })
-                }
-                className="h-6 px-1 bg-white border border-neutral-300 rounded-xs text-[10px] font-mono text-neutral-800 cursor-pointer disabled:opacity-50"
-              >
-                {SNAP_INTERVAL_OPTIONS_CM.map(v => (
-                  <option key={v} value={v}>
-                    {v} cm
-                  </option>
-                ))}
-              </select>
-
-              {selectedIds.length >= 2 && (
-                <button
-                  type="button"
-                  onClick={() => atelierCtx.groupSelectedPieces()}
-                  data-testid="atelier-group-btn"
-                  title="Group selected pieces (Ctrl/Cmd+G)"
-                  className="px-1.5 py-0.5 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 text-neutral-800 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <FolderPlus className="w-3 h-3" />
-                  <span>Group</span>
-                </button>
-              )}
-              {hasGroupedInSelection && (
-                <button
-                  type="button"
-                  onClick={atelierCtx.ungroupSelectedPieces}
-                  data-testid="atelier-ungroup-btn"
-                  title="Ungroup selected pieces (Ctrl/Cmd+Shift+G)"
-                  className="px-1.5 py-0.5 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 text-neutral-800 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Ungroup className="w-3 h-3" />
-                  <span>Ungroup</span>
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Inline Bodice Drafting Controls */}
-          {currentSpec.garmentCategory === 'bodice' && effectiveViewMode !== 'simulation' && (
-            <div className="flex items-center gap-1.5 border-l border-neutral-300 pl-2">
-              <label className="inline-flex items-center gap-1 text-neutral-600">
-                <span className="hidden xl:inline">Dart</span>
-                <select
-                  aria-label="Bodice Dart Style"
-                  data-testid="bodice-dart-select"
-                  value={bodiceDartStyle}
-                  onChange={e => {
-                    const val = e.target.value;
-                    if (
-                      val === 'waist' ||
-                      val === 'side-bust' ||
-                      val === 'shoulder' ||
-                      val === 'french' ||
-                      val === 'waist-and-side'
-                    ) {
-                      setBodiceDartStyle(val);
-                    }
-                  }}
-                  className="h-6 px-1.5 bg-white border border-neutral-300 rounded-xs text-[11px] text-neutral-900 font-medium cursor-pointer"
-                >
-                  <option value="waist">Waist Dart</option>
-                  <option value="side-bust">Side Bust Dart</option>
-                  <option value="shoulder">Shoulder Dart</option>
-                  <option value="french">French Dart</option>
-                  <option value="waist-and-side">Waist &amp; Side Dart</option>
-                </select>
-              </label>
-
-              <label className="inline-flex items-center gap-1 text-neutral-600">
-                <span className="hidden xl:inline">Sleeve</span>
-                <select
-                  aria-label="Sleeve Ease Strategy"
-                  data-testid="sleeve-ease-select"
-                  value={sleeveEaseStrategy}
-                  onChange={e => {
-                    const val = e.target.value;
-                    if (
-                      val === 'tailored' ||
-                      val === 'classic' ||
-                      val === 'fitted' ||
-                      val === 'flat'
-                    ) {
-                      setSleeveEaseStrategy(val);
-                    }
-                  }}
-                  className="h-6 px-1.5 bg-white border border-neutral-300 rounded-xs text-[11px] text-neutral-900 font-medium cursor-pointer"
-                >
-                  <option value="tailored">Tailored Cap</option>
-                  <option value="classic">Classic Cap</option>
-                  <option value="fitted">Fitted Cap</option>
-                  <option value="flat">Flat / Low Cap</option>
-                </select>
-              </label>
-            </div>
-          )}
-
-          {/* Contextual Display Layer Toggles in Pieces Mode */}
-          {effectiveViewMode === 'pieces' && (
-            <div
-              className="flex items-center gap-1 border-l border-neutral-300 pl-2"
-              aria-label="Drafting Layers"
-            >
-              {LAYER_TOGGLE_ITEMS.map(item => {
-                const active = layerVisibility[item.key];
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    aria-pressed={active}
-                    title={item.title}
-                    data-testid={`layer-toggle-${item.key}`}
-                    onClick={() => toggleLayerVisibility(item.key)}
-                    className={`px-1.5 py-0.5 rounded-xs border text-[10px] font-mono cursor-pointer transition-colors ${
-                      active
-                        ? 'bg-neutral-900 text-white border-neutral-900'
-                        : 'bg-white text-neutral-500 border-neutral-300 hover:text-neutral-900'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                aria-pressed={showDiagnosticsOverlay}
-                data-testid="atelier-diagnostics-toggle"
-                onClick={toggleDiagnosticsOverlay}
-                title={
-                  showDiagnosticsOverlay
-                    ? 'Hide spatial diagnostic markers on canvas (D3: on by default)'
-                    : 'Show spatial diagnostic markers on canvas'
-                }
-                className={`px-1.5 py-0.5 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                  showDiagnosticsOverlay
-                    ? resolvedDiagnostics.summary.total > 0
-                      ? resolvedDiagnostics.summary.bySeverity.CRITICAL_BLOCKING > 0 ||
-                        resolvedDiagnostics.summary.bySeverity.ERROR > 0
-                        ? 'bg-rose-700 text-white border-rose-700'
-                        : 'bg-amber-700 text-white border-amber-700'
-                      : 'bg-neutral-900 text-white border-neutral-900'
-                    : 'bg-white text-neutral-500 border-neutral-300 hover:text-neutral-900'
-                }`}
-              >
-                <span>Diag</span>
-                {resolvedDiagnostics.summary.total > 0 && (
-                  <span
-                    data-testid="atelier-diagnostics-count"
-                    className="font-bold"
-                  >
-                    ({resolvedDiagnostics.summary.total})
-                  </span>
-                )}
-              </button>
-            </div>
-          )}
-
-          {/* Assembly Diagnostic Scenario Toggle */}
-          {effectiveViewMode === 'assembly' && (
-            <div className="flex items-center gap-1 border-l border-neutral-300 pl-2">
-              <button
-                type="button"
-                onClick={() => setAssemblyScenario('active-draft')}
-                className={`px-2 py-0.5 rounded-xs border text-[10px] font-medium cursor-pointer ${
-                  assemblyScenario === 'active-draft'
-                    ? 'bg-neutral-900 text-white border-neutral-900'
-                    : 'bg-white text-neutral-600 border-neutral-300'
-                }`}
-              >
-                Active Draft
-              </button>
-              <button
-                type="button"
-                onClick={() => setAssemblyScenario('incompatible-xs-flat')}
-                className={`px-2 py-0.5 rounded-xs border text-[10px] font-medium cursor-pointer ${
-                  assemblyScenario === 'incompatible-xs-flat'
-                    ? 'bg-rose-700 text-white border-rose-700'
-                    : 'bg-white text-neutral-600 border-neutral-300 hover:border-rose-300'
-                }`}
-              >
-                Mismatch Test (XS Flat)
-              </button>
-            </div>
-          )}
-
-          {/* Fit Mode Prototype Switcher */}
-          {effectiveViewMode === 'fit' && (
-            <div className="flex items-center gap-1 border-l border-neutral-300 pl-2">
-              <button
-                type="button"
-                onClick={() => setSelectedPrototypeId('PROTO-BOD-2026-M-01')}
-                className={`px-2 py-0.5 rounded-xs border text-[10px] font-medium cursor-pointer ${
-                  selectedPrototypeId === 'PROTO-BOD-2026-M-01'
-                    ? 'bg-neutral-900 text-white border-neutral-900'
-                    : 'bg-white text-neutral-600 border-neutral-300'
-                }`}
-              >
-                Conforming Fixture
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedPrototypeId('PROTO-BOD-2026-M-02')}
-                className={`px-2 py-0.5 rounded-xs border text-[10px] font-medium cursor-pointer ${
-                  selectedPrototypeId !== 'PROTO-BOD-2026-M-01'
-                    ? 'bg-amber-700 text-white border-amber-700'
-                    : 'bg-white text-neutral-600 border-neutral-300'
-                }`}
-              >
-                Discrepant Fixture
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Right: Overlap advisory badge, draft status, Measurements & Production shortcuts */}
-        <div className="flex items-center gap-2 shrink-0">
-          {effectiveViewMode === 'pieces' && overlapCount > 0 && (
-            <span
-              data-testid="subbar-overlap-advisory"
-              className="inline-flex items-center gap-1 font-mono text-[10px] text-rose-800 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded-xs"
-              title="Advisory visual board overlap detected — see inspector for details"
-            >
-              <AlertTriangle className="w-3 h-3" />
-              {overlapCount} Overlap Adv.
-            </span>
-          )}
-
-          {validationReport && (() => {
-            const noticeCount = validationReport.checks.filter(c => c.status !== 'pass').length;
-            return (
-              <span
-                className={`hidden md:inline-flex items-center gap-1 font-mono text-[10px] ${
-                  validationReport.isValid ? 'text-emerald-800' : 'text-amber-800'
-                }`}
-                title={`Draft validation: ${noticeCount} notice(s)`}
-              >
-                {validationReport.isValid ? (
-                  <CheckCircle2 className="w-3 h-3" />
-                ) : (
-                  <AlertTriangle className="w-3 h-3" />
-                )}
-                {validationReport.isValid ? 'Draft OK' : `${noticeCount} Issue(s)`}
-              </span>
-            );
-          })()}
-
-          <button
-            type="button"
-            onClick={onNavigateToMeasurements}
-            className="px-2 py-0.5 bg-white hover:bg-neutral-100 border border-neutral-300 rounded-xs text-[11px] font-medium text-neutral-800 cursor-pointer transition-colors"
-          >
-            Measurements
-          </button>
-
-          <button
-            type="button"
-            onClick={onNavigateToProduction}
-            className="px-2 py-0.5 bg-neutral-900 hover:bg-neutral-800 text-white rounded-xs text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors"
-          >
-            <span>Production</span>
-            <ArrowRight className="w-3 h-3" />
-          </button>
-        </div>
-      </div>
-
       {/* Assembly Error Notice (fail-closed) */}
       {effectiveViewMode === 'assembly' && assemblyError && (
         <div
@@ -1260,7 +656,7 @@ export const PatternWorkspace: React.FC<PatternWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Dominant Center Viewport Surface */}
+      {/* Dominant Full-Bleed Center Viewport Surface */}
       {effectiveViewMode === 'simulation' ? (
         <div
           data-testid="pattern-atelier-simulation-handoff"
@@ -1268,33 +664,26 @@ export const PatternWorkspace: React.FC<PatternWorkspaceProps> = ({
         >
           <div className="max-w-xl mx-auto border border-stone-300 bg-white p-5 space-y-3 text-xs text-stone-700">
             <div className="font-semibold uppercase tracking-wider text-[11px] text-stone-900">
-              3D Prototype Drape Hosted in Simulation &amp; Production Environment
+              3D Simulation Environment Available Directly in Top Bar
             </div>
             <p className="leading-relaxed">
-              To avoid duplicate CST-XPBD physics execution and split AC-09 hardware-qualification records, the single
-              authoritative 3D Drape environment runs in <strong>Simulation &amp; Production → 3D Prototype Drape</strong>.
+              The dedicated Three.js 3D Simulation environment runs asynchronously with full
+              provenance and AC-09 fit qualification tracking.
             </p>
             <div className="flex items-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => {
-                  if (viewportCtx) {
-                    viewportCtx.setEnvironment('simulation-production');
-                    viewportCtx.setSimProdSubView('prototype-drape-3d');
-                  } else {
-                    onNavigateToProduction();
-                  }
-                }}
-                className="border border-stone-900 bg-stone-900 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-stone-800"
+                onClick={handleOpenSimulation3D}
+                className="border border-stone-900 bg-stone-900 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-stone-800 cursor-pointer"
               >
-                Open 3D Prototype Drape
+                Open 3D Simulation
               </button>
               <button
                 type="button"
                 onClick={() => setCadViewMode('pieces')}
-                className="border border-stone-300 bg-white px-3 py-1.5 text-[11px] font-medium text-stone-800 hover:bg-stone-50"
+                className="border border-stone-300 bg-white px-3 py-1.5 text-[11px] font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
               >
-                Return to Pieces Canvas
+                Return to 2D Pieces
               </button>
             </div>
           </div>
@@ -1310,111 +699,226 @@ export const PatternWorkspace: React.FC<PatternWorkspaceProps> = ({
               />
             )}
 
-            <PatternCadCanvas
-              artifact={renderArtifact}
-              activeSize={activeSize}
-              effectiveViewMode={effectiveViewMode}
-              selectedPieceId={selectedPiece?.id ?? null}
-              onSelectPieceId={setSelectedPieceId}
-              activeTool={activeTool}
-              showGrid={showGrid}
-              layerVisibility={layerVisibility}
-              camera={standaloneCamera}
-              onChangeCamera={setCamera}
-              fitRequestVersion={fitRequestVersion}
-              cursorCm={standaloneCursorCm}
-              onChangeCursorCm={setCursorCm}
-              assemblyResult={assemblyResult}
-              gradedPatternSet={gradedPatternSet ?? undefined}
-              enabledGradingSizes={enabledGradingSizes}
-              activePrototypeRecord={activePrototypeRecord}
-              activePrototypeReport={activePrototypeReport}
-              layoutResetKey={layoutResetKey}
-              boardState={atelierCtx?.boardState}
-              overlapAdvisories={atelierCtx?.overlapAdvisories}
-              snapConfig={atelierCtx?.snapConfig}
-              activeSnapGuides={atelierCtx?.activeSnapGuides}
-              onSetActiveSnapGuides={atelierCtx?.setActiveSnapGuides}
-              onSelectBoardPiece={atelierCtx?.selectPiece}
-              onToggleBoardPiece={atelierCtx?.toggleSelectPiece}
-              onSelectMarqueeRect={atelierCtx?.selectMarqueeRect}
-              onClearBoardSelection={atelierCtx?.clearPieceSelection}
-              onCommitMovePieces={atelierCtx?.commitMovePieces}
-              onUndoBoard={atelierCtx?.undoBoard}
-              onRedoBoard={atelierCtx?.redoBoard}
-              onGroupSelected={atelierCtx?.groupSelectedPieces}
-              onUngroupSelected={atelierCtx?.ungroupSelectedPieces}
-              hoveredEntity={hoveredEntity}
-              inspectedEntity={inspectedEntity}
-              showControlPolygon={showControlPolygon}
-              onHoverEntity={setHoveredEntity}
-              onInspectEntity={setInspectedEntity}
-              measurementHoverEntity={measurementHoverEntity}
-              measurementSession={measurementSession}
-              measurementEvaluation={
-                atelierCtx?.measurementEvaluation ??
-                evaluateMeasurementSession(
-                  measurementSession,
-                  renderArtifact,
-                  atelierCtx?.boardState ?? {
-                    placementsByPieceId: {},
-                    layerOrder: [],
-                    groupsById: {},
-                    groupOrder: [],
-                    selectedPieceIds: [],
-                    nextGroupSequence: 1
+            <div className="flex-1 min-w-0 h-full relative flex flex-col overflow-hidden">
+              {/* Floating Top-Center Contextual Tool Bar */}
+              <PatternFloatingToolBar
+                effectiveViewMode={effectiveViewMode}
+                setCadViewMode={setCadViewMode}
+                isCadSupported={isCadSupported}
+                garmentCategory={currentSpec.garmentCategory}
+                pieceCount={pieces.length}
+                activeTool={activeTool}
+                onSetTool={
+                  viewportCtx
+                    ? tool => viewportCtx.setActiveTool(tool, 'pattern-atelier')
+                    : undefined
+                }
+                layersDrawerOpen={isLayersDrawerOpen}
+                onToggleLayersDrawer={handleToggleLayersDrawer}
+                snapEnabled={atelierCtx?.snapConfig.enabled ?? true}
+                snapIntervalCm={atelierCtx?.snapConfig.gridIntervalCm ?? 1}
+                onToggleSnap={() =>
+                  atelierCtx?.updateSnapConfig({ enabled: !atelierCtx.snapConfig.enabled })
+                }
+                onChangeSnapInterval={intervalCm =>
+                  atelierCtx?.updateSnapConfig({ gridIntervalCm: intervalCm })
+                }
+                selectedPieceCount={selectedIds.length}
+                hasGroupedInSelection={hasGroupedInSelection}
+                onGroupSelected={atelierCtx?.groupSelectedPieces}
+                onUngroupSelected={atelierCtx?.ungroupSelectedPieces}
+                hasProposalEdits={Boolean(atelierCtx?.proposalState?.hasEdits)}
+                isProposalStale={Boolean(
+                  atelierCtx?.proposalState &&
+                    atelierCtx.proposalState.reconciliationStatus !== 'aligned'
+                )}
+                compareOriginalGeometry={atelierCtx?.compareOriginalGeometry ?? false}
+                onToggleCompareOriginal={atelierCtx?.toggleCompareOriginalGeometry}
+                measureSubMode={measureSubMode}
+                onChangeMeasureSubMode={setMeasureSubMode}
+                bodiceDartStyle={bodiceDartStyle}
+                onChangeBodiceDartStyle={setBodiceDartStyle}
+                sleeveEaseStrategy={sleeveEaseStrategy}
+                onChangeSleeveEaseStrategy={setSleeveEaseStrategy}
+                assemblyScenario={assemblyScenario}
+                onChangeAssemblyScenario={setAssemblyScenario}
+                selectedPrototypeId={selectedPrototypeId}
+                onChangeSelectedPrototypeId={setSelectedPrototypeId}
+                overlapCount={overlapCount}
+                onOpenSimulation3D={handleOpenSimulation3D}
+                bodiceControlsSlot={
+                  currentSpec.garmentCategory === 'bodice' ? (
+                    <div className="hidden xl:inline-flex items-center gap-1 border-l border-neutral-200 pl-1.5 shrink-0">
+                      <select
+                        aria-label="Bodice Dart Style"
+                        data-testid="bodice-dart-select"
+                        value={bodiceDartStyle}
+                        onChange={e => setBodiceDartStyle(e.target.value as BodiceDartStyle)}
+                        className="h-6 px-1 bg-white border border-neutral-300 rounded-xs text-[10px] text-neutral-900 cursor-pointer"
+                      >
+                        <option value="waist">Waist Dart</option>
+                        <option value="side-bust">Side Bust</option>
+                        <option value="shoulder">Shoulder Dart</option>
+                        <option value="french">French Dart</option>
+                        <option value="waist-and-side">Waist + Side</option>
+                      </select>
+                      <select
+                        aria-label="Sleeve Ease Strategy"
+                        data-testid="sleeve-ease-select"
+                        value={sleeveEaseStrategy}
+                        onChange={e => setSleeveEaseStrategy(e.target.value as SleeveEaseStrategy)}
+                        className="h-6 px-1 bg-white border border-neutral-300 rounded-xs text-[10px] text-neutral-900 cursor-pointer"
+                      >
+                        <option value="tailored">Tailored Cap</option>
+                        <option value="classic">Classic Cap</option>
+                        <option value="fitted">Fitted Cap</option>
+                        <option value="flat">Flat Cap</option>
+                      </select>
+                    </div>
+                  ) : undefined
+                }
+              />
+
+              {/* Independent Floating Top-Right Display & Layer Visibility Popover (Shift+L) */}
+              {effectiveViewMode === 'pieces' && (
+                <PatternLayerVisibilityPopover
+                  layerVisibility={layerVisibility}
+                  toggleLayerVisibility={toggleLayerVisibility}
+                  showDiagnosticsOverlay={showDiagnosticsOverlay}
+                  toggleDiagnosticsOverlay={toggleDiagnosticsOverlay}
+                  diagnosticCount={resolvedDiagnostics.summary.total}
+                  hasBlockingDiagnostics={
+                    resolvedDiagnostics.summary.bySeverity.CRITICAL_BLOCKING > 0 ||
+                    resolvedDiagnostics.summary.bySeverity.ERROR > 0
                   }
-                )
-              }
-              onMeasurementHoverEntity={setMeasurementHoverEntity}
-              onMeasureEntityClick={recordMeasurementEntityClick}
-              onClearMeasurement={clearMeasurementSession}
-              resolvedDiagnostics={resolvedDiagnostics}
-              showDiagnosticsOverlay={showDiagnosticsOverlay}
-              diagnosticSeverityFilter={diagnosticSeverityFilter}
-              selectedDiagnosticKey={selectedDiagnosticKey}
-              hoveredDiagnosticKey={hoveredDiagnosticKey}
-              diagnosticLocateRequest={atelierCtx?.diagnosticLocateRequest ?? null}
-              onSelectDiagnostic={selectDiagnostic}
-              onHoverDiagnostic={setHoveredDiagnosticKey}
-              inspectionTargetArtifact={atelierCtx?.inspectionTargetArtifact ?? renderArtifact}
-              proposalState={atelierCtx?.proposalState ?? null}
-              proposalIntegrity={atelierCtx?.proposalIntegrity ?? null}
-              compareOriginalGeometry={atelierCtx?.compareOriginalGeometry ?? false}
-              contourEditSelection={atelierCtx?.contourEditSelection ?? null}
-              translateAdjacentHandles={atelierCtx?.translateAdjacentHandles ?? true}
-              activeContinuityMode={atelierCtx?.activeContinuityMode ?? 'c0-corner'}
-              pendingApproximatePreview={atelierCtx?.pendingApproximatePreview ?? null}
-              onSelectContourEditTarget={atelierCtx?.setContourEditSelection}
-              onCommitMoveContourVertex={atelierCtx?.commitMoveContourVertex}
-              onCommitMoveBezierHandle={atelierCtx?.commitMoveBezierHandle}
-              onCancelPendingApproximatePreview={atelierCtx?.cancelPendingApproximateOperation}
-              onUndoProposal={atelierCtx?.undoProposal}
-              onRedoProposal={atelierCtx?.redoProposal}
-              gradedNestReport={gradedNestReport}
-              showGradingCardinalVectors={atelierCtx?.showGradingCardinalVectors ?? true}
-              focusedAssemblyNode={focusedAssemblyNode}
-              boardFocusRequest={atelierCtx?.boardFocusRequest ?? null}
-            />
+                />
+              )}
+
+              {/* Floating Bottom-Left Precision Numeric Input HUD */}
+              {effectiveViewMode === 'pieces' &&
+                atelierCtx &&
+                selectedPiece &&
+                selectedPlacement && (
+                  <PatternNumericHud
+                    targetLabel={selectedPiece.pieceCode}
+                    targetScope="board-offset"
+                    xCm={selectedPlacement.offsetXCm}
+                    yCm={selectedPlacement.offsetYCm}
+                    onCommitCm={(nextX, nextY) =>
+                      atelierCtx.setPiecePositionCm(selectedPiece.id, nextX, nextY)
+                    }
+                  />
+                )}
+
+              <PatternCadCanvas
+                artifact={renderArtifact}
+                activeSize={activeSize}
+                effectiveViewMode={effectiveViewMode}
+                selectedPieceId={selectedPiece?.id ?? null}
+                onSelectPieceId={setSelectedPieceId}
+                activeTool={activeTool}
+                showGrid={showGrid}
+                layerVisibility={layerVisibility}
+                camera={standaloneCamera}
+                onChangeCamera={setCamera}
+                fitRequestVersion={fitRequestVersion}
+                cursorCm={standaloneCursorCm}
+                onChangeCursorCm={setCursorCm}
+                assemblyResult={assemblyResult}
+                gradedPatternSet={gradedPatternSet ?? undefined}
+                enabledGradingSizes={enabledGradingSizes}
+                activePrototypeRecord={activePrototypeRecord}
+                activePrototypeReport={activePrototypeReport}
+                layoutResetKey={layoutResetKey}
+                boardState={atelierCtx?.boardState}
+                overlapAdvisories={atelierCtx?.overlapAdvisories}
+                snapConfig={atelierCtx?.snapConfig}
+                activeSnapGuides={atelierCtx?.activeSnapGuides}
+                onSetActiveSnapGuides={atelierCtx?.setActiveSnapGuides}
+                onSelectBoardPiece={atelierCtx?.selectPiece}
+                onToggleBoardPiece={atelierCtx?.toggleSelectPiece}
+                onSelectMarqueeRect={atelierCtx?.selectMarqueeRect}
+                onClearBoardSelection={atelierCtx?.clearPieceSelection}
+                onCommitMovePieces={atelierCtx?.commitMovePieces}
+                onUndoBoard={atelierCtx?.undoBoard}
+                onRedoBoard={atelierCtx?.redoBoard}
+                onGroupSelected={atelierCtx?.groupSelectedPieces}
+                onUngroupSelected={atelierCtx?.ungroupSelectedPieces}
+                hoveredEntity={hoveredEntity}
+                inspectedEntity={inspectedEntity}
+                showControlPolygon={showControlPolygon}
+                onHoverEntity={setHoveredEntity}
+                onInspectEntity={setInspectedEntity}
+                measurementHoverEntity={measurementHoverEntity}
+                measurementSession={measurementSession}
+                measurementEvaluation={
+                  atelierCtx?.measurementEvaluation ??
+                  evaluateMeasurementSession(
+                    measurementSession,
+                    renderArtifact,
+                    atelierCtx?.boardState ?? {
+                      placementsByPieceId: {},
+                      layerOrder: [],
+                      groupsById: {},
+                      groupOrder: [],
+                      selectedPieceIds: [],
+                      nextGroupSequence: 1
+                    }
+                  )
+                }
+                onMeasurementHoverEntity={setMeasurementHoverEntity}
+                onMeasureEntityClick={recordMeasurementEntityClick}
+                onClearMeasurement={clearMeasurementSession}
+                resolvedDiagnostics={resolvedDiagnostics}
+                showDiagnosticsOverlay={showDiagnosticsOverlay}
+                diagnosticSeverityFilter={diagnosticSeverityFilter}
+                selectedDiagnosticKey={selectedDiagnosticKey}
+                hoveredDiagnosticKey={hoveredDiagnosticKey}
+                diagnosticLocateRequest={atelierCtx?.diagnosticLocateRequest ?? null}
+                onSelectDiagnostic={selectDiagnostic}
+                onHoverDiagnostic={setHoveredDiagnosticKey}
+                inspectionTargetArtifact={atelierCtx?.inspectionTargetArtifact ?? renderArtifact}
+                proposalState={atelierCtx?.proposalState ?? null}
+                proposalIntegrity={atelierCtx?.proposalIntegrity ?? null}
+                compareOriginalGeometry={atelierCtx?.compareOriginalGeometry ?? false}
+                contourEditSelection={atelierCtx?.contourEditSelection ?? null}
+                translateAdjacentHandles={atelierCtx?.translateAdjacentHandles ?? true}
+                activeContinuityMode={atelierCtx?.activeContinuityMode ?? 'c0-corner'}
+                pendingApproximatePreview={atelierCtx?.pendingApproximatePreview ?? null}
+                onSelectContourEditTarget={atelierCtx?.setContourEditSelection}
+                onCommitMoveContourVertex={atelierCtx?.commitMoveContourVertex}
+                onCommitMoveBezierHandle={atelierCtx?.commitMoveBezierHandle}
+                onCancelPendingApproximatePreview={atelierCtx?.cancelPendingApproximateOperation}
+                onUndoProposal={atelierCtx?.undoProposal}
+                onRedoProposal={atelierCtx?.redoProposal}
+                gradedNestReport={gradedNestReport}
+                showGradingCardinalVectors={atelierCtx?.showGradingCardinalVectors ?? true}
+                focusedAssemblyNode={focusedAssemblyNode}
+                boardFocusRequest={atelierCtx?.boardFocusRequest ?? null}
+              />
+            </div>
           </div>
 
-          <PatternAtelierStatusBar
-            camera={standaloneCamera}
-            cursorCm={standaloneCursorCm}
-            yAxisDirection={renderArtifact.coordinateFrame.yAxisDirection}
-            authorityTier={renderArtifact.authorityTier}
-            isProductionReady={renderArtifact.isProductionReady}
-            selectedPieceLabel={
-              selectedPiece ? `${selectedPiece.pieceCode} · ${selectedPiece.name}` : null
-            }
-            selectedPieceCount={selectedIds.length}
-            snapConfig={atelierCtx?.snapConfig}
-            activeSnapCount={atelierCtx?.activeSnapGuides.length ?? 0}
-            onZoomIn={handleZoomIn}
-            onZoomOut={handleZoomOut}
-            onFitAll={requestFitAll}
-            onReset100={resetCameraTo100}
-          />
+          {/* Standalone fallback status bar only when rendered outside VisualStudioShell */}
+          {!viewportCtx && (
+            <PatternAtelierStatusBar
+              camera={standaloneCamera}
+              cursorCm={standaloneCursorCm}
+              yAxisDirection={renderArtifact.coordinateFrame.yAxisDirection}
+              authorityTier={renderArtifact.authorityTier}
+              isProductionReady={renderArtifact.isProductionReady}
+              selectedPieceLabel={
+                selectedPiece ? `${selectedPiece.pieceCode} · ${selectedPiece.name}` : null
+              }
+              selectedPieceCount={selectedIds.length}
+              snapConfig={atelierCtx?.snapConfig}
+              activeSnapCount={atelierCtx?.activeSnapGuides.length ?? 0}
+              onZoomIn={handleZoomIn}
+              onZoomOut={handleZoomOut}
+              onFitAll={requestFitAll}
+              onReset100={resetCameraTo100}
+            />
+          )}
         </>
       )}
     </div>
