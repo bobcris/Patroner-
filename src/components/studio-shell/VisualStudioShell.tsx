@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import { StickyNote, X, Box, ShieldCheck } from 'lucide-react';
 import { useProjectWorkspace } from '../../state/ProjectWorkspaceContext';
 import {
@@ -17,8 +17,12 @@ import { CollapsibleBottomDock } from './CollapsibleBottomDock';
 import { WorkspaceErrorBoundary } from '../layout/WorkspaceErrorBoundary';
 import { SimulationFitPanel } from '../../features/simulation/SimulationFitPanel';
 import { StudioPerfBoundary } from '../../features/creative-studio/perf-probe';
-import { useOptionalPatternAtelierCamera } from '../../features/pattern-workspace/PatternAtelierViewContext';
+import {
+  useOptionalPatternAtelierCamera,
+  useOptionalPatternAtelierView
+} from '../../features/pattern-workspace/PatternAtelierViewContext';
 import { useOptionalPatternProposalSummary } from '../../features/pattern-workspace/PatternProposalSummaryContext';
+import { useOptionalWorkspaceIntelligence } from '../../features/pattern-workspace/WorkspaceIntelligenceContext';
 import { WorkspaceProposalStatusStrip } from '../../features/pattern-workspace/WorkspaceProposalStatusStrip';
 import { PayloadV3AuditDrawer } from '../../features/pattern-workspace/PayloadV3AuditDrawer';
 
@@ -85,6 +89,7 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
     setEnvironment,
     simProdSubView,
     setSimProdSubView,
+    openDockTab,
     selectedEntity,
     selectedPieceId,
     selectEntity,
@@ -95,11 +100,54 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
   } = useViewportInteraction();
 
   const proposalSummary = useOptionalPatternProposalSummary();
+  const intelligence = useOptionalWorkspaceIntelligence();
+  const atelierView = useOptionalPatternAtelierView();
   const envMeta = ENV_CONTEXT_COPY[activeEnvironment];
   const pieces = workspaceBundle.pieces;
   const activeEnvNotes = ephemeralOverlays.filter(n => n.environment === activeEnvironment);
   const isFullBleedEnv =
     activeEnvironment === 'creative-studio' || activeEnvironment === 'pattern-atelier';
+
+  // WP-C5: Cross-environment deep-link dispatcher (never creates a 4th history stack)
+  useEffect(() => {
+    if (!intelligence) return;
+    return intelligence.registerNavigationHandler(plan => {
+      if (plan.environment) {
+        setEnvironment(plan.environment);
+      }
+      if (plan.simProdSubView) {
+        setSimProdSubView(plan.simProdSubView);
+      }
+      if (plan.dockTab) {
+        openDockTab(plan.dockTab);
+      }
+      if (plan.cadViewMode && atelierView) {
+        atelierView.setCadViewMode(plan.cadViewMode);
+      }
+      if (plan.pieceId) {
+        const matched = pieces.find(
+          p => p.id === plan.pieceId || (plan.pieceCode && p.pieceCode === plan.pieceCode)
+        );
+        if (matched) {
+          selectEntity({
+            kind: 'pattern-piece',
+            id: matched.id,
+            pieceId: matched.id,
+            pieceCode: matched.pieceCode,
+            label: matched.name
+          });
+        }
+      }
+    });
+  }, [
+    intelligence,
+    setEnvironment,
+    setSimProdSubView,
+    openDockTab,
+    atelierView,
+    pieces,
+    selectEntity
+  ]);
 
   return (
     <div

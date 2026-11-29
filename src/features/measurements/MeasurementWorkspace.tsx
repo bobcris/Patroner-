@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { BodyMeasurements, DesignSpecification, StandardSize } from '../../types';
 import {
   STANDARD_SIZING_SYSTEM,
@@ -27,6 +27,8 @@ import {
   validateMeasurementProvenanceEvidence
 } from '../../engine/production';
 import { useOptionalPatternProposalSummary } from '../pattern-workspace/PatternProposalSummaryContext';
+import { buildFabricEaseClaritySummary } from '../design-specification/design-intent-bridge';
+import { FabricMechanicsAndEaseCard } from '../design-specification/FabricMechanicsAndEaseCard';
 
 interface MeasurementWorkspaceProps {
   currentMeasurements: BodyMeasurements;
@@ -120,6 +122,16 @@ export const MeasurementWorkspace: React.FC<MeasurementWorkspaceProps> = ({
       })
     : null;
   const sleeveDims = isBodice ? calculateSleeveGarmentDimensions(measurements, currentSpec.sleeveEaseStrategy ?? 'classic', currentSpec.fabric) : null;
+
+  const fabricEaseClarity = useMemo(
+    () =>
+      buildFabricEaseClaritySummary({
+        spec: currentSpec,
+        measurements,
+        sleeveEaseStrategy: currentSpec.sleeveEaseStrategy ?? 'classic'
+      }),
+    [currentSpec, measurements]
+  );
 
   const handleSelectStandardSize = (size: StandardSize) => {
     setSelectedSize(size);
@@ -938,6 +950,9 @@ export const MeasurementWorkspace: React.FC<MeasurementWorkspaceProps> = ({
               )}
             </div>
             </div>
+
+            {/* WP-C2: Synchronized Fabric-Adapted Ease Clarity Summary */}
+            <FabricMechanicsAndEaseCard summary={fabricEaseClarity} compact />
 
             {/* Action to CAD */}
             <Button

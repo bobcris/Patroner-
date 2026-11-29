@@ -15,6 +15,7 @@ import { VisualStudioShell } from './components/studio-shell/VisualStudioShell';
 import { PatternWorkspace } from './features/pattern-workspace/PatternWorkspace';
 import { PatternAtelierViewProvider } from './features/pattern-workspace/PatternAtelierViewContext';
 import { PatternProposalSummaryProvider } from './features/pattern-workspace/PatternProposalSummaryContext';
+import { WorkspaceIntelligenceProvider } from './features/pattern-workspace/WorkspaceIntelligenceContext';
 import { ProductionOverview } from './features/production/ProductionOverview';
 
 const ConnectedVisualWorkspace: React.FC = () => {
@@ -164,9 +165,11 @@ export default function App() {
       <CreativeStudioProvider>
         <PatternAtelierViewProvider>
           <PatternProposalSummaryProvider>
-            <ViewportInteractionProvider>
-              <ConnectedVisualWorkspace />
-            </ViewportInteractionProvider>
+            <WorkspaceIntelligenceProvider>
+              <ViewportInteractionProvider>
+                <ConnectedVisualWorkspace />
+              </ViewportInteractionProvider>
+            </WorkspaceIntelligenceProvider>
           </PatternProposalSummaryProvider>
         </PatternAtelierViewProvider>
       </CreativeStudioProvider>

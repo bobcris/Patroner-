@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ChevronUp,
   ChevronDown,
@@ -12,7 +12,9 @@ import {
   History,
   ShieldAlert,
   Undo2,
-  Redo2
+  Redo2,
+  Maximize2,
+  Minimize2
 } from 'lucide-react';
 import { useProjectWorkspace } from '../../state/ProjectWorkspaceContext';
 import {
@@ -21,6 +23,9 @@ import {
 } from '../../state/ViewportInteractionContext';
 import { DesignSpecificationView } from '../../features/design-specification/DesignSpecificationView';
 import { MeasurementWorkspace } from '../../features/measurements/MeasurementWorkspace';
+import { useOptionalWorkspaceIntelligence } from '../../features/pattern-workspace/WorkspaceIntelligenceContext';
+import { PatternQualityReportPanel } from '../../features/pattern-workspace/PatternQualityReportPanel';
+import { DesignToProductionTraceabilityPanel } from '../../features/pattern-workspace/DesignToProductionTraceabilityPanel';
 
 const DOCK_TABS: ReadonlyArray<{
   id: DockTabId;
@@ -67,6 +72,12 @@ export const CollapsibleBottomDock: React.FC = () => {
     redo,
     ephemeralOverlays
   } = useViewportInteraction();
+
+  const intelligence = useOptionalWorkspaceIntelligence();
+  const [dockHeightMode, setDockHeightMode] = useState<'standard' | 'expanded'>('standard');
+  const [engineeringSubTab, setEngineeringSubTab] = useState<
+    'quality' | 'traceability' | 'governance'
+  >('quality');
 
   const { isCadSupported, approvalVerification, draftValidation, exportValidation } =
     workspaceBundle;
@@ -115,24 +126,54 @@ export const CollapsibleBottomDock: React.FC = () => {
           })}
         </div>
 
-        <button
-          type="button"
-          onClick={toggleDock}
-          data-testid="dock-expand-collapse-btn"
-          aria-expanded={dockOpen}
-          aria-label={dockOpen ? 'Collapse bottom dock' : 'Expand bottom dock'}
-          className="h-6 px-2 rounded-xs text-[11px] text-neutral-600 hover:text-neutral-950 hover:bg-white/60 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <span>{dockOpen ? 'Collapse' : 'Expand'}</span>
-          {dockOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {dockOpen && (
+            <button
+              type="button"
+              onClick={() =>
+                setDockHeightMode(prev => (prev === 'standard' ? 'expanded' : 'standard'))
+              }
+              data-testid="bottom-dock-height-toggle"
+              aria-pressed={dockHeightMode === 'expanded'}
+              aria-label={
+                dockHeightMode === 'expanded'
+                  ? 'Switch bottom dock to standard height'
+                  : 'Expand bottom dock height'
+              }
+              className="h-6 px-2 rounded-xs text-[11px] text-neutral-600 hover:text-neutral-950 hover:bg-white/60 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {dockHeightMode === 'expanded' ? (
+                <Minimize2 className="w-3 h-3" />
+              ) : (
+                <Maximize2 className="w-3 h-3" />
+              )}
+              <span>{dockHeightMode === 'expanded' ? 'Standard' : 'Expanded'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={toggleDock}
+            data-testid="dock-expand-collapse-btn"
+            aria-expanded={dockOpen}
+            aria-label={dockOpen ? 'Collapse bottom dock' : 'Expand bottom dock'}
+            className="h-6 px-2 rounded-xs text-[11px] text-neutral-600 hover:text-neutral-950 hover:bg-white/60 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <span>{dockOpen ? 'Collapse' : 'Expand'}</span>
+            {dockOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+          </button>
+        </div>
       </div>
 
       {/* Expandable Dock Panel Body (Bounded height so 100dvh never overflows) */}
       {dockOpen && (
         <div
           data-testid="bottom-dock-body"
-          className="h-[290px] max-h-[42dvh] overflow-y-auto overflow-x-hidden bg-[#FAF9F6]"
+          data-dock-height-mode={dockHeightMode}
+          className={`${
+            dockHeightMode === 'expanded'
+              ? 'h-[65dvh] max-h-[72dvh]'
+              : 'h-[290px] max-h-[42dvh]'
+          } overflow-y-auto overflow-x-hidden bg-[#FAF9F6] transition-[height] duration-150`}
         >
           {activeDockTab === 'tech-spec' && (
             <DesignSpecificationView
@@ -249,91 +290,158 @@ export const CollapsibleBottomDock: React.FC = () => {
           )}
 
           {activeDockTab === 'engineering' && (
-            <div className="p-4 max-w-5xl mx-auto space-y-4 text-xs" data-testid="dock-engineering-panel">
+            <div className="p-4 max-w-6xl mx-auto space-y-4 text-xs" data-testid="dock-engineering-panel">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 pb-2.5">
                 <div>
                   <h3 className="text-sm font-semibold text-neutral-900">
-                    Engineering Health &amp; Governance Boundaries
+                    Engineering Quality, Traceability &amp; Governance Hub
                   </h3>
                   <p className="text-[11px] text-neutral-500">
-                    Technical lineage, geometry classification, and fail-closed production release status.
+                    Unified 8-domain pattern quality intelligence, design-to-production lineage, and fail-closed governance posture.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEnvironment('simulation-production');
-                    setSimProdSubView('production-overview');
-                  }}
-                  className="px-3 py-1.5 rounded-sm bg-neutral-900 text-white font-medium hover:bg-neutral-800 cursor-pointer"
-                >
-                  Open Production Export Pipeline
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div
+                    role="tablist"
+                    aria-label="Engineering Health Sub-Views"
+                    className="inline-flex items-center bg-white border border-neutral-200 rounded-xs p-0.5"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={engineeringSubTab === 'quality'}
+                      data-testid="engineering-subtab-quality"
+                      onClick={() => setEngineeringSubTab('quality')}
+                      className={`px-2.5 py-1 rounded-xs text-[11px] font-medium cursor-pointer transition-colors ${
+                        engineeringSubTab === 'quality'
+                          ? 'bg-neutral-900 text-white'
+                          : 'text-neutral-600 hover:text-neutral-900'
+                      }`}
+                    >
+                      Pattern Quality (8 Domains)
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={engineeringSubTab === 'traceability'}
+                      data-testid="engineering-subtab-traceability"
+                      onClick={() => setEngineeringSubTab('traceability')}
+                      className={`px-2.5 py-1 rounded-xs text-[11px] font-medium cursor-pointer transition-colors ${
+                        engineeringSubTab === 'traceability'
+                          ? 'bg-neutral-900 text-white'
+                          : 'text-neutral-600 hover:text-neutral-900'
+                      }`}
+                    >
+                      Traceability &amp; Revisions
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={engineeringSubTab === 'governance'}
+                      data-testid="engineering-subtab-governance"
+                      onClick={() => setEngineeringSubTab('governance')}
+                      className={`px-2.5 py-1 rounded-xs text-[11px] font-medium cursor-pointer transition-colors ${
+                        engineeringSubTab === 'governance'
+                          ? 'bg-neutral-900 text-white'
+                          : 'text-neutral-600 hover:text-neutral-900'
+                      }`}
+                    >
+                      Governance &amp; Boundaries
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEnvironment('simulation-production');
+                      setSimProdSubView('production-overview');
+                    }}
+                    className="px-3 py-1.5 rounded-xs bg-neutral-900 text-white font-medium hover:bg-neutral-800 cursor-pointer"
+                  >
+                    Open Production Export Pipeline
+                  </button>
+                </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div className="p-3 bg-white border border-neutral-200 rounded-sm space-y-1">
-                  <span className="text-[11px] font-semibold text-neutral-500 block">
-                    Geometry Engine Boundary
-                  </span>
-                  <p className="font-medium text-neutral-900">C0-Legacy TypeScript Prototype</p>
-                  <p className="text-[11px] text-neutral-600">
-                    Non-authoritative preview. M01/M02/M03 Python production solvers have not started.
-                  </p>
-                </div>
+              {engineeringSubTab === 'quality' && intelligence && (
+                <PatternQualityReportPanel
+                  report={intelligence.qualityReport}
+                  onNavigateTarget={intelligence.navigateToWorkflowTarget}
+                />
+              )}
 
-                <div className="p-3 bg-white border border-neutral-200 rounded-sm space-y-1">
-                  <span className="text-[11px] font-semibold text-neutral-500 block">
-                    Governance &amp; Release Flags
-                  </span>
-                  <p className="font-mono text-[11px] text-neutral-800">
-                    isProductionReady: false
-                  </p>
-                  <p className="font-mono text-[11px] text-neutral-800">
-                    AC-09 Physical Toile: PENDING
-                  </p>
-                  <p className="font-mono text-[11px] text-neutral-800">
-                    M00 Formal Acceptance: NOT ACCEPTED
-                  </p>
-                  <p className="font-mono text-[11px] text-neutral-600">
-                    Gate Auth-2/3/4: CLOSED · externalCadInteroperabilityVerified: false
-                  </p>
-                </div>
+              {engineeringSubTab === 'traceability' && intelligence && (
+                <DesignToProductionTraceabilityPanel
+                  report={intelligence.traceabilityReport}
+                  onNavigateTarget={intelligence.navigateToWorkflowTarget}
+                />
+              )}
 
-                <div className="p-3 bg-white border border-neutral-200 rounded-sm space-y-1">
-                  <span className="text-[11px] font-semibold text-neutral-500 block">
-                    Active Bundle Diagnostics
-                  </span>
-                  <p className="text-neutral-800">
-                    Spec Approval: <strong className="capitalize">{approvalVerification.state}</strong>
-                  </p>
-                  <p className="text-neutral-800">
-                    Draft Validation: <strong>{draftValidation.isValid ? 'Valid' : 'Needs Review'}</strong>
-                  </p>
-                  <p className="text-neutral-800">
-                    Package Sync:{' '}
-                    <strong>
-                      {!isCadSupported
-                        ? 'Specs Only'
-                        : isPackageStale
-                          ? 'Stale'
-                          : isSynchronized
-                            ? 'Synchronized'
-                            : 'Pending Baseline'}
-                    </strong>
-                  </p>
-                  <p className="text-neutral-800">
-                    Export Gate:{' '}
-                    <strong>{exportValidation.isExportPermitted ? 'Draft Permitted' : 'Blocked'}</strong>
-                  </p>
-                  <p className="font-mono text-[10px] text-neutral-500 truncate" title={specificationRevisionId}>
-                    Spec Rev: {specificationRevisionId}
-                  </p>
-                  <p className="font-mono text-[10px] text-neutral-500 truncate" title={measurementRevisionId}>
-                    Meas Rev: {measurementRevisionId}
-                  </p>
+              {(engineeringSubTab === 'governance' || !intelligence) && (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3" data-testid="engineering-governance-cards">
+                  <div className="p-3 bg-white border border-neutral-200 rounded-sm space-y-1">
+                    <span className="text-[11px] font-semibold text-neutral-500 block">
+                      Geometry Engine Boundary
+                    </span>
+                    <p className="font-medium text-neutral-900">C0-Legacy TypeScript Prototype</p>
+                    <p className="text-[11px] text-neutral-600">
+                      Non-authoritative preview. M01/M02/M03 Python production solvers have not started.
+                    </p>
+                  </div>
+
+                  <div className="p-3 bg-white border border-neutral-200 rounded-sm space-y-1">
+                    <span className="text-[11px] font-semibold text-neutral-500 block">
+                      Governance &amp; Release Flags
+                    </span>
+                    <p className="font-mono text-[11px] text-neutral-800">
+                      isProductionReady: false
+                    </p>
+                    <p className="font-mono text-[11px] text-neutral-800">
+                      AC-09 Physical Toile: PENDING
+                    </p>
+                    <p className="font-mono text-[11px] text-neutral-800">
+                      M00 Formal Acceptance: NOT ACCEPTED
+                    </p>
+                    <p className="font-mono text-[11px] text-neutral-600">
+                      Gate Auth-2/3/4: CLOSED · externalCadInteroperabilityVerified: false
+                    </p>
+                  </div>
+
+                  <div className="p-3 bg-white border border-neutral-200 rounded-sm space-y-1">
+                    <span className="text-[11px] font-semibold text-neutral-500 block">
+                      Active Bundle Diagnostics
+                    </span>
+                    <p className="text-neutral-800">
+                      Spec Approval: <strong className="capitalize">{approvalVerification.state}</strong>
+                    </p>
+                    <p className="text-neutral-800">
+                      Draft Validation: <strong>{draftValidation.isValid ? 'Valid' : 'Needs Review'}</strong>
+                    </p>
+                    <p className="text-neutral-800">
+                      Package Sync:{' '}
+                      <strong>
+                        {!isCadSupported
+                          ? 'Specs Only'
+                          : isPackageStale
+                            ? 'Stale'
+                            : isSynchronized
+                              ? 'Synchronized'
+                              : 'Pending Baseline'}
+                      </strong>
+                    </p>
+                    <p className="text-neutral-800">
+                      Export Gate:{' '}
+                      <strong>{exportValidation.isExportPermitted ? 'Draft Permitted' : 'Blocked'}</strong>
+                    </p>
+                    <p className="font-mono text-[10px] text-neutral-500 truncate" title={specificationRevisionId}>
+                      Spec Rev: {specificationRevisionId}
+                    </p>
+                    <p className="font-mono text-[10px] text-neutral-500 truncate" title={measurementRevisionId}>
+                      Meas Rev: {measurementRevisionId}
+                    </p>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           )}
         </div>

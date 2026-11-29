@@ -5,6 +5,7 @@
 
 import type { DesignSpecification } from '../../types';
 import { PRESET_FABRICS } from '../../domain/design/preset-fabrics';
+import { buildPromotionProvenancePatch } from '../design-specification/design-intent-bridge';
 import {
   AiConceptCandidate,
   AlignmentAxis,
@@ -692,9 +693,11 @@ export function buildPromotedDesignSpecDraft(options: {
   currentSpec: DesignSpecification;
   concept: StructuredConceptAttributes;
   selection: PromotionFieldSelection;
+  sourceCandidate?: AiConceptCandidate | null;
+  referencedAssetIds?: readonly string[];
   nowIso?: string;
 }): DesignSpecification {
-  const { currentSpec, concept, selection } = options;
+  const { currentSpec, concept, selection, sourceCandidate, referencedAssetIds } = options;
   const now = options.nowIso ?? new Date().toISOString();
 
   const chosenFabric =
@@ -713,6 +716,14 @@ export function buildPromotedDesignSpecDraft(options: {
         .filter(Boolean)
         .filter(n => !/UNVERIFIED_FREEFORM_OVERLAY/i.test(n))
     : [...currentSpec.designNotes];
+
+  const mergedFieldProvenance = buildPromotionProvenancePatch({
+    currentSpec,
+    concept,
+    selection,
+    sourceCandidate,
+    referencedAssetIds
+  });
 
   const promotedSpec: DesignSpecification = {
     ...currentSpec,
@@ -740,6 +751,7 @@ export function buildPromotedDesignSpecDraft(options: {
       ...sanitizedNotes,
       `Promoted from Creative Studio as unapproved draft on ${now.slice(0, 10)}. Explicit designer review required before pattern approval.`
     ],
+    fieldProvenance: mergedFieldProvenance,
     // C8 Mandatory Safety Invariant: EVERY promoted draft must remain strictly unapproved
     isApproved: false,
     approvalState: 'draft',

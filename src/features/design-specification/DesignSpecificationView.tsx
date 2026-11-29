@@ -3,12 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
-import { DesignSpecification, EaseProfile, GarmentConstructionFeature } from '../../types';
+import React, { useMemo } from 'react';
+import {
+  DesignSpecification,
+  EaseProfile,
+  FabricProperty,
+  GarmentConstructionFeature
+} from '../../types';
 import { EASE_TABLE } from '../../engine/measurements/standards';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
-import { CheckCircle2, ShieldCheck, ArrowRight, Plus, Trash2, Edit3, Compass, Scissors } from 'lucide-react';
+import { CheckCircle2, ShieldCheck, ArrowRight, Edit3, Compass, Scissors } from 'lucide-react';
 
 import {
   isCadDraftingSupportedCategory,
@@ -16,6 +21,11 @@ import {
   safeVerifySpecificationApproval,
   SPECIFICATION_CANONICAL_SCHEMA_VERSION
 } from '../../engine/production';
+import { useProjectWorkspace } from '../../state/ProjectWorkspaceContext';
+import { useOptionalWorkspaceIntelligence } from '../pattern-workspace/WorkspaceIntelligenceContext';
+import { buildFabricEaseClaritySummary } from './design-intent-bridge';
+import { FabricMechanicsAndEaseCard } from './FabricMechanicsAndEaseCard';
+import { DesignFeatureBindingEditor } from './DesignFeatureBindingEditor';
 
 interface DesignSpecificationViewProps {
   spec: DesignSpecification;
@@ -30,10 +40,24 @@ export const DesignSpecificationView: React.FC<DesignSpecificationViewProps> = (
   onNavigateToMeasurements,
   onNavigateToCAD
 }) => {
-  const [newFeatureName, setNewFeatureName] = useState('');
-  const [newFeatureDesc, setNewFeatureDesc] = useState('');
-  const [newFeatureImpact, setNewFeatureImpact] = useState('');
-  const [showAddModal, setShowAddModal] = useState(false);
+  const { measurements, sleeveEaseStrategy, workspaceBundle } = useProjectWorkspace();
+  const intelligence = useOptionalWorkspaceIntelligence();
+
+  const fabricEaseSummary = useMemo(
+    () =>
+      intelligence?.fabricEaseClarity ??
+      buildFabricEaseClaritySummary({
+        spec,
+        measurements,
+        sleeveEaseStrategy
+      }),
+    [intelligence?.fabricEaseClarity, spec, measurements, sleeveEaseStrategy]
+  );
+
+  const provenanceEntries = useMemo(
+    () => Object.entries(spec.fieldProvenance ?? {}),
+    [spec.fieldProvenance]
+  );
 
   const isCadSupported = isCadDraftingSupportedCategory(spec.garmentCategory);
   const fpResult = safeComputeSpecificationFingerprint(spec);
@@ -171,22 +195,16 @@ export const DesignSpecificationView: React.FC<DesignSpecificationViewProps> = (
     });
   };
 
-  const handleAddFeature = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newFeatureName.trim()) return;
-
-    const newFeature: GarmentConstructionFeature = {
-      id: `feat-${Date.now()}`,
-      category: 'closure',
-      name: newFeatureName.trim(),
-      description: newFeatureDesc.trim() || 'Custom designer specification.',
-      patternImpact: newFeatureImpact.trim() || 'Deterministic offset applied during drafting.'
-    };
-
+  const handleFabricChange = (fabric: FabricProperty) => {
+    if (fabric.id === spec.fabric.id) return;
     const nextVersion = spec.version + 1;
     onUpdateSpec({
       ...spec,
-      constructionFeatures: [...spec.constructionFeatures, newFeature],
+      fabric,
+      fieldProvenance: {
+        ...(spec.fieldProvenance ?? {}),
+        fabric: 'explicit-value'
+      },
       version: nextVersion,
       parentRevisionId: spec.specificationRevisionId,
       specificationRevisionId: `spec-${spec.id}-v${nextVersion}`,
@@ -198,11 +216,28 @@ export const DesignSpecificationView: React.FC<DesignSpecificationViewProps> = (
       approvedAt: undefined,
       approvalProvenance: 'designer-edited'
     });
+  };
 
-    setNewFeatureName('');
-    setNewFeatureDesc('');
-    setNewFeatureImpact('');
-    setShowAddModal(false);
+  const handleAddStructuredFeature = (newFeature: GarmentConstructionFeature) => {
+    const nextVersion = spec.version + 1;
+    onUpdateSpec({
+      ...spec,
+      constructionFeatures: [...spec.constructionFeatures, newFeature],
+      fieldProvenance: {
+        ...(spec.fieldProvenance ?? {}),
+        constructionFeatures: 'explicit-value'
+      },
+      version: nextVersion,
+      parentRevisionId: spec.specificationRevisionId,
+      specificationRevisionId: `spec-${spec.id}-v${nextVersion}`,
+      isApproved: false,
+      approvalState: 'draft',
+      approvalAuthorityTier: undefined,
+      approvalRecord: undefined,
+      approvedBy: undefined,
+      approvedAt: undefined,
+      approvalProvenance: 'designer-edited'
+    });
   };
 
   const handleRemoveFeature = (id: string) => {
@@ -210,6 +245,10 @@ export const DesignSpecificationView: React.FC<DesignSpecificationViewProps> = (
     onUpdateSpec({
       ...spec,
       constructionFeatures: spec.constructionFeatures.filter(f => f.id !== id),
+      fieldProvenance: {
+        ...(spec.fieldProvenance ?? {}),
+        constructionFeatures: 'explicit-value'
+      },
       version: nextVersion,
       parentRevisionId: spec.specificationRevisionId,
       specificationRevisionId: `spec-${spec.id}-v${nextVersion}`,
@@ -338,6 +377,31 @@ export const DesignSpecificationView: React.FC<DesignSpecificationViewProps> = (
             Note: SHA-256 is an integrity digest; local session approval does not constitute an external identity or PKI signature.
           </span>
         </div>
+        {provenanceEntries.length > 0 && (
+          <div
+            data-testid="spec-field-provenance-strip"
+            className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-stone-200"
+          >
+            <span className="text-[10px] font-bold uppercase text-neutral-500 mr-1">
+              FIELD PROVENANCE:
+            </span>
+            {provenanceEntries.map(([fieldKey, prov]) => (
+              <span
+                key={fieldKey}
+                data-testid={`spec-provenance-badge-${fieldKey}`}
+                className={`px-1.5 py-0.5 rounded-xs border text-[10px] ${
+                  prov === 'ai-proposed'
+                    ? 'bg-amber-100 text-amber-950 border-amber-300 font-semibold'
+                    : prov === 'explicit-value' || prov === 'user-approved'
+                      ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                      : 'bg-white text-neutral-700 border-neutral-200'
+                }`}
+              >
+                {fieldKey}: {prov}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Main Spec Grid */}
@@ -485,89 +549,31 @@ export const DesignSpecificationView: React.FC<DesignSpecificationViewProps> = (
           </div>
         </div>
 
-        {/* Construction Features & Assembly Rules */}
-        <div className="bg-white border border-neutral-200 rounded-sm p-6 shadow-2xs space-y-5">
+        {/* Construction Features & Structured 7-Category Bindings (WP-C2) */}
+        <div className="bg-white border border-neutral-200 rounded-sm p-6 shadow-2xs space-y-4">
           <div className="flex items-center justify-between border-b border-neutral-100 pb-3">
             <h3 className="text-sm font-semibold uppercase tracking-wider text-neutral-900 font-mono">
               Construction Features
             </h3>
-            <button
-              onClick={() => setShowAddModal(true)}
-              className="text-xs text-neutral-700 hover:text-black font-medium flex items-center gap-1 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Add Spec
-            </button>
+            <span className="font-mono text-[10px] text-neutral-500">
+              {spec.constructionFeatures.length} Declared · 7 Categories
+            </span>
           </div>
 
-          <div className="space-y-3">
-            {spec.constructionFeatures.map(feat => (
-              <div
-                key={feat.id}
-                className="p-3 border border-neutral-200 rounded-sm bg-neutral-50/50 hover:bg-neutral-50 transition-colors space-y-1 text-xs"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-neutral-900">{feat.name}</span>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-mono uppercase bg-neutral-200 px-1.5 py-0.5 rounded-xs text-neutral-700">
-                      {feat.category}
-                    </span>
-                    <button
-                      onClick={() => handleRemoveFeature(feat.id)}
-                      className="text-neutral-400 hover:text-rose-600 transition-colors cursor-pointer"
-                      title="Remove feature"
-                      aria-label={`Remove ${feat.name}`}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-                <p className="text-neutral-600 text-[11px]">{feat.description}</p>
-                <div className="text-[10px] font-mono text-neutral-500 pt-1 border-t border-neutral-200/60">
-                  <span className="font-semibold text-neutral-700">CAD IMPACT:</span> {feat.patternImpact}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Add feature inline form */}
-          {showAddModal && (
-            <form onSubmit={handleAddFeature} className="p-3 border border-neutral-300 rounded bg-white space-y-2">
-              <span className="text-xs font-semibold uppercase font-mono block">Add Construction Detail</span>
-              <input
-                type="text"
-                placeholder="Feature Name (e.g. Side Slit Vent)"
-                value={newFeatureName}
-                onChange={e => setNewFeatureName(e.target.value)}
-                className="w-full text-xs p-2 border border-neutral-300 rounded"
-                required
-              />
-              <input
-                type="text"
-                placeholder="Description"
-                value={newFeatureDesc}
-                onChange={e => setNewFeatureDesc(e.target.value)}
-                className="w-full text-xs p-2 border border-neutral-300 rounded"
-              />
-              <input
-                type="text"
-                placeholder="Pattern Impact (e.g. +5cm overlap extension)"
-                value={newFeatureImpact}
-                onChange={e => setNewFeatureImpact(e.target.value)}
-                className="w-full text-xs p-2 border border-neutral-300 rounded"
-              />
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <Button variant="ghost" size="sm" type="button" onClick={() => setShowAddModal(false)}>
-                  Cancel
-                </Button>
-                <Button variant="primary" size="sm" type="submit">
-                  Save Spec
-                </Button>
-              </div>
-            </form>
-          )}
+          <DesignFeatureBindingEditor
+            spec={spec}
+            pieces={workspaceBundle.pieces}
+            onAddFeature={handleAddStructuredFeature}
+            onRemoveFeature={handleRemoveFeature}
+          />
         </div>
       </div>
+
+      {/* WP-C2: Unified Six-Fabric Mechanics & Fabric-Adapted Ease Clarity */}
+      <FabricMechanicsAndEaseCard
+        summary={fabricEaseSummary}
+        onSelectFabric={handleFabricChange}
+      />
 
       {/* Bottom Next Steps Bar */}
       <div className="p-6 bg-neutral-900 text-white rounded-sm flex flex-col md:flex-row items-center justify-between gap-4">

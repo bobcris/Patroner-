@@ -42,8 +42,11 @@ import {
 import { ProductionPackagePanel, ProductionBomControlState } from './ProductionPackagePanel';
 import { useOptionalPatternCommittedProposal } from '../pattern-workspace/PatternAtelierViewContext';
 import { useOptionalPatternProposalSummary } from '../pattern-workspace/PatternProposalSummaryContext';
+import { useOptionalWorkspaceIntelligence } from '../pattern-workspace/WorkspaceIntelligenceContext';
 import { buildManufacturingPreflightReport } from '../pattern-workspace/manufacturing-preflight';
+import { buildManufacturingProcessAdvisoryReport } from '../pattern-workspace/manufacturing-process-advisory';
 import { ProductionProposalPreflightPanel } from '../pattern-workspace/ProductionProposalPreflightPanel';
+import { ManufacturingProcessAdvisoryPanel } from '../pattern-workspace/ManufacturingProcessAdvisoryPanel';
 
 interface ProductionOverviewProps {
   currentSpec: DesignSpecification;
@@ -132,6 +135,7 @@ export const ProductionOverview: React.FC<ProductionOverviewProps> = ({
   const pieces: PatternPiece[] = [...bundlePieces];
   const committedProposal = useOptionalPatternCommittedProposal();
   const proposalSummary = useOptionalPatternProposalSummary();
+  const intelligence = useOptionalWorkspaceIntelligence();
 
   const manufacturingPreflightReport = React.useMemo(
     () =>
@@ -146,6 +150,28 @@ export const ProductionOverview: React.FC<ProductionOverviewProps> = ({
       committedProposal?.activeArtifact,
       committedProposal?.proposalState,
       committedProposal?.wpAState
+    ]
+  );
+
+  const manufacturingAdvisoryReport = React.useMemo(
+    () =>
+      intelligence?.manufacturingAdvisoryReport ??
+      buildManufacturingProcessAdvisoryReport({
+        currentSpec,
+        workspaceBundle,
+        sourceArtifact: committedProposal?.activeArtifact ?? null,
+        proposalState: committedProposal?.proposalState ?? null,
+        wpAState: committedProposal?.wpAState ?? null,
+        precomputedPreflightReport: manufacturingPreflightReport
+      }),
+    [
+      intelligence?.manufacturingAdvisoryReport,
+      currentSpec,
+      workspaceBundle,
+      committedProposal?.activeArtifact,
+      committedProposal?.proposalState,
+      committedProposal?.wpAState,
+      manufacturingPreflightReport
     ]
   );
 
@@ -370,12 +396,16 @@ export const ProductionOverview: React.FC<ProductionOverviewProps> = ({
         </div>
       </div>
 
-      {/* WP-B3: Strictly Read-Only Advisory Manufacturing Pre-Flight (Never Mutates Canonical M05) */}
-      <div className="print:hidden">
+      {/* WP-B3 + WP-C4: Strictly Read-Only Advisory Manufacturing Pre-Flight & Process Intelligence (Never Mutates Canonical M05) */}
+      <div className="print:hidden space-y-4">
         <ProductionProposalPreflightPanel
           report={manufacturingPreflightReport}
           onInspectPayloadV3={proposalSummary?.openPayloadV3Drawer}
           onNavigateToPatternAtelier={onNavigateToCAD}
+        />
+        <ManufacturingProcessAdvisoryPanel
+          report={manufacturingAdvisoryReport}
+          onNavigateTarget={intelligence?.navigateToWorkflowTarget}
         />
       </div>
 

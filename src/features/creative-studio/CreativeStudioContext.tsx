@@ -993,10 +993,17 @@ export const CreativeStudioProvider: React.FC<{ children: React.ReactNode }> = (
 
   const promoteConceptToAtelier = useCallback(
     (selection: PromotionFieldSelection) => {
+      const doc = docRef.current;
+      const sourceCandidate =
+        (doc.selectedCandidateId
+          ? doc.aiCandidates.find(c => c.id === doc.selectedCandidateId)
+          : doc.aiCandidates[0]) ?? null;
       const draft = buildPromotedDesignSpecDraft({
         currentSpec,
-        concept: docRef.current.concept,
-        selection
+        concept: doc.concept,
+        selection,
+        sourceCandidate,
+        referencedAssetIds: Object.keys(doc.assetsById)
       });
       updateSpec(draft);
     },

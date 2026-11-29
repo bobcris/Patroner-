@@ -3,11 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ArrowRight, ShieldAlert, X } from 'lucide-react';
 import { PRESET_FABRICS } from '../../domain/design/preset-fabrics';
 import { DesignSpecification } from '../../types';
 import { PromotionFieldSelection, StructuredConceptAttributes } from './types';
+import { useOptionalCreativeStudio } from './CreativeStudioContext';
+import { buildEngineeringIntentChecklist } from '../design-specification/design-intent-bridge';
+import { PromotionEpistemicChecklistCard } from '../design-specification/PromotionEpistemicChecklistCard';
 
 export interface PromoteToAtelierModalProps {
   open: boolean;
@@ -37,6 +40,31 @@ export const PromoteToAtelierModal: React.FC<PromoteToAtelierModalProps> = ({
   onConfirmPromote
 }) => {
   const [selection, setSelection] = useState<PromotionFieldSelection>(DEFAULT_SELECTION);
+  const creativeStudio = useOptionalCreativeStudio();
+
+  const sourceCandidate = useMemo(() => {
+    if (!creativeStudio) return null;
+    const { aiCandidates, selectedCandidateId } = creativeStudio.document;
+    if (!selectedCandidateId) return aiCandidates[0] ?? null;
+    return aiCandidates.find(c => c.id === selectedCandidateId) ?? aiCandidates[0] ?? null;
+  }, [creativeStudio]);
+
+  const referencedAssetIds = useMemo(
+    () => (creativeStudio ? Object.keys(creativeStudio.document.assetsById) : []),
+    [creativeStudio]
+  );
+
+  const epistemicChecklist = useMemo(
+    () =>
+      buildEngineeringIntentChecklist({
+        currentSpec,
+        concept,
+        selection,
+        sourceCandidate,
+        referencedAssetIds
+      }),
+    [currentSpec, concept, selection, sourceCandidate, referencedAssetIds]
+  );
 
   if (!open) return null;
 
@@ -193,6 +221,9 @@ export const PromoteToAtelierModal: React.FC<PromoteToAtelierModalProps> = ({
               </tbody>
             </table>
           </div>
+
+          {/* WP-C2: Pre-Promotion Epistemic Checklist separating User-Authored vs AI/Demo Claims */}
+          <PromotionEpistemicChecklistCard checklist={epistemicChecklist} />
         </div>
 
         {/* Footer */}
