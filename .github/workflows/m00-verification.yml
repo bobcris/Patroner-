@@ -11,102 +11,959 @@ on:
   pull_request:
     branches:
       - "main"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Operating mode: verify_clean (Pass 2 default) or regenerate_harvest (Pass 1 explicit controlled regeneration)"
+        required: true
+        default: "verify_clean"
+        type: choice
+        options:
+          - verify_clean
+          - regenerate_harvest
+
+permissions:
+  contents: read
 
 jobs:
+  # ===========================================================================
+  # PASS 2 — VERIFY / CLEAN (Default for push, pull_request, and verify_clean)
+  # ===========================================================================
   geometry-python312-verification:
-    name: Python 3.12.16 uv Locked Verification & Determinism Gate (M00.1–M00.10)
-    runs-on: ubuntu-latest
+    name: "Pass 2 — Verify / Clean (Python 3.12.16 + Node 22.23.5 + uv 0.13.9)"
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.mode == 'verify_clean' }}
+    runs-on: ubuntu-24.04
     env:
       PYTHONHASHSEED: "0"
+      CI_EVIDENCE_DIR: ${{ runner.temp }}/m00-ci-evidence
+      M00_WORKFLOW_MODE: "verify_clean"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        id: checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Record runner platform and image metadata (Linux x86_64 required)
+        id: runner_metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$CI_EVIDENCE_DIR"
+          OS_NAME="$(uname -s)"
+          ARCH_NAME="$(uname -m)"
+          {
+            echo "workflow_mode=${M00_WORKFLOW_MODE}"
+            echo "event_name=${GITHUB_EVENT_NAME}"
+            echo "repository=${GITHUB_REPOSITORY}"
+            echo "ref=${GITHUB_REF}"
+            echo "sha=${GITHUB_SHA}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "run_attempt=${GITHUB_RUN_ATTEMPT}"
+            echo "runner_os=${RUNNER_OS:-unknown}"
+            echo "runner_arch=${RUNNER_ARCH:-unknown}"
+            echo "image_os=${ImageOS:-unknown}"
+            echo "image_version=${ImageVersion:-unknown}"
+            echo "uname=$(uname -a)"
+            echo "--- /etc/os-release ---"
+            cat /etc/os-release
+          } > "$CI_EVIDENCE_DIR/runner-metadata.txt"
+          cat "$CI_EVIDENCE_DIR/runner-metadata.txt"
+          if [ "$OS_NAME" != "Linux" ] || [ "$ARCH_NAME" != "x86_64" ]; then
+            echo "FAIL [RUNTIME_PROVISIONING]: Expected Linux x86_64, got ${OS_NAME} ${ARCH_NAME}." >&2
+            exit 1
+          fi
 
       - name: Setup Node.js 22.23.5 (isolated Option C M00 TypeScript bridge runtime)
-        uses: actions/setup-node@v4
+        id: setup_node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22.23.5"
           cache: "npm"
           cache-dependency-path: "tools/m00-ts-bridge/package-lock.json"
 
+      - name: Verify exact Node.js 22.23.5 runtime
+        id: verify_node
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTUAL_NODE="$(node -v)"
+          echo "node_version=${ACTUAL_NODE}" | tee -a "$CI_EVIDENCE_DIR/runtime-versions.txt"
+          if [ "$ACTUAL_NODE" != "v22.23.5" ]; then
+            echo "FAIL [RUNTIME_PROVISIONING]: Expected Node.js v22.23.5, got ${ACTUAL_NODE}." >&2
+            exit 1
+          fi
+
+      - name: Verify root node_modules is absent before isolated bridge installation
+        id: verify_no_root_node_modules_pre
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -e node_modules ]; then
+            echo "FAIL [BRIDGE_PROVENANCE]: Root node_modules must be absent before isolated bridge checks." >&2
+            exit 1
+          fi
+          echo "root_node_modules_pre_install=absent" | tee -a "$CI_EVIDENCE_DIR/bridge-isolation.txt"
+
       - name: Install isolated Option C M00 TypeScript bridge dependencies (zero root node_modules)
-        run: npm --prefix tools/m00-ts-bridge ci
+        id: install_bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix tools/m00-ts-bridge ci
 
-      - name: Verify isolated Option C TypeScript bridge provenance and single-copy esbuild integrity
-        run: node tools/m00-ts-bridge/bridge-runner.mjs --probe-provenance
+      - name: Verify root node_modules remains absent and run isolated bridge provenance probe
+        id: bridge_provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -e node_modules ]; then
+            echo "FAIL [BRIDGE_PROVENANCE]: Root node_modules appeared after isolated bridge install." >&2
+            exit 1
+          fi
+          echo "root_node_modules_post_install=absent" | tee -a "$CI_EVIDENCE_DIR/bridge-isolation.txt"
+          node tools/m00-ts-bridge/bridge-runner.mjs --probe-provenance | tee "$CI_EVIDENCE_DIR/bridge-provenance-probe.json"
 
-      - name: Install uv
+      - name: Install pinned uv 0.13.9 (compatible with services/geometry-engine/uv.lock)
+        id: setup_uv
         uses: astral-sh/setup-uv@v5
         with:
+          version: "0.13.9"
           enable-cache: true
           cache-dependency-glob: "services/geometry-engine/uv.lock"
 
+      - name: Verify exact uv 0.13.9 runtime
+        id: verify_uv
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTUAL_UV="$(uv --version)"
+          echo "uv_version=${ACTUAL_UV}" | tee -a "$CI_EVIDENCE_DIR/runtime-versions.txt"
+          case "$ACTUAL_UV" in
+            "uv 0.13.9"|"uv 0.13.9 "*) ;;
+            *)
+              echo "FAIL [RUNTIME_PROVISIONING]: Expected uv 0.13.9, got ${ACTUAL_UV}." >&2
+              exit 1
+              ;;
+          esac
+
       - name: Install pinned Python 3.12.16
-        run: uv python install 3.12.16
+        id: install_python
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv python install 3.12.16
 
       - name: Verify uv.lock integrity (--check)
-        run: uv lock --directory services/geometry-engine --check --python 3.12.16
+        id: uv_lock_check
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv lock --directory services/geometry-engine --check --python 3.12.16
 
       - name: Sync locked geometry-engine dependencies
-        run: uv sync --directory services/geometry-engine --locked --all-extras --python 3.12.16
-
-      - name: Assert Python 3.12.x runtime and PYTHONHASHSEED=0 in locked environment
+        id: uv_sync
+        shell: bash
         run: |
-          uv run --directory services/geometry-engine --locked --python 3.12.16 python -c "import os, sys; assert sys.version_info[:2] == (3, 12), sys.version; assert os.environ.get('PYTHONHASHSEED') == '0'"
+          set -euo pipefail
+          uv sync --directory services/geometry-engine --locked --all-extras --python 3.12.16
+
+      - name: Assert exact Python 3.12.16 runtime, Linux x86_64, and PYTHONHASHSEED=0
+        id: verify_python
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python -c "import os, platform, sys; assert sys.version_info[:3] == (3, 12, 16), sys.version; assert platform.system() == 'Linux' and platform.machine() == 'x86_64', (platform.system(), platform.machine()); assert os.environ.get('PYTHONHASHSEED') == '0', os.environ.get('PYTHONHASHSEED'); print(f'python_version={platform.python_version()} arch={platform.machine()} hashseed={os.environ.get(\"PYTHONHASHSEED\")}')" | tee -a "$CI_EVIDENCE_DIR/runtime-versions.txt"
+
+      - name: Record pre-execution IntervalCandidateBenchmarks.json SHA-256 (must exist)
+        id: benchmark_before
+        shell: bash
+        run: |
+          set -euo pipefail
+          BENCH_FILE="artifacts/m00/IntervalCandidateBenchmarks.json"
+          if [ ! -f "$BENCH_FILE" ]; then
+            echo "FAIL [BENCHMARK_PRESERVATION]: Required benchmark file missing before execution: ${BENCH_FILE}" >&2
+            exit 1
+          fi
+          BENCH_SHA="$(sha256sum "$BENCH_FILE" | awk '{print $1}')"
+          echo "BENCHMARK_SHA256_BEFORE=${BENCH_SHA}" >> "$GITHUB_ENV"
+          echo "${BENCH_SHA}  ${BENCH_FILE}" | tee "$CI_EVIDENCE_DIR/benchmark-sha256-before.txt"
 
       - name: Enforce ADR-009 §5.4/§7.1 & ADR-001 AST oracle independence boundary
-        run: uv run --directory services/geometry-engine --locked --python 3.12.16 python ../../scripts/check_oracle_independence.py
+        id: oracle_independence
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python ../../scripts/check_oracle_independence.py | tee "$CI_EVIDENCE_DIR/oracle-independence.log"
 
-      - name: Run full pytest M00 verification suite under Python 3.12
-        run: uv run --directory services/geometry-engine --locked --python 3.12.16 pytest -v
+      - name: Run full pytest M00 verification suite under Python 3.12.16 (7 files, 122/122 expected)
+        id: python_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --directory services/geometry-engine --locked --python 3.12.16 pytest -v --junitxml="$CI_EVIDENCE_DIR/pytest-junit.xml" | tee "$CI_EVIDENCE_DIR/pytest.log"
 
-      - name: Export ADR-009 §7.2 63 canonical garment contours corpus via isolated bridge runner
-        run: node tools/m00-ts-bridge/bridge-runner.mjs scripts/m00_export_canonical_63_contours.ts
+      - name: Assert all 7 geometry test files executed with 122/122 passed
+        id: python_test_counts
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python - "$CI_EVIDENCE_DIR/pytest-junit.xml" <<'PY'
+          import pathlib, sys, xml.etree.ElementTree as ET
+          junit_path = pathlib.Path(sys.argv[1])
+          expected_files = sorted([
+              "test_checkpoint_j_performance_and_equivalence.py",
+              "test_m00_production_dxf_and_seams.py",
+              "test_m00_verification_suite.py",
+              "test_pkg_m00_03_remediation.py",
+              "test_pkg_m00_04_closure.py",
+              "test_pkg_m00_05_checkpoint_k_remediation.py",
+              "test_pkg_m00_06_remediation.py",
+          ])
+          actual_files = sorted(p.name for p in pathlib.Path("tests").glob("test_*.py"))
+          assert actual_files == expected_files, f"Expected 7 geometry test files {expected_files}, found {actual_files}"
+          root = ET.parse(junit_path).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          total = sum(int(s.attrib.get("tests", 0)) for s in suites)
+          failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
+          errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
+          skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+          print(f"pytest_summary: files={len(actual_files)} total={total} failures={failures} errors={errors} skipped={skipped}")
+          assert total == 122 and failures == 0 and errors == 0 and skipped == 0, (
+              f"FAIL [PYTHON_TESTS]: Expected 122/122 passed (0 failures/errors/skipped), got total={total} failures={failures} errors={errors} skipped={skipped}"
+          )
+          PY
+
+      - name: Execute all three M00 TypeScript entry points via isolated bridge runner
+        id: ts_entry_points
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tools/m00-ts-bridge/bridge-runner.mjs scripts/m00_export_canonical_63_contours.ts | tee "$CI_EVIDENCE_DIR/ts-export-63-contours.log"
+          node tools/m00-ts-bridge/bridge-runner.mjs scripts/m00_export_canonical_pieces.ts > "$CI_EVIDENCE_DIR/ts-export-canonical-pieces.json"
+          node tools/m00-ts-bridge/bridge-runner.mjs scripts/m00_capture_c0_legacy.ts --out "$CI_EVIDENCE_DIR/ts-capture-c0-legacy.json" | tee "$CI_EVIDENCE_DIR/ts-capture-c0-legacy.log"
 
       - name: Execute Workstream B standalone DXF-AAMA & DEC-11 seam parity harness
-        run: uv run --directory services/geometry-engine --locked --python 3.12.16 python ../../scripts/m00_verify_production_dxf_and_seams.py
+        id: dxf_and_seams
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python ../../scripts/m00_verify_production_dxf_and_seams.py | tee "$CI_EVIDENCE_DIR/dxf-and-seams.log"
 
-      - name: Execute deterministic M00 evidence generator (PYTHONHASHSEED=0)
-        run: uv run --directory services/geometry-engine --locked --python 3.12.16 python ../../scripts/m00_execute_all.py
+      - name: Execute integrated deterministic M00 pipeline (--preserve-benchmarks)
+        id: artifact_generation
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python ../../scripts/m00_execute_all.py --preserve-benchmarks | tee "$CI_EVIDENCE_DIR/m00-execute-all.log"
+
+      - name: Verify IntervalCandidateBenchmarks.json remained byte-for-byte unchanged
+        id: benchmark_after
+        shell: bash
+        run: |
+          set -euo pipefail
+          BENCH_FILE="artifacts/m00/IntervalCandidateBenchmarks.json"
+          if [ ! -f "$BENCH_FILE" ]; then
+            echo "FAIL [BENCHMARK_PRESERVATION]: Benchmark file disappeared after execution: ${BENCH_FILE}" >&2
+            exit 1
+          fi
+          BENCH_SHA_AFTER="$(sha256sum "$BENCH_FILE" | awk '{print $1}')"
+          echo "${BENCH_SHA_AFTER}  ${BENCH_FILE}" | tee "$CI_EVIDENCE_DIR/benchmark-sha256-after.txt"
+          if [ "$BENCH_SHA_AFTER" != "$BENCHMARK_SHA256_BEFORE" ]; then
+            echo "FAIL [BENCHMARK_PRESERVATION]: IntervalCandidateBenchmarks.json SHA-256 changed (${BENCHMARK_SHA256_BEFORE} -> ${BENCH_SHA_AFTER})." >&2
+            exit 1
+          fi
+          echo "PASS: IntervalCandidateBenchmarks.json SHA-256 preserved byte-for-byte (${BENCH_SHA_AFTER})."
 
       - name: Verify true two-subprocess isolated bit-exact reproducibility
-        run: uv run --directory services/geometry-engine --locked --python 3.12.16 python ../../scripts/verify_m00_reproducibility.py
-
-      - name: Independently verify every SHA-256 entry in M00_ARTIFACT_HASH_VERIFICATION.json
-        run: uv run --directory services/geometry-engine --locked --python 3.12.16 python ../../scripts/verify_m00_manifest.py
-
-      - name: Enforce strict deterministic diff gate (no || true; wall-clock observations isolated)
+        id: reproducibility
+        shell: bash
         run: |
+          set -euo pipefail
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python ../../scripts/verify_m00_reproducibility.py | tee "$CI_EVIDENCE_DIR/reproducibility-report.log"
+
+      - name: Independently verify all 49 entries in M00_ARTIFACT_HASH_VERIFICATION.json
+        id: manifest_verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python ../../scripts/verify_m00_manifest.py | tee "$CI_EVIDENCE_DIR/manifest-verification.log"
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python - <<'PY'
+          import json, pathlib
+          doc = json.loads(pathlib.Path("../../M00_ARTIFACT_HASH_VERIFICATION.json").read_text(encoding="utf-8"))
+          entries = doc.get("allAuditedFiles", [])
+          declared = doc.get("summary", {}).get("totalFilesAudited")
+          assert len(entries) == 49 and declared == 49, (
+              f"FAIL [MANIFEST_VERIFICATION]: Expected 49-entry manifest, got len={len(entries)} declared={declared}"
+          )
+          print(f"PASS: Verified 49-entry deterministic manifest (totalFilesAudited={declared}).")
+          PY
+
+      - name: Enforce final clean deterministic artifact and repository diff gate
+        id: final_clean_diff
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --stat -- \
+            artifacts/m00/ \
+            M00_*.json \
+            ReproducibleEnvironmentManifest.json \
+            ':!artifacts/m00/RuntimeBenchmarkObservation.json' | tee "$CI_EVIDENCE_DIR/pass2-git-diff-stat.txt"
           git diff --exit-code -- \
             artifacts/m00/ \
             M00_*.json \
             ReproducibleEnvironmentManifest.json \
-            ':!artifacts/m00/IntervalCandidateBenchmarks.json' \
             ':!artifacts/m00/RuntimeBenchmarkObservation.json'
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python - "$CI_EVIDENCE_DIR/pass2-git-status.txt" <<'PY'
+          import pathlib, subprocess, sys
+          repo_root = pathlib.Path("../..").resolve()
+          out_file = pathlib.Path(sys.argv[1]).resolve()
+          proc = subprocess.run(
+              ["git", "status", "--porcelain=v1", "-uall"],
+              cwd=str(repo_root),
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          dirty = []
+          for raw in proc.stdout.splitlines():
+              if not raw.strip():
+                  continue
+              path_part = raw[3:].strip().strip('"')
+              if path_part == "artifacts/m00/RuntimeBenchmarkObservation.json":
+                  continue
+              dirty.append(raw)
+          out_file.write_text("\n".join(dirty) + ("\n" if dirty else ""), encoding="utf-8")
+          if dirty:
+              raise SystemExit(
+                  "FAIL [FINAL_CLEAN_DIFF]: Repository working tree is not clean after Pass 2 verification:\n"
+                  + "\n".join(dirty)
+              )
+          print("PASS: Pass 2 deterministic artifact diff and repository status are clean.")
+          PY
 
-  typescript-frontend-checks:
-    name: TypeScript Typecheck, Build & Node Test Runner
-    runs-on: ubuntu-latest
+      - name: Record Pass 2 step outcomes summary for failure classification
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$CI_EVIDENCE_DIR"
+          cat > "$CI_EVIDENCE_DIR/pass2-step-outcomes.json" <<EOF
+          {
+            "mode": "verify_clean",
+            "categories": {
+              "runtime_provisioning": {
+                "runner_metadata": "${{ steps.runner_metadata.outcome }}",
+                "setup_node": "${{ steps.setup_node.outcome }}",
+                "verify_node": "${{ steps.verify_node.outcome }}",
+                "setup_uv": "${{ steps.setup_uv.outcome }}",
+                "verify_uv": "${{ steps.verify_uv.outcome }}",
+                "install_python": "${{ steps.install_python.outcome }}",
+                "verify_python": "${{ steps.verify_python.outcome }}"
+              },
+              "dependency_installation": {
+                "install_bridge": "${{ steps.install_bridge.outcome }}",
+                "uv_lock_check": "${{ steps.uv_lock_check.outcome }}",
+                "uv_sync": "${{ steps.uv_sync.outcome }}"
+              },
+              "bridge_provenance": {
+                "verify_no_root_node_modules_pre": "${{ steps.verify_no_root_node_modules_pre.outcome }}",
+                "bridge_provenance": "${{ steps.bridge_provenance.outcome }}"
+              },
+              "python_tests": {
+                "oracle_independence": "${{ steps.oracle_independence.outcome }}",
+                "python_tests": "${{ steps.python_tests.outcome }}",
+                "python_test_counts": "${{ steps.python_test_counts.outcome }}"
+              },
+              "artifact_generation": {
+                "benchmark_before": "${{ steps.benchmark_before.outcome }}",
+                "ts_entry_points": "${{ steps.ts_entry_points.outcome }}",
+                "dxf_and_seams": "${{ steps.dxf_and_seams.outcome }}",
+                "artifact_generation": "${{ steps.artifact_generation.outcome }}",
+                "benchmark_after": "${{ steps.benchmark_after.outcome }}"
+              },
+              "reproducibility": {
+                "reproducibility": "${{ steps.reproducibility.outcome }}",
+                "manifest_verification": "${{ steps.manifest_verification.outcome }}"
+              },
+              "final_clean_diff": {
+                "final_clean_diff": "${{ steps.final_clean_diff.outcome }}"
+              }
+            }
+          }
+          EOF
+
+      - name: Upload Pass 2 CI evidence (always attempted; never masks earlier failures)
+        id: artifact_upload
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: m00-pass2-verify-clean-evidence-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/m00-ci-evidence
+          if-no-files-found: error
+          retention-days: 30
+
+  # ===========================================================================
+  # PASS 1 — REGENERATE / HARVEST (Explicit workflow_dispatch mode ONLY)
+  # Never triggered on push or pull_request; never auto-commits or auto-pushes.
+  # ===========================================================================
+  geometry-python312-regenerate-harvest:
+    name: "Pass 1 — Regenerate / Harvest List B Artifacts (Controlled Manual Dispatch Only)"
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'regenerate_harvest' }}
+    runs-on: ubuntu-24.04
+    env:
+      PYTHONHASHSEED: "0"
+      CI_EVIDENCE_DIR: ${{ runner.temp }}/m00-pass1-ci-evidence
+      LIST_B_STAGE_DIR: ${{ runner.temp }}/m00-pass1-list-b
+      M00_WORKFLOW_MODE: "regenerate_harvest"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        id: checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Record runner platform and image metadata (Linux x86_64 required)
+        id: runner_metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$CI_EVIDENCE_DIR"
+          OS_NAME="$(uname -s)"
+          ARCH_NAME="$(uname -m)"
+          {
+            echo "workflow_mode=${M00_WORKFLOW_MODE}"
+            echo "event_name=${GITHUB_EVENT_NAME}"
+            echo "repository=${GITHUB_REPOSITORY}"
+            echo "ref=${GITHUB_REF}"
+            echo "sha=${GITHUB_SHA}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "run_attempt=${GITHUB_RUN_ATTEMPT}"
+            echo "runner_os=${RUNNER_OS:-unknown}"
+            echo "runner_arch=${RUNNER_ARCH:-unknown}"
+            echo "image_os=${ImageOS:-unknown}"
+            echo "image_version=${ImageVersion:-unknown}"
+            echo "uname=$(uname -a)"
+            echo "--- /etc/os-release ---"
+            cat /etc/os-release
+          } > "$CI_EVIDENCE_DIR/runner-metadata.txt"
+          cat "$CI_EVIDENCE_DIR/runner-metadata.txt"
+          if [ "$OS_NAME" != "Linux" ] || [ "$ARCH_NAME" != "x86_64" ]; then
+            echo "FAIL [RUNTIME_PROVISIONING]: Expected Linux x86_64, got ${OS_NAME} ${ARCH_NAME}." >&2
+            exit 1
+          fi
+
+      - name: Setup Node.js 22.23.5 (isolated Option C M00 TypeScript bridge runtime)
+        id: setup_node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.23.5"
+          cache: "npm"
+          cache-dependency-path: "tools/m00-ts-bridge/package-lock.json"
+
+      - name: Verify exact Node.js 22.23.5 runtime
+        id: verify_node
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTUAL_NODE="$(node -v)"
+          echo "node_version=${ACTUAL_NODE}" | tee -a "$CI_EVIDENCE_DIR/runtime-versions.txt"
+          if [ "$ACTUAL_NODE" != "v22.23.5" ]; then
+            echo "FAIL [RUNTIME_PROVISIONING]: Expected Node.js v22.23.5, got ${ACTUAL_NODE}." >&2
+            exit 1
+          fi
+
+      - name: Verify root node_modules is absent before isolated bridge installation
+        id: verify_no_root_node_modules_pre
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -e node_modules ]; then
+            echo "FAIL [BRIDGE_PROVENANCE]: Root node_modules must be absent before isolated bridge checks." >&2
+            exit 1
+          fi
+          echo "root_node_modules_pre_install=absent" | tee -a "$CI_EVIDENCE_DIR/bridge-isolation.txt"
+
+      - name: Install isolated Option C M00 TypeScript bridge dependencies (zero root node_modules)
+        id: install_bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix tools/m00-ts-bridge ci
+
+      - name: Verify root node_modules remains absent and run isolated bridge provenance probe
+        id: bridge_provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -e node_modules ]; then
+            echo "FAIL [BRIDGE_PROVENANCE]: Root node_modules appeared after isolated bridge install." >&2
+            exit 1
+          fi
+          echo "root_node_modules_post_install=absent" | tee -a "$CI_EVIDENCE_DIR/bridge-isolation.txt"
+          node tools/m00-ts-bridge/bridge-runner.mjs --probe-provenance | tee "$CI_EVIDENCE_DIR/bridge-provenance-probe.json"
+
+      - name: Install pinned uv 0.13.9 (compatible with services/geometry-engine/uv.lock)
+        id: setup_uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.9"
+          enable-cache: true
+          cache-dependency-glob: "services/geometry-engine/uv.lock"
+
+      - name: Verify exact uv 0.13.9 runtime
+        id: verify_uv
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTUAL_UV="$(uv --version)"
+          echo "uv_version=${ACTUAL_UV}" | tee -a "$CI_EVIDENCE_DIR/runtime-versions.txt"
+          case "$ACTUAL_UV" in
+            "uv 0.13.9"|"uv 0.13.9 "*) ;;
+            *)
+              echo "FAIL [RUNTIME_PROVISIONING]: Expected uv 0.13.9, got ${ACTUAL_UV}." >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Install pinned Python 3.12.16
+        id: install_python
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv python install 3.12.16
+
+      - name: Verify uv.lock integrity (--check)
+        id: uv_lock_check
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv lock --directory services/geometry-engine --check --python 3.12.16
+
+      - name: Sync locked geometry-engine dependencies
+        id: uv_sync
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv sync --directory services/geometry-engine --locked --all-extras --python 3.12.16
+
+      - name: Assert exact Python 3.12.16 runtime, Linux x86_64, and PYTHONHASHSEED=0
+        id: verify_python
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python -c "import os, platform, sys; assert sys.version_info[:3] == (3, 12, 16), sys.version; assert platform.system() == 'Linux' and platform.machine() == 'x86_64', (platform.system(), platform.machine()); assert os.environ.get('PYTHONHASHSEED') == '0', os.environ.get('PYTHONHASHSEED'); print(f'python_version={platform.python_version()} arch={platform.machine()} hashseed={os.environ.get(\"PYTHONHASHSEED\")}')" | tee -a "$CI_EVIDENCE_DIR/runtime-versions.txt"
+
+      - name: Record pre-execution IntervalCandidateBenchmarks.json SHA-256 (must exist)
+        id: benchmark_before
+        shell: bash
+        run: |
+          set -euo pipefail
+          BENCH_FILE="artifacts/m00/IntervalCandidateBenchmarks.json"
+          if [ ! -f "$BENCH_FILE" ]; then
+            echo "FAIL [BENCHMARK_PRESERVATION]: Required benchmark file missing before execution: ${BENCH_FILE}" >&2
+            exit 1
+          fi
+          BENCH_SHA="$(sha256sum "$BENCH_FILE" | awk '{print $1}')"
+          echo "BENCHMARK_SHA256_BEFORE=${BENCH_SHA}" >> "$GITHUB_ENV"
+          echo "${BENCH_SHA}  ${BENCH_FILE}" | tee "$CI_EVIDENCE_DIR/benchmark-sha256-before.txt"
+
+      - name: Enforce ADR-009 §5.4/§7.1 & ADR-001 AST oracle independence boundary
+        id: oracle_independence
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python ../../scripts/check_oracle_independence.py | tee "$CI_EVIDENCE_DIR/oracle-independence.log"
+
+      - name: Run full pytest M00 verification suite under Python 3.12.16 (7 files, 122/122 expected)
+        id: python_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --directory services/geometry-engine --locked --python 3.12.16 pytest -v --junitxml="$CI_EVIDENCE_DIR/pytest-junit.xml" | tee "$CI_EVIDENCE_DIR/pytest.log"
+
+      - name: Assert all 7 geometry test files executed with 122/122 passed
+        id: python_test_counts
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python - "$CI_EVIDENCE_DIR/pytest-junit.xml" <<'PY'
+          import pathlib, sys, xml.etree.ElementTree as ET
+          junit_path = pathlib.Path(sys.argv[1])
+          expected_files = sorted([
+              "test_checkpoint_j_performance_and_equivalence.py",
+              "test_m00_production_dxf_and_seams.py",
+              "test_m00_verification_suite.py",
+              "test_pkg_m00_03_remediation.py",
+              "test_pkg_m00_04_closure.py",
+              "test_pkg_m00_05_checkpoint_k_remediation.py",
+              "test_pkg_m00_06_remediation.py",
+          ])
+          actual_files = sorted(p.name for p in pathlib.Path("tests").glob("test_*.py"))
+          assert actual_files == expected_files, f"Expected 7 geometry test files {expected_files}, found {actual_files}"
+          root = ET.parse(junit_path).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          total = sum(int(s.attrib.get("tests", 0)) for s in suites)
+          failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
+          errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
+          skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+          print(f"pytest_summary: files={len(actual_files)} total={total} failures={failures} errors={errors} skipped={skipped}")
+          assert total == 122 and failures == 0 and errors == 0 and skipped == 0, (
+              f"FAIL [PYTHON_TESTS]: Expected 122/122 passed (0 failures/errors/skipped), got total={total} failures={failures} errors={errors} skipped={skipped}"
+          )
+          PY
+
+      - name: Execute all three M00 TypeScript entry points via isolated bridge runner
+        id: ts_entry_points
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tools/m00-ts-bridge/bridge-runner.mjs scripts/m00_export_canonical_63_contours.ts | tee "$CI_EVIDENCE_DIR/ts-export-63-contours.log"
+          node tools/m00-ts-bridge/bridge-runner.mjs scripts/m00_export_canonical_pieces.ts > "$CI_EVIDENCE_DIR/ts-export-canonical-pieces.json"
+          node tools/m00-ts-bridge/bridge-runner.mjs scripts/m00_capture_c0_legacy.ts --out "$CI_EVIDENCE_DIR/ts-capture-c0-legacy.json" | tee "$CI_EVIDENCE_DIR/ts-capture-c0-legacy.log"
+
+      - name: Execute Workstream B standalone DXF-AAMA & DEC-11 seam parity harness
+        id: dxf_and_seams
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python ../../scripts/m00_verify_production_dxf_and_seams.py | tee "$CI_EVIDENCE_DIR/dxf-and-seams.log"
+
+      - name: Regenerate deterministic List B M00 artifacts (--preserve-benchmarks)
+        id: artifact_generation
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python ../../scripts/m00_execute_all.py --preserve-benchmarks | tee "$CI_EVIDENCE_DIR/m00-execute-all.log"
+
+      - name: Verify IntervalCandidateBenchmarks.json remained byte-for-byte unchanged
+        id: benchmark_after
+        shell: bash
+        run: |
+          set -euo pipefail
+          BENCH_FILE="artifacts/m00/IntervalCandidateBenchmarks.json"
+          if [ ! -f "$BENCH_FILE" ]; then
+            echo "FAIL [BENCHMARK_PRESERVATION]: Benchmark file disappeared after execution: ${BENCH_FILE}" >&2
+            exit 1
+          fi
+          BENCH_SHA_AFTER="$(sha256sum "$BENCH_FILE" | awk '{print $1}')"
+          echo "${BENCH_SHA_AFTER}  ${BENCH_FILE}" | tee "$CI_EVIDENCE_DIR/benchmark-sha256-after.txt"
+          if [ "$BENCH_SHA_AFTER" != "$BENCHMARK_SHA256_BEFORE" ]; then
+            echo "FAIL [BENCHMARK_PRESERVATION]: IntervalCandidateBenchmarks.json SHA-256 changed (${BENCHMARK_SHA256_BEFORE} -> ${BENCH_SHA_AFTER})." >&2
+            exit 1
+          fi
+          echo "PASS: IntervalCandidateBenchmarks.json SHA-256 preserved byte-for-byte (${BENCH_SHA_AFTER})."
+
+      - name: Verify true two-subprocess isolated bit-exact reproducibility
+        id: reproducibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python ../../scripts/verify_m00_reproducibility.py | tee "$CI_EVIDENCE_DIR/reproducibility-report.log"
+
+      - name: Independently verify regenerated 49-entry M00_ARTIFACT_HASH_VERIFICATION.json
+        id: manifest_verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python ../../scripts/verify_m00_manifest.py | tee "$CI_EVIDENCE_DIR/manifest-verification.log"
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python - <<'PY'
+          import json, pathlib
+          doc = json.loads(pathlib.Path("../../M00_ARTIFACT_HASH_VERIFICATION.json").read_text(encoding="utf-8"))
+          entries = doc.get("allAuditedFiles", [])
+          declared = doc.get("summary", {}).get("totalFilesAudited")
+          assert len(entries) == 49 and declared == 49, (
+              f"FAIL [MANIFEST_VERIFICATION]: Expected 49-entry manifest, got len={len(entries)} declared={declared}"
+          )
+          print(f"PASS: Verified regenerated 49-entry deterministic manifest (totalFilesAudited={declared}).")
+          PY
+
+      - name: Validate changes are strictly confined to the 21 List B paths and stage harvest bundle
+        id: artifact_scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --directory services/geometry-engine --locked --python 3.12.16 python - "$CI_EVIDENCE_DIR" "$LIST_B_STAGE_DIR" <<'PY'
+          import hashlib, json, pathlib, shutil, subprocess, sys
+
+          repo_root = pathlib.Path("../..").resolve()
+          evidence_dir = pathlib.Path(sys.argv[1]).resolve()
+          stage_dir = pathlib.Path(sys.argv[2]).resolve()
+
+          LIST_B_21_PATHS = [
+              # 18 Active Primary Deterministic Outputs
+              "artifacts/m00/SchemasLockReport.json",
+              "artifacts/m00/BaselineDivergenceRegistry.json",
+              "artifacts/m00/CanonicalGarmentContours63.json",
+              "artifacts/m00/IntervalLibraryQualificationReport.json",
+              "artifacts/m00/AdversarialGeometryVerificationReport.json",
+              "artifacts/m00/ArcLengthVerificationReport.json",
+              "artifacts/m00/TopologyVerificationReport.json",
+              "artifacts/m00/DxfRoundTripVerificationReport.json",
+              "artifacts/m00/AnthropometricVerificationReport.json",
+              "artifacts/m00/ProductionDxfRoundTripReport.json",
+              "artifacts/m00/ProductionSeamParityReport.json",
+              "artifacts/m00/ReproducibleEnvironmentManifest.json",
+              "M00_CANONICAL_AG01_AG17_REGISTRY.json",
+              "M00_ADR009_SECTION6_COVERAGE_REPORT.json",
+              "M00_CLASSIFICATION_CONFORMANCE_REPORT.json",
+              "M00_CONTRACT_PARITY_REPORT.json",
+              "M00_SUBORACLE_VERIFICATION_REPORT.json",
+              "M00_REPRODUCIBILITY_REPORT.json",
+              # 2 Compatibility Mirrors
+              "M00_INTERVAL_QUALIFICATION_REPORT.json",
+              "ReproducibleEnvironmentManifest.json",
+              # Root Consolidated Hash Verification Manifest (selfHashExcluded: true)
+              "M00_ARTIFACT_HASH_VERIFICATION.json",
+          ]
+          assert len(LIST_B_21_PATHS) == 21
+          allowed_deterministic = set(LIST_B_21_PATHS)
+          volatile_only = {"artifacts/m00/RuntimeBenchmarkObservation.json"}
+
+          proc = subprocess.run(
+              ["git", "status", "--porcelain=v1", "-uall"],
+              cwd=str(repo_root),
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          changed_paths = []
+          for raw in proc.stdout.splitlines():
+              if not raw.strip():
+                  continue
+              path_part = raw[3:].strip()
+              if " -> " in path_part:
+                  parts = [p.strip().strip('"') for p in path_part.split(" -> ")]
+                  changed_paths.extend(parts)
+              else:
+                  changed_paths.append(path_part.strip('"'))
+
+          list_b_changed = sorted(p for p in changed_paths if p in allowed_deterministic)
+          volatile_changed = sorted(p for p in changed_paths if p in volatile_only)
+          out_of_scope = sorted(p for p in changed_paths if p not in allowed_deterministic and p not in volatile_only)
+
+          missing_list_b = sorted(p for p in LIST_B_21_PATHS if not (repo_root / p).is_file())
+
+          diff_stat = subprocess.run(
+              ["git", "diff", "--stat"],
+              cwd=str(repo_root),
+              capture_output=True,
+              text=True,
+              check=True,
+          ).stdout
+          (evidence_dir / "pass1-git-diff-stat.txt").write_text(diff_stat, encoding="utf-8")
+
+          summary = {
+              "listBAllowedCount": len(LIST_B_21_PATHS),
+              "listBChangedPaths": list_b_changed,
+              "volatileObservedPathsExcludedFromHarvest": volatile_changed,
+              "outOfScopeChangedPaths": out_of_scope,
+              "missingListBPaths": missing_list_b,
+          }
+          (evidence_dir / "pass1-scope-audit.json").write_text(
+              json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+          )
+          print(json.dumps(summary, indent=2))
+
+          if out_of_scope:
+              raise SystemExit(f"FAIL [ARTIFACT_SCOPE_VIOLATION]: Out-of-scope file changes detected: {out_of_scope}")
+          if missing_list_b:
+              raise SystemExit(f"FAIL [ARTIFACT_SCOPE_VIOLATION]: Missing List B deterministic artifacts: {missing_list_b}")
+
+          if stage_dir.exists():
+              shutil.rmtree(stage_dir)
+          stage_dir.mkdir(parents=True, exist_ok=True)
+          checksum_lines = []
+          for rel in LIST_B_21_PATHS:
+              src = repo_root / rel
+              dst = stage_dir / rel
+              dst.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(src, dst)
+              digest = hashlib.sha256(src.read_bytes()).hexdigest()
+              checksum_lines.append(f"{digest}  {rel}")
+          (evidence_dir / "pass1-list-b-sha256sums.txt").write_text(
+              "\n".join(checksum_lines) + "\n", encoding="utf-8"
+          )
+          print(f"PASS: Confined changes to List B ({len(list_b_changed)} changed) and staged all 21 List B deterministic artifacts for manual review/Commit B.")
+          PY
+
+      - name: Record Pass 1 step outcomes summary for failure classification
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$CI_EVIDENCE_DIR"
+          cat > "$CI_EVIDENCE_DIR/pass1-step-outcomes.json" <<EOF
+          {
+            "mode": "regenerate_harvest",
+            "autoCommitOrPushPerformed": false,
+            "categories": {
+              "runtime_provisioning": {
+                "runner_metadata": "${{ steps.runner_metadata.outcome }}",
+                "setup_node": "${{ steps.setup_node.outcome }}",
+                "verify_node": "${{ steps.verify_node.outcome }}",
+                "setup_uv": "${{ steps.setup_uv.outcome }}",
+                "verify_uv": "${{ steps.verify_uv.outcome }}",
+                "install_python": "${{ steps.install_python.outcome }}",
+                "verify_python": "${{ steps.verify_python.outcome }}"
+              },
+              "dependency_installation": {
+                "install_bridge": "${{ steps.install_bridge.outcome }}",
+                "uv_lock_check": "${{ steps.uv_lock_check.outcome }}",
+                "uv_sync": "${{ steps.uv_sync.outcome }}"
+              },
+              "bridge_provenance": {
+                "verify_no_root_node_modules_pre": "${{ steps.verify_no_root_node_modules_pre.outcome }}",
+                "bridge_provenance": "${{ steps.bridge_provenance.outcome }}"
+              },
+              "python_tests": {
+                "oracle_independence": "${{ steps.oracle_independence.outcome }}",
+                "python_tests": "${{ steps.python_tests.outcome }}",
+                "python_test_counts": "${{ steps.python_test_counts.outcome }}"
+              },
+              "artifact_generation": {
+                "benchmark_before": "${{ steps.benchmark_before.outcome }}",
+                "ts_entry_points": "${{ steps.ts_entry_points.outcome }}",
+                "dxf_and_seams": "${{ steps.dxf_and_seams.outcome }}",
+                "artifact_generation": "${{ steps.artifact_generation.outcome }}",
+                "benchmark_after": "${{ steps.benchmark_after.outcome }}"
+              },
+              "reproducibility": {
+                "reproducibility": "${{ steps.reproducibility.outcome }}",
+                "manifest_verification": "${{ steps.manifest_verification.outcome }}"
+              },
+              "artifact_scope": {
+                "artifact_scope": "${{ steps.artifact_scope.outcome }}"
+              }
+            }
+          }
+          EOF
+
+      - name: Upload Pass 1 regenerated 21 List B deterministic artifacts (strictly scoped; manual Commit B review only)
+        id: upload_list_b
+        if: ${{ steps.artifact_scope.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: m00-pass1-list-b-artifacts-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/m00-pass1-list-b
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Pass 1 CI evidence (always attempted; never masks earlier failures)
+        id: artifact_upload
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: m00-pass1-regenerate-harvest-evidence-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/m00-pass1-ci-evidence
+          if-no-files-found: error
+          retention-days: 30
+
+  # ===========================================================================
+  # INDEPENDENT FRONTEND & ROOT NODE TEST SUITE (Separate VM; Zero Contamination)
+  # ===========================================================================
+  typescript-frontend-checks:
+    name: TypeScript Typecheck, Build & Node Test Runner (Node 22.23.5 + Bun 1.4.4)
+    runs-on: ubuntu-24.04
+    env:
+      CI_EVIDENCE_DIR: ${{ runner.temp }}/m00-frontend-ci-evidence
+    steps:
+      - name: Checkout repository
+        id: checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Record runner platform and image metadata (Linux x86_64 required)
+        id: runner_metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$CI_EVIDENCE_DIR"
+          OS_NAME="$(uname -s)"
+          ARCH_NAME="$(uname -m)"
+          {
+            echo "job=typescript-frontend-checks"
+            echo "event_name=${GITHUB_EVENT_NAME}"
+            echo "sha=${GITHUB_SHA}"
+            echo "runner_os=${RUNNER_OS:-unknown}"
+            echo "runner_arch=${RUNNER_ARCH:-unknown}"
+            echo "image_os=${ImageOS:-unknown}"
+            echo "image_version=${ImageVersion:-unknown}"
+            echo "uname=$(uname -a)"
+            echo "--- /etc/os-release ---"
+            cat /etc/os-release
+          } > "$CI_EVIDENCE_DIR/runner-metadata.txt"
+          if [ "$OS_NAME" != "Linux" ] || [ "$ARCH_NAME" != "x86_64" ]; then
+            echo "FAIL [RUNTIME_PROVISIONING]: Expected Linux x86_64, got ${OS_NAME} ${ARCH_NAME}." >&2
+            exit 1
+          fi
 
       - name: Setup Node.js 22.23.5
-        uses: actions/setup-node@v4
+        id: setup_node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22.23.5"
 
-      - name: Setup Bun (root workspace uses committed bun.lock; no root package-lock.json)
-        uses: oven-sh/setup-bun@v2
+      - name: Verify exact Node.js 22.23.5 runtime
+        id: verify_node
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTUAL_NODE="$(node -v)"
+          echo "node_version=${ACTUAL_NODE}" | tee -a "$CI_EVIDENCE_DIR/runtime-versions.txt"
+          if [ "$ACTUAL_NODE" != "v22.23.5" ]; then
+            echo "FAIL [RUNTIME_PROVISIONING]: Expected Node.js v22.23.5, got ${ACTUAL_NODE}." >&2
+            exit 1
+          fi
+
+      - name: Setup pinned Bun 1.4.4 (compatible with root bun.lock lockfileVersion 2)
+        id: setup_bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+
+      - name: Verify exact Bun 1.4.4 runtime
+        id: verify_bun
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTUAL_BUN="$(bun --version)"
+          echo "bun_version=${ACTUAL_BUN}" | tee -a "$CI_EVIDENCE_DIR/runtime-versions.txt"
+          if [ "$ACTUAL_BUN" != "1.4.4" ]; then
+            echo "FAIL [RUNTIME_PROVISIONING]: Expected Bun 1.4.4, got ${ACTUAL_BUN}." >&2
+            exit 1
+          fi
 
       - name: Install frontend dependencies from committed bun.lock
-        run: bun install --frozen-lockfile
+        id: dependency_installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile | tee "$CI_EVIDENCE_DIR/bun-install.log"
 
       - name: TypeScript typecheck
-        run: npx tsc --noEmit
+        id: typecheck
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx tsc --noEmit | tee "$CI_EVIDENCE_DIR/tsc.log"
 
       - name: Production Vite build
-        run: npm run build
+        id: vite_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run build | tee "$CI_EVIDENCE_DIR/vite-build.log"
 
       - name: Run Node test runner suite (tsx scripts/test-runner.ts)
-        run: npm test
+        id: node_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm test | tee "$CI_EVIDENCE_DIR/npm-test.log"
+
+      - name: Upload frontend CI evidence (always attempted; never masks earlier failures)
+        id: artifact_upload
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: m00-frontend-checks-evidence-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/m00-frontend-ci-evidence
+          if-no-files-found: error
+          retention-days: 30
+
