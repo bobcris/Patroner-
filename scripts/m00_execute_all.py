@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
 from collections import Counter
@@ -79,11 +80,32 @@ HISTORICAL_ROOT_MARKDOWN_REPORTS: List[str] = [
 ARTIFACTS_DIR = REPO_ROOT / "artifacts" / "m00"
 
 
-def _tsx_runner_cmd() -> List[str]:
-    local_tsx = REPO_ROOT / "node_modules" / ".bin" / "tsx"
-    if local_tsx.is_file():
-        return [str(local_tsx)]
-    return ["npx", "--yes", "tsx"]
+def _clean_bridge_env() -> Dict[str, str]:
+    """Returns a subprocess environment stripped of NODE_PATH to guarantee isolated bridge resolution."""
+    env = dict(os.environ)
+    env.pop("NODE_PATH", None)
+    return env
+
+
+def _ts_bridge_runner_cmd() -> List[str]:
+    bridge_runner = REPO_ROOT / "tools" / "m00-ts-bridge" / "bridge-runner.mjs"
+    if not bridge_runner.is_file():
+        raise RuntimeError(
+            f"Missing Option C / Alternative B isolated M00 TS bridge runner: {bridge_runner}"
+        )
+    node_exe = shutil.which("node") or "node"
+    return [node_exe, str(bridge_runner)]
+
+
+def _run_ts_bridge_provenance_probe() -> Dict[str, Any]:
+    """Executes `node tools/m00-ts-bridge/bridge-runner.mjs --probe-provenance` and returns parsed JSON."""
+    raw = subprocess.check_output(
+        [*_ts_bridge_runner_cmd(), "--probe-provenance"],
+        cwd=str(REPO_ROOT),
+        env=_clean_bridge_env(),
+        text=True,
+    )
+    return json.loads(raw)
 
 
 def serialize_deterministic_json(payload: Dict[str, Any]) -> Tuple[str, str]:
@@ -666,25 +688,27 @@ def _execute_deterministic_core_to_dir(output_dir: Path) -> Dict[str, Any]:
     m00_8 = execute_m00_8_anthropometric_and_seam_parity_verification()
     prod_dxf, prod_seam = verify_exported_bundle()
 
-    # Run M00.2 C0-Legacy Behavioral Snapshot & Divergence Registry strictly into output_dir (K-05)
+    # Run M00.2 C0-Legacy Behavioral Snapshot & Divergence Registry strictly into output_dir (K-05 / PKG-M00-06)
     c0_out_path = output_dir / "BaselineDivergenceRegistry.json"
     subprocess.run(
-        [*_tsx_runner_cmd(), str(REPO_ROOT / "scripts" / "m00_capture_c0_legacy.ts"), "--out", str(c0_out_path)],
+        [*_ts_bridge_runner_cmd(), "scripts/m00_capture_c0_legacy.ts", "--out", str(c0_out_path)],
         cwd=str(REPO_ROOT),
+        env=_clean_bridge_env(),
         check=True,
     )
     m00_2_bytes = c0_out_path.read_bytes()
 
-    # Run ADR-009 §7.2 63 Canonical Garment Contours Exporter strictly into output_dir (K-05)
+    # Run ADR-009 §7.2 63 Canonical Garment Contours Exporter strictly into output_dir (K-05 / PKG-M00-06)
     contours63_out_path = output_dir / "CanonicalGarmentContours63.json"
     subprocess.run(
         [
-            *_tsx_runner_cmd(),
-            str(REPO_ROOT / "scripts" / "m00_export_canonical_63_contours.ts"),
+            *_ts_bridge_runner_cmd(),
+            "scripts/m00_export_canonical_63_contours.ts",
             "--out",
             str(contours63_out_path),
         ],
         cwd=str(REPO_ROOT),
+        env=_clean_bridge_env(),
         check=True,
     )
     contours63_bytes = contours63_out_path.read_bytes()
@@ -723,7 +747,7 @@ def _discover_evidence_and_prep_docs() -> List[Dict[str, str]]:
         for p in sorted(evidence_dir.glob("M00_*.md")):
             if p.is_file():
                 paths.append(p)
-        for pkg_sub in ("pkg_m00_04", "pkg_m00_05"):
+        for pkg_sub in ("pkg_m00_04", "pkg_m00_05", "pkg_m00_06"):
             pkg_dir = evidence_dir / pkg_sub
             if pkg_dir.is_dir():
                 for p in sorted(pkg_dir.rglob("*")):
@@ -773,7 +797,13 @@ def main() -> None:
     args = parser.parse_args()
 
     workflow_path = REPO_ROOT / ".github" / "workflows" / "m00-verification.yml"
-    env_check = verify_python312_and_lock_environment(SYS_PATH_ENGINE, workflow_path, strict=True)
+    ts_bridge_probe = _run_ts_bridge_provenance_probe()
+    env_check = verify_python312_and_lock_environment(
+        SYS_PATH_ENGINE,
+        workflow_path,
+        strict=True,
+        ts_bridge_runtime_probe=ts_bridge_probe,
+    )
 
     if args.single_run:
         if not args.output_dir:
@@ -1060,6 +1090,8 @@ def main() -> None:
             "uvLockSha256": env_check["uvLockSha256"],
             "pinnedPackages": env_check["pinnedPackages"],
             "allPinnedPackagesMatch": env_check["allPinnedPackagesMatch"],
+            "tsBridgeProvenance": env_check["tsBridgeProvenance"],
+            "tsBridgeVerified": env_check["tsBridgeVerified"],
             "ciWorkflowChecks": env_check["ciWorkflowChecks"],
             "ciWorkflowStepsAudited": env_check["ciWorkflowStepsAudited"],
             "ciWorkflowVerified": env_check["ciWorkflowVerified"],
@@ -1111,11 +1143,15 @@ def main() -> None:
 
     schema_path = REPO_ROOT / "packages" / "contracts" / "schemas" / "canonical_contracts.schema.json"
     schema_sha256 = compute_file_sha256(schema_path)
+    bridge_dir = REPO_ROOT / "tools" / "m00-ts-bridge"
     config_and_schema_digests = [
         _digest_existing_file(schema_path, "CONFIG_AND_SCHEMA"),
         _digest_existing_file(SYS_PATH_ENGINE / "pyproject.toml", "CONFIG_AND_SCHEMA"),
         _digest_existing_file(SYS_PATH_ENGINE / "uv.lock", "CONFIG_AND_SCHEMA"),
         _digest_existing_file(workflow_path, "CONFIG_AND_SCHEMA"),
+        _digest_existing_file(bridge_dir / "package.json", "CONFIG_AND_SCHEMA"),
+        _digest_existing_file(bridge_dir / "package-lock.json", "CONFIG_AND_SCHEMA"),
+        _digest_existing_file(bridge_dir / "bridge-runner.mjs", "CONFIG_AND_SCHEMA"),
     ]
 
     compatibility_mirrors = [

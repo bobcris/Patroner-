@@ -22,14 +22,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22 (required by Workstream B DXF/seam, 63-contour corpus & C0-Legacy TS subprocesses)
+      - name: Setup Node.js 22.23.5 (isolated Option C M00 TypeScript bridge runtime)
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "22.23.5"
           cache: "npm"
+          cache-dependency-path: "tools/m00-ts-bridge/package-lock.json"
 
-      - name: Install npm dependencies
-        run: npm ci
+      - name: Install isolated Option C M00 TypeScript bridge dependencies (zero root node_modules)
+        run: npm --prefix tools/m00-ts-bridge ci
+
+      - name: Verify isolated Option C TypeScript bridge provenance and single-copy esbuild integrity
+        run: node tools/m00-ts-bridge/bridge-runner.mjs --probe-provenance
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -56,8 +60,8 @@ jobs:
       - name: Run full pytest M00 verification suite under Python 3.12
         run: uv run --directory services/geometry-engine --locked --python 3.12.16 pytest -v
 
-      - name: Export ADR-009 §7.2 63 canonical garment contours corpus
-        run: npx --yes tsx scripts/m00_export_canonical_63_contours.ts
+      - name: Export ADR-009 §7.2 63 canonical garment contours corpus via isolated bridge runner
+        run: node tools/m00-ts-bridge/bridge-runner.mjs scripts/m00_export_canonical_63_contours.ts
 
       - name: Execute Workstream B standalone DXF-AAMA & DEC-11 seam parity harness
         run: uv run --directory services/geometry-engine --locked --python 3.12.16 python ../../scripts/m00_verify_production_dxf_and_seams.py
@@ -87,14 +91,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 22.23.5
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
-          cache: "npm"
+          node-version: "22.23.5"
 
-      - name: Install npm dependencies
-        run: npm ci
+      - name: Setup Bun (root workspace uses committed bun.lock; no root package-lock.json)
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install frontend dependencies from committed bun.lock
+        run: bun install --frozen-lockfile
 
       - name: TypeScript typecheck
         run: npx tsc --noEmit

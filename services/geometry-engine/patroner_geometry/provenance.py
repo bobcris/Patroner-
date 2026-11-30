@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.metadata
+import json
 import os
 import platform
 import re
@@ -22,6 +23,19 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 _EXACT_PIN_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*==\s*([^\s;,#]+)")
+_EXACT_NPM_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
+
+EXPECTED_TS_BRIDGE_NODE_VERSION = "22.23.5"
+EXPECTED_TS_BRIDGE_RUNTIME_PINS: Dict[str, str] = {
+    "@noble/ed25519": "3.2.0",
+    "@noble/hashes": "2.4.0",
+    "esbuild": "0.28.2",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+}
+EXPECTED_TS_BRIDGE_DECLARATION_PINS: Dict[str, str] = {
+    "@types/node": "22.20.5",
+}
 
 
 def parse_pyproject_requires_python(pyproject_path: Path) -> str:
@@ -150,6 +164,9 @@ def discover_m00_source_inputs(repo_root: Path) -> Dict[str, Any]:
         "packages/contracts/schemas/canonical_contracts.schema.json",
         "services/geometry-engine/pyproject.toml",
         "services/geometry-engine/uv.lock",
+        "tools/m00-ts-bridge/package.json",
+        "tools/m00-ts-bridge/package-lock.json",
+        "tools/m00-ts-bridge/bridge-runner.mjs",
         "src/engine/drafting/bodice-block.ts",
         "src/engine/drafting/sleeve-block.ts",
         "src/engine/drafting/skirt-block.ts",
@@ -379,6 +396,165 @@ def parse_github_workflow_steps(workflow_text: str) -> List[Dict[str, Any]]:
     return steps
 
 
+def verify_ts_bridge_manifest_and_probe(
+    repo_root: Path,
+    runtime_probe: Optional[Dict[str, Any]] = None,
+    strict: bool = True,
+) -> Dict[str, Any]:
+    """Pure-Python fail-closed verifier for Option C / Alternative B isolated M00 TS bridge provenance.
+
+    Does NOT invoke subprocesses (preserving ADR-009 §7.1 / check_oracle_independence.py Tier-2 compliance).
+    Validates `tools/m00-ts-bridge/{package.json,package-lock.json,bridge-runner.mjs}` statically and,
+    when `runtime_probe` (emitted by `node tools/m00-ts-bridge/bridge-runner.mjs --probe-provenance`) is
+    supplied by an orchestrator script, enforces full runtime containment and version parity.
+    """
+    bridge_dir = repo_root / "tools" / "m00-ts-bridge"
+    pkg_path = bridge_dir / "package.json"
+    lock_path = bridge_dir / "package-lock.json"
+    runner_path = bridge_dir / "bridge-runner.mjs"
+
+    errors: List[str] = []
+    pkg_present = pkg_path.is_file()
+    lock_present = lock_path.is_file() and lock_path.stat().st_size > 0
+    runner_present = runner_path.is_file() and runner_path.stat().st_size > 0
+
+    if not pkg_present:
+        errors.append("Missing tools/m00-ts-bridge/package.json")
+    if not lock_present:
+        errors.append("Missing or empty tools/m00-ts-bridge/package-lock.json")
+    if not runner_present:
+        errors.append("Missing or empty tools/m00-ts-bridge/bridge-runner.mjs")
+
+    pkg_doc: Dict[str, Any] = {}
+    lock_doc: Dict[str, Any] = {}
+    if pkg_present:
+        pkg_doc = json.loads(pkg_path.read_text(encoding="utf-8"))
+    if lock_present:
+        lock_doc = json.loads(lock_path.read_text(encoding="utf-8"))
+
+    if pkg_present:
+        if pkg_doc.get("type") != "module":
+            errors.append(f"tools/m00-ts-bridge/package.json must set type='module', got {pkg_doc.get('type')!r}")
+        if pkg_doc.get("private") is not True:
+            errors.append("tools/m00-ts-bridge/package.json must set private=true")
+        if pkg_doc.get("engines", {}).get("node") != EXPECTED_TS_BRIDGE_NODE_VERSION:
+            errors.append(
+                f"tools/m00-ts-bridge/package.json engines.node mismatch: "
+                f"got {pkg_doc.get('engines', {}).get('node')!r}, expected {EXPECTED_TS_BRIDGE_NODE_VERSION!r}"
+            )
+        deps = pkg_doc.get("dependencies", {})
+        dev_deps = pkg_doc.get("devDependencies", {})
+        for name, spec in {**deps, **dev_deps}.items():
+            if not isinstance(spec, str) or not _EXACT_NPM_SEMVER_RE.match(spec):
+                errors.append(f"Non-exact version specifier in bridge package.json for '{name}': {spec!r}")
+        for name, expected_ver in EXPECTED_TS_BRIDGE_RUNTIME_PINS.items():
+            if deps.get(name) != expected_ver:
+                errors.append(f"Bridge runtime dependency pin mismatch for '{name}': got {deps.get(name)!r}, expected {expected_ver!r}")
+        for name, expected_ver in EXPECTED_TS_BRIDGE_DECLARATION_PINS.items():
+            if name in deps:
+                errors.append(f"Declaration package '{name}' must not be listed in runtime dependencies")
+            if dev_deps.get(name) != expected_ver:
+                errors.append(
+                    f"Bridge declaration devDependency pin mismatch for '{name}': got {dev_deps.get(name)!r}, expected {expected_ver!r}"
+                )
+
+    if lock_present:
+        if lock_doc.get("lockfileVersion") != 3:
+            errors.append(f"Expected bridge package-lock.json lockfileVersion==3, got {lock_doc.get('lockfileVersion')!r}")
+        lock_packages = lock_doc.get("packages", {})
+        for name, expected_ver in {**EXPECTED_TS_BRIDGE_RUNTIME_PINS, **EXPECTED_TS_BRIDGE_DECLARATION_PINS}.items():
+            entry = lock_packages.get(f"node_modules/{name}")
+            if not isinstance(entry, dict):
+                errors.append(f"Missing 'node_modules/{name}' entry in tools/m00-ts-bridge/package-lock.json")
+                continue
+            if entry.get("version") != expected_ver:
+                errors.append(
+                    f"Lockfile version mismatch for '{name}': got {entry.get('version')!r}, expected {expected_ver!r}"
+                )
+            if not isinstance(entry.get("integrity"), str) or not entry["integrity"].startswith("sha512-"):
+                errors.append(f"Missing sha512 integrity hash in lockfile for '{name}'")
+        # Reject any nested esbuild copy in the lockfile
+        nested_esbuild = [
+            k for k in lock_packages.keys()
+            if k.endswith("/node_modules/esbuild") and k != "node_modules/esbuild"
+        ]
+        if nested_esbuild:
+            errors.append(f"Duplicate nested esbuild entries found in bridge lockfile: {nested_esbuild}")
+
+    runtime_probe_verified: Optional[bool] = None
+    if runtime_probe is not None:
+        probe_errors: List[str] = []
+        if runtime_probe.get("allPassed") is not True:
+            probe_errors.append(f"Runtime probe allPassed is not True: {runtime_probe.get('errors')}")
+        if runtime_probe.get("nodeVersion") != f"v{EXPECTED_TS_BRIDGE_NODE_VERSION}":
+            probe_errors.append(
+                f"Runtime probe Node version mismatch: {runtime_probe.get('nodeVersion')!r} != 'v{EXPECTED_TS_BRIDGE_NODE_VERSION}'"
+            )
+        if runtime_probe.get("runnerContainedInBridge") is not True:
+            probe_errors.append("Runtime probe reported runnerContainedInBridge != True")
+        if runtime_probe.get("rootNodeModulesEscapeBlocked") is not True:
+            probe_errors.append("Runtime probe reported rootNodeModulesEscapeBlocked != True")
+        if runtime_probe.get("nodePathEnvIgnored") is not True:
+            probe_errors.append("Runtime probe reported nodePathEnvIgnored != True")
+
+        rt_pkgs = runtime_probe.get("runtimePackages", {})
+        for name, expected_ver in EXPECTED_TS_BRIDGE_RUNTIME_PINS.items():
+            info = rt_pkgs.get(name, {})
+            if (
+                info.get("verified") is not True
+                or info.get("installedVersion") != expected_ver
+                or info.get("containedInBridge") is not True
+                or info.get("escapedToRoot") is not False
+                or not str(info.get("resolvedPackageJson", "")).startswith("tools/m00-ts-bridge/node_modules/")
+            ):
+                probe_errors.append(f"Runtime probe failed for runtime package '{name}': {info}")
+
+        decl_pkgs = runtime_probe.get("declarationPackages", {})
+        for name, expected_ver in EXPECTED_TS_BRIDGE_DECLARATION_PINS.items():
+            info = decl_pkgs.get(name, {})
+            if (
+                info.get("verified") is not True
+                or info.get("packageRole") != "COMPILE_TIME_DECLARATION_ONLY"
+                or info.get("runtimeImported") is not False
+                or info.get("installedVersion") != expected_ver
+                or info.get("containedInBridge") is not True
+            ):
+                probe_errors.append(f"Runtime probe failed for declaration package '{name}': {info}")
+
+        esbuild_info = runtime_probe.get("esbuildIntegrity", {})
+        if (
+            esbuild_info.get("esbuildSingleCopyVerified") is not True
+            or esbuild_info.get("esbuildCopyCount") != 1
+            or esbuild_info.get("tsxResolvedVersion") != EXPECTED_TS_BRIDGE_RUNTIME_PINS["esbuild"]
+            or esbuild_info.get("cliVersion") != EXPECTED_TS_BRIDGE_RUNTIME_PINS["esbuild"]
+        ):
+            probe_errors.append(f"Runtime probe esbuild single-copy/tsx integrity failed: {esbuild_info}")
+
+        runtime_probe_verified = len(probe_errors) == 0
+        errors.extend(probe_errors)
+
+    verified = len(errors) == 0
+    if strict and not verified:
+        raise RuntimeError(f"M00 isolated TS bridge provenance verification failed: {errors}")
+
+    return {
+        "bridgeDirectory": "tools/m00-ts-bridge",
+        "packageJsonPresent": pkg_present,
+        "packageJsonSha256": compute_file_sha256(pkg_path) if pkg_present else None,
+        "packageLockPresent": lock_present,
+        "packageLockSha256": compute_file_sha256(lock_path) if lock_present else None,
+        "bridgeRunnerPresent": runner_present,
+        "bridgeRunnerSha256": compute_file_sha256(runner_path) if runner_present else None,
+        "expectedNodeVersion": EXPECTED_TS_BRIDGE_NODE_VERSION,
+        "expectedRuntimePins": dict(sorted(EXPECTED_TS_BRIDGE_RUNTIME_PINS.items())),
+        "expectedDeclarationPins": dict(sorted(EXPECTED_TS_BRIDGE_DECLARATION_PINS.items())),
+        "runtimeProbeSupplied": runtime_probe is not None,
+        "runtimeProbeVerified": runtime_probe_verified,
+        "errors": errors,
+        "verified": verified,
+    }
+
+
 def audit_ci_workflow_strict(workflow_path: Path) -> Dict[str, Any]:
     """Structurally audits `.github/workflows/m00-verification.yml` step commands (rejecting comments / `|| true` / `if: false`)."""
     workflow_present = workflow_path.is_file()
@@ -386,6 +562,9 @@ def audit_ci_workflow_strict(workflow_path: Path) -> Dict[str, Any]:
         "workflowExists": workflow_present,
         "hasUvLockCheck": False,
         "hasUvSyncLocked": False,
+        "hasIsolatedTsBridgeInstall": False,
+        "hasBridgeRunnerContoursExport": False,
+        "noRootNpmCiOrNpxTsxInPythonM00Job": True,
         "hasOracleIndependenceCheck": False,
         "hasPytestRun": False,
         "hasTwoSubprocessReplayCheck": False,
@@ -414,6 +593,7 @@ def audit_ci_workflow_strict(workflow_path: Path) -> Dict[str, Any]:
             continue
 
         matched_required = False
+        is_python_m00_job = st.get("job") == "geometry-python312-verification"
         for cmd in st["runCommands"]:
             if re.search(r"\buv\s+lock\b.*--check\b", cmd):
                 checks["hasUvLockCheck"] = True
@@ -421,6 +601,15 @@ def audit_ci_workflow_strict(workflow_path: Path) -> Dict[str, Any]:
             if re.search(r"\buv\s+sync\b.*--locked\b", cmd):
                 checks["hasUvSyncLocked"] = True
                 matched_required = True
+            if re.search(r"\bnpm\s+--prefix\s+tools/m00-ts-bridge\s+ci\b", cmd):
+                checks["hasIsolatedTsBridgeInstall"] = True
+                matched_required = True
+            if "tools/m00-ts-bridge/bridge-runner.mjs" in cmd and "scripts/m00_export_canonical_63_contours.ts" in cmd:
+                checks["hasBridgeRunnerContoursExport"] = True
+                matched_required = True
+            if is_python_m00_job:
+                if re.search(r"^\s*npm\s+ci\b", cmd) or re.search(r"\bnpx\b.*\btsx\b", cmd):
+                    checks["noRootNpmCiOrNpxTsxInPythonM00Job"] = False
             if "check_oracle_independence.py" in cmd:
                 checks["hasOracleIndependenceCheck"] = True
                 matched_required = True
@@ -456,12 +645,14 @@ def verify_python312_and_lock_environment(
     engine_dir: Path,
     workflow_path: Path,
     strict: bool = True,
+    ts_bridge_runtime_probe: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Verifies live Python 3.12 runtime, `PYTHONHASHSEED == '0'`, `uv.lock`, `pyproject.toml` pin parity,
-    and structural CI workflow enforcement.
+    Option C isolated TS bridge manifest/lockfile provenance, and structural CI workflow enforcement.
     """
     pyproject_path = engine_dir / "pyproject.toml"
     uv_lock_path = engine_dir / "uv.lock"
+    repo_root = engine_dir.resolve().parents[1]
 
     python_is_312 = sys.version_info[:2] == (3, 12)
     pyproject_present = pyproject_path.is_file()
@@ -475,6 +666,11 @@ def verify_python312_and_lock_environment(
     expected_pins = parse_pyproject_pinned_packages(pyproject_path) if pyproject_present else {}
     pkg_check = introspect_runtime_packages(expected_pins, strict=False)
 
+    ts_bridge_check = verify_ts_bridge_manifest_and_probe(
+        repo_root,
+        runtime_probe=ts_bridge_runtime_probe,
+        strict=False,
+    )
     workflow_audit = audit_ci_workflow_strict(workflow_path)
     workflow_checks = workflow_audit["checks"]
     workflow_verified = workflow_audit["verified"]
@@ -485,15 +681,16 @@ def verify_python312_and_lock_environment(
         and pyproject_present
         and uv_lock_present
         and pkg_check["allPinnedPackagesMatch"]
+        and ts_bridge_check["verified"]
         and workflow_verified
     )
 
     if strict and not all_verified:
         raise RuntimeError(
-            "M00.9 reproducible Python 3.12 + PYTHONHASHSEED=0 + lockfile provenance check failed: "
+            "M00.9 reproducible Python 3.12 + PYTHONHASHSEED=0 + lockfile + isolated TS bridge provenance check failed: "
             f"python_is_312={python_is_312}, python_hash_seed={actual_hash_seed!r}, "
             f"uv_lock_present={uv_lock_present}, mismatches={pkg_check['mismatches']}, "
-            f"workflow_checks={workflow_checks}"
+            f"ts_bridge_errors={ts_bridge_check['errors']}, workflow_checks={workflow_checks}"
         )
 
     return {
@@ -513,6 +710,8 @@ def verify_python312_and_lock_environment(
         "expectedPinnedPackages": pkg_check["expectedPinnedPackages"],
         "packageMismatches": pkg_check["mismatches"],
         "allPinnedPackagesMatch": pkg_check["allPinnedPackagesMatch"],
+        "tsBridgeProvenance": ts_bridge_check,
+        "tsBridgeVerified": ts_bridge_check["verified"],
         "ciWorkflowPath": ".github/workflows/m00-verification.yml",
         "ciWorkflowChecks": workflow_checks,
         "ciWorkflowStepsAudited": workflow_audit["stepsAuditedCount"],

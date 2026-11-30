@@ -2,7 +2,7 @@
 """Independent Python Verification Harness for Workstream B:
 Real Drafted Piece DXF-AAMA (AC1009) Export Round-Trip & DEC-11 Seam Parity.
 
-Invokes `scripts/m00_export_canonical_pieces.ts` via `npx tsx` to draft genuine
+Invokes `scripts/m00_export_canonical_pieces.ts` via `tools/m00-ts-bridge/bridge-runner.mjs` to draft genuine
 Bodice (Front, Back), Sleeve, and Skirt (Front, Back) PatternPieces, then independently:
 1. Parses every DXF-AAMA R12 (AC1009) payload (HEADER, TABLES, ENTITIES; Layers 1,2,4,7,8,11)
    and verifies round-trip vertex parity <= 0.001 cm and SHA-256 integrity.
@@ -17,6 +17,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
+import shutil
 import subprocess
 import sys
 from fractions import Fraction
@@ -45,11 +47,20 @@ ARTIFACTS_DIR = REPO_ROOT / "artifacts" / "m00"
 REQUIRED_LAYERS = {"1", "2", "4", "7", "8", "11"}
 
 
-def _tsx_runner_cmd() -> List[str]:
-    local_tsx = REPO_ROOT / "node_modules" / ".bin" / "tsx"
-    if local_tsx.is_file():
-        return [str(local_tsx)]
-    return ["npx", "--yes", "tsx"]
+def _clean_bridge_env() -> Dict[str, str]:
+    env = dict(os.environ)
+    env.pop("NODE_PATH", None)
+    return env
+
+
+def _ts_bridge_runner_cmd() -> List[str]:
+    bridge_runner = REPO_ROOT / "tools" / "m00-ts-bridge" / "bridge-runner.mjs"
+    if not bridge_runner.is_file():
+        raise RuntimeError(
+            f"Missing Option C / Alternative B isolated M00 TS bridge runner: {bridge_runner}"
+        )
+    node_exe = shutil.which("node") or "node"
+    return [node_exe, str(bridge_runner)]
 
 
 def parse_dxf_aama_multi_piece(dxf_text: str) -> Dict[str, Any]:
@@ -102,8 +113,9 @@ def _segment_c1_cert_arc_length(
 
 def verify_exported_bundle() -> Tuple[Dict[str, Any], Dict[str, Any]]:
     raw = subprocess.check_output(
-        [*_tsx_runner_cmd(), str(REPO_ROOT / "scripts" / "m00_export_canonical_pieces.ts")],
+        [*_ts_bridge_runner_cmd(), "scripts/m00_export_canonical_pieces.ts"],
         cwd=str(REPO_ROOT),
+        env=_clean_bridge_env(),
         text=True,
     )
     exported = json.loads(raw)

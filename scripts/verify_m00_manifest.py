@@ -38,6 +38,7 @@ def verify_manifest_file(
     duplicates: List[str] = []
     self_hash_detected = False
     volatile_leaked: List[str] = []
+    node_modules_leaked: List[str] = []
 
     if not manifest_path.is_file():
         return {
@@ -50,6 +51,7 @@ def verify_manifest_file(
             "missingFiles": [],
             "mismatches": [],
             "volatileArtifactsLeaked": [],
+            "nodeModulesLeaked": [],
             "errors": [f"Manifest file does not exist: {manifest_path}"],
         }
 
@@ -86,6 +88,10 @@ def verify_manifest_file(
         if norm_rel in NON_DETERMINISTIC_EXCLUDED_PATHS:
             volatile_leaked.append(norm_rel)
             errors.append(f"Volatile non-deterministic runtime artifact leaked into deterministic manifest: {norm_rel}")
+
+        if "node_modules" in Path(norm_rel).parts:
+            node_modules_leaked.append(norm_rel)
+            errors.append(f"Dependency directory entry under node_modules leaked into deterministic manifest: {norm_rel}")
 
         if norm_rel in seen_paths:
             duplicates.append(norm_rel)
@@ -154,6 +160,7 @@ def verify_manifest_file(
         and len(duplicates) == 0
         and not self_hash_detected
         and len(volatile_leaked) == 0
+        and len(node_modules_leaked) == 0
     )
 
     return {
@@ -166,6 +173,7 @@ def verify_manifest_file(
         "missingFiles": missing_files,
         "mismatches": mismatches,
         "volatileArtifactsLeaked": volatile_leaked,
+        "nodeModulesLeaked": node_modules_leaked,
         "errors": errors,
     }
 
