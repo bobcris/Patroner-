@@ -20,10 +20,12 @@ import {
 import {
   AiServiceStatusInfo,
   ConceptVariationBatchResult,
+  fetchAiCapabilities,
   generateConceptVariations,
   resolveAiServiceAvailability
 } from '../../services/ai/fashion-service';
 import {
+  AiCapabilitiesSummary,
   AlignmentAxis,
   CreativeStudioDocument,
   CreativeStudioState,
@@ -121,8 +123,11 @@ export interface CreativeStudioContextValue {
   lastSavedAt: string | null;
   assetUrlsById: Record<string, string>;
 
-  // AI service status (C2 + D4)
+  // AI service status (C2 + D4 + TR-01-INC-02)
   aiServiceStatus: AiServiceStatusInfo;
+  serverCapabilities: AiCapabilitiesSummary | null;
+  isCheckingCapabilities: boolean;
+  refreshServerCapabilities: (probe?: boolean) => Promise<AiCapabilitiesSummary>;
   isGeneratingVariations: boolean;
   lastAiBatchResult: ConceptVariationBatchResult | null;
 
@@ -167,7 +172,7 @@ export interface CreativeStudioContextValue {
 
   // Brief, AI Gallery & Explicit Atelier Handoff (C2 + C8)
   updateConcept: (patch: Partial<StructuredConceptAttributes>, recordHistory?: boolean) => void;
-  generateVariations: () => Promise<ConceptVariationBatchResult>;
+  generateVariations: (mode?: 'live' | 'demonstration') => Promise<ConceptVariationBatchResult>;
   selectAiCandidate: (candidateId: string | null) => void;
   applyAiCandidateToBoard: (candidateId: string) => void;
   promoteConceptToAtelier: (selection: PromotionFieldSelection) => void;
@@ -207,8 +212,24 @@ export const CreativeStudioProvider: React.FC<{ children: React.ReactNode }> = (
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [isGeneratingVariations, setIsGeneratingVariations] = useState<boolean>(false);
   const [lastAiBatchResult, setLastAiBatchResult] = useState<ConceptVariationBatchResult | null>(null);
+  const [serverCapabilities, setServerCapabilities] = useState<AiCapabilitiesSummary | null>(null);
+  const [isCheckingCapabilities, setIsCheckingCapabilities] = useState<boolean>(false);
 
-  const aiServiceStatus = useMemo(() => resolveAiServiceAvailability(), []);
+  const aiServiceStatus = useMemo(
+    () => resolveAiServiceAvailability(undefined, serverCapabilities),
+    [serverCapabilities]
+  );
+
+  const refreshServerCapabilities = useCallback(async (probe = false): Promise<AiCapabilitiesSummary> => {
+    setIsCheckingCapabilities(true);
+    try {
+      const summary = await fetchAiCapabilities({ probe });
+      setServerCapabilities(summary);
+      return summary;
+    } finally {
+      setIsCheckingCapabilities(false);
+    }
+  }, []);
 
   const hydrateAssetObjectUrls = useCallback(async (doc: CreativeStudioDocument, store: StudioAssetStore) => {
     const referencedAssetIds = new Set<string>();
@@ -953,35 +974,41 @@ export const CreativeStudioProvider: React.FC<{ children: React.ReactNode }> = (
     [updateStudioDraftBrief]
   );
 
-  const generateVariations = useCallback(async (): Promise<ConceptVariationBatchResult> => {
-    setIsGeneratingVariations(true);
-    try {
-      const doc = docRef.current;
-      const attachedRefs = Object.values(doc.layersById).filter(
-        (l): l is ReferenceImageLayer => l.type === 'reference-image' && !l.missingAssetReason
-      );
-      const result = await generateConceptVariations({
-        brief: doc.concept.creativeBrief,
-        title: doc.concept.title,
-        category: doc.concept.garmentCategory,
-        silhouette: doc.concept.silhouette,
-        fabricId: doc.concept.fabricId,
-        colorName: doc.concept.colorName,
-        colorHex: doc.concept.colorHex,
-        easeProfile: doc.concept.easeProfile,
-        lengthCm: doc.concept.lengthCm,
-        attachedAssetIds: attachedRefs.map(r => r.assetId),
-        attachedAssetNames: attachedRefs.map(r => r.assetName)
-      });
-      setLastAiBatchResult(result);
-      if (result.candidates.length > 0) {
-        dispatch({ type: 'ADD_AI_CANDIDATES', candidates: result.candidates });
+  const generateVariations = useCallback(
+    async (mode?: 'live' | 'demonstration'): Promise<ConceptVariationBatchResult> => {
+      setIsGeneratingVariations(true);
+      try {
+        const doc = docRef.current;
+        const attachedRefs = Object.values(doc.layersById).filter(
+          (l): l is ReferenceImageLayer => l.type === 'reference-image' && !l.missingAssetReason
+        );
+        const result = await generateConceptVariations(
+          {
+            brief: doc.concept.creativeBrief,
+            title: doc.concept.title,
+            category: doc.concept.garmentCategory,
+            silhouette: doc.concept.silhouette,
+            fabricId: doc.concept.fabricId,
+            colorName: doc.concept.colorName,
+            colorHex: doc.concept.colorHex,
+            easeProfile: doc.concept.easeProfile,
+            lengthCm: doc.concept.lengthCm,
+            attachedAssetIds: attachedRefs.map(r => r.assetId),
+            attachedAssetNames: attachedRefs.map(r => r.assetName)
+          },
+          mode ? { mode } : undefined
+        );
+        setLastAiBatchResult(result);
+        if (result.candidates.length > 0) {
+          dispatch({ type: 'ADD_AI_CANDIDATES', candidates: result.candidates });
+        }
+        return result;
+      } finally {
+        setIsGeneratingVariations(false);
       }
-      return result;
-    } finally {
-      setIsGeneratingVariations(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   const selectAiCandidate = useCallback((candidateId: string | null) => {
     dispatch({ type: 'SELECT_AI_CANDIDATE', candidateId });
@@ -1053,6 +1080,9 @@ export const CreativeStudioProvider: React.FC<{ children: React.ReactNode }> = (
       lastSavedAt,
       assetUrlsById,
       aiServiceStatus,
+      serverCapabilities,
+      isCheckingCapabilities,
+      refreshServerCapabilities,
       isGeneratingVariations,
       lastAiBatchResult,
       createEmptyMoodboard,
@@ -1109,6 +1139,9 @@ export const CreativeStudioProvider: React.FC<{ children: React.ReactNode }> = (
       lastSavedAt,
       assetUrlsById,
       aiServiceStatus,
+      serverCapabilities,
+      isCheckingCapabilities,
+      refreshServerCapabilities,
       isGeneratingVariations,
       lastAiBatchResult,
       createEmptyMoodboard,

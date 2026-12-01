@@ -3,12 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
   Check,
   Info,
+  RefreshCw,
   Sparkles,
   SwatchBook,
   X
@@ -46,6 +47,9 @@ export const StudioBriefAndAiDrawer: React.FC<StudioBriefAndAiDrawerProps> = ({
   const {
     document: studioDoc,
     aiServiceStatus,
+    serverCapabilities,
+    isCheckingCapabilities,
+    refreshServerCapabilities,
     isGeneratingVariations,
     lastAiBatchResult,
     updateConcept,
@@ -57,6 +61,13 @@ export const StudioBriefAndAiDrawer: React.FC<StudioBriefAndAiDrawerProps> = ({
 
   const { briefDrawerOpen, setBriefDrawerOpen } = useViewportInteraction();
   const [drawerTab, setDrawerTab] = useState<'brief' | 'ai-gallery'>('brief');
+
+  // Inspect server AI capabilities lazily only when the user opens the Concept Gallery tab
+  useEffect(() => {
+    if (briefDrawerOpen && drawerTab === 'ai-gallery' && !serverCapabilities && !isCheckingCapabilities) {
+      void refreshServerCapabilities(false);
+    }
+  }, [briefDrawerOpen, drawerTab, serverCapabilities, isCheckingCapabilities, refreshServerCapabilities]);
 
   if (!briefDrawerOpen) return null;
 
@@ -289,7 +300,7 @@ export const StudioBriefAndAiDrawer: React.FC<StudioBriefAndAiDrawerProps> = ({
                 data-testid="brief-generate-demo-btn"
                 onClick={async () => {
                   setDrawerTab('ai-gallery');
-                  await generateVariations();
+                  await generateVariations('demonstration');
                 }}
                 disabled={isGeneratingVariations}
                 className="w-full px-3 py-2 text-xs font-medium bg-neutral-100 hover:bg-neutral-200 text-neutral-900 rounded-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
@@ -303,36 +314,82 @@ export const StudioBriefAndAiDrawer: React.FC<StudioBriefAndAiDrawerProps> = ({
 
         {drawerTab === 'ai-gallery' && (
           <>
-            {/* C2: Separated Service Availability Status */}
+            {/* C2 + TR-01-INC-02: Separated Service Availability Status */}
             <div
               data-testid="ai-service-availability-panel"
-              className="p-2.5 rounded-xs border border-neutral-200 bg-neutral-50 space-y-1"
+              className="p-2.5 rounded-xs border border-neutral-200 bg-neutral-50 space-y-1.5"
             >
               <div className="flex items-center justify-between gap-2 text-[11px]">
                 <span className="font-semibold text-neutral-900">
                   Service: {aiServiceStatus.label}
                 </span>
-                <span className="font-mono text-[10px] text-amber-800">
-                  {aiServiceStatus.availability}
+                <span
+                  data-testid="ai-provider-status-code"
+                  className={`font-mono text-[10px] ${
+                    aiServiceStatus.providerStatus === 'AVAILABLE'
+                      ? 'text-emerald-800'
+                      : aiServiceStatus.availability === 'configured-error'
+                        ? 'text-rose-800'
+                        : 'text-amber-800'
+                  }`}
+                >
+                  {aiServiceStatus.providerStatus}
                 </span>
               </div>
               <p className="text-[11px] text-neutral-600 leading-relaxed">
                 {aiServiceStatus.description}
               </p>
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-neutral-200/80 text-[10px] text-neutral-500">
+                <span className="font-mono truncate">
+                  {serverCapabilities?.activeModel
+                    ? `Model: ${serverCapabilities.activeModel} · Vision: Off`
+                    : 'Vision: Off (text brief only)'}
+                </span>
+                <button
+                  type="button"
+                  data-testid="check-ai-capabilities-btn"
+                  onClick={() => void refreshServerCapabilities(Boolean(serverCapabilities?.configured))}
+                  disabled={isCheckingCapabilities}
+                  className="inline-flex items-center gap-1 text-neutral-700 hover:text-neutral-950 font-medium cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isCheckingCapabilities ? 'animate-spin' : ''}`} />
+                  {isCheckingCapabilities
+                    ? 'Checking...'
+                    : serverCapabilities?.configured
+                      ? 'Verify Live'
+                      : 'Refresh Status'}
+                </button>
+              </div>
             </div>
 
-            <button
-              type="button"
-              data-testid="generate-variations-btn"
-              onClick={() => void generateVariations()}
-              disabled={isGeneratingVariations}
-              className="w-full px-3 py-2 text-xs font-medium bg-neutral-900 hover:bg-neutral-800 text-white rounded-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              {isGeneratingVariations
-                ? 'Synthesizing variations...'
-                : 'Generate 3 Demonstration Variations'}
-            </button>
+            {/* Explicitly separated Live Server Gemini vs Local Demonstration actions */}
+            <div className="space-y-2">
+              <button
+                type="button"
+                data-testid="generate-live-variations-btn"
+                onClick={() => void generateVariations('live')}
+                disabled={isGeneratingVariations}
+                className="w-full px-3 py-2 text-xs font-medium bg-neutral-900 hover:bg-neutral-800 text-white rounded-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {isGeneratingVariations
+                  ? 'Requesting AI variations...'
+                  : 'Generate with Live Gemini Gateway'}
+              </button>
+
+              <button
+                type="button"
+                data-testid="generate-variations-btn"
+                onClick={() => void generateVariations('demonstration')}
+                disabled={isGeneratingVariations}
+                className="w-full px-3 py-2 text-xs font-medium bg-white hover:bg-neutral-100 text-neutral-900 border border-neutral-300 rounded-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {isGeneratingVariations
+                  ? 'Synthesizing variations...'
+                  : 'Generate 3 Demonstration Variations'}
+              </button>
+            </div>
 
             {/* Explicit Operation Outcome Disclosure */}
             {lastAiBatchResult && (
@@ -341,22 +398,40 @@ export const StudioBriefAndAiDrawer: React.FC<StudioBriefAndAiDrawerProps> = ({
                 className={`p-2.5 rounded-xs border text-[11px] flex items-start gap-2 ${
                   lastAiBatchResult.operationOutcome === 'failed-operation'
                     ? 'bg-rose-50 border-rose-200 text-rose-900'
-                    : 'bg-amber-50/80 border-amber-200 text-amber-950'
+                    : lastAiBatchResult.operationOutcome === 'successful-ai-result'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                      : 'bg-amber-50/80 border-amber-200 text-amber-950'
                 }`}
               >
                 {lastAiBatchResult.operationOutcome === 'failed-operation' ? (
                   <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-700" />
                 ) : (
-                  <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-700" />
+                  <Info
+                    className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                      lastAiBatchResult.operationOutcome === 'successful-ai-result'
+                        ? 'text-emerald-700'
+                        : 'text-amber-700'
+                    }`}
+                  />
                 )}
-                <div className="space-y-0.5">
+                <div className="space-y-0.5 min-w-0">
                   <p className="font-medium">
-                    Outcome: {lastAiBatchResult.operationOutcome} · Reference images analyzed:{' '}
+                    Outcome: {lastAiBatchResult.operationOutcome}
+                    {lastAiBatchResult.failureCategory
+                      ? ` (${lastAiBatchResult.failureCategory})`
+                      : ''}{' '}
+                    · Reference images analyzed:{' '}
                     {lastAiBatchResult.analyzedReferenceImages ? 'Yes' : 'No'}
                   </p>
                   <p className="leading-snug">
                     {lastAiBatchResult.errorMessage ?? lastAiBatchResult.statusNote}
                   </p>
+                  {lastAiBatchResult.provenance && (
+                    <p className="font-mono text-[10px] opacity-80 truncate">
+                      {lastAiBatchResult.provenance.model} · {lastAiBatchResult.provenance.promptVersion} ·{' '}
+                      {lastAiBatchResult.provenance.latencyMs}ms
+                    </p>
+                  )}
                 </div>
               </div>
             )}

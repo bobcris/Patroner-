@@ -20,7 +20,11 @@ import {
   validateReferenceImageFile
 } from '../ProjectWorkspaceContext.tsx';
 import { INITIAL_CONCEPTS } from '../../domain/design/curated-concepts.ts';
-import { generateGarmentConcept } from '../../services/ai/fashion-service.ts';
+import {
+  AiLiveOperationError,
+  CANONICAL_AI_ENDPOINTS,
+  generateGarmentConcept
+} from '../../services/ai/fashion-service.ts';
 
 test('UX-1 B1/B2: experience mode switcher maps cleanly between Creative Studio and Professional Workshop', () => {
   assert.equal(resolveTabForExperienceMode('creative-studio', 'pattern-cad'), 'studio');
@@ -145,19 +149,29 @@ test('Checkpoint N M-B4-02: oversize reference image rounding never displays "5.
   assert.equal((res.error ?? '').includes('5.00 MB'), false);
 });
 
-test('Checkpoint N M-B4-01: generateGarmentConcept avoids default 404 fetch in SPA mode and uses truthful fallback notes', async () => {
+test('Checkpoint N M-B4-01 & TR-01-INC-02: generateGarmentConcept avoids default network fetch in Demonstration Mode and fails explicitly on live endpoint errors without silent fallback', async () => {
   const originalFetch = globalThis.fetch;
   let fetchCalls = 0;
+  let lastFetchUrl: string | undefined;
   let lastFetchBody: string | undefined;
 
-  globalThis.fetch = (async (_url: unknown, init?: { body?: string }) => {
+  globalThis.fetch = (async (url: unknown, init?: { body?: string }) => {
     fetchCalls += 1;
+    lastFetchUrl = String(url);
     lastFetchBody = init?.body;
-    return new Response(null, { status: 404 });
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        errorCode: 'ROUTE_NOT_FOUND',
+        providerStatus: 'SERVER_UNAVAILABLE',
+        message: 'API route not found.'
+      }),
+      { status: 404, headers: { 'Content-Type': 'application/json' } }
+    );
   }) as unknown as typeof fetch;
 
   try {
-    // Default client-only SPA call must not hit missing /api/fashion/concept endpoint
+    // Default client-only SPA call must not hit /api/v1/ai/concept endpoint
     const demoResult = await generateGarmentConcept({
       prompt: 'Clean linen midi skirt',
       category: 'skirt',
@@ -180,25 +194,35 @@ test('Checkpoint N M-B4-01: generateGarmentConcept avoids default 404 fetch in S
       'Studio Demonstration Mode must not claim automated silhouette analysis'
     );
 
-    // Explicit opt-in still posts referenceImageBase64 and falls back cleanly on 404
-    const optInResult = await generateGarmentConcept(
-      {
-        prompt: 'Clean linen midi skirt',
-        category: 'skirt',
-        silhouette: 'straight',
-        fabricId: INITIAL_CONCEPTS[0].fabric.id,
-        colorName: 'Chalk Oatmeal',
-        colorHex: '#E8E3D9',
-        easeProfile: 'classic',
-        lengthCm: 65,
-        referenceImageBase64: 'data:image/png;base64,AAAA',
-        referenceImageName: 'linen-ref.png'
-      },
-      { enableLiveEndpoint: true }
+    // Explicit opt-in posts to canonical /api/v1/ai/concept and MUST fail explicitly on 404 (never silently fall back to demonstration success)
+    await assert.rejects(
+      () =>
+        generateGarmentConcept(
+          {
+            prompt: 'Clean linen midi skirt',
+            category: 'skirt',
+            silhouette: 'straight',
+            fabricId: INITIAL_CONCEPTS[0].fabric.id,
+            colorName: 'Chalk Oatmeal',
+            colorHex: '#E8E3D9',
+            easeProfile: 'classic',
+            lengthCm: 65,
+            referenceImageBase64: 'data:image/png;base64,AAAA',
+            referenceImageName: 'linen-ref.png'
+          },
+          { enableLiveEndpoint: true }
+        ),
+      (err: unknown) => {
+        assert.ok(err instanceof AiLiveOperationError);
+        assert.equal(err.operationOutcome, 'failed-operation');
+        assert.equal(err.httpStatus, 404);
+        assert.equal(err.failureCategory, 'server-unavailable');
+        return true;
+      }
     );
     assert.equal(fetchCalls, 1);
+    assert.equal(lastFetchUrl, CANONICAL_AI_ENDPOINTS.concept);
     assert.match(lastFetchBody ?? '', /"referenceImageBase64":"data:image\/png;base64,AAAA"/);
-    assert.equal(optInResult.executionMode, 'studio-demonstration-mode');
   } finally {
     globalThis.fetch = originalFetch;
   }

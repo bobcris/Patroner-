@@ -20,14 +20,14 @@ import os from 'node:os';
 import path from 'node:path';
 
 export const IMMUTABLE_BASELINE_LEDGER_REL =
-  '.aistudio/tr01-control/baseline-ledger-ec5ff977.json';
+  'scripts/tr01-baseline-ledger-ec5ff977.json';
 
 /**
- * Pinned SHA-256 of the immutable Option A baseline ledger captured from verified HEAD
- * ec5ff977be16262d91861364c35216da4505992e prior to any DEC-TR-01 edits.
+ * Pinned SHA-256 of the deterministic persistent baseline ledger anchored to verified HEAD
+ * ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-02 Owner Unblock Authorization).
  */
 export const IMMUTABLE_BASELINE_LEDGER_SHA256 =
-  '483485261e6ca473fd95b9f6ad69fb59fded5a572aa4e8cba705c19370714b7d';
+  '71e6d2d9e653af9071a677bf8e3858a1af52af27c8075894eaab20d4249b3e45';
 
 const FROZEN_ROOTS = [
   'services/geometry-engine',
@@ -44,6 +44,8 @@ const FROZEN_ROOTS = [
   'src/engine/validation',
   'src/features/pattern-workspace/contracts'
 ];
+
+const EXTRA_PROTECTED_INFRA_ROOTS = ['tools/m00-ts-bridge', 'artifacts/m00'];
 
 const SKIP_DIRS = new Set(['node_modules', '__pycache__', '.venv', '.pytest_cache']);
 
@@ -124,6 +126,7 @@ export function verifyProtectedPaths(options = {}) {
   ];
 
   const checkedSet = new Set();
+  const liveDiskHashes = {};
   for (const [groupName, fileMap] of groups) {
     for (const [relPath, expected] of Object.entries(fileMap)) {
       const absPath = path.join(rootDir, relPath);
@@ -138,6 +141,7 @@ export function verifyProtectedPaths(options = {}) {
       }
       const stat = fs.statSync(absPath);
       const actualSha = sha256File(absPath);
+      liveDiskHashes[relPath] = { sha256: actualSha, bytes: stat.size };
       checkedSet.add(relPath);
       if (actualSha !== expected.sha256 || stat.size !== expected.bytes) {
         violations.push({
@@ -168,10 +172,34 @@ export function verifyProtectedPaths(options = {}) {
         }
       }
     }
+
+    const expectedInfraKeys = new Set(Object.keys(ledger.m00InfraFiles));
+    for (const rootRel of EXTRA_PROTECTED_INFRA_ROOTS) {
+      const actualFiles = walkRootFiles(rootDir, rootRel);
+      for (const relPath of actualFiles) {
+        if (!expectedInfraKeys.has(relPath)) {
+          violations.push({
+            kind: 'UNAUTHORIZED_FILE_IN_PROTECTED_INFRA_ROOT',
+            group: 'm00InfraFiles',
+            path: relPath,
+            detail: `Unexpected file created inside protected M00 root ${rootRel}.`
+          });
+        }
+      }
+    }
   }
 
-  const actualM00Outer = computeOuterHash(ledger.m00ProtectedFiles);
-  const actualFrozenOuter = computeOuterHash(ledger.allFrozenFiles);
+  const pickLiveMap = expectedMap => {
+    const out = {};
+    for (const key of Object.keys(expectedMap)) {
+      if (liveDiskHashes[key]) out[key] = liveDiskHashes[key];
+    }
+    return out;
+  };
+
+  const actualM00Outer = computeOuterHash(pickLiveMap(ledger.m00ProtectedFiles));
+  const actualFrozenOuter = computeOuterHash(pickLiveMap(ledger.allFrozenFiles));
+  const actualInfraOuter = computeOuterHash(pickLiveMap(ledger.m00InfraFiles));
   if (actualM00Outer !== ledger.summary.m00ProtectedOuterSha256) {
     violations.push({
       kind: 'OUTER_HASH_MISMATCH',
@@ -186,15 +214,22 @@ export function verifyProtectedPaths(options = {}) {
       path: 'allFrozenFiles'
     });
   }
+  if (actualInfraOuter !== ledger.summary.m00InfraOuterSha256) {
+    violations.push({
+      kind: 'OUTER_HASH_MISMATCH',
+      group: 'm00InfraFiles',
+      path: 'm00InfraFiles'
+    });
+  }
 
   return {
     ok: violations.length === 0,
     ledgerSha256: actualLedgerSha,
     sourceRemoteCommitSha: ledger.sourceRemoteCommitSha,
     checkedFiles: checkedSet.size,
-    m00ProtectedOuterSha256: ledger.summary.m00ProtectedOuterSha256,
-    allFrozenOuterSha256: ledger.summary.allFrozenOuterSha256,
-    m00InfraOuterSha256: ledger.summary.m00InfraOuterSha256,
+    m00ProtectedOuterSha256: actualM00Outer,
+    allFrozenOuterSha256: actualFrozenOuter,
+    m00InfraOuterSha256: actualInfraOuter,
     violations
   };
 }
@@ -240,7 +275,23 @@ export function runSelfTest() {
       throw new Error(`Self-test clean check failed unexpectedly: ${JSON.stringify(cleanRes)}`);
     }
 
-    // 2. Intentionally altered protected fixture must FAIL with PROTECTED_FILE_MODIFIED
+    // 2. Unauthorized extra file added inside a frozen root must FAIL
+    const extraAbs = path.join(tmpDir, 'src/engine/drafting/unauthorized-extra.ts');
+    fs.writeFileSync(extraAbs, 'export const rogue = true;\n', 'utf8');
+    const extraRes = verifyProtectedPaths({
+      rootDir: tmpDir,
+      ledgerPath: ledgerAbs,
+      expectedLedgerSha256: pinnedLedgerSha
+    });
+    fs.rmSync(extraAbs, { force: true });
+    if (
+      extraRes.ok ||
+      !extraRes.violations.some(v => v.kind === 'UNAUTHORIZED_FILE_IN_FROZEN_ROOT')
+    ) {
+      throw new Error(`Self-test failed to detect unauthorized file in frozen root: ${JSON.stringify(extraRes)}`);
+    }
+
+    // 3. Intentionally altered protected fixture must FAIL with PROTECTED_FILE_MODIFIED
     fs.writeFileSync(sampleAbs, 'export const fixture = 2; // tampered\n', 'utf8');
     const tamperedFileRes = verifyProtectedPaths({
       rootDir: tmpDir,
@@ -254,7 +305,7 @@ export function runSelfTest() {
       throw new Error(`Self-test failed to detect tampered protected file: ${JSON.stringify(tamperedFileRes)}`);
     }
 
-    // 3. Attempting to silently regenerate the ledger to accept the tampered file must FAIL with LEDGER_TAMPERED
+    // 4. Attempting to silently regenerate the ledger to accept the tampered file must FAIL with LEDGER_TAMPERED
     const newSha = sha256File(sampleAbs);
     fakeLedger.allFrozenFiles[sampleProtectedRel] = { sha256: newSha, bytes: fs.statSync(sampleAbs).size };
     fs.writeFileSync(ledgerAbs, JSON.stringify(fakeLedger, null, 2), 'utf8');

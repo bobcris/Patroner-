@@ -1,0 +1,1595 @@
+{
+  "schemaVersion": "tr01-baseline-ledger.v2-persistent",
+  "sourceRemoteRepository": "https://github.com/bobcris/Patroner-",
+  "sourceRemoteBranch": "main",
+  "sourceRemoteCommitSha": "ec5ff977be16262d91861364c35216da4505992e",
+  "restorationAuthorization": "TR-01-INC-02 Owner Unblock & Execution Authorization",
+  "evidenceProvenance": {
+    "m00ProtectedFiles": {
+      "count": 58,
+      "subsetOf": "allFrozenFiles",
+      "recordedOuterSha256": "f6715ac71be0eb161ab79f616533d2f020462857dd4569d168e2e57fefd310c3",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "allFrozenFiles": {
+      "count": 151,
+      "recordedOuterSha256": "66422cd93caecaf56a3674858d38ba9570feae9859e6e1f02c1dc64457025d38",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "m00InfraFiles": {
+      "count": 45,
+      "recordedOuterSha256": "95283f0bd472b710befcf3f658bf460480327401f2e8a445086fd7ca994a2830",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "preservedIndividualFiles": {
+      "count": 4,
+      "verificationMethod": "individual-sha256-direct-match"
+    }
+  },
+  "summary": {
+    "uniqueProtectedFileCount": 200,
+    "m00ProtectedCount": 58,
+    "allFrozenCount": 151,
+    "preservedIndividualCount": 4,
+    "m00InfraCount": 45,
+    "m00ProtectedOuterSha256": "f6715ac71be0eb161ab79f616533d2f020462857dd4569d168e2e57fefd310c3",
+    "allFrozenOuterSha256": "66422cd93caecaf56a3674858d38ba9570feae9859e6e1f02c1dc64457025d38",
+    "m00InfraOuterSha256": "95283f0bd472b710befcf3f658bf460480327401f2e8a445086fd7ca994a2830"
+  },
+  "m00ProtectedFiles": {
+    "packages/contracts/package.json": {
+      "sha256": "dcda711c34d3a9ba6341390f7d82bfcbd19fd0d18e3da3d0765e2852a3f124ee",
+      "bytes": 313,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "packages/contracts/schemas/canonical_contracts.schema.json": {
+      "sha256": "86fc75751e4a838d83d9057afde5ae363e1dbb258d0c86e2924e2153ee8b8048",
+      "bytes": 38208,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "packages/contracts/src/cross-field-validators.ts": {
+      "sha256": "f6d76c7e979c74f304fc9c8f241024c6bf7fc258f3488a07750f956d8c12e58c",
+      "bytes": 9047,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/00_BLUEPRINT_REVISION_2.md": {
+      "sha256": "776bcc520fdc7943b2afec4cd22a8966d5f733e86a3533dcedc39865eb884b86",
+      "bytes": 10731,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/01_SOURCE_REGISTER_AND_REQUIREMENTS.md": {
+      "sha256": "5486d7ca54daead6ef8b76c0b6dcc505ba30de98097e05fa33a8675828d13f6a",
+      "bytes": 9827,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/02_ARCHITECTURE_DECISIONS.md": {
+      "sha256": "c53f09479178063705baf317cabee3c63e3478e20a53726839b8c2f65ed0a5fa",
+      "bytes": 8087,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/03_REPOSITORY_BASELINE_AND_AUDIT.md": {
+      "sha256": "533b11c4971ab25542a86173bcb18cd66228962906132bfccd56cfad58de0f41",
+      "bytes": 18441,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/04_MIGRATION_AND_PARITY_POLICY.md": {
+      "sha256": "6b6dd017c2c80f99b5565438b00af2c9e4fca1c32bab8ab565089b6d9ade2035",
+      "bytes": 13257,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/05_WORKLOAD_DEPENDENCY_GRAPH.md": {
+      "sha256": "68d619f7c271fc2e4425c546e74a8e0c3808a8b1f4570144ad2017bff2efd1f5",
+      "bytes": 20140,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/06_ACCEPTANCE_AND_EVIDENCE_FRAMEWORK.md": {
+      "sha256": "84181513ff47373c8a939b1a9c03e071a6224965269015f2bfd75a1e26ecb7a6",
+      "bytes": 12085,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/07_RISK_AND_OPEN_DECISIONS_REGISTER.md": {
+      "sha256": "11d6b298751ae45e596015ead7258d52ca818dade204faa202527441384ffea3",
+      "bytes": 16531,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/08_VERTICAL_SLICE_DEFINITION.md": {
+      "sha256": "f67a3cc872f58718ac02533441b658e861e7eff3dc96ae6b00146cec3439734f",
+      "bytes": 6108,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/09_COMMERCIAL_PILOT_DEFINITION.md": {
+      "sha256": "fd084e867780ecbb939348f10f7c0ed7625a06724fc3edfcc460061e056dc9e3",
+      "bytes": 8739,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/10_RELEASE_AND_GOVERNANCE_POLICY.md": {
+      "sha256": "5f4de052971a1e069ac19f14e0a4d2377cd5d4ee7a8ee156490f7414ede0f247",
+      "bytes": 9213,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/11_BLUEPRINT_R2_TO_R2_1_CHANGELOG.md": {
+      "sha256": "db025f31e645728b3bbf1ad40a59ef52f2fa53fa3d4340d49e5dbadc3729ceab",
+      "bytes": 27055,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/12_BLUEPRINT_R2_1_TO_R2_1_1_CHANGELOG.md": {
+      "sha256": "17c980c3ded034bde0ac86087e69adf44a75ee0d38af2f068ee90e9de65dccba",
+      "bytes": 20941,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/13_BLUEPRINT_R2_1_1_TO_R2_1_2_CHANGELOG.md": {
+      "sha256": "4234e9645b9593bf84b90e281b707aa637171c4a5bcd23d4fa907186a7180dca",
+      "bytes": 15926,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/14_BLUEPRINT_R2_1_2_TO_R2_1_2_R1_CHANGELOG.md": {
+      "sha256": "9c6d57b4d8615e24c1a48a1e2d065162dfc828b29a615dd81b176e0e10d41670",
+      "bytes": 12858,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/15_R2.2_CROSS_DOCUMENT_RECONCILIATION_MATRIX.md": {
+      "sha256": "e26974e40e90a52247a81b56bd44efd0d466b05e2343d96155cf3ea4f106dd64",
+      "bytes": 18148,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/16_UNIFIED_EXECUTION_SCHEDULE.md": {
+      "sha256": "89e139d884cd2b7e291f2767058b9cfe45305a1434f72efae96c282963a12986",
+      "bytes": 11252,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/17_GEMINI4_WORKLOAD_EXECUTION_PROTOCOL.md": {
+      "sha256": "0383b12a39a675d4a89aacb769587a78fea966697ed7f5ce0656f32601164c34",
+      "bytes": 8415,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/18_REQUIREMENT_IMPLEMENTATION_EVIDENCE_TRACEABILITY.md": {
+      "sha256": "487e8b70753df1ca42f8c6dd1c630d73d7ae4f37c37712ddc324c7a076d27e96",
+      "bytes": 12934,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/README.md": {
+      "sha256": "ed79ae7e2ff45b058a67d8935626a31e4a0fb134c5d964b0fb44fc274f196f66",
+      "bytes": 10453,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-001_AUTHORITATIVE_SYSTEM_BOUNDARY.md": {
+      "sha256": "ba1263576c9cd6f90b3a3b76f23db555f9debebbe4b176057d1196e567e92ec4",
+      "bytes": 5518,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-002_CANONICAL_WORLD_MODEL_AND_REVISIONS.md": {
+      "sha256": "3cebb6087d4f2388b558bde4d8845fd24b214fd5a04f19596d18eda5b559a80a",
+      "bytes": 3257,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-003_DETERMINISTIC_GEOMETRY_AND_MANUFACTURING_SAFETY.md": {
+      "sha256": "78b293b95a6ce5d504db96e6c4e879d15c4ae93f510b60543feddbbe0132f198",
+      "bytes": 17530,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-004_AI_EPISTEMIC_DISCIPLINE_AND_RECIPE_COMPILATION.md": {
+      "sha256": "8653336ef22f72cc1bb844e6e912bd10daecce456b658e1f99e2d7e0062c074d",
+      "bytes": 4124,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-005_MATERIAL_AND_SIMULATION_CREDIBILITY.md": {
+      "sha256": "11b04324cd270268ec6145604a4c7ed9d85b694f7b90ad04388b73bf66942635",
+      "bytes": 3674,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-006_BOUNDED_OPTIMIZATION_AND_INDEPENDENT_VALIDATION.md": {
+      "sha256": "87beec8a58a52bd7fe182038362bd0db5e932daf2bcda6fd9a6d4b3f7689ba18",
+      "bytes": 2704,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-007_COMMERCIAL_ECOSYSTEM_AND_OFFER_GOVERNANCE.md": {
+      "sha256": "b68946584da62a32052df9af88edc4d27e2d6d59e013acc112cdcec223571936",
+      "bytes": 3316,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-008_FINANCIAL_TRANSACTION_MODEL.md": {
+      "sha256": "ff28358ddd1d3e9e432514ec5b6b8c49e345ffc5767d2f71de5993c08b5b55dd",
+      "bytes": 9440,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-009_NUMERICAL_CERTIFICATION_AND_OFFSET_VERIFICATION.md": {
+      "sha256": "aeb7c99cf41b998ae69f5c606f6a32bb8a39cf3e427ff9ab38630c47c87ab794",
+      "bytes": 85237,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M00_MIGRATION_PREPARATION.md": {
+      "sha256": "d1e2299f2b92402cb246daa67e619a99003e716864c74fa62b0a7c3b499aa0e0",
+      "bytes": 8791,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M01_CANONICAL_FOUNDATION_AND_SECURITY.md": {
+      "sha256": "5fe039346056da482e0b86c98627797151798e49dc55343271adfa3d22ba8b0e",
+      "bytes": 11998,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M02_DETERMINISTIC_FASHION_ENGINE.md": {
+      "sha256": "14231054884bed0356560fd99f6a3851e6b81d4f2df0ee8d96b41d485e9b706f",
+      "bytes": 7337,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M03_MATERIAL_AND_FABRIC_MECHANICS.md": {
+      "sha256": "58e7fb31e27731ae4a6b15793a879857b6b04cd5d5db5de2ee5c665e4437d885",
+      "bytes": 12815,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M04_AI_VISION_AND_WORLD_MODEL.md": {
+      "sha256": "6bd9d69f6079f18ba74d3e06dc76c73f3f18e0c34e40350c8015f709f377a1ee",
+      "bytes": 16938,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M05_PRODUCTION_AND_MANUFACTURING_DOCUMENTATION.md": {
+      "sha256": "e31d715524d77d4919871aed99ba454875b2cc3e97041448b54a77fca1d041bd",
+      "bytes": 5463,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M06_SIMULATION_FIT_AND_OPTIMIZATION.md": {
+      "sha256": "84b4d1890e4d655dad2e08ac71cce1e965e2146fb464911a856e799c97716c9d",
+      "bytes": 12133,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M07_MAKER_NETWORK_AND_TRACEABILITY.md": {
+      "sha256": "b282f36ef97ad6ea86a2b4843594ca65d4bc271c12b279e26ded9ee1a23f9de5",
+      "bytes": 12941,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M08_COMMERCE_AND_FINANCIAL_ARCHITECTURE.md": {
+      "sha256": "e0f4ef691afc41723c0605df45522d9a3f133c65d51bc5bd4d63a9e977175382",
+      "bytes": 17523,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M09_COMMERCIAL_PILOT.md": {
+      "sha256": "1248710fe492d0b478eeb43df0eb2bf50a3f4acad07976ffd3da356a3443c1d6",
+      "bytes": 10718,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M10_ADVANCED_GOVERNANCE_AND_SCALE.md": {
+      "sha256": "69d7e7537e5c2432ef2c7238614f17e03c234ad1e070efd87bcf0f86048d0e12",
+      "bytes": 10695,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/patroner_geometry/__init__.py": {
+      "sha256": "43ed3e732cb816854b5bb5c3b64af1d45acecd77a8d3ddabefb1897af12a2b41",
+      "bytes": 115,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/patroner_geometry/c1_cert_oracle.py": {
+      "sha256": "73c9d18b90d180530ab3284f711ec68433850d99046abb6a16e15d23440bc71c",
+      "bytes": 189680,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/patroner_geometry/contracts.py": {
+      "sha256": "f1389c7733445d45bec1b4a649280c545dcace2a3858fe8651836e4e2780e665",
+      "bytes": 71752,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/patroner_geometry/provenance.py": {
+      "sha256": "d95ca25e6ddf207f1d2161b52946c91d2479707d4faf845595e00b2a80bb6b1d",
+      "bytes": 31424,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/patroner_geometry/qualification.py": {
+      "sha256": "844400b68f6b31594defd7c4e4c4f83ae89c4f617bd452f986c46b92a593cad3",
+      "bytes": 202023,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/patroner_geometry/sub_oracles.py": {
+      "sha256": "631a0ab53b3c932a600131a0af10a5442bb3a1a8362a4f7f8ab6e3a989821a55",
+      "bytes": 68145,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/pyproject.toml": {
+      "sha256": "2b9f396e920ddb24fe80e691fbeb34f1131788bf8aa62df24eda5952eab7c878",
+      "bytes": 676,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/tests/test_checkpoint_j_performance_and_equivalence.py": {
+      "sha256": "3a96e0fa500cdb433945109fffd7ce8d3518f99990979d5b03e3b538c332af13",
+      "bytes": 16081,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/tests/test_m00_production_dxf_and_seams.py": {
+      "sha256": "300356b870a366b2da7be4ae8f634cea77487e48ebd6d89b2f57bce1f35a84c8",
+      "bytes": 1945,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/tests/test_m00_verification_suite.py": {
+      "sha256": "79e8a5af4c7d69363ea02e03e3c5e833ab130be6bc0c5af3b82f3bf2ffe3f58f",
+      "bytes": 23665,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/tests/test_pkg_m00_03_remediation.py": {
+      "sha256": "c5b6a8ce704ebbf59e671f1cf71b63a32fed05dcb130f56f18b10f667820b3a8",
+      "bytes": 25571,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/tests/test_pkg_m00_04_closure.py": {
+      "sha256": "175c9b5f9c227a76442c0d9e2c402e95feafb1f7cb83fd0e88c038909c5fcf5e",
+      "bytes": 25531,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/tests/test_pkg_m00_05_checkpoint_k_remediation.py": {
+      "sha256": "ad59dfddc9d9a852e41a375a8ef5a784d9fc512223409f21bb062a016154d8d1",
+      "bytes": 43565,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/tests/test_pkg_m00_06_remediation.py": {
+      "sha256": "1fbd0f584d6233ecd44373db6e59b1ccd417672c93cdcec045cf8487424ca36b",
+      "bytes": 11918,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/uv.lock": {
+      "sha256": "0dfa5181eb2075c10ce5649a63555643e0dd7e429bd2c1f6cc2e355691936908",
+      "bytes": 37613,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    }
+  },
+  "allFrozenFiles": {
+    "packages/contracts/package.json": {
+      "sha256": "dcda711c34d3a9ba6341390f7d82bfcbd19fd0d18e3da3d0765e2852a3f124ee",
+      "bytes": 313,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "packages/contracts/schemas/canonical_contracts.schema.json": {
+      "sha256": "86fc75751e4a838d83d9057afde5ae363e1dbb258d0c86e2924e2153ee8b8048",
+      "bytes": 38208,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "packages/contracts/src/cross-field-validators.ts": {
+      "sha256": "f6d76c7e979c74f304fc9c8f241024c6bf7fc258f3488a07750f956d8c12e58c",
+      "bytes": 9047,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/00_BLUEPRINT_REVISION_2.md": {
+      "sha256": "776bcc520fdc7943b2afec4cd22a8966d5f733e86a3533dcedc39865eb884b86",
+      "bytes": 10731,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/01_SOURCE_REGISTER_AND_REQUIREMENTS.md": {
+      "sha256": "5486d7ca54daead6ef8b76c0b6dcc505ba30de98097e05fa33a8675828d13f6a",
+      "bytes": 9827,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/02_ARCHITECTURE_DECISIONS.md": {
+      "sha256": "c53f09479178063705baf317cabee3c63e3478e20a53726839b8c2f65ed0a5fa",
+      "bytes": 8087,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/03_REPOSITORY_BASELINE_AND_AUDIT.md": {
+      "sha256": "533b11c4971ab25542a86173bcb18cd66228962906132bfccd56cfad58de0f41",
+      "bytes": 18441,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/04_MIGRATION_AND_PARITY_POLICY.md": {
+      "sha256": "6b6dd017c2c80f99b5565438b00af2c9e4fca1c32bab8ab565089b6d9ade2035",
+      "bytes": 13257,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/05_WORKLOAD_DEPENDENCY_GRAPH.md": {
+      "sha256": "68d619f7c271fc2e4425c546e74a8e0c3808a8b1f4570144ad2017bff2efd1f5",
+      "bytes": 20140,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/06_ACCEPTANCE_AND_EVIDENCE_FRAMEWORK.md": {
+      "sha256": "84181513ff47373c8a939b1a9c03e071a6224965269015f2bfd75a1e26ecb7a6",
+      "bytes": 12085,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/07_RISK_AND_OPEN_DECISIONS_REGISTER.md": {
+      "sha256": "11d6b298751ae45e596015ead7258d52ca818dade204faa202527441384ffea3",
+      "bytes": 16531,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/08_VERTICAL_SLICE_DEFINITION.md": {
+      "sha256": "f67a3cc872f58718ac02533441b658e861e7eff3dc96ae6b00146cec3439734f",
+      "bytes": 6108,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/09_COMMERCIAL_PILOT_DEFINITION.md": {
+      "sha256": "fd084e867780ecbb939348f10f7c0ed7625a06724fc3edfcc460061e056dc9e3",
+      "bytes": 8739,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/10_RELEASE_AND_GOVERNANCE_POLICY.md": {
+      "sha256": "5f4de052971a1e069ac19f14e0a4d2377cd5d4ee7a8ee156490f7414ede0f247",
+      "bytes": 9213,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/11_BLUEPRINT_R2_TO_R2_1_CHANGELOG.md": {
+      "sha256": "db025f31e645728b3bbf1ad40a59ef52f2fa53fa3d4340d49e5dbadc3729ceab",
+      "bytes": 27055,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/12_BLUEPRINT_R2_1_TO_R2_1_1_CHANGELOG.md": {
+      "sha256": "17c980c3ded034bde0ac86087e69adf44a75ee0d38af2f068ee90e9de65dccba",
+      "bytes": 20941,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/13_BLUEPRINT_R2_1_1_TO_R2_1_2_CHANGELOG.md": {
+      "sha256": "4234e9645b9593bf84b90e281b707aa637171c4a5bcd23d4fa907186a7180dca",
+      "bytes": 15926,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/14_BLUEPRINT_R2_1_2_TO_R2_1_2_R1_CHANGELOG.md": {
+      "sha256": "9c6d57b4d8615e24c1a48a1e2d065162dfc828b29a615dd81b176e0e10d41670",
+      "bytes": 12858,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/15_R2.2_CROSS_DOCUMENT_RECONCILIATION_MATRIX.md": {
+      "sha256": "e26974e40e90a52247a81b56bd44efd0d466b05e2343d96155cf3ea4f106dd64",
+      "bytes": 18148,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/16_UNIFIED_EXECUTION_SCHEDULE.md": {
+      "sha256": "89e139d884cd2b7e291f2767058b9cfe45305a1434f72efae96c282963a12986",
+      "bytes": 11252,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/17_GEMINI4_WORKLOAD_EXECUTION_PROTOCOL.md": {
+      "sha256": "0383b12a39a675d4a89aacb769587a78fea966697ed7f5ce0656f32601164c34",
+      "bytes": 8415,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/18_REQUIREMENT_IMPLEMENTATION_EVIDENCE_TRACEABILITY.md": {
+      "sha256": "487e8b70753df1ca42f8c6dd1c630d73d7ae4f37c37712ddc324c7a076d27e96",
+      "bytes": 12934,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/README.md": {
+      "sha256": "ed79ae7e2ff45b058a67d8935626a31e4a0fb134c5d964b0fb44fc274f196f66",
+      "bytes": 10453,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-001_AUTHORITATIVE_SYSTEM_BOUNDARY.md": {
+      "sha256": "ba1263576c9cd6f90b3a3b76f23db555f9debebbe4b176057d1196e567e92ec4",
+      "bytes": 5518,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-002_CANONICAL_WORLD_MODEL_AND_REVISIONS.md": {
+      "sha256": "3cebb6087d4f2388b558bde4d8845fd24b214fd5a04f19596d18eda5b559a80a",
+      "bytes": 3257,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-003_DETERMINISTIC_GEOMETRY_AND_MANUFACTURING_SAFETY.md": {
+      "sha256": "78b293b95a6ce5d504db96e6c4e879d15c4ae93f510b60543feddbbe0132f198",
+      "bytes": 17530,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-004_AI_EPISTEMIC_DISCIPLINE_AND_RECIPE_COMPILATION.md": {
+      "sha256": "8653336ef22f72cc1bb844e6e912bd10daecce456b658e1f99e2d7e0062c074d",
+      "bytes": 4124,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-005_MATERIAL_AND_SIMULATION_CREDIBILITY.md": {
+      "sha256": "11b04324cd270268ec6145604a4c7ed9d85b694f7b90ad04388b73bf66942635",
+      "bytes": 3674,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-006_BOUNDED_OPTIMIZATION_AND_INDEPENDENT_VALIDATION.md": {
+      "sha256": "87beec8a58a52bd7fe182038362bd0db5e932daf2bcda6fd9a6d4b3f7689ba18",
+      "bytes": 2704,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-007_COMMERCIAL_ECOSYSTEM_AND_OFFER_GOVERNANCE.md": {
+      "sha256": "b68946584da62a32052df9af88edc4d27e2d6d59e013acc112cdcec223571936",
+      "bytes": 3316,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-008_FINANCIAL_TRANSACTION_MODEL.md": {
+      "sha256": "ff28358ddd1d3e9e432514ec5b6b8c49e345ffc5767d2f71de5993c08b5b55dd",
+      "bytes": 9440,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/decisions/ADR-009_NUMERICAL_CERTIFICATION_AND_OFFSET_VERIFICATION.md": {
+      "sha256": "aeb7c99cf41b998ae69f5c606f6a32bb8a39cf3e427ff9ab38630c47c87ab794",
+      "bytes": 85237,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M00_MIGRATION_PREPARATION.md": {
+      "sha256": "d1e2299f2b92402cb246daa67e619a99003e716864c74fa62b0a7c3b499aa0e0",
+      "bytes": 8791,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M01_CANONICAL_FOUNDATION_AND_SECURITY.md": {
+      "sha256": "5fe039346056da482e0b86c98627797151798e49dc55343271adfa3d22ba8b0e",
+      "bytes": 11998,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M02_DETERMINISTIC_FASHION_ENGINE.md": {
+      "sha256": "14231054884bed0356560fd99f6a3851e6b81d4f2df0ee8d96b41d485e9b706f",
+      "bytes": 7337,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M03_MATERIAL_AND_FABRIC_MECHANICS.md": {
+      "sha256": "58e7fb31e27731ae4a6b15793a879857b6b04cd5d5db5de2ee5c665e4437d885",
+      "bytes": 12815,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M04_AI_VISION_AND_WORLD_MODEL.md": {
+      "sha256": "6bd9d69f6079f18ba74d3e06dc76c73f3f18e0c34e40350c8015f709f377a1ee",
+      "bytes": 16938,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M05_PRODUCTION_AND_MANUFACTURING_DOCUMENTATION.md": {
+      "sha256": "e31d715524d77d4919871aed99ba454875b2cc3e97041448b54a77fca1d041bd",
+      "bytes": 5463,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M06_SIMULATION_FIT_AND_OPTIMIZATION.md": {
+      "sha256": "84b4d1890e4d655dad2e08ac71cce1e965e2146fb464911a856e799c97716c9d",
+      "bytes": 12133,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M07_MAKER_NETWORK_AND_TRACEABILITY.md": {
+      "sha256": "b282f36ef97ad6ea86a2b4843594ca65d4bc271c12b279e26ded9ee1a23f9de5",
+      "bytes": 12941,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M08_COMMERCE_AND_FINANCIAL_ARCHITECTURE.md": {
+      "sha256": "e0f4ef691afc41723c0605df45522d9a3f133c65d51bc5bd4d63a9e977175382",
+      "bytes": 17523,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M09_COMMERCIAL_PILOT.md": {
+      "sha256": "1248710fe492d0b478eeb43df0eb2bf50a3f4acad07976ffd3da356a3443c1d6",
+      "bytes": 10718,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "plan/workloads/M10_ADVANCED_GOVERNANCE_AND_SCALE.md": {
+      "sha256": "69d7e7537e5c2432ef2c7238614f17e03c234ad1e070efd87bcf0f86048d0e12",
+      "bytes": 10695,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/patroner_geometry/__init__.py": {
+      "sha256": "43ed3e732cb816854b5bb5c3b64af1d45acecd77a8d3ddabefb1897af12a2b41",
+      "bytes": 115,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/patroner_geometry/c1_cert_oracle.py": {
+      "sha256": "73c9d18b90d180530ab3284f711ec68433850d99046abb6a16e15d23440bc71c",
+      "bytes": 189680,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/patroner_geometry/contracts.py": {
+      "sha256": "f1389c7733445d45bec1b4a649280c545dcace2a3858fe8651836e4e2780e665",
+      "bytes": 71752,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/patroner_geometry/provenance.py": {
+      "sha256": "d95ca25e6ddf207f1d2161b52946c91d2479707d4faf845595e00b2a80bb6b1d",
+      "bytes": 31424,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/patroner_geometry/qualification.py": {
+      "sha256": "844400b68f6b31594defd7c4e4c4f83ae89c4f617bd452f986c46b92a593cad3",
+      "bytes": 202023,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/patroner_geometry/sub_oracles.py": {
+      "sha256": "631a0ab53b3c932a600131a0af10a5442bb3a1a8362a4f7f8ab6e3a989821a55",
+      "bytes": 68145,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/pyproject.toml": {
+      "sha256": "2b9f396e920ddb24fe80e691fbeb34f1131788bf8aa62df24eda5952eab7c878",
+      "bytes": 676,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/tests/test_checkpoint_j_performance_and_equivalence.py": {
+      "sha256": "3a96e0fa500cdb433945109fffd7ce8d3518f99990979d5b03e3b538c332af13",
+      "bytes": 16081,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/tests/test_m00_production_dxf_and_seams.py": {
+      "sha256": "300356b870a366b2da7be4ae8f634cea77487e48ebd6d89b2f57bce1f35a84c8",
+      "bytes": 1945,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/tests/test_m00_verification_suite.py": {
+      "sha256": "79e8a5af4c7d69363ea02e03e3c5e833ab130be6bc0c5af3b82f3bf2ffe3f58f",
+      "bytes": 23665,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/tests/test_pkg_m00_03_remediation.py": {
+      "sha256": "c5b6a8ce704ebbf59e671f1cf71b63a32fed05dcb130f56f18b10f667820b3a8",
+      "bytes": 25571,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/tests/test_pkg_m00_04_closure.py": {
+      "sha256": "175c9b5f9c227a76442c0d9e2c402e95feafb1f7cb83fd0e88c038909c5fcf5e",
+      "bytes": 25531,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/tests/test_pkg_m00_05_checkpoint_k_remediation.py": {
+      "sha256": "ad59dfddc9d9a852e41a375a8ef5a784d9fc512223409f21bb062a016154d8d1",
+      "bytes": 43565,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/tests/test_pkg_m00_06_remediation.py": {
+      "sha256": "1fbd0f584d6233ecd44373db6e59b1ccd417672c93cdcec045cf8487424ca36b",
+      "bytes": 11918,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "services/geometry-engine/uv.lock": {
+      "sha256": "0dfa5181eb2075c10ce5649a63555643e0dd7e429bd2c1f6cc2e355691936908",
+      "bytes": 37613,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/assembly/assembly-types.ts": {
+      "sha256": "a3be5e211ef5358a8847c369af733f9b429f0550c5a11b5beb71dd50a7f04126",
+      "bytes": 11054,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/assembly/assembly-validator.ts": {
+      "sha256": "f2431add4517a8ba9ee2d80d315f4dbce1b9d4520294d870102b92b6b072d2c5",
+      "bytes": 73186,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/assembly/bodice-sleeve-assembly.test.ts": {
+      "sha256": "bf5640c8ed0990102dda0a2fdacdaacbbae01352e872fdf3c65a7ed0de9b3846",
+      "bytes": 51914,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/assembly/bodice-sleeve-assembly.ts": {
+      "sha256": "a60779d26c46c76690ec5af9c884a8695bd63730aee95f901c82f9ec9fb27f5d",
+      "bytes": 31386,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/assembly/index.ts": {
+      "sha256": "4481aa1c34cf9c6e435f0081951f4d6e32d51c556d1c8739e75c796be018dd62",
+      "bytes": 200,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/assembly/m043-assembly-verification.test.ts": {
+      "sha256": "4a05514c41cd35184568c0a2e1da244dedffa174ac7223339500949dbaa2bcba",
+      "bytes": 20000,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/assembly/sha256.ts": {
+      "sha256": "45397e1753310b72a7c3ef76a3df6b1c95a5b9c14c70341d85192e18c8a62b11",
+      "bytes": 9205,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/drafting/bodice-block.test.ts": {
+      "sha256": "b84447b7403fbca8db0c361f66af92bd7667c81ff8f05044bf1e7741eef0a400",
+      "bytes": 26287,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/drafting/bodice-block.ts": {
+      "sha256": "673f6701e7d8ce45135fb4378812ac19fa484e9e57e0ad36d47d199484d386a7",
+      "bytes": 19671,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/drafting/dart-manipulation.test.ts": {
+      "sha256": "5dae1208ba55a9e38ad080d55792985e9bc65ab8e09665aa40396a7a9fb9e9c5",
+      "bytes": 11771,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/drafting/dart-manipulation.ts": {
+      "sha256": "3faf0a5158e1a00511cc64d140693980959738d3ad2949e2c8c9822493db16f9",
+      "bytes": 36127,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/drafting/skirt-block.test.ts": {
+      "sha256": "49a8d6c619b057c366b6f3e0d005a34eb97d813071e3de7f167206774da349a4",
+      "bytes": 13990,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/drafting/skirt-block.ts": {
+      "sha256": "4049d5df76cc27242d1ea70907be1c6d7d13d8ca273fc490c4aa7fd3b200d625",
+      "bytes": 16830,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/drafting/sleeve-block.test.ts": {
+      "sha256": "9c0a0d78e2712312d29aecdaf7cdecd1d35613d9668156bb69cbb5a8705bc4db",
+      "bytes": 81836,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/drafting/sleeve-block.ts": {
+      "sha256": "88b2608f41f12402e5eb0c54805fc0da65b04a0dd1bef20d9e048edba13bd046",
+      "bytes": 38829,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/fabric/ease-engine.test.ts": {
+      "sha256": "6c76deae5f97b8d1df0c430f5a038f9a1074114411e2e34e3884e3b9dec6bbfe",
+      "bytes": 12231,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/fabric/ease-engine.ts": {
+      "sha256": "df04c047b2a85784efb6742ebd6c8e300d58ac84466aed7bedd165eaf231be45",
+      "bytes": 66640,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/fabric/fabric-audit.test.ts": {
+      "sha256": "0fabbd8d81ae5e0df7de5c2ddc3e47d3fe7696fcc0b482830a805917534893eb",
+      "bytes": 155760,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/fabric/fabric-presets.ts": {
+      "sha256": "fdfcbcddb27ddcd339f8a48dde8e121483398e3f94d09a8a5cfd2203887d3a2e",
+      "bytes": 11666,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/fabric/fabric-types.ts": {
+      "sha256": "47aedd0f9c742a4bfb4dfe70572e743eccc7dc8372e3b312d3035ad8224b940e",
+      "bytes": 18298,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/fabric/fabric-validator.ts": {
+      "sha256": "151a1427c743305a014c31e27602a1e7f7baa924eed21419cd471516b194d0cf",
+      "bytes": 8993,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/grading/assembly-grade-validator.ts": {
+      "sha256": "86bd9d689097ab4ba1c2e9970da2260a6eebcee61be0128b06f163116428a824",
+      "bytes": 15312,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/grading/bodice-grader.ts": {
+      "sha256": "0b66554dcc750bf0b7eb4d9843363d729eb2ad02d1bcda0bd701aed97a4731b5",
+      "bytes": 2960,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/grading/dart-grader.ts": {
+      "sha256": "ca9ba80f64f391fa44cdf3e01f2e220aaa48421ef87c2eb4d58e1fe58f3f09b5",
+      "bytes": 3696,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/grading/grading-types.ts": {
+      "sha256": "c3589a3a0403213b2d9ae27c12895e4cddc4d5c1cfcec3878d765a5fc9148175",
+      "bytes": 6146,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/grading/index.ts": {
+      "sha256": "7c89ef59d8a854da2d109be19df04d8129fe0836a214ed745416efe828480188",
+      "bytes": 311,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/grading/m044-grading-reconciliation.test.ts": {
+      "sha256": "6722655575cae3e8bf4f9d616ed9ca03457bf9e41969e6cef877f41d402ae001",
+      "bytes": 4924,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/grading/measurement-grade-rules.ts": {
+      "sha256": "c93f41c0d39ef421d6a7bf7222de3bfe09ade4fb9b8021c025679835dabd66e1",
+      "bytes": 9696,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/grading/pattern-grader.test.ts": {
+      "sha256": "98a629a26ecc5aa05a57a968472e3fa34a62620859730fa0bb5cd8655f2456f0",
+      "bytes": 41180,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/grading/pattern-grader.ts": {
+      "sha256": "dff06d16c88f89546913e3640438e83b065f6adfeb2ede3f2ae92f0931221b45",
+      "bytes": 11778,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/grading/sleeve-grader.ts": {
+      "sha256": "dce2bf9800a74a66c1c1d05371c2ff14322a904f77a51eaf0d97827e3a6dd65a",
+      "bytes": 3123,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/measurements/standards.test.ts": {
+      "sha256": "72832a3f1d925863f9d0f45d789967c6563c79401941125b956528e6cbe6cf90",
+      "bytes": 2241,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/measurements/standards.ts": {
+      "sha256": "416ba5d206fa97c74cd96309d4ce47cc71e8791b266475beab1bd589a60a8cca",
+      "bytes": 23242,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/audit-lineage-and-approval.test.ts": {
+      "sha256": "350d44f8d5dff28552723778a94f8f424d12edca31a55dd95bb25d27fdbc4c1c",
+      "bytes": 25520,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/bom-engine.test.ts": {
+      "sha256": "4931bdd3f529e0582eb755ced38ddca580c12e68694f5f77e6bbbe476770b42c",
+      "bytes": 7455,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/bom-engine.ts": {
+      "sha256": "ad899064ae977b91f0dc95b424f7681589248a69b22647e2496dc05ae1f206c0",
+      "bytes": 22305,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/category-support.test.ts": {
+      "sha256": "a8cc90f960d5b088f7f9538d0c762207bc77e365ba61eb0a515b4572f7d0aad1",
+      "bytes": 5885,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/category-support.ts": {
+      "sha256": "128ce5e6026e42d3b267e44f4b48a9b4abee00bc0fe6d5bc898912a00312b368",
+      "bytes": 11373,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/crypto.ts": {
+      "sha256": "9f5cd1359968b1321838497abc63f9ab7f85e58e1f1b9c2f125c821f3d444b7e",
+      "bytes": 22739,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/dependency-invalidation.ts": {
+      "sha256": "63bdf98e25f4081f0032ea2950b9bcad270773f175c04ed50a9a796a56c15c21",
+      "bytes": 226771,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/dependency-types.ts": {
+      "sha256": "e6266f95b446f2d689562deb791540a0d037700eb1841c7f488b572deabd13ad",
+      "bytes": 7317,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/dxf-aama-exporter.test.ts": {
+      "sha256": "e12abd99a10a0549e413a363f76dde649d331135254f31876afa7cca696b87c4",
+      "bytes": 5253,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/dxf-aama-exporter.ts": {
+      "sha256": "7ce21df9035dec0a8d72e1afe8fe019b1593545af55c04fb317bd0c97f674499",
+      "bytes": 36507,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/end-to-end-integrity.test.ts": {
+      "sha256": "44aebf26932b9b8f504f249768d3755346bddfa44e629503de191e9296d376fd",
+      "bytes": 30072,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/enterprise-trust-and-grading-lineage.test.ts": {
+      "sha256": "404e5ea822d7d7e149583c13e5f870d702c35f1e3f35e310820a0d00b0996b3b",
+      "bytes": 90208,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/garment-specification-types.ts": {
+      "sha256": "9a88662f73ea1889a4f9fd652edf759dbe5ffc0ad4e230f90e5223e3fca8a49e",
+      "bytes": 27043,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/garment-specification.ts": {
+      "sha256": "b67310f7056f6bcc0f5b75ce93891487b8c4dc20f851818ecc996a591eb88aa3",
+      "bytes": 193204,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/index.ts": {
+      "sha256": "1b643d30b4983844c4c103a99cb1e48ba4d7b9b598a629ebbd0ecdd118ce1994",
+      "bytes": 928,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/m046234-trust-boundary-remediation.test.ts": {
+      "sha256": "0bcf0527a593039f13a4c57835571819897f52af0358becd15d3482c7c82f068",
+      "bytes": 49973,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/m046236-residual-findings-remediation.test.ts": {
+      "sha256": "353b5861608e1c65e13fb57ccde87fb6beb93563a634061359febd2f9e4ec069",
+      "bytes": 46558,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/m051-pattern-lifecycle-and-package.test.ts": {
+      "sha256": "9a6533b5192361f2fe92109aab0e1e21e7c41a54152ea9f9cf7d8a03e738024e",
+      "bytes": 60117,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/m0511-remediation.test.ts": {
+      "sha256": "9b0c872c0f9e2c54468ef97a5de1891996526ce2034a2c55badd6233715f816b",
+      "bytes": 54706,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/m0512-remediation.test.ts": {
+      "sha256": "0870225ef36321a142af20cb58af1df144401a2bc159e67a138af11a09ee330f",
+      "bytes": 51576,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/m0513-remediation.test.ts": {
+      "sha256": "41692a1a8f5620fef21d76ead9455c6be9f901f9a1d1ca28fb56bdd0d17942cc",
+      "bytes": 48000,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/m0521-piece-production-sheet.test.ts": {
+      "sha256": "2a5d98712a7d1157e64bc0f2cc4069b4134c737779e2f56aafa815929183ae9a",
+      "bytes": 138115,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/manufacturing-docs.test.ts": {
+      "sha256": "f1c55afbf6ac7ad8d38952c36c42995e09629d9a04567c13f08f47d951bd8ec3",
+      "bytes": 4745,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/manufacturing-docs.ts": {
+      "sha256": "d07d2df481f9b8345ebdd269ec1209d017c7fc02cf2eec2ac23e298cff249574",
+      "bytes": 22765,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/manufacturing-types.ts": {
+      "sha256": "4a1c168681c59b5a132072f3689f28433fec5649313cbf580194eb2b5a54691f",
+      "bytes": 11353,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/pattern-revision-snapshot.ts": {
+      "sha256": "96ca8e838495cee54fba13b8c8b77884fd895e0b2348aed4df35fa65a1b0f50e",
+      "bytes": 192031,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/pattern-revision-validator.ts": {
+      "sha256": "3ea8707e1e9e93d57813009a79c4d2a56268f362ea9e679f2bcf54f4b91dec1d",
+      "bytes": 19500,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/pattern-revision.test.ts": {
+      "sha256": "4b624a27324f5dee10466fe2e5286ab81bfd1edf5dca0703d4f5f9fc63e989c2",
+      "bytes": 41059,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/piece-production-sheet.ts": {
+      "sha256": "852a07d0c72ab2596e91da548b5a7c63d86bb135d2a474c6db01f7b85fb99fa4",
+      "bytes": 186160,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/production-engineering-types.ts": {
+      "sha256": "ad559146991301e9b49c3f1018689557d6e2c701db63251473dcf8f45ceccfde",
+      "bytes": 12865,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/production-engineering.test.ts": {
+      "sha256": "d60cffdcf62ea1a8ab77fa3af122ca604e9ee76945db58ef3606b697335c0ba8",
+      "bytes": 11807,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/production-engineering.ts": {
+      "sha256": "f95530379d6bcb12e991803537c167df41df2e9bbd23f947132645c0da1afcaa",
+      "bytes": 35000,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/production-integrity-boundary-v2.test.ts": {
+      "sha256": "224f85b0cacce3997a7cd33d38ea13acb1f942221bdef38614c55f36689bc4b7",
+      "bytes": 94170,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/production-integrity-boundary.test.ts": {
+      "sha256": "a331c844cafa942186ee691ade7f64c639bdb30451c89cd216067a5667619768",
+      "bytes": 24014,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/production-types.ts": {
+      "sha256": "d235460419dd2b24cfde5171ea01350be03c6d0da0c8d41cc42d97b4d8a77500",
+      "bytes": 36914,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/production-validator.ts": {
+      "sha256": "ec1af368a3468887e9aa561e8c3f1db879a33d793d0850b9c694410985659433",
+      "bytes": 17739,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/production-workspace-bundle.test.ts": {
+      "sha256": "edac224299043dbf98c42e1800e09e9fa5c409798d3a9597de597b71c9b19117",
+      "bytes": 48394,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/production/production-workspace-bundle.ts": {
+      "sha256": "4a6917967a34b0d012006f251f330d63854e23805938d4b8ed923a8315935a6c",
+      "bytes": 41674,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/prototype/fit-validator.test.ts": {
+      "sha256": "7adcd32ed8720a5b9fde6096524da65ea976d8d28cca11fca439c41cdfe09333",
+      "bytes": 8015,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/prototype/fit-validator.ts": {
+      "sha256": "c551ce2ac056b327b81874677c385afbd66217ebf756d0e299a8679701b60e0a",
+      "bytes": 13970,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/prototype/prototype-fixtures.ts": {
+      "sha256": "3f44bdda1ccc20d588de39273ed3880cd2969ba7fb667c52fd60abe62b9701b3",
+      "bytes": 9480,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/prototype/prototype-types.ts": {
+      "sha256": "4f9aa249d7b5bdcce9df9b09578c9d31a31bcd7d89db0d44a6a70ff44f58ee1a",
+      "bytes": 5216,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/simulation/ac09-physical-validation.test.ts": {
+      "sha256": "b70fb434f894c7ab28cb93fc4ea9d485127dbb5dfa3fa058cd7902e59f3592f2",
+      "bytes": 54388,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/simulation/analytical-benchmarks.ts": {
+      "sha256": "c56dde5a30139bf150ec8cdd6f83ec8ee98db1763206e395115a01ac224b4ee1",
+      "bytes": 24107,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/simulation/avatar-generator.ts": {
+      "sha256": "164efc5545e4fa4cf5f8d2ab7c31e45fea1137178cc6d3c3f42d3b80b1624517",
+      "bytes": 13514,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/simulation/bounded-optimizer.ts": {
+      "sha256": "44e32161a7ddab8021c56c0a5e095603d869acc428d3551346f3daca5292b713",
+      "bytes": 16457,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/simulation/cloth-solver.ts": {
+      "sha256": "50784f32ea256d70fd5aae97b54a590dd6cc87e1396c36ad38e6cbbae4da6ade",
+      "bytes": 58795,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/simulation/fit-evaluator.ts": {
+      "sha256": "025d0d7ba9cac0169fbc5050a2464fb2322506930727d25ab9759e3bec098c17",
+      "bytes": 15770,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/simulation/index.ts": {
+      "sha256": "fd532f4d2b3df6b5bcadcce1ca399795cc816104212a095f3054a4feb8d0d101",
+      "bytes": 355,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/simulation/material-constitutive.ts": {
+      "sha256": "6196d5f55b80502051154b232133922bda87a09e28be6854b92f1ed02bbca9e0",
+      "bytes": 6544,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/simulation/physical-validation.ts": {
+      "sha256": "525084eb601a762f155abfc590a9fc4b420d3b0271c5c82def9586415ef62b69",
+      "bytes": 91579,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/simulation/simulation-fit-optimization.test.ts": {
+      "sha256": "16eef58a89c13cf086d005f34b7d11448cf3d5c431168e622d9340e7598e275e",
+      "bytes": 18642,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/simulation/simulation-types.ts": {
+      "sha256": "466c711b7f32c20d1e9a1bbd90e38e5663db19d6c1ae65f6c98a9da50de07c6d",
+      "bytes": 17422,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/engine/validation/seam-validator.ts": {
+      "sha256": "047f2725613233e5553ef772d365e7cf1ace79f922c291bcc0f8c158bf6e3017",
+      "bytes": 51503,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/features/pattern-workspace/contracts/c0-legacy-adapter.ts": {
+      "sha256": "d85993ea2dc51a7b7bd87fd4acf373bdf009788370f440e3815e2472b4735716",
+      "bytes": 18254,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/features/pattern-workspace/contracts/pattern-render-artifact.ts": {
+      "sha256": "309a1b57077d7e06455eac21f8079ddaa5cf83e87c1fbc7dfb65f1741872e7a6",
+      "bytes": 12094,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/features/pattern-workspace/contracts/python-artifact-adapter.ts": {
+      "sha256": "288968777762bd6f79634d81859ae7ab2efb915118fe70fde9bd457d8c61f4cb",
+      "bytes": 23063,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/features/pattern-workspace/contracts/wp-a-shared-contracts.ts": {
+      "sha256": "759f1640b35c448591bf48f5e2f171bbdddff1a8f35e18085317b3933ba1ef0a",
+      "bytes": 34834,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/features/pattern-workspace/contracts/wp-b-shared-contracts.ts": {
+      "sha256": "e54f1a44885d2afbb44f31cc3472d7ca7755560487692d316498c17ef9c8fb9e",
+      "bytes": 18635,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "src/features/pattern-workspace/contracts/wp-c-shared-contracts.ts": {
+      "sha256": "c5795419999c83ca072902281c861757dc3b8f6e11e4c1555804c8e67126b072",
+      "bytes": 21148,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    }
+  },
+  "preservedIndividualFiles": {
+    "src/components/layout/Header.tsx": {
+      "sha256": "8e0cfac5d8d679bd52634e702acf1b4851092387b813c92547eb7f347d158ced",
+      "bytes": 7548,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 & TR-01-INC-02 individually recorded hash)",
+      "verificationMethod": "individual-sha256-direct-match"
+    },
+    "src/components/layout/PlatformTopBar.tsx": {
+      "sha256": "d5f4796fb3099cf44b873c75a31514703a6a5e573e28a0fd58a89a9c34aade22",
+      "bytes": 19454,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 & TR-01-INC-02 individually recorded hash)",
+      "verificationMethod": "individual-sha256-direct-match"
+    },
+    "src/features/fashion-studio/FashionStudio.tsx": {
+      "sha256": "40fcee5d2471dbe129febf93d7f82833e313c28120a5ce15001e0996e2cc4fa3",
+      "bytes": 37012,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 & TR-01-INC-02 individually recorded hash)",
+      "verificationMethod": "individual-sha256-direct-match"
+    },
+    "src/features/production/ProductionOverview.tsx": {
+      "sha256": "4a4079a40ddfc3606cdc7e5c958cec544fe8d870f8314b4e2edd3e89284f60ca",
+      "bytes": 73767,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 & TR-01-INC-02 individually recorded hash)",
+      "verificationMethod": "individual-sha256-direct-match"
+    }
+  },
+  "m00InfraFiles": {
+    ".github/workflows/m00-verification.yml": {
+      "sha256": "8a8fff63b9befea9b574d5d02648d2ad8b4a11bf60718884beea2b098f0a4eba",
+      "bytes": 45088,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "M00_ADR009_SECTION6_COVERAGE_REPORT.json": {
+      "sha256": "7ae774ad80592fca9378131e0f05ff339c8c4847f20765d0d15d44c1ce739a94",
+      "bytes": 15411,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "M00_ARTIFACT_HASH_VERIFICATION.json": {
+      "sha256": "064474b95eefc17c32da3899e3ff91ad2fec2ba15c8bad23d574bba4b5cd016d",
+      "bytes": 28448,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "M00_CANONICAL_AG01_AG17_REGISTRY.json": {
+      "sha256": "183f310afce7c3f83f8e3145e966e433d97f209aa33bab926efd2040fdd3024a",
+      "bytes": 29265,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "M00_CLASSIFICATION_CONFORMANCE_REPORT.json": {
+      "sha256": "d7aa99b5b13e6464526224babdccda28610072d28b4df2ef6e8a626aee34bb5d",
+      "bytes": 6416,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "M00_CONTRACT_PARITY_REPORT.json": {
+      "sha256": "7744f9fd24c17bb7288da6aca36f60122d64d9c6c47a25f13d8f6bcb44eced15",
+      "bytes": 19043,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "M00_EVIDENCE_RECONCILIATION_REPORT.md": {
+      "sha256": "2d974c098a7030afedb1694cd5e8b6a2bcf889f31a844ccda9d19e15d8b4d48b",
+      "bytes": 20109,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "M00_GATE_AUTH2_READINESS_MATRIX.md": {
+      "sha256": "df990df4c826a3956bc36ef05e0dac4edf0c145ce217b51a4d12247d1fd95315",
+      "bytes": 10629,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "M00_GATE_AUTH2_READINESS_REPORT.md": {
+      "sha256": "c4aabaa896a52e3fa761e446fa2232b4a83c7fd3ccd2b544d6014506e638b973",
+      "bytes": 15746,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "M00_INTERVAL_QUALIFICATION_REPORT.json": {
+      "sha256": "5053224233f61dc776f896c457e9e92d09c024875d44543ab925aa21e240972c",
+      "bytes": 27578,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "M00_NUMERICAL_QUALIFICATION_AUDIT.md": {
+      "sha256": "ff8fe0162f8f5ce5bfbdd4753d1c34d84108cac1a23151cda39bd750ff9dcb11",
+      "bytes": 13336,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "M00_REMEDIATION_CHANGELOG.md": {
+      "sha256": "fbeb4a0d9bdb0562684207bbdb59a988c0a47f0c61596e373eed939baf680a22",
+      "bytes": 9340,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "M00_REPRODUCIBILITY_REPORT.json": {
+      "sha256": "b2e513ad082250be41a706c527f0ca7a93d2e4a0f11f58c6f32604e861f643b1",
+      "bytes": 4896,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "M00_SUBORACLE_VERIFICATION_REPORT.json": {
+      "sha256": "68481be072cbfbfaf59a5d7868392c6ebbb852029e1914d138b62c5afe09e0a9",
+      "bytes": 55115,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "ReproducibleEnvironmentManifest.json": {
+      "sha256": "c84d9ec204455ebebfd77ecfacc3968227cd5bcac59da7393d7997ca2759963b",
+      "bytes": 20975,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/AdversarialGeometryVerificationReport.json": {
+      "sha256": "22af41efaeff797529e5604164686143dd3bf119ed3cb637607c3af392269463",
+      "bytes": 70268,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/AnthropometricVerificationReport.json": {
+      "sha256": "3b7dbdb10cb15c8aabb3032d1545b31fc0fd1a48671c2ee6092d791432bacba3",
+      "bytes": 10238,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/ArcLengthVerificationReport.json": {
+      "sha256": "8eaf086be97f73bf62def931248f4eee0ff349cfe2ef59fb62f80891ef6117ee",
+      "bytes": 16167,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/BaselineDivergenceRegistry.json": {
+      "sha256": "7028b951d41cbc5f0c75ec13769118e4132d5278be19027fa7abc42d6da7d29d",
+      "bytes": 4987,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/CanonicalGarmentContours63.json": {
+      "sha256": "c349969702d4b8a3072e2b821e35742a47982489abab06ae33ef83e26ff5ef04",
+      "bytes": 185574,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/DxfRoundTripVerificationReport.json": {
+      "sha256": "b029f820e1b6f8ba5b024a8a6144672c4e539e123440c6acd24f78196a37eea9",
+      "bytes": 2050,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/IntervalCandidateBenchmarks.json": {
+      "sha256": "2b116584cda29c6bf230da90693d659562f629649cd24d3d2eca3d1ef0525382",
+      "bytes": 141912,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/IntervalLibraryQualificationReport.json": {
+      "sha256": "5053224233f61dc776f896c457e9e92d09c024875d44543ab925aa21e240972c",
+      "bytes": 27578,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/ProductionDxfRoundTripReport.json": {
+      "sha256": "c3a4513faab7c569cfc2f6677a638af7fcd8b5be9c483e3127559c099e15a8ce",
+      "bytes": 5514,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/ProductionSeamParityReport.json": {
+      "sha256": "f4c4289667aeeb3fe2d59dcf2f14ce2bee1a10d3da45cd119fa6659bc79d70c4",
+      "bytes": 15494,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/ReproducibleEnvironmentManifest.json": {
+      "sha256": "c84d9ec204455ebebfd77ecfacc3968227cd5bcac59da7393d7997ca2759963b",
+      "bytes": 20975,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/RuntimeBenchmarkObservation.json": {
+      "sha256": "7465f6d722c4ed33d17439ec050409febc90ae7885bab99cb0bb3fe2378b8be5",
+      "bytes": 2269,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/SchemasLockReport.json": {
+      "sha256": "6560014afdfd1bb36884b1a3ad43041080f5bc451fb435b02bf4c83712e05181",
+      "bytes": 17987,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/TopologyVerificationReport.json": {
+      "sha256": "9781fb97a2857e9e7c251cfc08abf809d1e045151044d4a7fe58fad2000f0458",
+      "bytes": 1033,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/checkpoint_13a_audit/M00_ARTIFACT_HASH_VERIFICATION.json": {
+      "sha256": "132285169613866665d6a149be8b0ba3207b966b465c6a1458fee496f65babd2",
+      "bytes": 11788,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/checkpoint_13a_audit/M00_CANONICAL_AG01_AG17_REGISTRY.json": {
+      "sha256": "7d57af64d3b36894ab2da0dd9a0165837bec43690e68a6c89f38e7931041d261",
+      "bytes": 40624,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/checkpoint_13a_audit/M00_EVIDENCE_RECONCILIATION_REPORT.md": {
+      "sha256": "2d974c098a7030afedb1694cd5e8b6a2bcf889f31a844ccda9d19e15d8b4d48b",
+      "bytes": 20109,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/checkpoint_13a_audit/M00_GATE_AUTH2_READINESS_MATRIX.md": {
+      "sha256": "df990df4c826a3956bc36ef05e0dac4edf0c145ce217b51a4d12247d1fd95315",
+      "bytes": 10629,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "artifacts/m00/checkpoint_13a_audit/M00_NUMERICAL_QUALIFICATION_AUDIT.md": {
+      "sha256": "ff8fe0162f8f5ce5bfbdd4753d1c34d84108cac1a23151cda39bd750ff9dcb11",
+      "bytes": 13336,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "scripts/check_oracle_independence.py": {
+      "sha256": "4d18e106800d89f12e63bbbcda609397849d1ac6e1e58aeaa9acc0cbd96598fd",
+      "bytes": 38079,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "scripts/m00_capture_c0_legacy.ts": {
+      "sha256": "7147643e03d75bd6352d498959fd098f0e54fe947e74b7bcf689c57a55fe50f3",
+      "bytes": 6077,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "scripts/m00_execute_all.py": {
+      "sha256": "89df8d06f20427f2a1ef1ec31a7be341ee9c32a1bfb369ce0e26c3ce887074a3",
+      "bytes": 67056,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "scripts/m00_export_canonical_63_contours.ts": {
+      "sha256": "3effd2d8f9aed24fdad41bb911c17eb2ec1adc4b9c7b47c1eec940558b4516cc",
+      "bytes": 10425,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "scripts/m00_export_canonical_pieces.ts": {
+      "sha256": "be9de620e3c38fdeffe46f31ab5273b84e64d50ca915730083c7c84a7088af5a",
+      "bytes": 3891,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "scripts/m00_verify_production_dxf_and_seams.py": {
+      "sha256": "ba3960f11eae66f612c387c713a8c4f067c5c245559ec25f293c091fc87942e7",
+      "bytes": 14897,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "scripts/verify_m00_manifest.py": {
+      "sha256": "64b39183c28ba59fad20b8b6928309f934744b13a8d5434597ea6fc57e27a4fd",
+      "bytes": 7421,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "scripts/verify_m00_reproducibility.py": {
+      "sha256": "e6e692738a89a28acf7b45074c2216b38fd006f795b97ea4ed1dbee3c116b0bf",
+      "bytes": 6336,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "tools/m00-ts-bridge/bridge-runner.mjs": {
+      "sha256": "50a5c4b969de1d65343b05f1db4bf6571c49bf264420da4f257c911a2a394e48",
+      "bytes": 18880,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "tools/m00-ts-bridge/package-lock.json": {
+      "sha256": "892eb509588215ee3db25a8248d8686a27d44e86c450dc9448a87eb3ff0cb816",
+      "bytes": 28522,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    },
+    "tools/m00-ts-bridge/package.json": {
+      "sha256": "2fbcf4e91fae845f625fe3ea2122531b0a41a5113d8094d71dc8ca254e7a46f3",
+      "bytes": 540,
+      "source": "ec5ff977be16262d91861364c35216da4505992e (TR-01-INC-01 recorded aggregate outer hash)",
+      "verificationMethod": "aggregate-outer-sha256-proof"
+    }
+  }
+}

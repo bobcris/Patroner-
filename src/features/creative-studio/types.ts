@@ -239,6 +239,59 @@ export type AiOperationOutcome =
   | 'successful-ai-result'
   | 'failed-operation';
 
+export type AiProviderAvailabilityStatus =
+  | 'AVAILABLE'
+  | 'CONFIGURED_UNAVAILABLE'
+  | 'UNCONFIGURED'
+  | 'AUTHENTICATION_FAILURE'
+  | 'RATE_LIMITED'
+  | 'PROVIDER_FAILURE'
+  | 'TEMPORARILY_DEGRADED'
+  | 'DISABLED'
+  | 'DEMONSTRATION_ONLY'
+  | 'UNAUTHORIZED'
+  | 'SERVER_UNAVAILABLE';
+
+export type AiFailureCategory =
+  | 'unconfigured'
+  | 'disabled'
+  | 'server-unavailable'
+  | 'auth-failure'
+  | 'unauthorized'
+  | 'rate-limited'
+  | 'timeout'
+  | 'provider-failure'
+  | 'validation-error'
+  | 'cancelled';
+
+export interface AiExecutionProvenance {
+  providerId: string;
+  model: string;
+  promptVersion: string;
+  promptHash: string;
+  executedAt: string;
+  latencyMs: number;
+  requestId: string;
+}
+
+export interface AiCapabilitiesSummary {
+  reachable: boolean;
+  apiVersion: string;
+  providerStatus: AiProviderAvailabilityStatus;
+  configured: boolean;
+  liveVerified: boolean;
+  availabilityReason: string;
+  activeModel: string | null;
+  supportedModels: string[];
+  supportedOperations: string[];
+  multimodalVisionSupported: boolean;
+  demonstrationModeAvailable: boolean;
+  limitations: string[];
+  lastCheckedAt: string | null;
+  checkedLocallyAt: string;
+  errorMessage?: string;
+}
+
 export type AiEpistemicTag =
   | 'DEMONSTRATION_SYNTHESIS'
   | 'OBSERVED_VISIBLE'
@@ -273,6 +326,7 @@ export interface AiConceptCandidate {
   designNotes: string[];
   epistemicClaims: AiEpistemicClaim[];
   disclaimer: string;
+  provenance?: AiExecutionProvenance;
   failureReason?: string;
   appliedToBoardAt?: string;
 }
