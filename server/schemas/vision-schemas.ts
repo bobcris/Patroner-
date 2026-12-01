@@ -163,6 +163,280 @@ export const ProviderVisionOutputSchema = z
 
 export type ValidatedProviderVisionOutput = z.infer<typeof ProviderVisionOutputSchema>;
 
+/**
+ * Compact flat slot identifiers used in the Gemini provider-facing response schema (TR-01-INC-04)
+ * to eliminate 18x nested VISION_FINDING_SCHEMA repetition and serving state-space explosion.
+ */
+export const COMPACT_VISION_SLOTS = [
+  'category',
+  'probableSubtype',
+  'silhouette',
+  'proportions',
+  'necklineAndCollar',
+  'sleeves',
+  'garmentLength',
+  'visibleSeam',
+  'closure',
+  'pocket',
+  'decorative',
+  'visibleTexture',
+  'drapeImpression',
+  'sheenAndWeightImpression',
+  'primaryColor',
+  'secondaryColor',
+  'patternAndSurface',
+  'designFeature'
+] as const;
+
+export type CompactVisionSlot = (typeof COMPACT_VISION_SLOTS)[number];
+
+export const COMPACT_SLOT_TO_CATEGORY: Readonly<Record<CompactVisionSlot, VisionFindingCategory>> =
+  Object.freeze({
+    category: 'garment-classification',
+    probableSubtype: 'garment-classification',
+    silhouette: 'silhouette',
+    proportions: 'proportions',
+    necklineAndCollar: 'neckline-collar',
+    sleeves: 'sleeves',
+    garmentLength: 'length',
+    visibleSeam: 'seams',
+    closure: 'closures',
+    pocket: 'pockets',
+    decorative: 'decorative',
+    visibleTexture: 'material-appearance',
+    drapeImpression: 'material-appearance',
+    sheenAndWeightImpression: 'material-appearance',
+    primaryColor: 'color-pattern',
+    secondaryColor: 'color-pattern',
+    patternAndSurface: 'color-pattern',
+    designFeature: 'design-feature'
+  });
+
+export const COMPACT_SINGLE_CORE_SLOTS: readonly CompactVisionSlot[] = [
+  'category',
+  'probableSubtype',
+  'silhouette',
+  'proportions',
+  'necklineAndCollar',
+  'sleeves',
+  'garmentLength',
+  'visibleTexture',
+  'drapeImpression',
+  'sheenAndWeightImpression',
+  'primaryColor',
+  'patternAndSurface'
+];
+
+export const ProviderCompactVisionFindingSchema = z
+  .object({
+    slot: z.enum(COMPACT_VISION_SLOTS),
+    label: z.string().trim().min(1).max(120),
+    description: z.string().trim().min(1).max(400),
+    epistemicStatus: z.enum(VISION_EPISTEMIC_CLASSES),
+    confidence: z
+      .number()
+      .refine(
+        n => Number.isFinite(n) && (n === -1 || (n >= 0 && n <= 1)),
+        'Confidence must be in [0, 1] or -1 when unknown.'
+      ),
+    uncertaintyNote: z.string().trim().max(320),
+    imageRef: z.string().trim().max(64),
+    viewRef: z.enum(VISION_VIEW_REFS)
+  })
+  .strict();
+
+export const ProviderCompactVisionUncertaintySchema = z
+  .object({
+    area: z.string().trim().min(1).max(120),
+    reason: z.string().trim().min(1).max(320),
+    missingInformation: z.string().trim().min(1).max(320)
+  })
+  .strict();
+
+export const ProviderCompactVisionOutputSchema = z
+  .object({
+    viewCoverage: z.array(z.enum(VISION_VIEW_REFS)).min(1).max(6),
+    hiddenConstructionNote: z.string().trim().min(1).max(400),
+    suggestedColorHex: z
+      .string()
+      .trim()
+      .max(16)
+      .refine(
+        v => v === '' || HEX_COLOR_RE.test(v),
+        'suggestedColorHex must be a 6-digit #RRGGBB hex string or empty string.'
+      ),
+    findings: z.array(ProviderCompactVisionFindingSchema).min(1).max(48),
+    uncertainties: z.array(ProviderCompactVisionUncertaintySchema).max(12),
+    limitations: z.array(z.string().trim().min(1).max(320)).max(10)
+  })
+  .strict();
+
+export type ValidatedCompactProviderVisionOutput = z.infer<typeof ProviderCompactVisionOutputSchema>;
+
+function toCanonicalProviderFinding(
+  id: string,
+  compactFinding: z.infer<typeof ProviderCompactVisionFindingSchema>
+): z.infer<typeof ProviderVisionFindingSchema> {
+  const confidence =
+    compactFinding.epistemicStatus === 'unknown' || compactFinding.confidence < 0
+      ? null
+      : compactFinding.confidence;
+
+  return {
+    id,
+    category: COMPACT_SLOT_TO_CATEGORY[compactFinding.slot],
+    label: compactFinding.label,
+    description: compactFinding.description,
+    epistemicStatus: compactFinding.epistemicStatus,
+    confidence,
+    uncertaintyNote: compactFinding.uncertaintyNote.length > 0 ? compactFinding.uncertaintyNote : null,
+    imageRef: compactFinding.imageRef.length > 0 ? compactFinding.imageRef : null,
+    viewRef: compactFinding.viewRef
+  };
+}
+
+function makeOmittedCoreSlotFallback(
+  id: string,
+  slot: CompactVisionSlot
+): z.infer<typeof ProviderVisionFindingSchema> {
+  return {
+    id,
+    category: COMPACT_SLOT_TO_CATEGORY[slot],
+    label: 'Not reported from supplied image',
+    description: 'Visual attribute could not be established or was not reported in the model output.',
+    epistemicStatus: 'unknown',
+    confidence: null,
+    uncertaintyNote: 'Omitted by vision model; treat as unknown pending human visual inspection.',
+    imageRef: null,
+    viewRef: 'unknown'
+  };
+}
+
+export type CompactVisionMappingResult =
+  | { readonly ok: true; readonly output: ValidatedProviderVisionOutput }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * Deterministically converts a validated compact provider response into the canonical
+ * `ValidatedProviderVisionOutput` structure and enforces all v1 bounds via `ProviderVisionOutputSchema`.
+ */
+export function mapCompactProviderVisionToCanonicalOutput(
+  compact: ValidatedCompactProviderVisionOutput
+): CompactVisionMappingResult {
+  const buckets = new Map<CompactVisionSlot, Array<z.infer<typeof ProviderCompactVisionFindingSchema>>>();
+  for (const item of compact.findings) {
+    const arr = buckets.get(item.slot);
+    if (arr) arr.push(item);
+    else buckets.set(item.slot, [item]);
+  }
+
+  const categoryItems = buckets.get('category') ?? [];
+  if (categoryItems.length === 0) {
+    return {
+      ok: false,
+      reason: 'Compact provider output is missing required "category" garment classification finding.'
+    };
+  }
+
+  const arrayBounds: ReadonlyArray<{ slot: CompactVisionSlot; max: number }> = [
+    { slot: 'visibleSeam', max: 10 },
+    { slot: 'closure', max: 8 },
+    { slot: 'pocket', max: 8 },
+    { slot: 'decorative', max: 8 },
+    { slot: 'secondaryColor', max: 6 },
+    { slot: 'designFeature', max: 12 }
+  ];
+  for (const bound of arrayBounds) {
+    const count = buckets.get(bound.slot)?.length ?? 0;
+    if (count > bound.max) {
+      return {
+        ok: false,
+        reason: `Compact provider output exceeded max limit for "${bound.slot}" (${count} > ${bound.max}).`
+      };
+    }
+  }
+
+  const pickSingle = (slot: CompactVisionSlot, id: string): z.infer<typeof ProviderVisionFindingSchema> => {
+    const match = buckets.get(slot)?.[0];
+    return match ? toCanonicalProviderFinding(id, match) : makeOmittedCoreSlotFallback(id, slot);
+  };
+
+  const mapList = (slot: CompactVisionSlot, prefix: string): Array<z.infer<typeof ProviderVisionFindingSchema>> =>
+    (buckets.get(slot) ?? []).map((item, idx) => toCanonicalProviderFinding(`${prefix}-${idx + 1}`, item));
+
+  const candidate: ValidatedProviderVisionOutput = {
+    garmentClassification: {
+      category: pickSingle('category', 'cls-cat'),
+      probableSubtype: pickSingle('probableSubtype', 'cls-sub'),
+      viewCoverage: compact.viewCoverage
+    },
+    visualObservations: {
+      silhouette: pickSingle('silhouette', 'obs-sil'),
+      proportions: pickSingle('proportions', 'obs-prop'),
+      necklineAndCollar: pickSingle('necklineAndCollar', 'obs-neck'),
+      sleeves: pickSingle('sleeves', 'obs-slv'),
+      garmentLength: pickSingle('garmentLength', 'obs-len')
+    },
+    constructionInterpretation: {
+      visibleSeams: mapList('visibleSeam', 'con-seam'),
+      closuresAndFastenings: mapList('closure', 'con-close'),
+      pockets: mapList('pocket', 'con-pock'),
+      decorativeElements: mapList('decorative', 'con-deco'),
+      hiddenConstructionNote: compact.hiddenConstructionNote
+    },
+    materialsAppearance: {
+      visibleTexture: pickSingle('visibleTexture', 'mat-tex'),
+      drapeImpression: pickSingle('drapeImpression', 'mat-drape'),
+      sheenAndWeightImpression: pickSingle('sheenAndWeightImpression', 'mat-weight')
+    },
+    colorAndPattern: {
+      primaryColor: pickSingle('primaryColor', 'col-prim'),
+      secondaryColors: mapList('secondaryColor', 'col-sec'),
+      patternAndSurface: pickSingle('patternAndSurface', 'col-pat'),
+      suggestedColorHex: compact.suggestedColorHex.length > 0 ? compact.suggestedColorHex : null
+    },
+    designFeatures: mapList('designFeature', 'feat'),
+    uncertainties: compact.uncertainties.map((u, idx) => ({
+      id: `unc-${idx + 1}`,
+      area: u.area,
+      reason: u.reason,
+      missingInformation: u.missingInformation
+    })),
+    limitations: compact.limitations
+  };
+
+  const verified = ProviderVisionOutputSchema.safeParse(candidate);
+  if (!verified.success) {
+    return {
+      ok: false,
+      reason: 'Mapped canonical vision payload failed strict ProviderVisionOutputSchema validation.'
+    };
+  }
+
+  return { ok: true, output: verified.data };
+}
+
+/**
+ * Validates provider JSON returned by either the compact Gemini schema or canonical v1 payload,
+ * strictly enforcing rejection of unexpected fields, invalid enums, and out-of-range values.
+ */
+export function parseAndNormalizeProviderVisionOutput(parsed: unknown): CompactVisionMappingResult {
+  const compactParsed = ProviderCompactVisionOutputSchema.safeParse(parsed);
+  if (compactParsed.success) {
+    return mapCompactProviderVisionToCanonicalOutput(compactParsed.data);
+  }
+
+  const canonicalParsed = ProviderVisionOutputSchema.safeParse(parsed);
+  if (canonicalParsed.success) {
+    return { ok: true, output: canonicalParsed.data };
+  }
+
+  return {
+    ok: false,
+    reason: 'AI vision provider response failed strict GarmentVisionAnalysis schema validation.'
+  };
+}
+
 export interface VisionFinding {
   readonly id: string;
   readonly category: VisionFindingCategory;
