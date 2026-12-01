@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { GoogleGenAI, Type } from '@google/genai';
 import {
   AiGatewayErrorCode,
@@ -100,11 +102,161 @@ export function resolveGeminiProviderConfig(
   };
 }
 
+export type ProviderDiagnosticCategory =
+  | 'authentication_failure'
+  | 'permission_failure'
+  | 'quota_exhaustion'
+  | 'billing_restriction'
+  | 'invalid_request'
+  | 'model_restriction'
+  | 'rate_limiting'
+  | 'service_outage'
+  | 'network_failure'
+  | 'local_timeout'
+  | 'upstream_timeout'
+  | 'request_cancelled'
+  | 'invalid_response'
+  | 'unknown_failure';
+
+export interface ProviderUpstreamDiagnostics {
+  readonly provider: 'google-gemini';
+  readonly model: string | null;
+  readonly operation: string | null;
+  readonly category: ProviderDiagnosticCategory;
+  readonly upstreamHttpStatus: number | null;
+  readonly googleApiStatus: string | null;
+  readonly providerErrorCode: string | null;
+  readonly providerReason: string | null;
+  readonly sanitizedSummary: string | null;
+  readonly correlationId: string | null;
+  readonly retryAfterSeconds: number | null;
+  readonly networkErrorCode: string | null;
+  readonly elapsedMs: number | null;
+}
+
+const SAFE_TOKEN_RE = /^[A-Z0-9_.:/-]{1,80}$/i;
+
+function sanitizeAllowlistedToken(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!trimmed || !SAFE_TOKEN_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+function parseRetryDelaySeconds(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && raw <= 3600) {
+    return Math.round(raw * 10) / 10;
+  }
+  if (typeof raw === 'string') {
+    const match = raw.trim().match(/^(\d+(?:\.\d+)?)s?$/i);
+    if (match) {
+      const n = Number(match[1]);
+      if (Number.isFinite(n) && n >= 0 && n <= 3600) {
+        return Math.round(n * 10) / 10;
+      }
+    }
+  }
+  return null;
+}
+
+function sanitizeDiagnosticMessage(
+  raw: string,
+  knownSecrets: readonly (string | undefined)[]
+): string | null {
+  const redacted = redactSecrets(raw, knownSecrets)
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/key=[A-Za-z0-9._-]+/gi, 'key=[REDACTED]')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!redacted) return null;
+  return redacted.slice(0, 240);
+}
+
+interface ParsedGoogleErrorBody {
+  readonly code: number | null;
+  readonly status: string | null;
+  readonly message: string | null;
+  readonly reason: string | null;
+  readonly retryDelaySeconds: number | null;
+  readonly correlationId: string | null;
+}
+
+function parseGoogleErrorJson(rawMessage: string): ParsedGoogleErrorBody {
+  const empty: ParsedGoogleErrorBody = {
+    code: null,
+    status: null,
+    message: null,
+    reason: null,
+    retryDelaySeconds: null,
+    correlationId: null
+  };
+  const trimmed = rawMessage.trim();
+  if (!trimmed.startsWith('{')) return empty;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return empty;
+  }
+
+  if (!parsed || typeof parsed !== 'object') return empty;
+  const root = parsed as Record<string, unknown>;
+  const errObj =
+    root.error && typeof root.error === 'object'
+      ? (root.error as Record<string, unknown>)
+      : root;
+
+  const code = typeof errObj.code === 'number' ? errObj.code : null;
+  const status = sanitizeAllowlistedToken(errObj.status);
+  const message = typeof errObj.message === 'string' ? errObj.message : null;
+  let reason: string | null = null;
+  let retryDelaySeconds: number | null = null;
+  let correlationId: string | null = null;
+
+  if (Array.isArray(errObj.details)) {
+    for (const detail of errObj.details) {
+      if (!detail || typeof detail !== 'object') continue;
+      const d = detail as Record<string, unknown>;
+      if (!reason && typeof d.reason === 'string') {
+        reason = sanitizeAllowlistedToken(d.reason);
+      }
+      if (retryDelaySeconds === null && d.retryDelay !== undefined) {
+        retryDelaySeconds = parseRetryDelaySeconds(d.retryDelay);
+      }
+      if (!correlationId && typeof d.requestId === 'string') {
+        correlationId = sanitizeAllowlistedToken(d.requestId);
+      }
+      if (!reason && Array.isArray(d.violations) && d.violations.length > 0) {
+        const first = d.violations[0];
+        if (first && typeof first === 'object' && typeof (first as Record<string, unknown>).quotaId === 'string') {
+          reason = sanitizeAllowlistedToken((first as Record<string, unknown>).quotaId);
+        }
+      }
+    }
+  }
+
+  return { code, status, message, reason, retryDelaySeconds, correlationId };
+}
+
+function extractNetworkErrorCode(err: unknown): string | null {
+  if (!err || typeof err !== 'object') return null;
+  const e = err as { code?: unknown; cause?: unknown };
+  const direct = sanitizeAllowlistedToken(e.code);
+  if (direct) return direct;
+  if (e.cause && typeof e.cause === 'object') {
+    return sanitizeAllowlistedToken((e.cause as { code?: unknown }).code);
+  }
+  return null;
+}
+
 export class ProviderInvocationError extends Error {
   readonly errorCode: AiGatewayErrorCode;
   readonly providerStatus: ProviderAvailabilityStatus;
   readonly httpStatus: number;
   readonly retryable: boolean;
+  readonly diagnostics?: ProviderUpstreamDiagnostics;
 
   constructor(params: {
     message: string;
@@ -112,6 +264,7 @@ export class ProviderInvocationError extends Error {
     providerStatus: ProviderAvailabilityStatus;
     httpStatus: number;
     retryable: boolean;
+    diagnostics?: ProviderUpstreamDiagnostics;
   }) {
     super(params.message);
     this.name = 'ProviderInvocationError';
@@ -119,6 +272,7 @@ export class ProviderInvocationError extends Error {
     this.providerStatus = params.providerStatus;
     this.httpStatus = params.httpStatus;
     this.retryable = params.retryable;
+    this.diagnostics = params.diagnostics;
   }
 }
 
@@ -177,21 +331,85 @@ export interface AiProvider {
   ): Promise<ProviderVisionExecutionResult>;
 }
 
+export interface ClassifyProviderErrorContext {
+  readonly model?: string;
+  readonly operation?: string;
+  readonly elapsedMs?: number;
+}
+
 /**
- * Classifies upstream Gemini SDK or HTTP errors into explicit epistemic failure categories.
+ * Classifies upstream Gemini SDK or HTTP errors into explicit epistemic failure categories
+ * while preserving sanitized, allowlisted upstream diagnostics (never exposing raw payloads
+ * or secrets to browser clients).
  */
 export function classifyProviderError(
   err: unknown,
-  knownSecrets: readonly (string | undefined)[] = []
+  knownSecrets: readonly (string | undefined)[] = [],
+  context: ClassifyProviderErrorContext = {}
 ): ProviderInvocationError {
-  if (err instanceof ProviderInvocationError) return err;
+  if (err instanceof ProviderInvocationError) {
+    if (err.diagnostics) return err;
+    const category: ProviderDiagnosticCategory =
+      err.errorCode === 'PROVIDER_TIMEOUT'
+        ? 'local_timeout'
+        : err.errorCode === 'REQUEST_CANCELLED'
+          ? 'request_cancelled'
+          : err.errorCode === 'UNSUPPORTED_MODEL'
+            ? 'model_restriction'
+            : err.errorCode === 'INVALID_PROVIDER_RESPONSE'
+              ? 'invalid_response'
+              : 'unknown_failure';
+    return new ProviderInvocationError({
+      message: err.message,
+      errorCode: err.errorCode,
+      providerStatus: err.providerStatus,
+      httpStatus: err.httpStatus,
+      retryable: err.retryable,
+      diagnostics: {
+        provider: 'google-gemini',
+        model: context.model ?? null,
+        operation: context.operation ?? null,
+        category,
+        upstreamHttpStatus: null,
+        googleApiStatus: null,
+        providerErrorCode: err.errorCode,
+        providerReason: null,
+        sanitizedSummary: sanitizeDiagnosticMessage(err.message, knownSecrets),
+        correlationId: null,
+        retryAfterSeconds: null,
+        networkErrorCode: null,
+        elapsedMs: context.elapsedMs ?? null
+      }
+    });
+  }
 
   const rawMsg = err instanceof Error ? err.message : String(err ?? 'Unknown provider error');
-  const safeMsg = redactSecrets(rawMsg, knownSecrets);
+  const parsedBody = parseGoogleErrorJson(rawMsg);
+  const safeMsg = sanitizeDiagnosticMessage(parsedBody.message ?? rawMsg, knownSecrets) ?? '';
   const status =
     typeof err === 'object' && err !== null && 'status' in err && typeof (err as { status: unknown }).status === 'number'
       ? (err as { status: number }).status
-      : undefined;
+      : parsedBody.code ?? undefined;
+  const googleStatus = parsedBody.status;
+  const providerReason = parsedBody.reason;
+  const networkErrorCode = extractNetworkErrorCode(err);
+  const combinedSignals = `${googleStatus ?? ''} ${providerReason ?? ''} ${safeMsg}`;
+
+  const makeDiag = (category: ProviderDiagnosticCategory): ProviderUpstreamDiagnostics => ({
+    provider: 'google-gemini',
+    model: context.model ?? null,
+    operation: context.operation ?? null,
+    category,
+    upstreamHttpStatus: status ?? null,
+    googleApiStatus: googleStatus,
+    providerErrorCode: googleStatus ?? (status ? `HTTP_${status}` : networkErrorCode),
+    providerReason,
+    sanitizedSummary: safeMsg || null,
+    correlationId: parsedBody.correlationId,
+    retryAfterSeconds: parsedBody.retryDelaySeconds,
+    networkErrorCode,
+    elapsedMs: context.elapsedMs ?? null
+  });
 
   if (err instanceof Error && err.name === 'AbortError') {
     return new ProviderInvocationError({
@@ -199,57 +417,162 @@ export function classifyProviderError(
       errorCode: 'REQUEST_CANCELLED',
       providerStatus: 'TEMPORARILY_DEGRADED',
       httpStatus: 499,
-      retryable: true
+      retryable: true,
+      diagnostics: makeDiag('request_cancelled')
     });
   }
 
-  if (/timeout|timed out|deadline/i.test(safeMsg) || status === 504 || status === 408) {
+  if (
+    status === 504 ||
+    status === 408 ||
+    googleStatus === 'DEADLINE_EXCEEDED' ||
+    /timeout|timed out|deadline/i.test(safeMsg)
+  ) {
+    const isUpstream = status === 504 || status === 408 || googleStatus === 'DEADLINE_EXCEEDED';
     return new ProviderInvocationError({
       message: 'AI provider timed out before returning a response.',
       errorCode: 'PROVIDER_TIMEOUT',
       providerStatus: 'TEMPORARILY_DEGRADED',
       httpStatus: 504,
-      retryable: true
+      retryable: true,
+      diagnostics: makeDiag(isUpstream ? 'upstream_timeout' : 'local_timeout')
     });
   }
 
-  if (status === 401 || /API_KEY_INVALID|invalid api key|unauthenticated/i.test(safeMsg)) {
+  if (
+    status === 401 ||
+    googleStatus === 'UNAUTHENTICATED' ||
+    /API_KEY_INVALID|invalid api key|unauthenticated|expired.*key/i.test(combinedSignals)
+  ) {
     return new ProviderInvocationError({
       message: 'AI provider rejected server credentials (authentication failure).',
       errorCode: 'AUTHENTICATION_FAILURE',
       providerStatus: 'AUTHENTICATION_FAILURE',
       httpStatus: 502,
-      retryable: false
+      retryable: false,
+      diagnostics: makeDiag('authentication_failure')
     });
   }
 
-  if (status === 403 || /PERMISSION_DENIED|forbidden|unauthorized/i.test(safeMsg)) {
-    return new ProviderInvocationError({
-      message: 'AI provider denied permission for the configured model or credentials.',
-      errorCode: 'UNAUTHORIZED',
-      providerStatus: 'UNAUTHORIZED',
-      httpStatus: 502,
-      retryable: false
-    });
-  }
-
-  if (status === 429 || /RESOURCE_EXHAUSTED|rate limit|quota/i.test(safeMsg)) {
+  if (
+    status === 429 ||
+    googleStatus === 'RESOURCE_EXHAUSTED' ||
+    /RESOURCE_EXHAUSTED|rate limit|quota/i.test(combinedSignals)
+  ) {
+    const isRateLimit = /rate\s*limit|too many requests|requests per minute/i.test(combinedSignals);
     return new ProviderInvocationError({
       message: 'AI provider rate limit or quota exceeded. Please retry later.',
       errorCode: 'RATE_LIMITED',
       providerStatus: 'RATE_LIMITED',
       httpStatus: 429,
-      retryable: true
+      retryable: true,
+      diagnostics: makeDiag(isRateLimit ? 'rate_limiting' : 'quota_exhaustion')
     });
   }
 
-  if (status === 503 || status === 502 || /unavailable|overloaded/i.test(safeMsg)) {
+  if (
+    status === 402 ||
+    /BILLING_DISABLED|billing.*disabled|requires billing|paid tier|payment required|account.*not.*eligible/i.test(
+      combinedSignals
+    )
+  ) {
+    return new ProviderInvocationError({
+      message: 'AI provider denied permission for the configured model or credentials.',
+      errorCode: 'UNAUTHORIZED',
+      providerStatus: 'UNAUTHORIZED',
+      httpStatus: 502,
+      retryable: false,
+      diagnostics: makeDiag('billing_restriction')
+    });
+  }
+
+  if (
+    status === 403 ||
+    googleStatus === 'PERMISSION_DENIED' ||
+    /PERMISSION_DENIED|SERVICE_DISABLED|API_KEY_SERVICE_BLOCKED|forbidden|unauthorized/i.test(combinedSignals)
+  ) {
+    return new ProviderInvocationError({
+      message: 'AI provider denied permission for the configured model or credentials.',
+      errorCode: 'UNAUTHORIZED',
+      providerStatus: 'UNAUTHORIZED',
+      httpStatus: 502,
+      retryable: false,
+      diagnostics: makeDiag('permission_failure')
+    });
+  }
+
+  if (
+    status === 404 ||
+    googleStatus === 'NOT_FOUND' ||
+    /model.*not found|is not found for API version|not supported for generateContent/i.test(combinedSignals)
+  ) {
+    return new ProviderInvocationError({
+      message: 'Configured AI model or requested operation is not supported by the provider.',
+      errorCode: 'UNSUPPORTED_MODEL',
+      providerStatus: 'PROVIDER_FAILURE',
+      httpStatus: 502,
+      retryable: false,
+      diagnostics: makeDiag('model_restriction')
+    });
+  }
+
+  if (
+    status === 400 ||
+    googleStatus === 'INVALID_ARGUMENT' ||
+    googleStatus === 'FAILED_PRECONDITION'
+  ) {
+    return new ProviderInvocationError({
+      message: 'AI provider rejected the request parameters or structured output schema.',
+      errorCode: 'PROVIDER_FAILURE',
+      providerStatus: 'PROVIDER_FAILURE',
+      httpStatus: 502,
+      retryable: false,
+      diagnostics: makeDiag('invalid_request')
+    });
+  }
+
+  if (
+    status === 502 ||
+    status === 503 ||
+    googleStatus === 'UNAVAILABLE' ||
+    /unavailable|overloaded|high demand/i.test(combinedSignals)
+  ) {
     return new ProviderInvocationError({
       message: 'AI provider is temporarily unavailable.',
       errorCode: 'PROVIDER_FAILURE',
       providerStatus: 'TEMPORARILY_DEGRADED',
       httpStatus: 503,
-      retryable: true
+      retryable: true,
+      diagnostics: makeDiag('service_outage')
+    });
+  }
+
+  if (
+    status === 500 ||
+    googleStatus === 'INTERNAL' ||
+    /internal error/i.test(combinedSignals)
+  ) {
+    return new ProviderInvocationError({
+      message: 'AI provider encountered an upstream internal error.',
+      errorCode: 'PROVIDER_FAILURE',
+      providerStatus: 'PROVIDER_FAILURE',
+      httpStatus: 502,
+      retryable: true,
+      diagnostics: makeDiag('service_outage')
+    });
+  }
+
+  if (
+    networkErrorCode !== null ||
+    /fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|socket hang up/i.test(combinedSignals)
+  ) {
+    return new ProviderInvocationError({
+      message: 'Network transport error while contacting AI provider.',
+      errorCode: 'PROVIDER_FAILURE',
+      providerStatus: 'TEMPORARILY_DEGRADED',
+      httpStatus: 503,
+      retryable: true,
+      diagnostics: makeDiag('network_failure')
     });
   }
 
@@ -258,8 +581,69 @@ export function classifyProviderError(
     errorCode: 'PROVIDER_FAILURE',
     providerStatus: 'PROVIDER_FAILURE',
     httpStatus: 502,
-    retryable: true
+    retryable: true,
+    diagnostics: makeDiag('unknown_failure')
   });
+}
+
+function resolveConfinedDiagnosticPath(rawPath: string | undefined): string | null {
+  if (!rawPath || typeof rawPath !== 'string') return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed) return null;
+  const baseDir = path.resolve(process.cwd(), '.aistudio', 'tr01-control');
+  const resolved = path.resolve(process.cwd(), trimmed);
+  if (resolved !== baseDir && !resolved.startsWith(`${baseDir}${path.sep}`)) {
+    return null;
+  }
+  return resolved;
+}
+
+/**
+ * Emits a strictly allowlisted, secret-redacted server-side diagnostic record for provider errors.
+ * Never logs API keys, Authorization headers, prompts, uploaded images, or unredacted payloads.
+ */
+export function emitSanitizedProviderDiagnostic(
+  diagnostics: ProviderUpstreamDiagnostics | undefined,
+  requestId?: string
+): void {
+  if (!diagnostics) return;
+  const record = {
+    timestamp: new Date().toISOString(),
+    event: 'patroner.ai_provider.error',
+    requestId: sanitizeAllowlistedToken(requestId) ?? null,
+    provider: diagnostics.provider,
+    model: diagnostics.model,
+    operation: diagnostics.operation,
+    category: diagnostics.category,
+    upstreamHttpStatus: diagnostics.upstreamHttpStatus,
+    googleApiStatus: diagnostics.googleApiStatus,
+    providerErrorCode: diagnostics.providerErrorCode,
+    providerReason: diagnostics.providerReason,
+    sanitizedSummary: diagnostics.sanitizedSummary,
+    correlationId: diagnostics.correlationId,
+    retryAfterSeconds: diagnostics.retryAfterSeconds,
+    networkErrorCode: diagnostics.networkErrorCode,
+    elapsedMs: diagnostics.elapsedMs
+  };
+
+  const isTestRunner =
+    process.env.NODE_ENV === 'test' ||
+    Boolean(process.env.VITEST) ||
+    Boolean(process.env.NODE_TEST_CONTEXT) ||
+    process.execArgv.includes('--test');
+  if (!isTestRunner) {
+    console.warn(JSON.stringify(record));
+  }
+
+  const logFile = resolveConfinedDiagnosticPath(process.env.PATRONER_DIAGNOSTIC_LOG_FILE);
+  if (logFile) {
+    try {
+      fs.mkdirSync(path.dirname(logFile), { recursive: true });
+      fs.appendFileSync(logFile, `${JSON.stringify(record)}\n`, 'utf8');
+    } catch {
+      // Never allow optional diagnostic log persistence to break request handling.
+    }
+  }
 }
 
 const CONCEPT_SYSTEM_INSTRUCTION = [
@@ -851,6 +1235,7 @@ export class GeminiAiProvider implements AiProvider {
       );
     }
 
+    const probeStartedAt = Date.now();
     try {
       await runWithTimeoutAndAbort(
         signal => this.transport!.probeModel(this.config.model, signal),
@@ -863,7 +1248,12 @@ export class GeminiAiProvider implements AiProvider {
       );
       return this.buildSnapshot('AVAILABLE', this.lastReason!, true);
     } catch (err) {
-      const classified = classifyProviderError(err, [this.config.apiKey ?? undefined]);
+      const classified = classifyProviderError(err, [this.config.apiKey ?? undefined], {
+        model: this.config.model,
+        operation: 'probe',
+        elapsedMs: Date.now() - probeStartedAt
+      });
+      emitSanitizedProviderDiagnostic(classified.diagnostics);
       this.recordProbeResult(classified.providerStatus, classified.message);
       return this.buildSnapshot(classified.providerStatus, classified.message, false);
     }
@@ -925,7 +1315,12 @@ export class GeminiAiProvider implements AiProvider {
         context.signal
       );
     } catch (err) {
-      const classified = classifyProviderError(err, [this.config.apiKey ?? undefined]);
+      const classified = classifyProviderError(err, [this.config.apiKey ?? undefined], {
+        model: this.config.model,
+        operation: 'concept',
+        elapsedMs: Date.now() - startedAt
+      });
+      emitSanitizedProviderDiagnostic(classified.diagnostics, context.requestId);
       this.recordProbeResult(classified.providerStatus, classified.message);
       throw classified;
     }
@@ -1009,7 +1404,12 @@ export class GeminiAiProvider implements AiProvider {
         context.signal
       );
     } catch (err) {
-      const classified = classifyProviderError(err, [this.config.apiKey ?? undefined]);
+      const classified = classifyProviderError(err, [this.config.apiKey ?? undefined], {
+        model: this.config.model,
+        operation: 'variations',
+        elapsedMs: Date.now() - startedAt
+      });
+      emitSanitizedProviderDiagnostic(classified.diagnostics, context.requestId);
       this.recordProbeResult(classified.providerStatus, classified.message);
       throw classified;
     }
@@ -1124,7 +1524,12 @@ export class GeminiAiProvider implements AiProvider {
         executionContext.signal
       );
     } catch (err) {
-      const classified = classifyProviderError(err, [this.config.apiKey ?? undefined]);
+      const classified = classifyProviderError(err, [this.config.apiKey ?? undefined], {
+        model: this.config.model,
+        operation: 'vision',
+        elapsedMs: Date.now() - startedAt
+      });
+      emitSanitizedProviderDiagnostic(classified.diagnostics, executionContext.requestId);
       this.recordVisionResult(mapProviderErrorToVisionStatus(classified), classified.message);
       throw classified;
     }

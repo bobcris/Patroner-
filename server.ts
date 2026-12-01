@@ -5,8 +5,8 @@
 
 import 'dotenv/config';
 import fs from 'node:fs';
+import http, { type Server } from 'node:http';
 import path from 'node:path';
-import type { Server } from 'node:http';
 import express, { type Express } from 'express';
 import { createAiGatewayRouter, type AiGatewayRouterOptions } from './server/ai-gateway';
 import { applySecurityHeaders } from './server/security';
@@ -15,6 +15,8 @@ export interface CreateServerAppOptions {
   readonly mode?: 'development' | 'production';
   readonly distDir?: string;
   readonly gateway?: AiGatewayRouterOptions;
+  readonly httpServer?: Server;
+  readonly deferViteStartup?: boolean;
 }
 
 export interface PatronerServerHandle {
@@ -22,11 +24,39 @@ export interface PatronerServerHandle {
   readonly close: () => Promise<void>;
 }
 
+function parseCliServerArgs(argv: readonly string[]): { port?: number; host?: string } {
+  let port: number | undefined;
+  let host: string | undefined;
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if ((arg === '--port' || arg === '-p') && argv[i + 1]) {
+      const parsed = Number(argv[i + 1]);
+      if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535) {
+        port = parsed;
+      }
+      i += 1;
+    } else if (arg.startsWith('--port=')) {
+      const parsed = Number(arg.slice('--port='.length));
+      if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535) {
+        port = parsed;
+      }
+    } else if ((arg === '--host' || arg === '-H') && argv[i + 1]) {
+      host = argv[i + 1];
+      i += 1;
+    } else if (arg.startsWith('--host=')) {
+      host = arg.slice('--host='.length);
+    }
+  }
+
+  return { port, host };
+}
+
 /**
  * Builds the unified Patroner Express application:
  * - Preview-compatible security headers
  * - Canonical `/api/v1/*` AI Gateway (mounted before SPA fallback so unknown `/api/*` returns JSON 404)
- * - Vite dev middleware in development (preserving vite.config.ts HMR & host allowlist)
+ * - Vite dev middleware in development (sharing the Express HTTP server for HMR to avoid port 24678 conflicts)
  * - Static `dist/` asset serving + SPA HTML fallback in production
  */
 export async function createServerApp(
@@ -44,15 +74,43 @@ export async function createServerApp(
   app.use('/api', createAiGatewayRouter(options.gateway));
 
   let viteClose: (() => Promise<void>) | null = null;
+  let viteReadyPromise: Promise<import('vite').ViteDevServer> | null = null;
 
   if (mode !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa'
-    });
-    app.use(vite.middlewares);
-    viteClose = () => vite.close();
+    const initVite = async (): Promise<import('vite').ViteDevServer> => {
+      const { createServer: createViteServer } = await import('vite');
+      const isHmrDisabled = process.env.DISABLE_HMR === 'true';
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          ...(isHmrDisabled
+            ? { hmr: false, ws: false }
+            : options.httpServer
+              ? { ws: { server: options.httpServer } }
+              : {})
+        },
+        optimizeDeps: {
+          entries: ['index.html']
+        },
+        appType: 'spa'
+      });
+      viteClose = () => vite.close();
+      return vite;
+    };
+
+    if (options.deferViteStartup) {
+      viteReadyPromise = initVite();
+      // Prevent unhandled rejection if startup fails before a request arrives
+      viteReadyPromise.catch(() => {});
+      app.use((req, res, next) => {
+        viteReadyPromise!
+          .then(vite => vite.middlewares(req, res, next))
+          .catch(next);
+      });
+    } else {
+      const vite = await initVite();
+      app.use(vite.middlewares);
+    }
   } else {
     app.use(
       express.static(distDir, {
@@ -83,6 +141,15 @@ export async function createServerApp(
   return {
     app,
     close: async () => {
+      if (viteReadyPromise && !viteClose) {
+        try {
+          const vite = await viteReadyPromise;
+          await vite.close();
+          return;
+        } catch {
+          return;
+        }
+      }
       if (viteClose) {
         await viteClose();
       }
@@ -92,12 +159,23 @@ export async function createServerApp(
 
 export async function startServer(
   port = Number(process.env.PORT) || 3000,
-  options: CreateServerAppOptions = {}
+  options: CreateServerAppOptions & { readonly host?: string } = {}
 ): Promise<{ server: Server; port: number; close: () => Promise<void> }> {
-  const handle = await createServerApp(options);
-  const server = await new Promise<Server>((resolve, reject) => {
-    const srv = handle.app.listen(port, '0.0.0.0', () => resolve(srv));
-    srv.on('error', reject);
+  const host = options.host ?? '0.0.0.0';
+  const server = http.createServer();
+  const handle = await createServerApp({
+    ...options,
+    httpServer: server
+  });
+  server.on('request', handle.app);
+
+  await new Promise<void>((resolve, reject) => {
+    const onError = (err: Error) => reject(err);
+    server.once('error', onError);
+    server.listen(port, host, () => {
+      server.off('error', onError);
+      resolve();
+    });
   });
 
   const addr = server.address();
@@ -120,9 +198,11 @@ const isEntrypoint =
   path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
 
 if (isEntrypoint) {
-  const port = Number(process.env.PORT) || 3000;
-  startServer(port)
-    .then(({ port: boundPort }) => {
+  const cli = parseCliServerArgs(process.argv.slice(2));
+  const port = cli.port ?? (Number(process.env.PORT) || 3000);
+  const host = cli.host ?? '0.0.0.0';
+  startServer(port, { host, deferViteStartup: true })
+    .then(handle => {
       const mode = process.env.NODE_ENV === 'production' ? 'production' : 'development';
       process.stdout.write(
         JSON.stringify({
@@ -130,9 +210,18 @@ if (isEntrypoint) {
           service: 'patroner-server',
           event: 'listening',
           mode,
-          port: boundPort
+          host,
+          port: handle.port
         }) + '\n'
       );
+      const shutdown = () => {
+        handle
+          .close()
+          .catch(() => {})
+          .finally(() => process.exit(0));
+      };
+      process.once('SIGTERM', shutdown);
+      process.once('SIGINT', shutdown);
     })
     .catch(err => {
       process.stderr.write(`Failed to start Patroner server: ${err instanceof Error ? err.message : String(err)}\n`);
