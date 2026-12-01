@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useMemo } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { StickyNote, X } from 'lucide-react';
 import { useProjectWorkspace } from '../../state/ProjectWorkspaceContext';
 import {
@@ -19,9 +19,13 @@ import { ContextualInspector } from './ContextualInspector';
 import { CollapsibleBottomDock } from './CollapsibleBottomDock';
 import { UnifiedBottomStatusBar } from './UnifiedBottomStatusBar';
 import { WorkspaceAlertBanner } from './WorkspaceAlertBanner';
-import { CommandPalette } from './CommandPalette';
+import { LiveRegionAnnouncer } from './LiveRegionAnnouncer';
 import { Split2D3DWorkspace } from './Split2D3DWorkspace';
 import { WorkspaceErrorBoundary } from '../layout/WorkspaceErrorBoundary';
+
+const CommandPalette = lazy(() =>
+  import('./CommandPalette').then(m => ({ default: m.CommandPalette }))
+);
 import { StudioPerfBoundary } from '../../features/creative-studio/perf-probe';
 import { useOptionalCreativeStudio } from '../../features/creative-studio/CreativeStudioContext';
 import { useOptionalPatternAtelierView } from '../../features/pattern-workspace/PatternAtelierViewContext';
@@ -62,6 +66,31 @@ export const ENVIRONMENT_AUTHORITY_DISCLOSURES: Readonly<
   }
 };
 
+/**
+ * Pure guard for the 3D Simulation single-key `P` Cloth Pin shortcut.
+ * Strictly ignores text inputs, modifier combos, and non-3D environments.
+ */
+export function shouldActivateClothPinShortcut(
+  event: {
+    readonly key: string;
+    readonly metaKey: boolean;
+    readonly ctrlKey: boolean;
+    readonly shiftKey: boolean;
+    readonly altKey: boolean;
+  },
+  context: {
+    readonly canonicalEnvironment: CanonicalEnvironment;
+    readonly splitView2d3d: boolean;
+    readonly isTextInputFocused: boolean;
+    readonly commandPaletteOpen: boolean;
+  }
+): boolean {
+  if (context.isTextInputFocused || context.commandPaletteOpen) return false;
+  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
+  if (event.key.toLowerCase() !== 'p') return false;
+  return context.canonicalEnvironment === 'simulation-3d' || context.splitView2d3d;
+}
+
 export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
   renderCreativeStudio,
   renderPatternAtelier,
@@ -100,6 +129,7 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
   const intelligence = useOptionalWorkspaceIntelligence();
   const atelierView = useOptionalPatternAtelierView();
   const simRuntime = useOptionalSimulationRuntime();
+  const [liveAnnouncement, setLiveAnnouncement] = useState<string | null>(null);
 
   const pieces = workspaceBundle.pieces;
   const activeEnvNotes = ephemeralOverlays.filter(n => n.environment === activeEnvironment);
@@ -155,6 +185,30 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const isTextFocused = isTextEditingTarget(event.target as HTMLElement | null);
+
+      if (
+        shouldActivateClothPinShortcut(
+          {
+            key: event.key,
+            metaKey: event.metaKey,
+            ctrlKey: event.ctrlKey,
+            shiftKey: event.shiftKey,
+            altKey: event.altKey
+          },
+          {
+            canonicalEnvironment,
+            splitView2d3d,
+            isTextInputFocused: isTextFocused,
+            commandPaletteOpen
+          }
+        )
+      ) {
+        event.preventDefault();
+        setActiveTool('cloth-pin');
+        setLiveAnnouncement('3D Cloth Pin tool activated.');
+        return;
+      }
+
       const intent = resolveGlobalShortcut(
         {
           key: event.key,
@@ -242,6 +296,7 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     canonicalEnvironment,
+    splitView2d3d,
     activeTool,
     commandPaletteOpen,
     atelierView,
@@ -296,11 +351,23 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
   return (
     <div
       data-testid="visual-studio-shell"
-      className="studio-viewport-frame w-full flex flex-col bg-[#F5F4F0] text-neutral-900 font-sans antialiased selection:bg-neutral-900 selection:text-white"
+      className="studio-viewport-frame relative w-full flex flex-col bg-[var(--patroner-canvas)] text-[var(--patroner-ink)] font-sans antialiased selection:bg-neutral-900 selection:text-white"
     >
+      {/* WCAG 2.2 AA Skip Navigation Link */}
+      <a
+        href="#workspace-stage-main"
+        data-testid="skip-to-workspace-link"
+        className="skip-to-workspace-link"
+      >
+        Skip to main workspace
+      </a>
+
+      {/* WCAG 2.2 AA Polite Screen-Reader Status Announcer */}
+      <LiveRegionAnnouncer externalAnnouncement={liveAnnouncement} />
+
       {/* Persistent Compact 44px Top Studio Bar */}
       <StudioPerfBoundary id="StudioTopBar">
-        <StudioTopBar />
+        <StudioTopBar onAnnounce={setLiveAnnouncement} />
       </StudioPerfBoundary>
 
       {/* Main Horizontal Workspace Frame: 44px Tool Rail + Dominant Center Viewport + Right Inspector */}
@@ -318,8 +385,10 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
 
           {/* Main Environment Work Surface (Internal Scroll Only — Zero Document Scroll) */}
           <main
+            id="workspace-stage-main"
+            tabIndex={-1}
             data-testid="workspace-stage-main"
-            className="flex-1 min-h-0 relative overflow-hidden flex flex-col"
+            className="flex-1 min-h-0 relative overflow-hidden flex flex-col focus:outline-none"
           >
             {/* Ephemeral Unverified Visual Overlay Bar (strictly non-canonical, conditional) */}
             {camera.showOverlayNotes && activeEnvNotes.length > 0 && (
@@ -401,8 +470,12 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
       {/* Unified 26px Bottom Status & Dock Bar */}
       <UnifiedBottomStatusBar simulationTelemetry={simulationTelemetry} />
 
-      {/* Cmd/Ctrl+K Command Palette */}
-      <CommandPalette simulationActions={paletteSimActions} />
+      {/* Cmd/Ctrl+K Command Palette (lazy-loaded on demand) */}
+      {commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette simulationActions={paletteSimActions} />
+        </Suspense>
+      )}
 
       {/* WP-B5: Read-Only Additive Payload v3 & Drift Audit Drawer */}
       {proposalSummary && (

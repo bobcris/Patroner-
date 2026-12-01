@@ -25,6 +25,11 @@ import {
 import { resolveActiveHistoryStack } from '../../state/interaction-contract';
 import { useOptionalCreativeStudio } from '../../features/creative-studio/CreativeStudioContext';
 import { useOptionalPatternAtelierView } from '../../features/pattern-workspace/PatternAtelierViewContext';
+import { getThemeLabel, ThemeToggleButton } from './ThemeToggleButton';
+
+export interface StudioTopBarProps {
+  readonly onAnnounce?: (message: string) => void;
+}
 
 const ENVIRONMENT_ITEMS: ReadonlyArray<{
   id: CanonicalEnvironment;
@@ -39,7 +44,7 @@ const ENVIRONMENT_ITEMS: ReadonlyArray<{
   { id: 'production', label: 'Production', shortLabel: 'Prod', shortcut: '⌘4', icon: Factory }
 ];
 
-export const StudioTopBar: React.FC = React.memo(() => {
+export const StudioTopBar: React.FC<StudioTopBarProps> = React.memo(({ onAnnounce }) => {
   const { currentSpec, activeSize, workspaceBundle, isPackageStale, isSynchronized } =
     useProjectWorkspace();
   const {
@@ -168,7 +173,7 @@ export const StudioTopBar: React.FC = React.memo(() => {
   return (
     <header
       data-testid="studio-top-bar"
-      className="h-11 shrink-0 bg-[#151619] text-neutral-100 border-b border-neutral-800 px-2.5 lg:px-3.5 flex items-center justify-between gap-2 z-40"
+      className="h-11 shrink-0 bg-[var(--patroner-chrome-bg)] text-[var(--patroner-chrome-ink)] border-b border-[var(--patroner-chrome-border)] px-2.5 lg:px-3.5 flex items-center justify-between gap-2 z-40"
     >
       {/* Zone 1: Brand + Active Project Context */}
       <div className="flex items-center gap-2 min-w-0">
@@ -322,6 +327,12 @@ export const StudioTopBar: React.FC = React.memo(() => {
           </button>
         </div>
 
+        <ThemeToggleButton
+          onThemeChange={mode =>
+            onAnnounce?.(`Workspace theme switched to ${getThemeLabel(mode)}.`)
+          }
+        />
+
         <button
           type="button"
           onClick={toggleLayersPanel}
@@ -329,7 +340,7 @@ export const StudioTopBar: React.FC = React.memo(() => {
           data-testid="toggle-organizer-btn"
           title={layersPanelOpen ? 'Hide Left Organizer (Cmd/Ctrl+\\)' : 'Show Left Organizer (Cmd/Ctrl+\\)'}
           aria-label="Toggle Left Organizer Panel"
-          className={`h-7 w-7 rounded-sm flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+          className={`tr01-topbar-btn h-7 w-7 rounded-sm flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
             layersPanelOpen
               ? 'bg-neutral-800 text-white'
               : 'text-neutral-400 hover:bg-neutral-800/70 hover:text-white'
@@ -345,7 +356,7 @@ export const StudioTopBar: React.FC = React.memo(() => {
           data-testid="toggle-inspector-btn"
           title={inspectorOpen ? 'Hide Inspector (Cmd/Ctrl+.)' : 'Show Inspector (Cmd/Ctrl+.)'}
           aria-label="Toggle Contextual Inspector"
-          className={`h-7 w-7 rounded-sm flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+          className={`tr01-topbar-btn h-7 w-7 rounded-sm flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
             inspectorOpen
               ? 'bg-neutral-800 text-white'
               : 'text-neutral-400 hover:bg-neutral-800/70 hover:text-white'

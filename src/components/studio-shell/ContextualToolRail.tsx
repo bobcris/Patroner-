@@ -296,7 +296,7 @@ export const ContextualToolRail: React.FC = () => {
       ref={railRef}
       aria-label="Contextual Workspace Tool Rail"
       data-testid="contextual-tool-rail"
-      className="w-11 shrink-0 bg-[#1B1C20] border-r border-neutral-800 flex flex-col items-center justify-between py-2 z-30 relative"
+      className="tr01-tool-rail w-11 shrink-0 bg-[var(--patroner-chrome-elevated)] border-e border-[var(--patroner-chrome-border)] flex flex-col items-center justify-between py-2 z-30 relative"
     >
       <div className="flex flex-col items-center gap-1 w-full px-1">
         {useFlyoutGroups
@@ -338,7 +338,7 @@ export const ContextualToolRail: React.FC = () => {
                     }}
                     title={`${FLYOUT_GROUP_LABELS[groupId]}: ${primaryTool.label}${primaryTool.shortKey ? ` (${primaryTool.shortKey})` : ''} — click to toggle tool / submenu`}
                     aria-label={`${FLYOUT_GROUP_LABELS[groupId]} — ${primaryTool.label}`}
-                    className={`w-8 h-8 rounded-sm flex items-center justify-center relative transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 ${
+                    className={`tr01-tool-btn w-8 h-8 rounded-sm flex items-center justify-center relative transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 ${
                       isGroupActive
                         ? 'bg-neutral-100 text-neutral-950'
                         : isFlyoutOpen
@@ -363,7 +363,7 @@ export const ContextualToolRail: React.FC = () => {
                       role="menu"
                       aria-label={FLYOUT_GROUP_LABELS[groupId]}
                       data-testid={`tool-flyout-${groupId}`}
-                      className="absolute left-full top-0 ml-1.5 w-60 bg-[#1B1C20] border border-neutral-700 rounded-md shadow-xl p-1.5 z-50 space-y-0.5"
+                      className="absolute start-full top-0 ms-1.5 w-60 bg-[var(--patroner-chrome-elevated)] border border-neutral-700 rounded-md shadow-xl p-1.5 z-50 space-y-0.5"
                     >
                       <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-neutral-400 border-b border-neutral-800 mb-1">
                         {FLYOUT_GROUP_LABELS[groupId]}
@@ -383,7 +383,7 @@ export const ContextualToolRail: React.FC = () => {
                               handleToolClick(tool);
                               setOpenFlyoutGroup(null);
                             }}
-                            className={`w-full px-2 py-1.5 rounded-xs text-left flex items-start justify-between gap-2 transition-colors ${
+                            className={`w-full px-2 py-1.5 rounded-xs text-start flex items-start justify-between gap-2 transition-colors ${
                               !tool.available
                                 ? 'opacity-50 cursor-not-allowed text-neutral-500'
                                 : isSelected
@@ -454,7 +454,7 @@ export const ContextualToolRail: React.FC = () => {
                       ? tool.label
                       : `${tool.label} (Unavailable: ${tool.unavailableReason ?? 'Planned milestone'})`
                   }
-                  className={`w-8 h-8 rounded-sm flex items-center justify-center relative transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 ${
+                  className={`tr01-tool-btn w-8 h-8 rounded-sm flex items-center justify-center relative transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 ${
                     !tool.available
                       ? 'text-neutral-600 opacity-45 cursor-not-allowed border border-dashed border-neutral-800'
                       : isSelected
@@ -478,7 +478,7 @@ export const ContextualToolRail: React.FC = () => {
             data-testid="tool-toggle-snap"
             title={snapEnabled ? 'Disable smart snapping (hold Alt while dragging)' : 'Enable smart snapping'}
             aria-label="Toggle smart snapping"
-            className={`w-8 h-8 rounded-sm flex items-center justify-center transition-colors cursor-pointer ${
+            className={`tr01-tool-btn w-8 h-8 rounded-sm flex items-center justify-center transition-colors cursor-pointer ${
               snapEnabled
                 ? 'bg-neutral-800 text-neutral-100'
                 : 'text-neutral-400 hover:bg-neutral-800 hover:text-white'
@@ -501,7 +501,7 @@ export const ContextualToolRail: React.FC = () => {
                 : 'Show drafting grid'
           }
           aria-label="Toggle drafting grid"
-          className={`w-8 h-8 rounded-sm flex items-center justify-center transition-colors cursor-pointer ${
+          className={`tr01-tool-btn w-8 h-8 rounded-sm flex items-center justify-center transition-colors cursor-pointer ${
             (canonicalEnvironment === 'creative-studio' ? gridMode !== 'off' : camera.showGrid)
               ? 'bg-neutral-800 text-neutral-100'
               : 'text-neutral-400 hover:bg-neutral-800 hover:text-white'
@@ -516,7 +516,7 @@ export const ContextualToolRail: React.FC = () => {
           data-testid="tool-reset-camera"
           title="Reset ephemeral zoom, pan & camera view"
           aria-label="Reset viewport camera"
-          className="w-8 h-8 rounded-sm flex items-center justify-center text-neutral-400 hover:bg-neutral-800 hover:text-white transition-colors cursor-pointer"
+          className="tr01-tool-btn w-8 h-8 rounded-sm flex items-center justify-center text-neutral-400 hover:bg-neutral-800 hover:text-white transition-colors cursor-pointer"
         >
           <RotateCcw className="w-4 h-4" />
         </button>

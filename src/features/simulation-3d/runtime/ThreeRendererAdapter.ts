@@ -444,8 +444,7 @@ export class ThreeRendererAdapter implements RendererPort {
     renderer.domElement.setAttribute('data-testid', 'sim3d-webgl-canvas');
 
     // Clear container safely before attaching WebGL canvas
-    container.innerHTML = '';
-    container.appendChild(renderer.domElement);
+    container.replaceChildren(renderer.domElement);
     this.renderer = renderer;
 
     // 3. Scene, Camera, Environment IBL, Atelier Lighting Rig

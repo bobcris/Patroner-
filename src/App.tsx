@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { ProjectWorkspaceProvider, useProjectWorkspace } from './state/ProjectWorkspaceContext';
 import {
   ViewportInteractionProvider,
@@ -12,14 +12,35 @@ import {
 import { CreativeStudioProvider } from './features/creative-studio/CreativeStudioContext';
 import { CreativeStudioWorkspace } from './features/creative-studio/CreativeStudioWorkspace';
 import { VisualStudioShell } from './components/studio-shell/VisualStudioShell';
-import { PatternWorkspace } from './features/pattern-workspace/PatternWorkspace';
+import { WorkspaceLoadingFallback } from './components/studio-shell/WorkspaceLoadingFallback';
 import { PatternAtelierViewProvider } from './features/pattern-workspace/PatternAtelierViewContext';
 import { PatternProposalSummaryProvider } from './features/pattern-workspace/PatternProposalSummaryContext';
 import { WorkspaceIntelligenceProvider } from './features/pattern-workspace/WorkspaceIntelligenceContext';
 import { SimulationRuntimeProvider } from './features/simulation-3d/runtime/SimulationRuntimeContext';
-import { Simulation3DWorkspace } from './features/simulation-3d/Simulation3DWorkspace';
-import { ProductionOverview } from './features/production/ProductionOverview';
-import { ProductionWorkspace } from './features/production/ProductionWorkspace';
+
+const LazyPatternWorkspace = lazy(() =>
+  import('./features/pattern-workspace/PatternWorkspace').then(m => ({
+    default: m.PatternWorkspace
+  }))
+);
+
+const LazySimulation3DWorkspace = lazy(() =>
+  import('./features/simulation-3d/Simulation3DWorkspace').then(m => ({
+    default: m.Simulation3DWorkspace
+  }))
+);
+
+const LazyProductionOverview = lazy(() =>
+  import('./features/production/ProductionOverview').then(m => ({
+    default: m.ProductionOverview
+  }))
+);
+
+const LazyProductionWorkspace = lazy(() =>
+  import('./features/production/ProductionWorkspace').then(m => ({
+    default: m.ProductionWorkspace
+  }))
+);
 
 const ConnectedVisualWorkspace: React.FC = () => {
   const {
@@ -61,20 +82,29 @@ const ConnectedVisualWorkspace: React.FC = () => {
   } = useViewportInteraction();
 
   const renderProductionOverview = () => (
-    <ProductionOverview
-      currentSpec={currentSpec}
-      measurements={measurements}
-      activeSize={activeSize}
-      measurementProvenance={measurementProvenance}
-      measurementApprovalState={measurementApprovalState}
-      measurementProvenanceEvidence={measurementProvenanceEvidence}
-      workspaceBundle={workspaceBundle}
-      bomControls={bomControls}
-      onChangeBomControls={setBomControls}
-      onCommitProductionBaseline={commitProductionBaseline}
-      onSyncWorkingDraftSnapshot={syncWorkingDraftSnapshot}
-      onNavigateToCAD={() => setEnvironment('pattern-atelier')}
-    />
+    <Suspense
+      fallback={
+        <WorkspaceLoadingFallback
+          label="Production Overview"
+          detail="Preparing manufacturing preflight, BOM, and release gate checks."
+        />
+      }
+    >
+      <LazyProductionOverview
+        currentSpec={currentSpec}
+        measurements={measurements}
+        activeSize={activeSize}
+        measurementProvenance={measurementProvenance}
+        measurementApprovalState={measurementApprovalState}
+        measurementProvenanceEvidence={measurementProvenanceEvidence}
+        workspaceBundle={workspaceBundle}
+        bomControls={bomControls}
+        onChangeBomControls={setBomControls}
+        onCommitProductionBaseline={commitProductionBaseline}
+        onSyncWorkingDraftSnapshot={syncWorkingDraftSnapshot}
+        onNavigateToCAD={() => setEnvironment('pattern-atelier')}
+      />
+    </Suspense>
   );
 
   return (
@@ -102,66 +132,93 @@ const ConnectedVisualWorkspace: React.FC = () => {
         />
       )}
       renderPatternAtelier={() => (
-        <PatternWorkspace
-          currentSpec={currentSpec}
-          measurements={measurements}
-          activeSize={activeSize}
-          measurementProvenance={measurementProvenance}
-          measurementApprovalState={measurementApprovalState}
-          measurementProvenanceEvidence={measurementProvenanceEvidence}
-          workspaceBundle={workspaceBundle}
-          bomControls={bomControls}
-          onChangeBomControls={setBomControls}
-          bodiceDartStyle={bodiceDartStyle}
-          onChangeBodiceDartStyle={setBodiceDartStyle}
-          sleeveEaseStrategy={sleeveEaseStrategy}
-          onChangeSleeveEaseStrategy={setSleeveEaseStrategy}
-          strictUncertaintyGate={strictUncertaintyGate}
-          onToggleStrictUncertaintyGate={setStrictUncertaintyGate}
-          requireApprovedGovernance={requireApprovedGovernance}
-          onToggleRequireApprovedGovernance={setRequireApprovedGovernance}
-          onCommitProductionBaseline={commitProductionBaseline}
-          onSyncWorkingDraftSnapshot={syncWorkingDraftSnapshot}
-          onNavigateToProduction={() => setEnvironment('production')}
-          onNavigateToMeasurements={() => openDockTab('sizing-ease')}
-          onUpdateSpec={updateSpec}
-          selectedPieceId={selectedPieceId}
-          onSelectPieceId={pieceId => {
-            const found = workspaceBundle.pieces.find(p => p.id === pieceId);
-            if (found) {
-              selectEntity({
-                kind: 'pattern-piece',
-                id: found.id,
-                pieceId: found.id,
-                pieceCode: found.pieceCode,
-                label: found.name
-              });
-            }
-          }}
-          onSelectSeam={(piece, seam) => {
-            selectEntity({
-              kind: 'seam',
-              id: `${piece.id}:${seam.id}`,
-              pieceId: piece.id,
-              seamId: seam.id,
-              label: `${piece.name} · ${seam.name}`,
-              lengthCm: seam.lengthCm,
-              pairedSeamName: seam.pairedSeamName
-            });
-          }}
-          externalZoom={camera.zoom}
-          onChangeZoom={nextZoom =>
-            updateCamera({ zoom: nextZoom }, `Set zoom ${Math.round(nextZoom * 100)}%`)
+        <Suspense
+          fallback={
+            <WorkspaceLoadingFallback
+              label="Pattern Atelier"
+              detail="Loading 2D parametric CAD canvas, snapping, and diagnostics."
+            />
           }
-          activeTool={activeTool}
-          showGrid={camera.showGrid}
-        />
+        >
+          <LazyPatternWorkspace
+            currentSpec={currentSpec}
+            measurements={measurements}
+            activeSize={activeSize}
+            measurementProvenance={measurementProvenance}
+            measurementApprovalState={measurementApprovalState}
+            measurementProvenanceEvidence={measurementProvenanceEvidence}
+            workspaceBundle={workspaceBundle}
+            bomControls={bomControls}
+            onChangeBomControls={setBomControls}
+            bodiceDartStyle={bodiceDartStyle}
+            onChangeBodiceDartStyle={setBodiceDartStyle}
+            sleeveEaseStrategy={sleeveEaseStrategy}
+            onChangeSleeveEaseStrategy={setSleeveEaseStrategy}
+            strictUncertaintyGate={strictUncertaintyGate}
+            onToggleStrictUncertaintyGate={setStrictUncertaintyGate}
+            requireApprovedGovernance={requireApprovedGovernance}
+            onToggleRequireApprovedGovernance={setRequireApprovedGovernance}
+            onCommitProductionBaseline={commitProductionBaseline}
+            onSyncWorkingDraftSnapshot={syncWorkingDraftSnapshot}
+            onNavigateToProduction={() => setEnvironment('production')}
+            onNavigateToMeasurements={() => openDockTab('sizing-ease')}
+            onUpdateSpec={updateSpec}
+            selectedPieceId={selectedPieceId}
+            onSelectPieceId={pieceId => {
+              const found = workspaceBundle.pieces.find(p => p.id === pieceId);
+              if (found) {
+                selectEntity({
+                  kind: 'pattern-piece',
+                  id: found.id,
+                  pieceId: found.id,
+                  pieceCode: found.pieceCode,
+                  label: found.name
+                });
+              }
+            }}
+            onSelectSeam={(piece, seam) => {
+              selectEntity({
+                kind: 'seam',
+                id: `${piece.id}:${seam.id}`,
+                pieceId: piece.id,
+                seamId: seam.id,
+                label: `${piece.name} · ${seam.name}`,
+                lengthCm: seam.lengthCm,
+                pairedSeamName: seam.pairedSeamName
+              });
+            }}
+            externalZoom={camera.zoom}
+            onChangeZoom={nextZoom =>
+              updateCamera({ zoom: nextZoom }, `Set zoom ${Math.round(nextZoom * 100)}%`)
+            }
+            activeTool={activeTool}
+            showGrid={camera.showGrid}
+          />
+        </Suspense>
       )}
       renderSimulation3D={({ compactSplitMode }) => (
-        <Simulation3DWorkspace compactSplitMode={compactSplitMode} />
+        <Suspense
+          fallback={
+            <WorkspaceLoadingFallback
+              label="3D Simulation"
+              detail="Initializing Three.js viewport and asynchronous cloth worker."
+            />
+          }
+        >
+          <LazySimulation3DWorkspace compactSplitMode={compactSplitMode} />
+        </Suspense>
       )}
       renderProductionWorkbench={() => (
-        <ProductionWorkspace renderProductionOverview={renderProductionOverview} />
+        <Suspense
+          fallback={
+            <WorkspaceLoadingFallback
+              label="Production Workbench"
+              detail="Loading production navigator, tech pack, and export gate controls."
+            />
+          }
+        >
+          <LazyProductionWorkspace renderProductionOverview={renderProductionOverview} />
+        </Suspense>
       )}
       renderProductionOverview={renderProductionOverview}
     />

@@ -38,6 +38,7 @@ import { useProjectWorkspace } from '../../state/ProjectWorkspaceContext';
 import { useOptionalCreativeStudio } from '../../features/creative-studio/CreativeStudioContext';
 import { useOptionalPatternAtelierView } from '../../features/pattern-workspace/PatternAtelierViewContext';
 import { useOptionalPatternProposalSummary } from '../../features/pattern-workspace/PatternProposalSummaryContext';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 
 export interface CommandPaletteSimulationActions {
   readonly isRunning: boolean;
@@ -89,23 +90,20 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ simulationAction
   const [confirmingItem, setConfirmingItem] = useState<CommandPaletteItem | null>(null);
   const [helpFeedback, setHelpFeedback] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const modalRef = useRef<HTMLDivElement | null>(null);
 
-  // Save & restore focus cleanly on open/close
+  useFocusTrap(modalRef, commandPaletteOpen, {
+    initialFocusRef: inputRef,
+    restoreFocusOnClose: true
+  });
+
+  // Reset search/confirmation state cleanly whenever palette opens
   useEffect(() => {
     if (commandPaletteOpen) {
-      previousFocusRef.current = document.activeElement as HTMLElement | null;
       setQuery('');
       setActiveIndex(0);
       setConfirmingItem(null);
       setHelpFeedback(null);
-      const id = window.setTimeout(() => {
-        inputRef.current?.focus();
-      }, 0);
-      return () => window.clearTimeout(id);
-    } else if (previousFocusRef.current && typeof previousFocusRef.current.focus === 'function') {
-      previousFocusRef.current.focus();
-      previousFocusRef.current = null;
     }
   }, [commandPaletteOpen]);
 
@@ -399,13 +397,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ simulationAction
       {
         id: 'help-shortcuts',
         label: 'Show Keyboard Shortcut Reference',
-        description: '⌘1–4 Environments · ⇧S Split 2D/3D · ⌘K Palette · ⌘Z/⇧Z Active History · ⌘\\/⌘./⌘J Panels',
+        description: '⌘1–4 Environments · ⇧S Split 2D/3D · P Cloth Pin (3D) · ⌘K Palette · ⌘Z/⇧Z Active History · ⌘\\/⌘./⌘J Panels',
         category: 'Help',
         shortcut: '?',
-        keywords: ['shortcuts', 'keyboard', 'keys', 'help'],
+        keywords: ['shortcuts', 'keyboard', 'keys', 'help', 'pin'],
         execute: () => {
           setHelpFeedback(
-            'Shortcuts: ⌘1 Studio · ⌘2 Pattern Atelier · ⌘3 3D Simulation · ⌘4 Production · ⇧S Split 2D/3D · ⌘K Palette · ⌘\\ Organizer · ⌘. Inspector · ⌘J Dock · ⌘Z/⇧Z Active Stack Undo/Redo · Esc Cancel'
+            'Shortcuts: ⌘1 Studio · ⌘2 Pattern Atelier · ⌘3 3D Simulation · ⌘4 Production · ⇧S Split 2D/3D · P Cloth Pin (3D) · ⌘K Palette · ⌘\\ Organizer · ⌘. Inspector · ⌘J Dock · ⌘Z/⇧Z Active Stack Undo/Redo · Esc Cancel'
           );
         }
       }
@@ -559,12 +557,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ simulationAction
       onKeyDown={handleKeyDown}
     >
       <div
+        ref={modalRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="Patroner Command Palette"
         data-testid="command-palette-modal"
         onClick={e => e.stopPropagation()}
-        className="w-full max-w-[560px] bg-[#18191D] text-neutral-100 border border-neutral-700/90 rounded-md shadow-2xl overflow-hidden flex flex-col max-h-[72dvh]"
+        className="w-full max-w-[560px] bg-[#18191D] text-neutral-100 border border-neutral-700/90 rounded-md shadow-2xl overflow-hidden flex flex-col max-h-[72dvh] focus:outline-none"
       >
         {/* Search Input Row */}
         <div className="flex items-center gap-2.5 px-3.5 h-11 border-b border-neutral-800 shrink-0">

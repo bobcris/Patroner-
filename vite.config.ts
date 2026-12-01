@@ -77,6 +77,55 @@ export default defineConfig(({ command, mode }) => {
         '@': path.resolve(import.meta.dirname, '.'),
       },
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            const normalized = id.replace(/\\/g, '/');
+            if (normalized.includes('/node_modules/three/')) {
+              return 'three-vendor';
+            }
+            if (
+              normalized.includes('/node_modules/motion/') ||
+              normalized.includes('/node_modules/framer-motion/')
+            ) {
+              return 'motion-vendor';
+            }
+            if (normalized.includes('/node_modules/lucide-react/')) {
+              return 'icons-vendor';
+            }
+            if (
+              normalized.includes('/node_modules/react/') ||
+              normalized.includes('/node_modules/react-dom/') ||
+              normalized.includes('/node_modules/scheduler/')
+            ) {
+              return 'react-vendor';
+            }
+            if (normalized.includes('/src/engine/production/')) {
+              return 'production-engine';
+            }
+            if (
+              normalized.includes('/src/engine/simulation/') ||
+              normalized.includes('/src/engine/prototype/')
+            ) {
+              return 'simulation-engine';
+            }
+            if (
+              normalized.includes('/src/engine/drafting/') ||
+              normalized.includes('/src/engine/grading/') ||
+              normalized.includes('/src/engine/assembly/') ||
+              normalized.includes('/src/engine/geometry/') ||
+              normalized.includes('/src/engine/fabric/') ||
+              normalized.includes('/src/engine/measurements/') ||
+              normalized.includes('/src/engine/validation/')
+            ) {
+              return 'cad-engine';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
     server: {
       port: 3000,
       host: '0.0.0.0',
