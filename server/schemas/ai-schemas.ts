@@ -34,6 +34,9 @@ export const AI_GATEWAY_ERROR_CODES = [
   'INVALID_PROVIDER_RESPONSE',
   'VALIDATION_ERROR',
   'PAYLOAD_TOO_LARGE',
+  'UNSUPPORTED_MEDIA_TYPE',
+  'INVALID_IMAGE',
+  'UNSUPPORTED_MODEL',
   'ROUTE_NOT_FOUND',
   'REQUEST_CANCELLED',
   'INTERNAL_ERROR'
@@ -196,12 +199,40 @@ export interface CapabilitiesDocument {
     readonly lastCheckedAt: string | null;
     readonly liveVerified: boolean;
   };
-  readonly supportedOperations: readonly ['concept', 'variations'];
+  readonly vision: {
+    readonly endpointImplemented: true;
+    readonly modelSupportsVision: boolean;
+    readonly supported: boolean;
+    readonly availabilityStatus:
+      | 'UNCONFIGURED'
+      | 'CONFIGURED_UNVERIFIED'
+      | 'VERIFIED'
+      | 'TEMPORARILY_UNAVAILABLE'
+      | 'UNSUPPORTED_MODEL'
+      | 'DISABLED'
+      | 'AUTHENTICATION_FAILURE'
+      | 'UNAUTHORIZED'
+      | 'RATE_LIMITED'
+      | 'PROVIDER_FAILURE';
+    readonly availabilityReason: string;
+    readonly verifiedByVisionOperation: boolean;
+    readonly lastVerifiedAt: string | null;
+    readonly activeModel: string;
+    readonly limits: {
+      readonly maxFileBytes: number;
+      readonly maxWidthPx: number;
+      readonly maxHeightPx: number;
+      readonly maxTotalPixels: number;
+      readonly maxImagesPerRequest: number;
+      readonly acceptedMimeTypes: readonly ['image/jpeg', 'image/png', 'image/webp'];
+    };
+  };
+  readonly supportedOperations: readonly ['concept', 'variations', 'vision'];
   readonly supportedModels: readonly string[];
   readonly activeModel: string;
   readonly limitations: readonly string[];
   readonly demonstrationModeAvailable: true;
-  readonly multimodalVisionSupported: false;
+  readonly multimodalVisionSupported: boolean;
   readonly securityPosture: {
     readonly serverOnlyCredentials: true;
     readonly authenticationImplemented: false;

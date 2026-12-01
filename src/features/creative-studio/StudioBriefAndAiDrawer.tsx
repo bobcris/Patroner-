@@ -18,6 +18,7 @@ import { PRESET_FABRICS } from '../../domain/design/preset-fabrics';
 import { EaseProfile, GarmentCategory, Silhouette } from '../../types';
 import { useViewportInteraction } from '../../state/ViewportInteractionContext';
 import { useCreativeStudio } from './CreativeStudioContext';
+import { StudioVisionPanel } from './StudioVisionPanel';
 
 const CATEGORIES: readonly GarmentCategory[] = ['skirt', 'bodice', 'trouser', 'dress'];
 const SILHOUETTES: readonly Silhouette[] = [
@@ -52,6 +53,7 @@ export const StudioBriefAndAiDrawer: React.FC<StudioBriefAndAiDrawerProps> = ({
     refreshServerCapabilities,
     isGeneratingVariations,
     lastAiBatchResult,
+    visionAnalyses,
     updateConcept,
     addFabricSwatchLayer,
     generateVariations,
@@ -60,11 +62,16 @@ export const StudioBriefAndAiDrawer: React.FC<StudioBriefAndAiDrawerProps> = ({
   } = useCreativeStudio();
 
   const { briefDrawerOpen, setBriefDrawerOpen } = useViewportInteraction();
-  const [drawerTab, setDrawerTab] = useState<'brief' | 'ai-gallery'>('brief');
+  const [drawerTab, setDrawerTab] = useState<'brief' | 'ai-gallery' | 'vision'>('brief');
 
-  // Inspect server AI capabilities lazily only when the user opens the Concept Gallery tab
+  // Inspect server AI capabilities lazily only when the user opens the Concept Gallery or Garment Vision tab
   useEffect(() => {
-    if (briefDrawerOpen && drawerTab === 'ai-gallery' && !serverCapabilities && !isCheckingCapabilities) {
+    if (
+      briefDrawerOpen &&
+      (drawerTab === 'ai-gallery' || drawerTab === 'vision') &&
+      !serverCapabilities &&
+      !isCheckingCapabilities
+    ) {
       void refreshServerCapabilities(false);
     }
   }, [briefDrawerOpen, drawerTab, serverCapabilities, isCheckingCapabilities, refreshServerCapabilities]);
@@ -75,26 +82,26 @@ export const StudioBriefAndAiDrawer: React.FC<StudioBriefAndAiDrawerProps> = ({
 
   return (
     <aside
-      aria-label="Creative Brief and Concept Exploration"
+      aria-label="Creative Brief, Concept Exploration, and Garment Vision"
       data-testid="studio-brief-ai-drawer"
-      className="absolute right-0 top-0 bottom-0 z-30 w-full max-w-[360px] bg-white border-l border-neutral-300 shadow-xl flex flex-col overflow-hidden"
+      className="absolute end-0 top-0 bottom-0 z-30 w-full max-w-[392px] bg-[var(--patroner-surface)] text-[var(--patroner-ink)] border-s border-[var(--patroner-border)] shadow-xl flex flex-col overflow-hidden"
     >
       {/* Header */}
-      <div className="h-10 px-3 border-b border-neutral-200 bg-neutral-50 flex items-center justify-between gap-2 shrink-0">
-        <div role="tablist" aria-label="Brief and AI Tabs" className="flex items-center gap-1">
+      <div className="h-10 px-2.5 border-b border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] flex items-center justify-between gap-1.5 shrink-0">
+        <div role="tablist" aria-label="Brief, AI Gallery, and Garment Vision Tabs" className="flex items-center gap-1 min-w-0">
           <button
             type="button"
             role="tab"
             aria-selected={drawerTab === 'brief'}
             data-testid="drawer-tab-brief"
             onClick={() => setDrawerTab('brief')}
-            className={`px-2.5 py-1 rounded-xs text-xs font-medium cursor-pointer transition-colors ${
+            className={`px-2 py-1 rounded-xs text-[11px] font-medium cursor-pointer transition-colors shrink-0 ${
               drawerTab === 'brief'
                 ? 'bg-neutral-900 text-white'
-                : 'text-neutral-600 hover:text-neutral-900'
+                : 'text-[var(--patroner-ink-muted)] hover:text-[var(--patroner-ink)]'
             }`}
           >
-            Design Brief
+            Brief
           </button>
           <button
             type="button"
@@ -102,20 +109,34 @@ export const StudioBriefAndAiDrawer: React.FC<StudioBriefAndAiDrawerProps> = ({
             aria-selected={drawerTab === 'ai-gallery'}
             data-testid="drawer-tab-ai-gallery"
             onClick={() => setDrawerTab('ai-gallery')}
-            className={`px-2.5 py-1 rounded-xs text-xs font-medium cursor-pointer transition-colors ${
+            className={`px-2 py-1 rounded-xs text-[11px] font-medium cursor-pointer transition-colors shrink-0 ${
               drawerTab === 'ai-gallery'
                 ? 'bg-neutral-900 text-white'
-                : 'text-neutral-600 hover:text-neutral-900'
+                : 'text-[var(--patroner-ink-muted)] hover:text-[var(--patroner-ink)]'
             }`}
           >
-            Concept Gallery ({studioDoc.aiCandidates.length})
+            Gallery ({studioDoc.aiCandidates.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={drawerTab === 'vision'}
+            data-testid="drawer-tab-vision"
+            onClick={() => setDrawerTab('vision')}
+            className={`px-2 py-1 rounded-xs text-[11px] font-medium cursor-pointer transition-colors shrink-0 ${
+              drawerTab === 'vision'
+                ? 'bg-neutral-900 text-white'
+                : 'text-[var(--patroner-ink-muted)] hover:text-[var(--patroner-ink)]'
+            }`}
+          >
+            Garment Vision{visionAnalyses.length > 0 ? ` (${visionAnalyses.length})` : ''}
           </button>
         </div>
         <button
           type="button"
           onClick={() => setBriefDrawerOpen(false)}
           aria-label="Close brief and AI drawer"
-          className="p-1 text-neutral-500 hover:text-neutral-900 rounded-xs hover:bg-neutral-200/70 cursor-pointer"
+          className="p-1 text-[var(--patroner-ink-muted)] hover:text-[var(--patroner-ink)] rounded-xs hover:bg-neutral-200/70 cursor-pointer shrink-0"
         >
           <X className="w-3.5 h-3.5" />
         </button>
@@ -342,8 +363,8 @@ export const StudioBriefAndAiDrawer: React.FC<StudioBriefAndAiDrawerProps> = ({
               <div className="flex items-center justify-between gap-2 pt-1 border-t border-neutral-200/80 text-[10px] text-neutral-500">
                 <span className="font-mono truncate">
                   {serverCapabilities?.activeModel
-                    ? `Model: ${serverCapabilities.activeModel} · Vision: Off`
-                    : 'Vision: Off (text brief only)'}
+                    ? `Model: ${serverCapabilities.activeModel} · Text brief only`
+                    : 'Text brief only (use Garment Vision tab for images)'}
                 </span>
                 <button
                   type="button"
@@ -522,10 +543,12 @@ export const StudioBriefAndAiDrawer: React.FC<StudioBriefAndAiDrawerProps> = ({
             )}
           </>
         )}
+
+        {drawerTab === 'vision' && <StudioVisionPanel />}
       </div>
 
       {/* Footer: Explicit Atelier Promotion Trigger */}
-      <div className="p-3 border-t border-neutral-200 bg-neutral-50 shrink-0 space-y-1.5">
+      <div className="p-3 border-t border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] shrink-0 space-y-1.5">
         <button
           type="button"
           data-testid="drawer-promote-atelier-btn"
@@ -535,7 +558,7 @@ export const StudioBriefAndAiDrawer: React.FC<StudioBriefAndAiDrawerProps> = ({
           Promote Selected Intent to Atelier
           <ArrowRight className="w-3.5 h-3.5" />
         </button>
-        <p className="text-[10px] text-neutral-500 text-center">
+        <p className="text-[10px] text-[var(--patroner-ink-muted)] text-center">
           Transfers confirmed fields only as an unapproved draft spec.
         </p>
       </div>

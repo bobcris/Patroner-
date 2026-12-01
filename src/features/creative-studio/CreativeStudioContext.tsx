@@ -20,6 +20,10 @@ import {
 import {
   AiServiceStatusInfo,
   ConceptVariationBatchResult,
+  VisionAnalysisBatchResult,
+  VisionAnalysisRequestOptions,
+  analyzeGarmentVision,
+  collectVisionFindings,
   fetchAiCapabilities,
   generateConceptVariations,
   resolveAiServiceAvailability
@@ -30,6 +34,7 @@ import {
   CreativeStudioDocument,
   CreativeStudioState,
   DerivedLayerTreeNode,
+  GarmentVisionAnalysis,
   LayerTransform,
   NormalizedCropRect,
   PaletteSwatch,
@@ -41,7 +46,8 @@ import {
   StudioAutosaveStatus,
   StudioCanvasCamera,
   StudioLayer,
-  StudioPersistenceMode
+  StudioPersistenceMode,
+  VisionFindingReviewDecision
 } from './types';
 import {
   buildPromotedDesignSpecDraft,
@@ -131,6 +137,32 @@ export interface CreativeStudioContextValue {
   isGeneratingVariations: boolean;
   lastAiBatchResult: ConceptVariationBatchResult | null;
 
+  // M04a Multimodal Fashion Vision state & review actions (TR-01-INC-03)
+  visionAnalyses: GarmentVisionAnalysis[];
+  activeVisionAnalysisId: string | null;
+  visionReviewByAnalysisId: Record<string, Record<string, VisionFindingReviewDecision>>;
+  isAnalyzingVision: boolean;
+  lastVisionResult: VisionAnalysisBatchResult | null;
+  visionStatusAnnouncement: string;
+  analyzeGarmentImages: (
+    files: readonly File[],
+    options?: Omit<VisionAnalysisRequestOptions, 'signal'>
+  ) => Promise<VisionAnalysisBatchResult>;
+  cancelVisionAnalysis: () => void;
+  selectVisionAnalysis: (analysisId: string | null) => void;
+  setVisionFindingDecision: (
+    analysisId: string,
+    findingId: string,
+    decision: VisionFindingReviewDecision
+  ) => void;
+  setAllVisionFindingsDecision: (
+    analysisId: string,
+    decision: VisionFindingReviewDecision,
+    filterEpistemic?: 'observed' | 'inferred' | 'unknown'
+  ) => void;
+  getBoardReferenceImageFiles: (assetIds: readonly string[]) => Promise<File[]>;
+  applyApprovedVisionFindingsToConcept: (analysisId: string) => { appliedCount: number };
+
   // Board initialization & explicit clear (D1 + D3)
   createEmptyMoodboard: () => void;
   loadAtelierStarterBoard: () => void;
@@ -214,6 +246,17 @@ export const CreativeStudioProvider: React.FC<{ children: React.ReactNode }> = (
   const [lastAiBatchResult, setLastAiBatchResult] = useState<ConceptVariationBatchResult | null>(null);
   const [serverCapabilities, setServerCapabilities] = useState<AiCapabilitiesSummary | null>(null);
   const [isCheckingCapabilities, setIsCheckingCapabilities] = useState<boolean>(false);
+
+  // M04a Multimodal Vision state (strictly non-authoritative creative review state)
+  const [visionAnalyses, setVisionAnalyses] = useState<GarmentVisionAnalysis[]>([]);
+  const [activeVisionAnalysisId, setActiveVisionAnalysisId] = useState<string | null>(null);
+  const [visionReviewByAnalysisId, setVisionReviewByAnalysisId] = useState<
+    Record<string, Record<string, VisionFindingReviewDecision>>
+  >({});
+  const [isAnalyzingVision, setIsAnalyzingVision] = useState<boolean>(false);
+  const [lastVisionResult, setLastVisionResult] = useState<VisionAnalysisBatchResult | null>(null);
+  const [visionStatusAnnouncement, setVisionStatusAnnouncement] = useState<string>('');
+  const visionAbortRef = useRef<AbortController | null>(null);
 
   const aiServiceStatus = useMemo(
     () => resolveAiServiceAvailability(undefined, serverCapabilities),
@@ -1037,6 +1080,173 @@ export const CreativeStudioProvider: React.FC<{ children: React.ReactNode }> = (
     [currentSpec, updateSpec]
   );
 
+  const analyzeGarmentImages = useCallback(
+    async (
+      files: readonly File[],
+      options?: Omit<VisionAnalysisRequestOptions, 'signal'>
+    ): Promise<VisionAnalysisBatchResult> => {
+      visionAbortRef.current?.abort();
+      const controller = new AbortController();
+      visionAbortRef.current = controller;
+
+      setIsAnalyzingVision(true);
+      setVisionStatusAnnouncement(
+        `Analyzing ${files.length} garment reference image${files.length === 1 ? '' : 's'} via M04a multimodal vision gateway.`
+      );
+
+      try {
+        const result = await analyzeGarmentVision(files, {
+          ...options,
+          signal: controller.signal
+        });
+        setLastVisionResult(result);
+
+        if (result.analysis) {
+          const completedAnalysis = result.analysis;
+          setVisionAnalyses(prev => [completedAnalysis, ...prev.slice(0, 7)]);
+          setActiveVisionAnalysisId(completedAnalysis.analysisId);
+          setVisionReviewByAnalysisId(prev => ({
+            ...prev,
+            [completedAnalysis.analysisId]: {}
+          }));
+          setVisionStatusAnnouncement(
+            `Garment visual interpretation completed with ${collectVisionFindings(completedAnalysis).length} findings pending designer review.`
+          );
+          // Refresh capability snapshot quietly so VERIFIED status is reflected accurately
+          void refreshServerCapabilities(false);
+        } else {
+          setVisionStatusAnnouncement(
+            result.errorMessage ?? result.statusNote ?? 'Garment vision analysis failed.'
+          );
+        }
+
+        return result;
+      } finally {
+        if (visionAbortRef.current === controller) {
+          visionAbortRef.current = null;
+        }
+        setIsAnalyzingVision(false);
+      }
+    },
+    [refreshServerCapabilities]
+  );
+
+  const cancelVisionAnalysis = useCallback(() => {
+    if (visionAbortRef.current) {
+      visionAbortRef.current.abort();
+      visionAbortRef.current = null;
+      setVisionStatusAnnouncement('Cancelled in-flight garment vision analysis request.');
+    }
+  }, []);
+
+  const selectVisionAnalysis = useCallback((analysisId: string | null) => {
+    setActiveVisionAnalysisId(analysisId);
+  }, []);
+
+  const setVisionFindingDecision = useCallback(
+    (analysisId: string, findingId: string, decision: VisionFindingReviewDecision) => {
+      setVisionReviewByAnalysisId(prev => ({
+        ...prev,
+        [analysisId]: {
+          ...(prev[analysisId] ?? {}),
+          [findingId]: decision
+        }
+      }));
+    },
+    []
+  );
+
+  const setAllVisionFindingsDecision = useCallback(
+    (
+      analysisId: string,
+      decision: VisionFindingReviewDecision,
+      filterEpistemic?: 'observed' | 'inferred' | 'unknown'
+    ) => {
+      setVisionAnalyses(currentAnalyses => {
+        const target = currentAnalyses.find(a => a.analysisId === analysisId);
+        if (!target) return currentAnalyses;
+        const findings = collectVisionFindings(target);
+        setVisionReviewByAnalysisId(prev => {
+          const nextForAnalysis: Record<string, VisionFindingReviewDecision> = {
+            ...(prev[analysisId] ?? {})
+          };
+          for (const f of findings) {
+            if (!filterEpistemic || f.epistemicStatus === filterEpistemic) {
+              nextForAnalysis[f.id] = decision;
+            }
+          }
+          return {
+            ...prev,
+            [analysisId]: nextForAnalysis
+          };
+        });
+        return currentAnalyses;
+      });
+    },
+    []
+  );
+
+  const getBoardReferenceImageFiles = useCallback(async (assetIds: readonly string[]): Promise<File[]> => {
+    const store = storeRef.current;
+    if (!store) return [];
+    const doc = docRef.current;
+    const files: File[] = [];
+    for (const assetId of assetIds) {
+      if (doc.purgedAssetIds.includes(assetId)) continue;
+      const meta = doc.assetsById[assetId];
+      const blob = await store.getAssetBlob(assetId);
+      if (!blob) continue;
+      const fileName = meta?.name || `${assetId}.png`;
+      const mimeType = meta?.mimeType || blob.type || 'image/png';
+      files.push(new File([blob], fileName, { type: mimeType }));
+    }
+    return files;
+  }, []);
+
+  /**
+   * Copies ONLY explicitly accepted M04a visual findings into the non-authoritative
+   * Creative Studio draft brief (`document.concept`).
+   * NEVER modifies `currentSpec` or `isApproved` in Pattern Atelier.
+   */
+  const applyApprovedVisionFindingsToConcept = useCallback(
+    (analysisId: string): { appliedCount: number } => {
+      const analysis = visionAnalyses.find(a => a.analysisId === analysisId);
+      if (!analysis) return { appliedCount: 0 };
+      const decisions = visionReviewByAnalysisId[analysisId] ?? {};
+      const accepted = collectVisionFindings(analysis).filter(f => decisions[f.id] === 'accepted');
+      if (accepted.length === 0) return { appliedCount: 0 };
+
+      const existingNotes = docRef.current.concept.constructionNotes;
+      const visionNoteEntries = accepted.map(
+        f => `[Vision ${f.epistemicStatus}] ${f.label}: ${f.description}`
+      );
+      const mergedNotes = Array.from(new Set([...existingNotes, ...visionNoteEntries])).slice(0, 20);
+
+      const patch: Partial<StructuredConceptAttributes> = {
+        constructionNotes: mergedNotes
+      };
+
+      // Only apply suggested color swatch if designer explicitly accepted the primaryColor finding
+      const primaryColorAccepted = decisions[analysis.colorAndPattern.primaryColor.id] === 'accepted';
+      if (primaryColorAccepted) {
+        patch.colorName = analysis.colorAndPattern.primaryColor.label.slice(0, 60);
+        if (
+          analysis.colorAndPattern.suggestedColorHex &&
+          /^#[0-9A-Fa-f]{6}$/.test(analysis.colorAndPattern.suggestedColorHex)
+        ) {
+          patch.colorHex = analysis.colorAndPattern.suggestedColorHex;
+        }
+      }
+
+      updateConcept(patch, true);
+      setVisionStatusAnnouncement(
+        `Applied ${accepted.length} accepted visual finding${accepted.length === 1 ? '' : 's'} to your Creative Studio draft brief. Active Pattern Atelier specification remains untouched.`
+      );
+      return { appliedCount: accepted.length };
+    },
+    [visionAnalyses, visionReviewByAnalysisId, updateConcept]
+  );
+
   const setStudioCamera = useCallback((camera: Partial<StudioCanvasCamera>) => {
     dispatch({ type: 'SET_CAMERA', camera });
   }, []);
@@ -1085,6 +1295,19 @@ export const CreativeStudioProvider: React.FC<{ children: React.ReactNode }> = (
       refreshServerCapabilities,
       isGeneratingVariations,
       lastAiBatchResult,
+      visionAnalyses,
+      activeVisionAnalysisId,
+      visionReviewByAnalysisId,
+      isAnalyzingVision,
+      lastVisionResult,
+      visionStatusAnnouncement,
+      analyzeGarmentImages,
+      cancelVisionAnalysis,
+      selectVisionAnalysis,
+      setVisionFindingDecision,
+      setAllVisionFindingsDecision,
+      getBoardReferenceImageFiles,
+      applyApprovedVisionFindingsToConcept,
       createEmptyMoodboard,
       loadAtelierStarterBoard,
       clearBoard,
@@ -1144,6 +1367,19 @@ export const CreativeStudioProvider: React.FC<{ children: React.ReactNode }> = (
       refreshServerCapabilities,
       isGeneratingVariations,
       lastAiBatchResult,
+      visionAnalyses,
+      activeVisionAnalysisId,
+      visionReviewByAnalysisId,
+      isAnalyzingVision,
+      lastVisionResult,
+      visionStatusAnnouncement,
+      analyzeGarmentImages,
+      cancelVisionAnalysis,
+      selectVisionAnalysis,
+      setVisionFindingDecision,
+      setAllVisionFindingsDecision,
+      getBoardReferenceImageFiles,
+      applyApprovedVisionFindingsToConcept,
       createEmptyMoodboard,
       loadAtelierStarterBoard,
       clearBoard,

@@ -262,6 +262,7 @@ export type AiFailureCategory =
   | 'timeout'
   | 'provider-failure'
   | 'validation-error'
+  | 'unsupported-model'
   | 'cancelled';
 
 export interface AiExecutionProvenance {
@@ -272,6 +273,170 @@ export interface AiExecutionProvenance {
   executedAt: string;
   latencyMs: number;
   requestId: string;
+}
+
+export type VisionEpistemicClass = 'observed' | 'inferred' | 'unknown';
+
+export type VisionViewRef = 'front' | 'back' | 'side' | 'detail' | 'multiple' | 'unknown';
+
+export type VisionFindingCategory =
+  | 'garment-classification'
+  | 'silhouette'
+  | 'proportions'
+  | 'neckline-collar'
+  | 'sleeves'
+  | 'length'
+  | 'seams'
+  | 'closures'
+  | 'pockets'
+  | 'decorative'
+  | 'material-appearance'
+  | 'color-pattern'
+  | 'design-feature'
+  | 'view-coverage';
+
+export type VisionCapabilityStatus =
+  | 'UNCONFIGURED'
+  | 'CONFIGURED_UNVERIFIED'
+  | 'VERIFIED'
+  | 'TEMPORARILY_UNAVAILABLE'
+  | 'UNSUPPORTED_MODEL'
+  | 'DISABLED'
+  | 'AUTHENTICATION_FAILURE'
+  | 'UNAUTHORIZED'
+  | 'RATE_LIMITED'
+  | 'PROVIDER_FAILURE'
+  | 'SERVER_UNAVAILABLE';
+
+export interface VisionFinding {
+  id: string;
+  category: VisionFindingCategory;
+  label: string;
+  description: string;
+  epistemicStatus: VisionEpistemicClass;
+  confidence: number | null;
+  confidenceIsCalibrated: false;
+  uncertaintyNote: string | null;
+  imageRef: string | null;
+  viewRef: VisionViewRef | null;
+  epistemicAdjustedByServer?: boolean;
+}
+
+export interface VisionSourceImageProvenance {
+  imageId: string;
+  fileName: string;
+  detectedFormat: 'image/jpeg' | 'image/png' | 'image/webp';
+  width: number;
+  height: number;
+  pixelCount: number;
+  sizeBytes: number;
+  sha256: string;
+  metadataStripped: boolean;
+  viewHint: VisionViewRef | null;
+}
+
+export interface VisionOperationProvenance {
+  operationId: string;
+  requestId: string;
+  providerId: string;
+  model: string;
+  promptVersion: string;
+  schemaVersion: 'patroner-garment-vision-v1';
+  promptHash: string;
+  executedAt: string;
+  latencyMs: number;
+}
+
+export interface VisionGovernanceInvariants {
+  m00Status: 'NOT_ACCEPTED';
+  isProductionReady: false;
+  isCertified: false;
+  externalCadInteroperabilityVerified: false;
+  cutOffsetSynthesizedInTs: false;
+  requiresHumanDesignerApproval: true;
+  authorityBoundary: 'NON_AUTHORITATIVE_VISUAL_INTERPRETATION';
+  multimodalVisionActive: true;
+  physicalFitValidated: false;
+  bodyMeasurementsGenerated: false;
+  exactFiberCompositionVerified: false;
+  m04bStatus: 'BLOCKED';
+}
+
+export interface GarmentVisionAnalysis {
+  schemaVersion: 'patroner-garment-vision-v1';
+  analysisId: string;
+  status: 'completed';
+  createdAt: string;
+  sourceImages: VisionSourceImageProvenance[];
+  garmentClassification: {
+    category: VisionFinding;
+    probableSubtype: VisionFinding;
+    viewCoverage: VisionViewRef[];
+  };
+  visualObservations: {
+    silhouette: VisionFinding;
+    proportions: VisionFinding;
+    necklineAndCollar: VisionFinding;
+    sleeves: VisionFinding;
+    garmentLength: VisionFinding;
+  };
+  constructionInterpretation: {
+    visibleSeams: VisionFinding[];
+    closuresAndFastenings: VisionFinding[];
+    pockets: VisionFinding[];
+    decorativeElements: VisionFinding[];
+    hiddenConstructionNote: string;
+  };
+  materialsAppearance: {
+    visibleTexture: VisionFinding;
+    drapeImpression: VisionFinding;
+    sheenAndWeightImpression: VisionFinding;
+    compositionDisclosure: string;
+  };
+  colorAndPattern: {
+    primaryColor: VisionFinding;
+    secondaryColors: VisionFinding[];
+    patternAndSurface: VisionFinding;
+    suggestedColorHex: string | null;
+  };
+  designFeatures: VisionFinding[];
+  uncertainties: Array<{
+    id: string;
+    area: string;
+    reason: string;
+    missingInformation: string;
+  }>;
+  limitations: string[];
+  provenance: VisionOperationProvenance;
+  approvalState: 'pending-review';
+  governance: VisionGovernanceInvariants;
+}
+
+export type VisionFindingReviewDecision = 'pending' | 'accepted' | 'rejected';
+
+export type VisionApprovalSummaryState =
+  | 'pending-review'
+  | 'partially-reviewed'
+  | 'approved-findings'
+  | 'rejected-findings';
+
+export interface AiVisionCapabilitiesSummary {
+  endpointImplemented: boolean;
+  modelSupportsVision: boolean;
+  supported: boolean;
+  availabilityStatus: VisionCapabilityStatus;
+  availabilityReason: string;
+  verifiedByVisionOperation: boolean;
+  lastVerifiedAt: string | null;
+  activeModel: string | null;
+  limits: {
+    maxFileBytes: number;
+    maxWidthPx: number;
+    maxHeightPx: number;
+    maxTotalPixels: number;
+    maxImagesPerRequest: number;
+    acceptedMimeTypes: string[];
+  };
 }
 
 export interface AiCapabilitiesSummary {
@@ -289,6 +454,7 @@ export interface AiCapabilitiesSummary {
   limitations: string[];
   lastCheckedAt: string | null;
   checkedLocallyAt: string;
+  vision?: AiVisionCapabilitiesSummary;
   errorMessage?: string;
 }
 

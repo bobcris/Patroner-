@@ -13,17 +13,35 @@ import type {
   AiFailureCategory,
   AiOperationOutcome,
   AiProviderAvailabilityStatus,
-  AiServiceAvailability
+  AiServiceAvailability,
+  AiVisionCapabilitiesSummary,
+  GarmentVisionAnalysis,
+  VisionApprovalSummaryState,
+  VisionCapabilityStatus,
+  VisionFinding,
+  VisionFindingReviewDecision,
+  VisionViewRef
 } from '../../features/creative-studio/types';
 
 /**
- * Canonical versioned server AI Gateway endpoints (TR-01-INC-02).
+ * Canonical versioned server AI Gateway endpoints (TR-01-INC-02 + TR-01-INC-03).
  * All provider credentials remain strictly server-side.
  */
 export const CANONICAL_AI_ENDPOINTS = Object.freeze({
   capabilities: '/api/v1/capabilities',
   concept: '/api/v1/ai/concept',
-  variations: '/api/v1/ai/variations'
+  variations: '/api/v1/ai/variations',
+  vision: '/api/v1/ai/vision'
+});
+
+export const VISION_UPLOAD_LIMITS = Object.freeze({
+  maxFileBytes: 8 * 1024 * 1024, // 8 MiB compressed per image
+  maxWidthPx: 4096,
+  maxHeightPx: 4096,
+  maxTotalPixels: 16_000_000,
+  maxImagesPerRequest: 4,
+  acceptedMimeTypes: ['image/jpeg', 'image/png', 'image/webp'] as readonly string[],
+  acceptedExtensions: ['.jpg', '.jpeg', '.png', '.webp'] as readonly string[]
 });
 
 export interface ConceptGenerationInput {
@@ -235,9 +253,37 @@ function classifyGatewayFailure(params: {
     };
   }
 
-  if (httpStatus === 400 || httpStatus === 413 || code === 'VALIDATION_ERROR' || code === 'PAYLOAD_TOO_LARGE') {
+  if (httpStatus === 501 || code === 'UNSUPPORTED_MODEL') {
     return {
-      errorCode: code || (httpStatus === 413 ? 'PAYLOAD_TOO_LARGE' : 'VALIDATION_ERROR'),
+      errorCode: 'UNSUPPORTED_MODEL',
+      providerStatus: providerStatusFromServer ?? 'PROVIDER_FAILURE',
+      failureCategory: 'unsupported-model',
+      httpStatus: 501,
+      retryable: false,
+      message:
+        envelope?.message ??
+        'Configured AI model does not support multimodal garment vision analysis.',
+      statusNote: 'Configured model does not support multimodal vision (HTTP 501). No visual analysis was completed.'
+    };
+  }
+
+  if (
+    httpStatus === 400 ||
+    httpStatus === 413 ||
+    httpStatus === 415 ||
+    code === 'VALIDATION_ERROR' ||
+    code === 'PAYLOAD_TOO_LARGE' ||
+    code === 'UNSUPPORTED_MEDIA_TYPE' ||
+    code === 'INVALID_IMAGE'
+  ) {
+    return {
+      errorCode:
+        code ||
+        (httpStatus === 413
+          ? 'PAYLOAD_TOO_LARGE'
+          : httpStatus === 415
+            ? 'UNSUPPORTED_MEDIA_TYPE'
+            : 'VALIDATION_ERROR'),
       providerStatus: providerStatusFromServer ?? 'PROVIDER_FAILURE',
       failureCategory: 'validation-error',
       httpStatus,
@@ -340,6 +386,24 @@ export async function fetchAiCapabilities(options?: {
         lastCheckedAt?: string | null;
         liveVerified?: boolean;
       };
+      vision?: {
+        endpointImplemented?: boolean;
+        modelSupportsVision?: boolean;
+        supported?: boolean;
+        availabilityStatus?: VisionCapabilityStatus;
+        availabilityReason?: string;
+        verifiedByVisionOperation?: boolean;
+        lastVerifiedAt?: string | null;
+        activeModel?: string | null;
+        limits?: {
+          maxFileBytes?: number;
+          maxWidthPx?: number;
+          maxHeightPx?: number;
+          maxTotalPixels?: number;
+          maxImagesPerRequest?: number;
+          acceptedMimeTypes?: string[];
+        };
+      };
       activeModel?: string;
       supportedModels?: string[];
       supportedOperations?: string[];
@@ -368,6 +432,31 @@ export async function fetchAiCapabilities(options?: {
       };
     }
 
+    const visionSummary: AiVisionCapabilitiesSummary | undefined = payload.vision?.availabilityStatus
+      ? {
+          endpointImplemented: Boolean(payload.vision.endpointImplemented),
+          modelSupportsVision: Boolean(payload.vision.modelSupportsVision),
+          supported: Boolean(payload.vision.supported),
+          availabilityStatus: payload.vision.availabilityStatus,
+          availabilityReason:
+            payload.vision.availabilityReason ?? 'Server reported multimodal vision capability status.',
+          verifiedByVisionOperation: Boolean(payload.vision.verifiedByVisionOperation),
+          lastVerifiedAt: payload.vision.lastVerifiedAt ?? null,
+          activeModel: typeof payload.vision.activeModel === 'string' ? payload.vision.activeModel : null,
+          limits: {
+            maxFileBytes: payload.vision.limits?.maxFileBytes ?? VISION_UPLOAD_LIMITS.maxFileBytes,
+            maxWidthPx: payload.vision.limits?.maxWidthPx ?? VISION_UPLOAD_LIMITS.maxWidthPx,
+            maxHeightPx: payload.vision.limits?.maxHeightPx ?? VISION_UPLOAD_LIMITS.maxHeightPx,
+            maxTotalPixels: payload.vision.limits?.maxTotalPixels ?? VISION_UPLOAD_LIMITS.maxTotalPixels,
+            maxImagesPerRequest:
+              payload.vision.limits?.maxImagesPerRequest ?? VISION_UPLOAD_LIMITS.maxImagesPerRequest,
+            acceptedMimeTypes: Array.isArray(payload.vision.limits?.acceptedMimeTypes)
+              ? payload.vision.limits.acceptedMimeTypes
+              : [...VISION_UPLOAD_LIMITS.acceptedMimeTypes]
+          }
+        }
+      : undefined;
+
     return {
       reachable: true,
       apiVersion: payload.apiVersion ?? 'v1',
@@ -385,7 +474,8 @@ export async function fetchAiCapabilities(options?: {
       demonstrationModeAvailable: payload.demonstrationModeAvailable !== false,
       limitations: Array.isArray(payload.limitations) ? payload.limitations : [],
       lastCheckedAt: payload.provider.lastCheckedAt ?? null,
-      checkedLocallyAt
+      checkedLocallyAt,
+      ...(visionSummary ? { vision: visionSummary } : {})
     };
   } catch (err) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
@@ -987,3 +1077,354 @@ export async function generateConceptVariations(
       'Generated 3 demonstration concept variations locally (zero network requests; uploaded images were not visually analyzed).'
   };
 }
+
+// ============================================================================
+// TR-01-INC-03 — M04a Multimodal Fashion Vision Client Boundary
+// ============================================================================
+
+export interface VisionUploadValidationResult {
+  valid: boolean;
+  errors: string[];
+  acceptedFiles: File[];
+}
+
+/**
+ * Client-side preflight validation for M04a garment vision image uploads.
+ * Authoritative security validation (magic bytes, decompression bomb protection, dimension/pixel limits)
+ * is ALWAYS enforced server-side as well.
+ */
+export function validateVisionUploadFiles(files: readonly File[]): VisionUploadValidationResult {
+  const errors: string[] = [];
+  const acceptedFiles: File[] = [];
+
+  if (!files || files.length === 0) {
+    return {
+      valid: false,
+      errors: ['Select at least one JPEG, PNG, or WebP garment image to analyze.'],
+      acceptedFiles: []
+    };
+  }
+
+  if (files.length > VISION_UPLOAD_LIMITS.maxImagesPerRequest) {
+    errors.push(
+      `Maximum ${VISION_UPLOAD_LIMITS.maxImagesPerRequest} garment images allowed per analysis request (selected ${files.length}).`
+    );
+  }
+
+  const bounded = files.slice(0, VISION_UPLOAD_LIMITS.maxImagesPerRequest);
+  for (const file of bounded) {
+    const lowerName = (file.name || '').toLowerCase();
+    const mime = (file.type || '').toLowerCase();
+
+    if (file.size <= 0) {
+      errors.push(`"${file.name || 'Unnamed file'}" is empty (0 bytes).`);
+      continue;
+    }
+
+    if (file.size > VISION_UPLOAD_LIMITS.maxFileBytes) {
+      errors.push(
+        `"${file.name}" exceeds the 8 MiB per-image limit (${(file.size / (1024 * 1024)).toFixed(1)} MiB).`
+      );
+      continue;
+    }
+
+    if (
+      mime === 'image/svg+xml' ||
+      lowerName.endsWith('.svg') ||
+      lowerName.endsWith('.html') ||
+      lowerName.endsWith('.htm')
+    ) {
+      errors.push(`"${file.name}" is rejected: SVG and HTML files are prohibited. Use JPEG, PNG, or WebP.`);
+      continue;
+    }
+
+    const mimeAllowed = VISION_UPLOAD_LIMITS.acceptedMimeTypes.includes(mime);
+    const extAllowed = VISION_UPLOAD_LIMITS.acceptedExtensions.some(ext => lowerName.endsWith(ext));
+    if (!mimeAllowed && !(mime === '' && extAllowed)) {
+      errors.push(
+        `"${file.name}" has unsupported format (${mime || 'unknown'}). Allowed formats: JPEG, PNG, WebP.`
+      );
+      continue;
+    }
+
+    acceptedFiles.push(file);
+  }
+
+  return {
+    valid: errors.length === 0 && acceptedFiles.length > 0,
+    errors,
+    acceptedFiles
+  };
+}
+
+export interface VisionAnalysisRequestOptions {
+  designerNote?: string;
+  garmentCategoryHint?: GarmentCategory;
+  viewHints?: VisionViewRef[];
+  endpointUrl?: string;
+  signal?: AbortSignal;
+}
+
+export interface VisionAnalysisBatchResult {
+  serviceAvailability: AiServiceAvailability;
+  operationOutcome: 'successful-ai-result' | 'failed-operation';
+  analyzedReferenceImages: boolean;
+  analysis: GarmentVisionAnalysis | null;
+  providerStatus: AiProviderAvailabilityStatus;
+  visionStatus: VisionCapabilityStatus;
+  failureCategory?: AiFailureCategory;
+  errorCode?: string;
+  retryable?: boolean;
+  statusNote: string;
+  errorMessage?: string;
+}
+
+function mapFailureCategoryToVisionStatus(
+  failureCategory: AiFailureCategory,
+  providerStatus: AiProviderAvailabilityStatus
+): VisionCapabilityStatus {
+  switch (failureCategory) {
+    case 'unconfigured':
+      return 'UNCONFIGURED';
+    case 'disabled':
+      return 'DISABLED';
+    case 'auth-failure':
+      return 'AUTHENTICATION_FAILURE';
+    case 'unauthorized':
+      return 'UNAUTHORIZED';
+    case 'rate-limited':
+      return 'RATE_LIMITED';
+    case 'unsupported-model':
+      return 'UNSUPPORTED_MODEL';
+    case 'server-unavailable':
+      return 'SERVER_UNAVAILABLE';
+    case 'timeout':
+    case 'cancelled':
+      return 'TEMPORARILY_UNAVAILABLE';
+    default:
+      return providerStatus === 'TEMPORARILY_DEGRADED' ? 'TEMPORARILY_UNAVAILABLE' : 'PROVIDER_FAILURE';
+  }
+}
+
+/**
+ * Invokes `POST /api/v1/ai/vision` with multipart/form-data image uploads and optional context.
+ * Strictly enforces C2 epistemic honesty:
+ * - Uploading an image does NOT imply successful AI analysis.
+ * - Live vision failures remain explicit failed operations with ZERO silent fallback or fake findings.
+ * - Every successful GarmentVisionAnalysis starts with `approvalState: 'pending-review'`.
+ */
+export async function analyzeGarmentVision(
+  files: readonly File[],
+  options?: VisionAnalysisRequestOptions
+): Promise<VisionAnalysisBatchResult> {
+  const preflight = validateVisionUploadFiles(files);
+  if (!preflight.valid) {
+    return {
+      serviceAvailability: 'configured-error',
+      operationOutcome: 'failed-operation',
+      analyzedReferenceImages: false,
+      analysis: null,
+      providerStatus: 'PROVIDER_FAILURE',
+      visionStatus: 'PROVIDER_FAILURE',
+      failureCategory: 'validation-error',
+      errorCode: 'VALIDATION_ERROR',
+      retryable: false,
+      statusNote: 'Upload validation failed before contacting the vision gateway. No visual analysis was performed.',
+      errorMessage: preflight.errors.join(' ')
+    };
+  }
+
+  const formData = new FormData();
+  for (const file of preflight.acceptedFiles) {
+    formData.append('images', file, file.name);
+  }
+
+  const contextPayload: {
+    designerNote?: string;
+    garmentCategoryHint?: GarmentCategory;
+    viewHints?: VisionViewRef[];
+  } = {};
+  if (options?.designerNote && options.designerNote.trim().length > 0) {
+    contextPayload.designerNote = options.designerNote.trim().slice(0, 1000);
+  }
+  if (options?.garmentCategoryHint) {
+    contextPayload.garmentCategoryHint = options.garmentCategoryHint;
+  }
+  if (options?.viewHints && options.viewHints.length > 0) {
+    contextPayload.viewHints = options.viewHints.slice(0, VISION_UPLOAD_LIMITS.maxImagesPerRequest);
+  }
+  if (Object.keys(contextPayload).length > 0) {
+    formData.append('context', JSON.stringify(contextPayload));
+  }
+
+  const url = options?.endpointUrl ?? CANONICAL_AI_ENDPOINTS.vision;
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      body: formData,
+      signal: options?.signal
+    });
+
+    if (!res.ok) {
+      const envelope = await tryParseJsonEnvelope(res);
+      const classified = classifyGatewayFailure({ httpStatus: res.status, envelope });
+      return {
+        serviceAvailability:
+          classified.failureCategory === 'unconfigured' || classified.failureCategory === 'disabled'
+            ? 'demonstration'
+            : 'configured-error',
+        operationOutcome: 'failed-operation',
+        analyzedReferenceImages: false,
+        analysis: null,
+        providerStatus: classified.providerStatus,
+        visionStatus: mapFailureCategoryToVisionStatus(
+          classified.failureCategory,
+          classified.providerStatus
+        ),
+        failureCategory: classified.failureCategory,
+        errorCode: classified.errorCode,
+        retryable: classified.retryable,
+        statusNote: classified.statusNote,
+        errorMessage: classified.message
+      };
+    }
+
+    const payload = (await res.json()) as {
+      ok?: boolean;
+      analyzedReferenceImages?: boolean;
+      analysis?: GarmentVisionAnalysis;
+    };
+
+    if (
+      !payload?.ok ||
+      !payload.analysis ||
+      payload.analysis.schemaVersion !== 'patroner-garment-vision-v1'
+    ) {
+      return {
+        serviceAvailability: 'configured-error',
+        operationOutcome: 'failed-operation',
+        analyzedReferenceImages: false,
+        analysis: null,
+        providerStatus: 'PROVIDER_FAILURE',
+        visionStatus: 'PROVIDER_FAILURE',
+        failureCategory: 'provider-failure',
+        errorCode: 'INVALID_PROVIDER_RESPONSE',
+        retryable: true,
+        statusNote: 'Vision gateway returned an invalid or incomplete GarmentVisionAnalysis payload.',
+        errorMessage: 'Malformed vision analysis response from server. No findings were applied.'
+      };
+    }
+
+    // Defensive client enforcement: every newly returned analysis starts pending designer review
+    const safeAnalysis: GarmentVisionAnalysis = {
+      ...payload.analysis,
+      approvalState: 'pending-review'
+    };
+
+    return {
+      serviceAvailability: 'configured-ready',
+      operationOutcome: 'successful-ai-result',
+      analyzedReferenceImages: true,
+      analysis: safeAnalysis,
+      providerStatus: 'AVAILABLE',
+      visionStatus: 'VERIFIED',
+      statusNote: `Completed visual garment interpretation via ${safeAnalysis.provenance.model} (${safeAnalysis.sourceImages.length} image${safeAnalysis.sourceImages.length === 1 ? '' : 's'}). Review each finding before applying to your studio brief.`
+    };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    const msg = err instanceof Error ? err.message : 'Network request failed';
+    const classified = classifyGatewayFailure({
+      httpStatus: null,
+      fallbackMessage: msg,
+      isAbort,
+      isNetworkError: !isAbort
+    });
+    return {
+      serviceAvailability: 'configured-error',
+      operationOutcome: 'failed-operation',
+      analyzedReferenceImages: false,
+      analysis: null,
+      providerStatus: classified.providerStatus,
+      visionStatus: mapFailureCategoryToVisionStatus(
+        classified.failureCategory,
+        classified.providerStatus
+      ),
+      failureCategory: classified.failureCategory,
+      errorCode: classified.errorCode,
+      retryable: classified.retryable,
+      statusNote: classified.statusNote,
+      errorMessage: classified.message
+    };
+  }
+}
+
+/**
+ * Flattens all reviewable VisionFinding items from a GarmentVisionAnalysis in deterministic order.
+ */
+export function collectVisionFindings(analysis: GarmentVisionAnalysis): VisionFinding[] {
+  return [
+    analysis.garmentClassification.category,
+    analysis.garmentClassification.probableSubtype,
+    analysis.visualObservations.silhouette,
+    analysis.visualObservations.proportions,
+    analysis.visualObservations.necklineAndCollar,
+    analysis.visualObservations.sleeves,
+    analysis.visualObservations.garmentLength,
+    ...analysis.constructionInterpretation.visibleSeams,
+    ...analysis.constructionInterpretation.closuresAndFastenings,
+    ...analysis.constructionInterpretation.pockets,
+    ...analysis.constructionInterpretation.decorativeElements,
+    analysis.materialsAppearance.visibleTexture,
+    analysis.materialsAppearance.drapeImpression,
+    analysis.materialsAppearance.sheenAndWeightImpression,
+    analysis.colorAndPattern.primaryColor,
+    ...analysis.colorAndPattern.secondaryColors,
+    analysis.colorAndPattern.patternAndSurface,
+    ...analysis.designFeatures
+  ];
+}
+
+/**
+ * Derives designer review progress without mutating server-stamped `analysis.approvalState`.
+ */
+export function deriveVisionApprovalSummary(
+  analysis: GarmentVisionAnalysis,
+  decisions: Readonly<Record<string, VisionFindingReviewDecision>> | undefined
+): {
+  state: VisionApprovalSummaryState;
+  totalCount: number;
+  acceptedCount: number;
+  rejectedCount: number;
+  pendingCount: number;
+} {
+  const all = collectVisionFindings(analysis);
+  let acceptedCount = 0;
+  let rejectedCount = 0;
+  for (const finding of all) {
+    const d = decisions?.[finding.id] ?? 'pending';
+    if (d === 'accepted') acceptedCount += 1;
+    else if (d === 'rejected') rejectedCount += 1;
+  }
+  const pendingCount = Math.max(0, all.length - acceptedCount - rejectedCount);
+
+  let state: VisionApprovalSummaryState = 'pending-review';
+  if (acceptedCount === 0 && rejectedCount === 0) {
+    state = 'pending-review';
+  } else if (pendingCount > 0) {
+    state = 'partially-reviewed';
+  } else if (acceptedCount > 0) {
+    state = 'approved-findings';
+  } else {
+    state = 'rejected-findings';
+  }
+
+  return {
+    state,
+    totalCount: all.length,
+    acceptedCount,
+    rejectedCount,
+    pendingCount
+  };
+}
+

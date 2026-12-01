@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import crypto from 'node:crypto';
 import express, { type NextFunction, type Request, type Response, type Router } from 'express';
 import { PRESET_FABRICS } from '../src/domain/design/preset-fabrics';
 import type { DesignSpecification } from '../src/types';
@@ -16,6 +17,20 @@ import {
   SERVER_GOVERNANCE_INVARIANTS,
   VariationsRequestSchema
 } from './schemas/ai-schemas';
+import {
+  SERVER_VISION_GOVERNANCE_INVARIANTS,
+  VisionRequestContextSchema,
+  VisionSourceImageProvenance,
+  buildValidatedGarmentVisionAnalysis
+} from './schemas/vision-schemas';
+import {
+  ImageValidationError,
+  VISION_IMAGE_LIMITS,
+  ValidatedNormalizedImage,
+  validateAndNormalizeImageBuffer,
+  withScopedVisionTempWorkspace
+} from './vision/image-validator';
+import { MultipartParseError, parseMultipartUpload } from './vision/multipart-parser';
 import {
   AiProvider,
   GeminiAiProvider,
@@ -36,6 +51,7 @@ export interface AiGatewayRouterOptions {
   readonly provider?: AiProvider;
   readonly rateLimiter?: RateLimiterInstance;
   readonly maxRequestBytes?: number;
+  readonly visionTempBaseDir?: string;
   readonly logger?: SafeLogger;
 }
 
@@ -211,17 +227,36 @@ export function createAiGatewayRouter(options: AiGatewayRouterOptions = {}): Rou
           lastCheckedAt: snapshot.lastCheckedAt,
           liveVerified: snapshot.liveVerified
         },
-        supportedOperations: ['concept', 'variations'],
+        vision: {
+          endpointImplemented: true,
+          modelSupportsVision: snapshot.vision.modelSupportsVision,
+          supported: snapshot.vision.supported,
+          availabilityStatus: snapshot.vision.availabilityStatus,
+          availabilityReason: snapshot.vision.availabilityReason,
+          verifiedByVisionOperation: snapshot.vision.verifiedByVisionOperation,
+          lastVerifiedAt: snapshot.vision.lastVerifiedAt,
+          activeModel: snapshot.vision.activeModel,
+          limits: {
+            maxFileBytes: VISION_IMAGE_LIMITS.maxFileBytes,
+            maxWidthPx: VISION_IMAGE_LIMITS.maxWidthPx,
+            maxHeightPx: VISION_IMAGE_LIMITS.maxHeightPx,
+            maxTotalPixels: VISION_IMAGE_LIMITS.maxTotalPixels,
+            maxImagesPerRequest: VISION_IMAGE_LIMITS.maxImagesPerRequest,
+            acceptedMimeTypes: ['image/jpeg', 'image/png', 'image/webp']
+          }
+        },
+        supportedOperations: ['concept', 'variations', 'vision'],
         supportedModels: snapshot.supportedModels,
         activeModel: snapshot.activeModel,
         limitations: [
-          'Multimodal image vision analysis is not active in TR-01-INC-02 (deferred to M04a).',
-          'All AI outputs are non-authoritative proposals requiring explicit human designer approval.',
+          'Text-generation capability probes do not prove multimodal vision availability; vision is marked VERIFIED only after a live image analysis succeeds.',
+          'All AI text and M04a vision outputs are non-authoritative proposals requiring explicit human designer review and approval.',
+          'M04a visual interpretation cannot establish exact fiber composition, hidden internal construction, body measurements, or physical fit.',
           'Authentication and multi-tenant isolation are not implemented in this single-workspace gateway.',
           'Authoritative geometry, grading, cut-path synthesis, and physical-fit certification remain governed by frozen engineering paths.'
         ],
         demonstrationModeAvailable: true,
-        multimodalVisionSupported: false,
+        multimodalVisionSupported: snapshot.vision.supported,
         securityPosture: {
           serverOnlyCredentials: true,
           authenticationImplemented: false,
@@ -527,6 +562,228 @@ export function createAiGatewayRouter(options: AiGatewayRouterOptions = {}): Rou
         err instanceof ProviderInvocationError ? err : classifyProviderError(err);
       logger({
         event: 'api_variations_error',
+        requestId,
+        method: req.method,
+        path: req.path,
+        statusCode: classified.httpStatus,
+        latencyMs: Date.now() - startedAt,
+        errorCode: classified.errorCode,
+        providerStatus: classified.providerStatus
+      });
+      if (!res.writableEnded) {
+        sendErrorEnvelope(res, classified.httpStatus, {
+          requestId,
+          errorCode: classified.errorCode,
+          providerStatus: classified.providerStatus,
+          message: classified.message,
+          retryable: classified.retryable
+        });
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
+  /**
+   * POST /api/v1/ai/vision
+   * M04a Multimodal Fashion Vision endpoint accepting bounded multipart/form-data image uploads
+   * (1-4 JPEG/PNG/WebP files <= 8 MiB each, <= 4096x4096, <= 16 MP) and optional analysis context.
+   * Never persists images to cloud storage and unconditionally cleans up scoped temp files/buffers.
+   */
+  router.post('/v1/ai/vision', rateLimiter.middleware, async (req: Request, res: Response) => {
+    const requestId = res.locals.requestId as string;
+    const operationId = `visop_${crypto.randomBytes(8).toString('hex')}`;
+    const startedAt = Date.now();
+    const { signal, cleanup } = attachClientAbortSignal(res);
+
+    const maxTotalMultipartBytes =
+      VISION_IMAGE_LIMITS.maxImagesPerRequest * VISION_IMAGE_LIMITS.maxFileBytes +
+      VISION_IMAGE_LIMITS.maxMultipartOverheadBytes;
+
+    try {
+      const parsedUpload = await parseMultipartUpload(req, {
+        maxFiles: VISION_IMAGE_LIMITS.maxImagesPerRequest,
+        maxFileBytes: VISION_IMAGE_LIMITS.maxFileBytes,
+        maxTotalBytes: maxTotalMultipartBytes,
+        signal
+      });
+
+      if (parsedUpload.files.length === 0) {
+        sendErrorEnvelope(res, 400, {
+          requestId,
+          errorCode: 'VALIDATION_ERROR',
+          providerStatus: 'PROVIDER_FAILURE',
+          message: 'At least one JPEG, PNG, or WebP garment reference image is required.',
+          retryable: false
+        });
+        return;
+      }
+
+      // Parse optional analysis context JSON field
+      let parsedContextRaw: unknown = {};
+      if (parsedUpload.fields.context && parsedUpload.fields.context.trim().length > 0) {
+        try {
+          parsedContextRaw = JSON.parse(parsedUpload.fields.context);
+        } catch {
+          for (const f of parsedUpload.files) f.buffer.fill(0);
+          sendErrorEnvelope(res, 400, {
+            requestId,
+            errorCode: 'VALIDATION_ERROR',
+            providerStatus: 'PROVIDER_FAILURE',
+            message: 'Malformed JSON in optional "context" form field.',
+            retryable: false
+          });
+          return;
+        }
+      } else if (parsedUpload.fields.designerNote) {
+        parsedContextRaw = { designerNote: parsedUpload.fields.designerNote };
+      }
+
+      const contextValidation = VisionRequestContextSchema.safeParse(parsedContextRaw);
+      if (!contextValidation.success) {
+        for (const f of parsedUpload.files) f.buffer.fill(0);
+        const details = contextValidation.error.issues.map(issue => ({
+          path: issue.path.join('.') || 'context',
+          message: issue.message
+        }));
+        sendErrorEnvelope(res, 400, {
+          requestId,
+          errorCode: 'VALIDATION_ERROR',
+          providerStatus: 'PROVIDER_FAILURE',
+          message: 'Vision analysis context failed validation.',
+          retryable: false,
+          details
+        });
+        return;
+      }
+
+      const analysis = await withScopedVisionTempWorkspace(
+        requestId,
+        async workspace => {
+          const validatedImages: ValidatedNormalizedImage[] = [];
+          try {
+            for (let i = 0; i < parsedUpload.files.length; i++) {
+              const part = parsedUpload.files[i];
+              const validated = validateAndNormalizeImageBuffer({
+                buffer: part.buffer,
+                fileName: part.fileName,
+                suppliedMimeType: part.mimeType,
+                imageIndex: i
+              });
+              // Wipe raw uploaded buffer immediately after normalization
+              part.buffer.fill(0);
+              workspace.stageNormalizedImage(validated);
+              validatedImages.push(validated);
+            }
+          } catch (err) {
+            for (const part of parsedUpload.files) part.buffer.fill(0);
+            for (const img of validatedImages) img.normalizedBuffer.fill(0);
+            throw err;
+          }
+
+          const execution = await provider.analyzeGarmentVision(
+            {
+              images: validatedImages,
+              context: contextValidation.data
+            },
+            { requestId, operationId, signal }
+          );
+
+          const sourceImages: VisionSourceImageProvenance[] = validatedImages.map((img, idx) => ({
+            imageId: img.imageId,
+            fileName: img.fileName,
+            detectedFormat: img.detectedFormat,
+            width: img.width,
+            height: img.height,
+            pixelCount: img.pixelCount,
+            sizeBytes: img.normalizedSizeBytes,
+            sha256: img.sha256,
+            metadataStripped: img.metadataStripped,
+            viewHint: contextValidation.data.viewHints?.[idx] ?? null
+          }));
+
+          return buildValidatedGarmentVisionAnalysis({
+            analysisId: `vis_${crypto.randomBytes(8).toString('hex')}`,
+            createdAt: execution.provenance.executedAt,
+            sourceImages,
+            providerOutput: execution.output,
+            provenance: execution.provenance
+          });
+        },
+        options.visionTempBaseDir
+      );
+
+      logger({
+        event: 'api_vision_success',
+        requestId,
+        method: req.method,
+        path: req.path,
+        statusCode: 200,
+        latencyMs: Date.now() - startedAt,
+        providerStatus: 'AVAILABLE',
+        model: analysis.provenance.model
+      });
+
+      res.status(200).json({
+        ok: true,
+        apiVersion: 'v1',
+        requestId,
+        serviceAvailability: 'configured-ready',
+        operationOutcome: 'successful-ai-result',
+        analyzedReferenceImages: true,
+        analysis,
+        governance: SERVER_VISION_GOVERNANCE_INVARIANTS
+      });
+    } catch (err) {
+      if (err instanceof MultipartParseError) {
+        logger({
+          event: 'api_vision_multipart_error',
+          requestId,
+          method: req.method,
+          path: req.path,
+          statusCode: err.statusCode,
+          latencyMs: Date.now() - startedAt,
+          errorCode: err.errorCode
+        });
+        if (!res.writableEnded) {
+          sendErrorEnvelope(res, err.statusCode, {
+            requestId,
+            errorCode: err.errorCode,
+            providerStatus: err.errorCode === 'REQUEST_CANCELLED' ? 'TEMPORARILY_DEGRADED' : 'PROVIDER_FAILURE',
+            message: err.message,
+            retryable: err.errorCode === 'REQUEST_CANCELLED'
+          });
+        }
+        return;
+      }
+
+      if (err instanceof ImageValidationError) {
+        logger({
+          event: 'api_vision_image_validation_error',
+          requestId,
+          method: req.method,
+          path: req.path,
+          statusCode: err.statusCode,
+          latencyMs: Date.now() - startedAt,
+          errorCode: err.errorCode
+        });
+        if (!res.writableEnded) {
+          sendErrorEnvelope(res, err.statusCode, {
+            requestId,
+            errorCode: err.errorCode,
+            providerStatus: 'PROVIDER_FAILURE',
+            message: err.message,
+            retryable: false,
+            details: [{ path: 'images', message: err.reasonCode }]
+          });
+        }
+        return;
+      }
+
+      const classified =
+        err instanceof ProviderInvocationError ? err : classifyProviderError(err);
+      logger({
+        event: 'api_vision_provider_error',
         requestId,
         method: req.method,
         path: req.path,
