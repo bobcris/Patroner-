@@ -25,91 +25,90 @@ export const DEFAULT_ADMIN_ROUTE: AdminRouteTarget = Object.freeze({
 });
 
 /**
- * Dataset Atelier sub-module navigation tree.
- * Only `dataset-dashboard` is active in AD-01; all subsequent operational
- * workflows remain explicitly planned and unavailable until separately authorized.
+ * Dataset Atelier sub-module navigation tree (PATRONER-DA-MASTER-01).
+ * Graph Workspace is the visual-first default view at `/admin/dataset-atelier`.
  */
 export const DATASET_ATELIER_SUBMODULES: readonly DatasetAtelierSubModuleDefinition[] = Object.freeze([
   {
-    id: 'dataset-dashboard',
-    label: 'Dataset Dashboard',
-    shortLabel: 'Dashboard',
+    id: 'graph-workspace',
+    label: 'Graph Workspace',
+    shortLabel: 'Graph',
     path: '/admin/dataset-atelier',
     status: 'active',
     summary:
-      'Active operational overview of PGQ-001 dataset identity, evidence separation principles, readiness status, and planned module entry points.'
+      'Visual-first interactive node canvas connecting PGQ-001 garments, E1 photographs, E2 human reviews, E3 original patterns, and benchmark splits.'
+  },
+  {
+    id: 'dataset-gallery',
+    label: 'Dataset Gallery',
+    shortLabel: 'Gallery',
+    path: '/admin/dataset-atelier/dataset-gallery',
+    status: 'active',
+    summary:
+      'Adaptive visual garment grid with multi-facet filtering, quick preview, and side-by-side garment comparison.'
   },
   {
     id: 'garment-registry',
     label: 'Garment Registry',
     shortLabel: 'Garments',
     path: '/admin/dataset-atelier/garment-registry',
-    status: 'planned',
+    status: 'active',
     summary:
-      'Rights-cleared physical garment catalog, ownership provenance, SKU/garment IDs, and physical inventory metadata.',
-    plannedScopeNote:
-      'Garment Registry creation, editing, and persistence workflows are not implemented in AD-01. No persistent garment database exists yet.',
-    futureIncrementHint: 'Planned for a subsequent authorized Dataset Atelier increment (DA-02+).'
+      'Rights-cleared physical garment catalog with deterministic PGQ-001 IDs, revision history, and protected lifecycle transitions.'
   },
   {
     id: 'visual-capture-studio',
-    label: 'Visual Capture Studio',
-    shortLabel: 'Visual Capture',
+    label: 'Visual Capture & Evidence',
+    shortLabel: 'Evidence Studio',
     path: '/admin/dataset-atelier/visual-capture-studio',
-    status: 'planned',
+    status: 'active',
     summary:
-      'Controlled workshop photograph intake, view-angle verification (front/back/detail), SHA-256 hashing, and EXIF/rights clearance logging.',
-    plannedScopeNote:
-      'Image upload, ingestion, capture verification, and media storage backends are not implemented in AD-01.',
-    futureIncrementHint: 'Requires authorized media storage and evidence-ingestion implementation.'
+      'Controlled workshop photograph intake (E1) with magic-byte validation, original preservation, EXIF-stripped previews, SHA-256 digests, and zoomable inspection.'
   },
   {
     id: 'technical-pattern-vault',
     label: 'Technical Pattern Vault',
     shortLabel: 'Pattern Vault',
     path: '/admin/dataset-atelier/technical-pattern-vault',
-    status: 'planned',
+    status: 'active',
     summary:
-      'Read-protected archive for original workshop production patterns (E3 ground truth), strictly isolated from AI reconstructions.',
-    plannedScopeNote:
-      'Technical pattern vault storage and DXF, PDF, AI, or SVG file parsing are not implemented in AD-01.',
-    futureIncrementHint: 'Requires authorized secure vault storage and ground-truth ingestion contracts.'
+      'Archive for original workshop production patterns (E3 ground truth), strictly separated from AI reconstructions and derived patterns.'
   },
   {
     id: 'annotation-workspace',
     label: 'Annotation Workspace',
     shortLabel: 'Annotations',
     path: '/admin/dataset-atelier/annotation-workspace',
-    status: 'planned',
+    status: 'active',
     summary:
-      'Structured independent human garment labeling for category, silhouette, visible construction details, closures, and visual material cues.',
-    plannedScopeNote:
-      'Human annotation forms, reviewer assignment, and blind dual-review workflows are not implemented in AD-01.',
-    futureIncrementHint: 'Requires authorized annotation schema persistence and reviewer identity controls.'
+      'Image-first independent human garment labeling (E2) with visual region pins, 20-field taxonomy, and blind dual-review isolation.'
   },
   {
     id: 'review-adjudication',
     label: 'Review & Adjudication',
     shortLabel: 'Adjudication',
     path: '/admin/dataset-atelier/review-adjudication',
-    status: 'planned',
+    status: 'active',
     summary:
-      'Disagreement resolution between independent human reviewers and sign-off of gold-standard consensus annotations.',
-    plannedScopeNote:
-      'Adjudication queues, inter-annotator agreement checks, and consensus lock workflows are not implemented in AD-01.',
-    futureIncrementHint: 'Requires authorized dual-review annotation records prior to adjudication.'
+      'Side-by-side disagreement comparison between Reviewer A and Reviewer B with consensus sign-off preserving original submissions.'
+  },
+  {
+    id: 'dataset-dashboard',
+    label: 'Overview & Integrity',
+    shortLabel: 'Integrity',
+    path: '/admin/dataset-atelier/dataset-dashboard',
+    status: 'active',
+    summary:
+      'PGQ-001 collection progress against the 70-garment target, live disk SHA-256 integrity verification, audit log, and manifest export.'
   },
   {
     id: 'benchmark-laboratory',
     label: 'Benchmark Laboratory',
-    shortLabel: 'Benchmarks',
+    shortLabel: 'Benchmark Lab',
     path: '/admin/dataset-atelier/benchmark-laboratory',
-    status: 'planned',
+    status: 'active',
     summary:
-      'Controlled dataset partitioning (development / qualification / holdout) and repeatable multimodal vision model evaluation.',
-    plannedScopeNote:
-      'Dataset partitioning UI, benchmark execution runners, model switching, and qualification scoring are not implemented in AD-01.',
-    futureIncrementHint: 'Blocked until rights-cleared PGQ-001 photographs and human annotations are established.'
+      'Garment-level dataset partitioning (development / qualification / holdout), immutable SHA-256 snapshots, and truthful qualification gates.'
   }
 ]);
 
@@ -503,7 +502,10 @@ export function parseAdminPath(pathname: string): AdminRouteTarget | null {
   const second = segments[1];
 
   if (first === 'dataset-atelier') {
-    if (!second || second === 'dashboard' || second === 'dataset-dashboard') {
+    if (!second || second === 'graph' || second === 'graph-workspace') {
+      return { moduleId: 'dataset-atelier', subModuleId: 'graph-workspace' };
+    }
+    if (second === 'dashboard' || second === 'overview' || second === 'dataset-dashboard') {
       return { moduleId: 'dataset-atelier', subModuleId: 'dataset-dashboard' };
     }
     const matchedSub = DATASET_ATELIER_SUBMODULES.find(s => s.id === second);
@@ -512,7 +514,7 @@ export function parseAdminPath(pathname: string): AdminRouteTarget | null {
     }
     return {
       moduleId: 'dataset-atelier',
-      subModuleId: 'dataset-dashboard',
+      subModuleId: 'graph-workspace',
       unknownPath: cleaned
     };
   }
@@ -535,7 +537,7 @@ export function parseAdminPath(pathname: string): AdminRouteTarget | null {
  */
 export function formatAdminPath(target: AdminRouteTarget): string {
   if (target.moduleId === 'dataset-atelier') {
-    const subId = target.subModuleId ?? 'dataset-dashboard';
+    const subId = target.subModuleId ?? 'graph-workspace';
     const sub = getDatasetAtelierSubModuleById(subId);
     return sub.path;
   }
@@ -574,13 +576,13 @@ export function buildAdminBreadcrumbs(target: AdminRouteTarget): readonly AdminB
   }
 
   if (target.moduleId === 'dataset-atelier') {
-    const subId = target.subModuleId ?? 'dataset-dashboard';
+    const subId = target.subModuleId ?? 'graph-workspace';
     const sub = getDatasetAtelierSubModuleById(subId);
     crumbs.push({
       id: 'dataset-atelier',
       label: 'Dataset Atelier',
-      target: { moduleId: 'dataset-atelier', subModuleId: 'dataset-dashboard' },
-      isCurrent: subId === 'dataset-dashboard' && !target.unknownPath
+      target: { moduleId: 'dataset-atelier', subModuleId: 'graph-workspace' },
+      isCurrent: subId === 'graph-workspace' && !target.unknownPath
     });
     if (target.unknownPath) {
       crumbs.push({
@@ -588,7 +590,7 @@ export function buildAdminBreadcrumbs(target: AdminRouteTarget): readonly AdminB
         label: 'Unrecognized Section',
         isCurrent: true
       });
-    } else if (subId !== 'dataset-dashboard') {
+    } else if (subId !== 'graph-workspace') {
       crumbs.push({
         id: sub.id,
         label: sub.label,

@@ -30,8 +30,12 @@ import {
 } from './admin-registry';
 import type { AdminModuleId, AdminRouteTarget } from './types';
 import { PlatformOverviewPage } from './PlatformOverviewPage';
-import { DatasetAtelierDashboard } from './DatasetAtelierDashboard';
 import { AdminStateNotice } from './AdminStateNotice';
+import {
+  DatasetAtelierProvider,
+  useDatasetAtelier
+} from '../dataset-atelier/DatasetAtelierContext';
+import { DatasetAtelierWorkspace } from '../dataset-atelier/DatasetAtelierWorkspace';
 
 function renderModuleIcon(moduleId: AdminModuleId): React.ReactNode {
   switch (moduleId) {
@@ -58,8 +62,9 @@ export interface AdminDashboardShellProps {
  * Central Patroner Administration Dashboard Shell (AD-01).
  * Hosted cleanly inside VisualStudioShell without creating a duplicate application shell.
  */
-export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({ onAnnounce }) => {
+const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnounce }) => {
   const { adminRoute, setAdminRoute, closeAdminDashboard } = useViewportInteraction();
+  const { workspace: datasetWorkspace } = useDatasetAtelier();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [capabilities, setCapabilities] = useState<AiCapabilitiesSummary | null>(null);
@@ -116,7 +121,7 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({ onAnno
           ? getDatasetAtelierSubModuleById(target.subModuleId)
           : null;
       onAnnounce?.(
-        sub && sub.id !== 'dataset-dashboard'
+        sub && sub.id !== 'graph-workspace'
           ? `Administration: ${mod.label} — ${sub.label}`
           : `Administration: ${mod.label}`
       );
@@ -127,7 +132,7 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({ onAnno
   const activeModule = getAdminModuleById(adminRoute.moduleId);
   const activeDatasetSubModule =
     adminRoute.moduleId === 'dataset-atelier'
-      ? getDatasetAtelierSubModuleById(adminRoute.subModuleId ?? 'dataset-dashboard')
+      ? getDatasetAtelierSubModuleById(adminRoute.subModuleId ?? 'graph-workspace')
       : null;
   const breadcrumbs = buildAdminBreadcrumbs(adminRoute);
   const canonicalRoutePath = formatAdminPath(adminRoute);
@@ -169,7 +174,7 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({ onAnno
               const isDatasetRootActive =
                 mod.id === 'dataset-atelier' &&
                 isCurrentModule &&
-                (adminRoute.subModuleId ?? 'dataset-dashboard') === 'dataset-dashboard';
+                (adminRoute.subModuleId ?? 'graph-workspace') === 'graph-workspace';
 
               return (
                 <li key={mod.id} className="space-y-0.5">
@@ -188,7 +193,7 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({ onAnno
                     onClick={() =>
                       handleNavigate(
                         mod.id === 'dataset-atelier'
-                          ? { moduleId: 'dataset-atelier', subModuleId: 'dataset-dashboard' }
+                          ? { moduleId: 'dataset-atelier', subModuleId: 'graph-workspace' }
                           : { moduleId: mod.id }
                       )
                     }
@@ -225,7 +230,7 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({ onAnno
                         const isSubCurrent =
                           adminRoute.moduleId === 'dataset-atelier' &&
                           !adminRoute.unknownPath &&
-                          (adminRoute.subModuleId ?? 'dataset-dashboard') === sub.id;
+                          (adminRoute.subModuleId ?? 'graph-workspace') === sub.id;
                         const isPlanned = sub.status === 'planned';
                         return (
                           <li key={sub.id}>
@@ -411,96 +416,90 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({ onAnno
           </span>
         </div>
 
-        {/* Scrollable Viewport */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-4 py-6 lg:px-8 lg:py-7">
-          <div className="max-w-6xl mx-auto">
-            {adminRoute.unknownPath ? (
-              <AdminStateNotice
-                variant="unavailable"
-                testId="admin-unknown-route-notice"
-                title="Administrative Route Not Recognized"
-                statusTag="Route Unavailable"
-                description={`The requested path "${adminRoute.unknownPath}" does not match any active or registered Patroner administrative module.`}
-                actionLabel="Return to Platform Overview"
-                onAction={() => handleNavigate({ moduleId: 'platform-overview' })}
-              />
-            ) : adminRoute.moduleId === 'platform-overview' ? (
-              <PlatformOverviewPage
-                capabilities={capabilities}
-                capabilitiesLoading={capabilitiesLoading}
-                capabilitiesError={capabilitiesError}
-                onRefreshCapabilities={() => void loadCapabilities()}
-                onNavigateAdmin={handleNavigate}
-              />
-            ) : adminRoute.moduleId === 'dataset-atelier' &&
-              activeDatasetSubModule?.id === 'dataset-dashboard' ? (
-              <DatasetAtelierDashboard onNavigateAdmin={handleNavigate} />
-            ) : adminRoute.moduleId === 'dataset-atelier' && activeDatasetSubModule ? (
-              <div className="space-y-5">
-                <header className="pb-4 border-b border-[var(--patroner-border)] space-y-1">
-                  <p className="text-[11px] font-mono uppercase tracking-wider text-[var(--patroner-ink-muted)]">
-                    Dataset Atelier · Planned Sub-Module
-                  </p>
-                  <h1 className="font-serif text-3xl font-semibold text-[var(--patroner-ink)]">
-                    {activeDatasetSubModule.label}
-                  </h1>
-                  <p className="text-xs text-[var(--patroner-ink-muted)] max-w-2xl">
-                    {activeDatasetSubModule.summary}
-                  </p>
-                </header>
-
+        {/* Active Viewport: Full-bleed Dataset Atelier Workspace or Scrolled Admin Page */}
+        {!adminRoute.unknownPath &&
+        adminRoute.moduleId === 'dataset-atelier' &&
+        activeDatasetSubModule ? (
+          <DatasetAtelierWorkspace
+            activeSubModuleId={activeDatasetSubModule.id}
+            onSelectSubModule={subModuleId =>
+              handleNavigate({ moduleId: 'dataset-atelier', subModuleId })
+            }
+          />
+        ) : (
+          <div className="flex-1 min-h-0 overflow-y-auto px-4 py-6 lg:px-8 lg:py-7">
+            <div className="max-w-6xl mx-auto">
+              {adminRoute.unknownPath ? (
                 <AdminStateNotice
                   variant="unavailable"
-                  testId={`admin-unavailable-submodule-${activeDatasetSubModule.id}`}
-                  title={`${activeDatasetSubModule.label} is Not Yet Implemented`}
-                  statusTag="Planned · Out of AD-01 Scope"
-                  description={
-                    activeDatasetSubModule.plannedScopeNote ??
-                    'This Dataset Atelier operational workflow is intentionally unavailable in AD-01.'
-                  }
-                  secondaryNote={activeDatasetSubModule.futureIncrementHint}
-                  actionLabel="Return to Dataset Dashboard"
-                  onAction={() =>
-                    handleNavigate({
-                      moduleId: 'dataset-atelier',
-                      subModuleId: 'dataset-dashboard'
-                    })
-                  }
-                />
-              </div>
-            ) : (
-              <div className="space-y-5">
-                <header className="pb-4 border-b border-[var(--patroner-border)] space-y-1">
-                  <p className="text-[11px] font-mono uppercase tracking-wider text-[var(--patroner-ink-muted)]">
-                    Administration Dashboard · Registered Future Module
-                  </p>
-                  <h1 className="font-serif text-3xl font-semibold text-[var(--patroner-ink)]">
-                    {activeModule.label}
-                  </h1>
-                  <p className="text-xs text-[var(--patroner-ink-muted)] max-w-2xl">
-                    {activeModule.summary}
-                  </p>
-                </header>
-
-                <AdminStateNotice
-                  variant="unavailable"
-                  testId={`admin-unavailable-module-${activeModule.id}`}
-                  title={`${activeModule.label} is Not Yet Implemented`}
-                  statusTag="Planned Module"
-                  description={
-                    activeModule.unavailableReason ??
-                    'This administrative module is registered in the dashboard architecture and will be activated when separately authorized.'
-                  }
-                  details={activeModule.plannedCapabilities}
-                  secondaryNote="Zero mock metrics, placeholder forms, or simulated backend state are rendered."
+                  testId="admin-unknown-route-notice"
+                  title="Administrative Route Not Recognized"
+                  statusTag="Route Unavailable"
+                  description={`The requested path "${adminRoute.unknownPath}" does not match any active or registered Patroner administrative module.`}
                   actionLabel="Return to Platform Overview"
                   onAction={() => handleNavigate({ moduleId: 'platform-overview' })}
                 />
-              </div>
-            )}
+              ) : adminRoute.moduleId === 'platform-overview' ? (
+                <PlatformOverviewPage
+                  capabilities={capabilities}
+                  capabilitiesLoading={capabilitiesLoading}
+                  capabilitiesError={capabilitiesError}
+                  datasetSummary={
+                    datasetWorkspace
+                      ? {
+                          activeGarments: datasetWorkspace.integrity.activeGarments,
+                          totalEvidenceImages: datasetWorkspace.integrity.totalEvidenceImages,
+                          garmentsWithIndependentAnnotations:
+                            datasetWorkspace.integrity.garmentsWithIndependentAnnotations,
+                          garmentsEligibleForBenchmark:
+                            datasetWorkspace.integrity.garmentsEligibleForBenchmark,
+                          recentAuditCount: datasetWorkspace.store.auditEvents.length
+                        }
+                      : null
+                  }
+                  onRefreshCapabilities={() => void loadCapabilities()}
+                  onNavigateAdmin={handleNavigate}
+                />
+              ) : (
+                <div className="space-y-5">
+                  <header className="pb-4 border-b border-[var(--patroner-border)] space-y-1">
+                    <p className="text-[11px] font-mono uppercase tracking-wider text-[var(--patroner-ink-muted)]">
+                      Administration Dashboard · Registered Future Module
+                    </p>
+                    <h1 className="font-serif text-3xl font-semibold text-[var(--patroner-ink)]">
+                      {activeModule.label}
+                    </h1>
+                    <p className="text-xs text-[var(--patroner-ink-muted)] max-w-2xl">
+                      {activeModule.summary}
+                    </p>
+                  </header>
+
+                  <AdminStateNotice
+                    variant="unavailable"
+                    testId={`admin-unavailable-module-${activeModule.id}`}
+                    title={`${activeModule.label} is Not Yet Implemented`}
+                    statusTag="Planned Module"
+                    description={
+                      activeModule.unavailableReason ??
+                      'This administrative module is registered in the dashboard architecture and will be activated when separately authorized.'
+                    }
+                    details={activeModule.plannedCapabilities}
+                    secondaryNote="Zero mock metrics, placeholder forms, or simulated backend state are rendered."
+                    actionLabel="Return to Platform Overview"
+                    onAction={() => handleNavigate({ moduleId: 'platform-overview' })}
+                  />
+                </div>
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );
 };
+
+export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = props => (
+  <DatasetAtelierProvider>
+    <AdminDashboardShellInner {...props} />
+  </DatasetAtelierProvider>
+);

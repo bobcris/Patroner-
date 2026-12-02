@@ -20,12 +20,14 @@ export type AdminModuleId =
   | 'platform-config';
 
 export type DatasetAtelierSubModuleId =
-  | 'dataset-dashboard'
+  | 'graph-workspace'
+  | 'dataset-gallery'
   | 'garment-registry'
   | 'visual-capture-studio'
   | 'technical-pattern-vault'
   | 'annotation-workspace'
   | 'review-adjudication'
+  | 'dataset-dashboard'
   | 'benchmark-laboratory';
 
 export type AdminModuleAvailability = 'active' | 'planned';

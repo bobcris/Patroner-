@@ -58,27 +58,28 @@ test('AD-01: Extensible administrative module registry separates active vs plann
   assert.ok(userAccess?.unavailableReason?.includes('authenticationImplemented: false'));
 });
 
-test('AD-01: Dataset Atelier defines active Dataset Dashboard and 6 explicitly planned sub-modules', () => {
-  assert.equal(DATASET_ATELIER_SUBMODULES.length, 7);
-  assert.equal(DATASET_ATELIER_SUBMODULES[0].id, 'dataset-dashboard');
+test('AD-01 / DA-MASTER-01: Dataset Atelier activates all 9 operational sub-modules defaulting to Graph Workspace', () => {
+  assert.equal(DATASET_ATELIER_SUBMODULES.length, 9);
+  assert.equal(DATASET_ATELIER_SUBMODULES[0].id, 'graph-workspace');
   assert.equal(DATASET_ATELIER_SUBMODULES[0].status, 'active');
 
-  const plannedSubIds = DATASET_ATELIER_SUBMODULES.slice(1).map(s => s.id);
-  assert.deepEqual(plannedSubIds, [
-    'garment-registry',
-    'visual-capture-studio',
-    'technical-pattern-vault',
-    'annotation-workspace',
-    'review-adjudication',
-    'benchmark-laboratory'
-  ]);
+  assert.deepEqual(
+    DATASET_ATELIER_SUBMODULES.map(s => s.id),
+    [
+      'graph-workspace',
+      'dataset-gallery',
+      'garment-registry',
+      'visual-capture-studio',
+      'technical-pattern-vault',
+      'annotation-workspace',
+      'review-adjudication',
+      'dataset-dashboard',
+      'benchmark-laboratory'
+    ]
+  );
 
-  for (const sub of DATASET_ATELIER_SUBMODULES.slice(1)) {
-    assert.equal(sub.status, 'planned');
-    assert.ok(
-      sub.plannedScopeNote && sub.plannedScopeNote.trim().length > 0,
-      `Planned sub-module ${sub.id} must declare plannedScopeNote`
-    );
+  for (const sub of DATASET_ATELIER_SUBMODULES) {
+    assert.equal(sub.status, 'active');
   }
 });
 
@@ -158,6 +159,10 @@ test('AD-01: URL path parsing, formatting, and breadcrumbs work deterministicall
   assert.deepEqual(parseAdminPath('/admin/overview'), { moduleId: 'platform-overview' });
   assert.deepEqual(parseAdminPath('/admin/dataset-atelier'), {
     moduleId: 'dataset-atelier',
+    subModuleId: 'graph-workspace'
+  });
+  assert.deepEqual(parseAdminPath('/admin/dataset-atelier/dataset-dashboard'), {
+    moduleId: 'dataset-atelier',
     subModuleId: 'dataset-dashboard'
   });
   assert.deepEqual(parseAdminPath('/admin/dataset-atelier/garment-registry'), {
@@ -173,7 +178,7 @@ test('AD-01: URL path parsing, formatting, and breadcrumbs work deterministicall
 
   assert.equal(formatAdminPath({ moduleId: 'platform-overview' }), '/admin');
   assert.equal(
-    formatAdminPath({ moduleId: 'dataset-atelier', subModuleId: 'dataset-dashboard' }),
+    formatAdminPath({ moduleId: 'dataset-atelier', subModuleId: 'graph-workspace' }),
     '/admin/dataset-atelier'
   );
   assert.equal(

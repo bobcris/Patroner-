@@ -9,12 +9,17 @@ import http, { type Server } from 'node:http';
 import path from 'node:path';
 import express, { type Express } from 'express';
 import { createAiGatewayRouter, type AiGatewayRouterOptions } from './server/ai-gateway';
+import {
+  createDatasetAtelierRouter,
+  type DatasetAtelierRouterOptions
+} from './server/dataset-atelier/router';
 import { applySecurityHeaders } from './server/security';
 
 export interface CreateServerAppOptions {
   readonly mode?: 'development' | 'production';
   readonly distDir?: string;
   readonly gateway?: AiGatewayRouterOptions;
+  readonly datasetAtelier?: DatasetAtelierRouterOptions;
   readonly httpServer?: Server;
   readonly deferViteStartup?: boolean;
 }
@@ -55,6 +60,7 @@ function parseCliServerArgs(argv: readonly string[]): { port?: number; host?: st
 /**
  * Builds the unified Patroner Express application:
  * - Preview-compatible security headers
+ * - Dataset Atelier persistent API (`/api/v1/dataset-atelier/*`)
  * - Canonical `/api/v1/*` AI Gateway (mounted before SPA fallback so unknown `/api/*` returns JSON 404)
  * - Vite dev middleware in development (sharing the Express HTTP server for HMR to avoid port 24678 conflicts)
  * - Static `dist/` asset serving + SPA HTML fallback in production
@@ -69,6 +75,9 @@ export async function createServerApp(
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use(applySecurityHeaders);
+
+  // Mount Dataset Atelier operational API before /api catch-all
+  app.use('/api/v1/dataset-atelier', createDatasetAtelierRouter(options.datasetAtelier));
 
   // Mount canonical AI gateway under /api
   app.use('/api', createAiGatewayRouter(options.gateway));

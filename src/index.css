@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
 
 @theme {
   --font-serif: "Cormorant Garamond", Georgia, serif;
@@ -173,4 +174,46 @@ body,
     overflow: visible !important;
   }
 }
+
+/* Dataset Atelier Graph Workspace — React Flow theme integration */
+.dataset-atelier-flow {
+  --xy-background-color: var(--patroner-canvas);
+  --xy-node-border-radius: 4px;
+  --xy-controls-button-background-color: var(--patroner-surface);
+  --xy-controls-button-background-color-hover: var(--patroner-surface-muted);
+  --xy-controls-button-color: var(--patroner-ink);
+  --xy-controls-button-border-color: var(--patroner-border);
+  --xy-minimap-background-color: var(--patroner-surface);
+  --xy-minimap-mask-background-color: rgba(24, 24, 27, 0.14);
+}
+
+[data-theme="studio-dark"] .dataset-atelier-flow {
+  --xy-minimap-mask-background-color: rgba(0, 0, 0, 0.45);
+}
+
+.dataset-atelier-flow .react-flow__handle {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--patroner-surface);
+  background: var(--patroner-ink-muted);
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+
+.dataset-atelier-flow .react-flow__handle:hover {
+  transform: scale(1.25);
+  background: var(--patroner-ink);
+}
+
+@media (pointer: coarse) {
+  .dataset-atelier-flow .react-flow__handle {
+    width: 16px;
+    height: 16px;
+  }
+}
+
+.dataset-atelier-flow .react-flow__edge.selected .react-flow__edge-path {
+  stroke: var(--patroner-ink) !important;
+  stroke-width: 2.5px !important;
+}
+
 

@@ -19,10 +19,19 @@ import {
 import type { AdminRouteTarget } from './types';
 import { AdminStateNotice } from './AdminStateNotice';
 
+export interface PlatformOverviewDatasetSummary {
+  readonly activeGarments: number;
+  readonly totalEvidenceImages: number;
+  readonly garmentsWithIndependentAnnotations: number;
+  readonly garmentsEligibleForBenchmark: number;
+  readonly recentAuditCount: number;
+}
+
 export interface PlatformOverviewPageProps {
   readonly capabilities: AiCapabilitiesSummary | null;
   readonly capabilitiesLoading: boolean;
   readonly capabilitiesError: string | null;
+  readonly datasetSummary?: PlatformOverviewDatasetSummary | null;
   readonly onRefreshCapabilities: () => void;
   readonly onNavigateAdmin: (target: AdminRouteTarget) => void;
 }
@@ -44,6 +53,7 @@ export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
   capabilities,
   capabilitiesLoading,
   capabilitiesError,
+  datasetSummary,
   onRefreshCapabilities,
   onNavigateAdmin
 }) => {
@@ -86,7 +96,7 @@ export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
             variant="primary"
             size="sm"
             onClick={() =>
-              onNavigateAdmin({ moduleId: 'dataset-atelier', subModuleId: 'dataset-dashboard' })
+              onNavigateAdmin({ moduleId: 'dataset-atelier', subModuleId: 'graph-workspace' })
             }
             data-testid="overview-open-dataset-atelier-btn"
             className="whitespace-nowrap shrink-0 !bg-[var(--patroner-ink)] !text-[var(--patroner-surface)] hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)]"
@@ -205,19 +215,19 @@ export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
               <div>
                 <p className="text-[11px] text-[var(--patroner-ink-muted)]">Garments</p>
                 <p className="font-mono tabular-nums text-base font-semibold text-[var(--patroner-ink)]">
-                  {PGQ_001_DATASET_IDENTITY.recordCounts.registeredGarments}
+                  {datasetSummary?.activeGarments ?? PGQ_001_DATASET_IDENTITY.recordCounts.registeredGarments}
                 </p>
               </div>
               <div>
                 <p className="text-[11px] text-[var(--patroner-ink-muted)]">E1 Photos</p>
                 <p className="font-mono tabular-nums text-base font-semibold text-[var(--patroner-ink)]">
-                  {PGQ_001_DATASET_IDENTITY.recordCounts.authorizedPhotographs}
+                  {datasetSummary?.totalEvidenceImages ?? PGQ_001_DATASET_IDENTITY.recordCounts.authorizedPhotographs}
                 </p>
               </div>
               <div>
                 <p className="text-[11px] text-[var(--patroner-ink-muted)]">E2 Annotations</p>
                 <p className="font-mono tabular-nums text-base font-semibold text-[var(--patroner-ink)]">
-                  {PGQ_001_DATASET_IDENTITY.recordCounts.humanAnnotations}
+                  {datasetSummary?.garmentsWithIndependentAnnotations ?? PGQ_001_DATASET_IDENTITY.recordCounts.humanAnnotations}
                 </p>
               </div>
               <div>
@@ -235,11 +245,11 @@ export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  onNavigateAdmin({ moduleId: 'dataset-atelier', subModuleId: 'dataset-dashboard' })
+                  onNavigateAdmin({ moduleId: 'dataset-atelier', subModuleId: 'graph-workspace' })
                 }
                 className="text-xs font-medium text-[var(--patroner-ink)] underline underline-offset-4 hover:opacity-75 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)] rounded-xs"
               >
-                Inspect PGQ-001 Dashboard
+                Open PGQ-001 Graph Workspace
               </button>
             </div>
           </div>
@@ -413,7 +423,7 @@ export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
                         onClick={() =>
                           onNavigateAdmin(
                             mod.id === 'dataset-atelier'
-                              ? { moduleId: 'dataset-atelier', subModuleId: 'dataset-dashboard' }
+                              ? { moduleId: 'dataset-atelier', subModuleId: 'graph-workspace' }
                               : { moduleId: mod.id }
                           )
                         }
