@@ -93,7 +93,7 @@ export async function createServerApp(
         server: {
           middlewareMode: true,
           ...(isHmrDisabled
-            ? { hmr: false, ws: false }
+            ? { hmr: false, ws: false, watch: null }
             : options.httpServer
               ? { ws: { server: options.httpServer } }
               : {})
@@ -108,11 +108,22 @@ export async function createServerApp(
     };
 
     if (options.deferViteStartup) {
-      viteReadyPromise = initVite();
-      // Prevent unhandled rejection if startup fails before a request arrives
-      viteReadyPromise.catch(() => {});
+      const ensureViteReady = (): Promise<import('vite').ViteDevServer> => {
+        if (!viteReadyPromise) {
+          viteReadyPromise = initVite().catch(err => {
+            viteReadyPromise = null;
+            process.stderr.write(
+              `Vite middleware initialization failed: ${err instanceof Error ? err.stack ?? err.message : String(err)}\n`
+            );
+            throw err;
+          });
+        }
+        return viteReadyPromise;
+      };
+      // Kick off Vite initialization in the background right after Express mounts so port binding is immediate
+      ensureViteReady().catch(() => {});
       app.use((req, res, next) => {
-        viteReadyPromise!
+        ensureViteReady()
           .then(vite => vite.middlewares(req, res, next))
           .catch(next);
       });
@@ -183,6 +194,9 @@ export async function startServer(
     server.once('error', onError);
     server.listen(port, host, () => {
       server.off('error', onError);
+      server.on('error', err => {
+        process.stderr.write(`Patroner HTTP server error: ${err instanceof Error ? err.message : String(err)}\n`);
+      });
       resolve();
     });
   });
@@ -196,10 +210,36 @@ export async function startServer(
     close: async () => {
       await new Promise<void>((resolve, reject) => {
         server.close(err => (err ? reject(err) : resolve()));
+        server.closeIdleConnections?.();
+        server.closeAllConnections?.();
       });
       await handle.close();
     }
   };
+}
+
+export function resolveEntrypointPort(
+  cliPort: number | undefined,
+  env: Record<string, string | undefined> = process.env
+): number {
+  if (cliPort !== undefined) {
+    return cliPort;
+  }
+  const mode = env.NODE_ENV === 'production' ? 'production' : 'development';
+  const envPort = Number(env.PORT);
+  const nginxPort = Number(env.NGINX_PORT);
+  const defaultAppPort = Number(env.DEFAULT_APP_PORT) || 3000;
+
+  if (
+    mode !== 'production' &&
+    Number.isInteger(envPort) &&
+    envPort > 0 &&
+    Number.isInteger(nginxPort) &&
+    envPort === nginxPort
+  ) {
+    return defaultAppPort;
+  }
+  return Number.isInteger(envPort) && envPort > 0 ? envPort : defaultAppPort;
 }
 
 const isEntrypoint =
@@ -208,7 +248,7 @@ const isEntrypoint =
 
 if (isEntrypoint) {
   const cli = parseCliServerArgs(process.argv.slice(2));
-  const port = cli.port ?? (Number(process.env.PORT) || 3000);
+  const port = resolveEntrypointPort(cli.port, process.env);
   const host = cli.host ?? '0.0.0.0';
   startServer(port, { host, deferViteStartup: true })
     .then(handle => {
@@ -223,7 +263,12 @@ if (isEntrypoint) {
           port: handle.port
         }) + '\n'
       );
+      let shuttingDown = false;
       const shutdown = () => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        const forceExitTimer = setTimeout(() => process.exit(0), 3000);
+        forceExitTimer.unref();
         handle
           .close()
           .catch(() => {})

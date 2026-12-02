@@ -1,64 +1,47 @@
-# PATRONER — R5.17 RELEASE VERIFICATION REPORT
+# PATRONER — R5.17 RELEASE VERIFICATION REPORT (POST-ACCEPTANCE CORRECTED)
 
-- **Task ID:** `PATRONER-MONOGRAPH-AUDIT-R5.17-01` (Stage II — Deliverable 8)
+- **Originating Task:** `PATRONER-MONOGRAPH-AUDIT-R5.17-01` (Stage II — Deliverable 8)
+- **Acceptance Audit & Controlled Correction Task:** `PATRONER-MONOGRAPH-R5.17-ACCEPTANCE-01`
 - **Verification Date:** `02 December 2026`
-- **Target Release:** `PATRONER — LIVING PROJECT MONOGRAPH R5.17 — DEEPLY AUDITED, EXPANDED AND CONSOLIDATED MASTER`
-- **Immutable Baseline:** `Patroner_v5.16_Master.pdf` (`42` pages, `652,516` bytes, SHA-256 `6e238c03b750dea230b80f7612342af1a6957e18fda3bfbd9d6183f20ddcdaf3`)
+- **Engineering Authorization:** `NONE` — zero application source (`src/`, `server/`, `package.json`) modifications.
 
 ---
 
-## 1. Deliverable Inventory, Checksums & Format Validation (`INDEPENDENTLY VERIFIED RESULT`)
+## 1. Immutable Baseline & Protected-Path Verification
 
-### Stage I — Forensic Audit Package (`docs/monograph/r5.17/audit/`)
-
-| # | Deliverable Path | Bytes | SHA-256 Checksum | Format / Integrity Check |
-| :---: | :--- | ---: | :--- | :--- |
-| **1A** | `docs/monograph/r5.17/audit/Patroner_v5.16_Forensic_Audit_Report.md` | `72,261` | `23e8913a4de70b0cbb903ae908e573308c5352b83aa3ef5db9c7ccdbeacfc663` | Markdown (`450` lines; 42-page & 20-chapter × 14-point audit) |
-| **1B** | `docs/monograph/r5.17/audit/Patroner_v5.16_Content_Inventory.xlsx` | `15,218` | `6fef89b03d137f2b7880ab1cf2ac8b0e4c0e14974d93e544f3fa94404734d532` | OOXML XLSX (`5` sheets, `11/11` XML parts valid) |
-| **1C** | `docs/monograph/r5.17/audit/Patroner_v5.16_Source_Reconciliation_Register.xlsx` | `10,658` | `1f63942e8fb088ecf5611e3946c914ccb5d88d98400f04552476b9eef032f6c8` | OOXML XLSX (`4` sheets, `10/10` XML parts valid) |
-| **1D** | `docs/monograph/r5.17/audit/Patroner_R5.17_Expansion_Blueprint.md` | `8,274` | `97d60ebb88ab7dd331d410b9bd347a6e44d2f8ab28784be6a2dd31c83cb98f29` | Markdown (`61` lines; structural & 11-diagram blueprint) |
-
-### Stage II — R5.17 Consolidated Master Package (`docs/monograph/r5.17/`)
-
-| # | Deliverable Path | Bytes | SHA-256 Checksum | Format / Integrity Check |
-| :---: | :--- | ---: | :--- | :--- |
-| **2.1** | `docs/monograph/r5.17/Patroner_Living_Project_Monograph_R5.17_Consolidated_Master.md` | `153,889` | `d9cef6fbca8262a3f202f7ad3ed06dab3d87523d3ccb5ba6222b9b4c602ea41d` | Markdown (`1,115` lines, `20,742` words, all 20 chapters + App. A–F) |
-| **2.2** | `docs/monograph/r5.17/Patroner_Living_Project_Monograph_R5.17_Consolidated_Master.pdf` | `1,651,094` | `0f5b7b7d131d0a6858821f662569b35aa5b1f1faee4a3e40afb801f344a1e881` | **50 pages** A4 Portrait; `0` blank pages; `45/45` verified TOC page numbers; `11` inline vector SVGs |
-| **2.3** | `docs/monograph/r5.17/Patroner_Living_Project_Monograph_R5.17_Consolidated_Master.docx` | `110,021` | `f0ebad5ad1e8fe675e4fc675b45fbd66007e690a0b2894b9ae7a8ad5abde52ad` | OOXML DOCX (`459` structured blocks, `7/7` XML parts valid, running header/footer) |
-| **2.4** | `docs/monograph/r5.17/Patroner_R5.17_Chapter_Integration_Matrix.xlsx` | `11,039` | `c55f950b1551e7151a16206e961dc92a3f130f2dd7c9337b10eee6b978acc380` | OOXML XLSX (`4` sheets, `10/10` XML parts valid) |
-| **2.5** | `docs/monograph/r5.17/Patroner_R5.17_Change_Register.md` | `7,793` | `88b8fbcf6b762ed37fd507c8d96d69cb5fee59041d62ed3a84a6ced094305146` | Markdown (`65` lines; full v5.16 → R5.17 reconciliation) |
-| **2.6** | `docs/monograph/r5.17/Patroner_R5.17_Research_Register.xlsx` | `9,644` | `6e7a939758e2e6a31fb775901058774870f9bde188751b39c864a462cf46c80a` | OOXML XLSX (`3` sheets, `9/9` XML parts valid, `[R1]`–`[R23]`) |
-| **2.7** | `docs/monograph/r5.17/Patroner_R5.17_Architecture_and_System_Map.pdf` | `350,868` | `228aec7ca73a05beb01f3860ad5339390e7268ea7585ea055c5760b1bc81b7fe` | **12 pages** A4 Landscape (Cover + 11 full-page plates `D01`–`D11`); `0` blank pages |
-| **2.8** | `docs/monograph/r5.17/Patroner_R5.17_Release_Verification_Report.md` | Current file | Verified upon release | Release verification & compliance summary |
+| Verification Check | Result | Exact Evidence |
+| :--- | :---: | :--- |
+| **`Patroner_v5.16_Master.pdf` Unchanged** | **PASS** | `652,516` bytes; SHA-256 `6e238c03b750dea230b80f7612342af1a6957e18fda3bfbd9d6183f20ddcdaf3` (exact match to pre-audit baseline) |
+| **Pre-Correction R5.17 Archive Preserved** | **PASS** | All 8 pre-acceptance Stage II files preserved verbatim in `docs/monograph/r5.17/archive/r5.17-pre-acceptance-2026-12-02/` |
+| **`node scripts/verify-tr01-protected-paths.mjs`** | **PASS** | `ok: true`, `checkedFiles: 200`, `violations: []` (`200/200`, `0` violations) |
+| **Application Code Untouched (`src/`, `server/`, `package.json`)** | **PASS** | `0` modified files across `src/`, `server/`, and `package.json` |
+| **18 Immutable Governance Invariants Preserved Verbatim** | **PASS** | Verified in `Ch. 14.3`, `D08`, and `Patroner_R5.17_Chapter_Integration_Matrix.xlsx` |
 
 ---
 
-## 2. PDF Pagination, TOC Accuracy & Visual QA Audit (`INDEPENDENTLY VERIFIED RESULT`)
+## 2. Post-Acceptance Release Inventory & SHA-256 Checksums
 
-- **Two-Pass Exact TOC Verification:** Pass 1 rendered 50 pages; Ghostscript page-by-page extraction (`gs -sDEVICE=txtwrite`) monotonically resolved all **45/45 TOC entries** (Document Control p. 4, Executive Synthesis p. 5, Part I p. 6, Ch. 01–06 pp. 6–13, Part II p. 15, Ch. 07–11 pp. 15–25, Part III p. 30, Ch. 12–13 pp. 30–34, Part IV p. 35, Ch. 14–20 pp. 35–44, Appendices p. 45, App. A–F pp. 45–49, Canonical Strategic Statement p. 50, and Diagrams D01–D11 pp. 8–28). Pass 2 final render preserved the exact **50-page** count (`0` page drift, `0` blank/sparse pages).
-- **Visual Inspection & Remediation Loop:** Rendered PNG pages of both PDFs via Ghostscript (`110 DPI`) and inspected Cover, TOC, Document Control, Diagram 01, Diagram 07, Diagram 10, Part III dense tables, Appendix F / Canonical Strategic Statement, and Landscape System Map plates. Three visual defects detected in Round 1 were fixed and re-verified in Round 2:
-  1. Eliminated a 4mm right-edge white sliver on the portrait Cover Page (`width: 100%` full bleed verified).
-  2. Restyled inline `<code>` tags inside dark-navy `<th>` table headers to high-contrast translucent white (`v2_master_p23.png`, `v2_master_p50.png`).
-  3. Shortened overlapping box titles and right-edge text in Diagrams `D01` and `D07` so zero badges touch text (`v2_master_p08.png`, `v2_master_p23.png`).
-
----
-
-## 3. Baseline Preservation, Protected Paths & Governance Invariant Verification
-
-| Verification Check | Mechanical / Audit Result | Status |
-| :--- | :--- | :---: |
-| **Immutable Baseline `Patroner_v5.16_Master.pdf`** | Unmodified (`652,516` bytes, SHA-256 `6e238c03b750dea230b80f7612342af1a6957e18fda3bfbd9d6183f20ddcdaf3`) | **PASS** |
-| **Protected Paths (`verify-tr01-protected-paths.mjs`)** | `200 / 200` checked files, **`0` violations**; zero edits to `src/`, `server/`, or `package.json` | **PASS** |
-| **18 Immutable Governance Invariants** | All 18 preserved verbatim (`Ch. 14.3` & cross-referenced in `Document Control`, `App. B`, `App. F`) | **PASS** |
-| **9-Class Evidence Taxonomy** | Applied across all 20 chapters & appendices; `DA-MASTER-01` explicitly `PROJECT-REPORTED RESULT` | **PASS** |
-| **Zero-Fabrication Discipline** | Zero fabricated TAM/SAM/SOM, ARR forecasts, valuations, benchmark scores, hires, or factory contracts | **PASS** |
-| **Unresolved Source Gaps (`GAP-01`–`GAP-07`)** | Dossier 02/04 gap preserved; 3-way dossier numbering divergence & `PGQ-001` (`0/70`) disclosed honestly | **PASS** |
-| **Temporary Artifacts Cleanup** | `/tmp/v516_inspect/`, `/tmp/monograph_gen/`, and `.playwright-cli/` removed cleanly prior to close | **PASS** |
+| Deliverable File | Size (Bytes) | Format / Verification | SHA-256 |
+| :--- | ---: | :--- | :--- |
+| `docs/monograph/r5.17/Patroner_Living_Project_Monograph_R5.17_Consolidated_Master.md` | `214,153` | UTF-8 Markdown; `0` stale refs; all 20 defects closed | `c7d416907753d01700c95ad482567eccc882745be7d0fdac04232bdc8431ecf5` |
+| `docs/monograph/r5.17/Patroner_Living_Project_Monograph_R5.17_Consolidated_Master.pdf` | `2,225,509` | **52 pages** (Pass 1 = 52, Pass 2 = 52); `0` blank pages; `45/45` verified TOC entries; `0` HTML comments; visual QA passed | `b70be65bab15a5761a64f5d87b20d37e4f8f228871c5a6840eeaa6f04baa283f` |
+| `docs/monograph/r5.17/Patroner_Living_Project_Monograph_R5.17_Consolidated_Master.docx` | `108,322` | Valid OOXML (`6/6` XML parts parsed cleanly; running header/footer, shaded tables, callouts) | `95ec771ed6230aeec6d96ac1d8bda42c3fb750f6bcb6ca1560745498922a0e3a` |
+| `docs/monograph/r5.17/Patroner_R5.17_Architecture_and_System_Map.pdf` | `180,062` | **12 landscape pages** (Cover + `D01`–`D11`); `0` blank pages; visual QA passed | `129df8bc432471731af42f85d57e5a14f76b6bd5c12c5da08b8714586781b212` |
+| `docs/monograph/r5.17/Patroner_R5.17_Change_Register.md` | `11,409` | Honest post-acceptance change & reconciliation register (`DEF-18` closed) | `8bd52bfa1441bcf295a0458262dcae1443f9926ecee13e7741aa98f583ef3c47` |
+| `docs/monograph/r5.17/Patroner_R5.17_Chapter_Integration_Matrix.xlsx` | `12,560` | Valid OOXML (`4` sheets; all XML parts verified) | `5242a3dd46f25dc202bb1863d8bc4f8c876966c2b7a880e502fe5c761bbdadd6` |
+| `docs/monograph/r5.17/Patroner_R5.17_Research_Register.xlsx` | `10,367` | Valid OOXML (`2` sheets; **all 10 mandatory audit fields** across `[R1]`–`[R23]` + `GAP-01`–`07`) | `4bb365f3056c3bb0ad383065664ba43be1ae64d983582c92d0e26b85222af29d` |
 
 ---
 
-## 4. Remaining External Limitations & Next Operational Prerequisites
+## 3. Publication & Visual QA Checks Performed
 
-1. **Missing Standalone Source Archives (`GAP-01`–`GAP-04`):** Standalone PDFs for Specialist Dossiers `01`–`16` (including `02` & `04`), `Addendum v4.1`/`v4.5`, and `v5.14`/`v5.15` remain absent from `/app/applet` and require archival retrieval to resolve the 3-way dossier numbering divergence (`DEC-DOC-01`).
-2. **Real Garment Photography Bottleneck (`GAP-06`):** `PGQ-001` remains at **`0 / 70` real physical garments**, keeping `M04b` and Appendix F Gate 2 strictly **BLOCKED**.
-3. **Security & Lockfile Prerequisite (`GAP-07`):** The current workspace prototype has no live authentication, RBAC, tenant isolation, or `package-lock.json` (`ENOLOCK`); external commercial onboarding remains blocked until Appendix F Gate 11 closes.
+1. **Two-Pass Pagination Lock:** Pass 1 rendered `52` pages; Ghostscript text extraction resolved **`45/45`** Part, Chapter, Appendix, and Diagram TOC page numbers monotonically; Pass 2 rendered **`52` pages** (`0` drift, `0` blank pages).
+2. **HTML Comment Sanitization:** Confirmed `0` literal `<!-- ... -->` comment markers across all 52 PDF pages and inside the DOCX archive.
+3. **Visual Raster Inspection (Ghostscript `png16m` + Direct Image Review):**
+   - **Master PDF Cover (p. 1):** Full deep-navy SVG backdrop with champagne-gold left accent bar and crisp white typography.
+   - **Master PDF TOC (p. 2):** Single-page clean Table of Contents + Diagram Index (`D01`–`D11`) with exact page numbers.
+   - **Master PDF Ch. 10 (p. 20):** Crisp inline vector `D07` displaying unmistakable red **`TARGET ARCHITECTURE — NOT YET IMPLEMENTED`** banner and prototype delta callout + `D08` showing `M00`–`M11` & all 18 invariants.
+   - **Master PDF Ch. 12 (p. 27):** High-contrast dark-navy table headers (`th` and `th code` cleanly legible; zero dark-on-dark contrast issue) displaying all 12 canonical `v5.16` Revenue Families.
+   - **Master PDF Final Page (p. 52):** Verbatim two-paragraph `v5.16` Canonical Strategic Statement followed by separated `R5.17` Canonical Reaffirmation.
+   - **Architecture & System Map PDF (12 landscape pages):** Visually inspected Cover, `D01` (15 domains), `D04` (8 canonical financial definitions), `D07` (`TARGET — NOT YET IMPLEMENTED`, single clean header), `D10` (`M04b` vs. `PGQ-001` separation), and `D11` (explicit tooling-only & missing multi-user isolation warning).
+4. **Workspace Hygiene:** All temporary build, audit extraction, and raster inspection directories (`/tmp/accept_audit/`, `/tmp/monograph_gen/`, `.qa_verify_tmp/`, `.playwright-cli/`) removed cleanly upon verification.
