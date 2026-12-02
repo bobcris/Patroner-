@@ -1,0 +1,98 @@
+{
+  "manifestVersion": "tr01-inc06-v1",
+  "benchmarkId": "patroner-tr01-inc06-fashion-quality",
+  "parentFrameworkVersion": "tr01-inc05-v1",
+  "program": "DEC-TR-01",
+  "workstream": "W3 — Multimodal Fashion Vision",
+  "increment": "TR-01-INC-06",
+  "generatedAt": "2026-12-01T16:50:00Z",
+  "executionStatus": "NOT_EXECUTED",
+  "datasetStatus": {
+    "intakeStatus": "INCOMPLETE",
+    "humanReviewStatus": "NOT_STARTED",
+    "totalTargetSamples": 70,
+    "actualIngestedSamples": 0,
+    "actualHumanReviewedSamples": 0,
+    "recoveredFromLq01": false,
+    "blockingReasons": [
+      "Zero genuine, authorized/licensed garment photographs exist in the /app/applet workspace.",
+      "Zero independent human-reviewed ground-truth annotation records exist (AI-generated labels are explicitly prohibited as human ground truth).",
+      "Server-side GEMINI_API_KEY is not configured in the current container environment (hasGeminiKey=false)."
+    ]
+  },
+  "partitionSummary": {
+    "status": "NOT_VERIFIED",
+    "development": 0,
+    "validation": 0,
+    "held_out": 0,
+    "leakageDetected": false,
+    "smallSampleLimitation": true
+  },
+  "visionContract": {
+    "productionEndpoint": "POST /api/v1/ai/vision",
+    "promptVersion": "patroner-vision-v1.0",
+    "schemaVersion": "patroner-garment-vision-v1",
+    "productionDefaultModel": "gemini-4-hydrogen",
+    "productionDefaultTimeoutMs": 25000
+  },
+  "historicalBaselineReferenceOnly": {
+    "note": "Historical INC-04 single-image technical smoke evidence preserved for context only; NOT INC-06 benchmark evidence and NOT fashion quality qualification.",
+    "gemini-3.1-flash-lite": {
+      "inc04SmokeStatus": "HTTP 200 OK (5,379 ms, 1 synthetic smoke image, not human-reviewed dataset)",
+      "inc04ExecutedAtUtc": "2026-12-01T23:45:04.163Z"
+    },
+    "gemini-4-hydrogen": {
+      "inc04SmokeStatus": "BLOCKED (HTTP 429 RESOURCE_EXHAUSTED, quota_exhaustion)",
+      "inc04ExecutedAtUtc": "2026-12-01T23:45:20.000Z"
+    }
+  },
+  "modelEvaluations": {
+    "gemini-3.1-flash-lite": {
+      "status": "NOT_EXECUTED",
+      "reason": "Blocked on missing authorized human-reviewed garment dataset (0 images ingested) and absent GEMINI_API_KEY in workspace environment.",
+      "qualityQualificationDecision": "INSUFFICIENT DATA",
+      "sampleSize": 0,
+      "perImageResults": [],
+      "aggregateMetrics": "NOT_EXECUTED",
+      "hallucinationAnalysis": "NOT_EXECUTED",
+      "unknownHandlingAnalysis": "NOT_EXECUTED",
+      "repeatability": "NOT_EXECUTED"
+    },
+    "gemini-4-hydrogen": {
+      "status": "BLOCKED",
+      "reason": "Blocked on missing authorized human-reviewed garment dataset (0 images ingested), absent GEMINI_API_KEY in workspace environment, and prior INC-04 upstream quota exhaustion (HTTP 429 RESOURCE_EXHAUSTED).",
+      "qualityQualificationDecision": "BLOCKED",
+      "sampleSize": 0,
+      "perImageResults": [],
+      "aggregateMetrics": "BLOCKED",
+      "hallucinationAnalysis": "BLOCKED",
+      "unknownHandlingAnalysis": "BLOCKED",
+      "repeatability": "BLOCKED"
+    }
+  },
+  "localDeterministicHarnessVerification": {
+    "note": "Automated unit, security, and governance tests verify partitioning, metrics math, S0-S4 grading, repeatability calculations, and production gateway safety using local deterministic mock transports ONLY. Mock results are strictly excluded from live quality metrics above.",
+    "testSuiteFile": "server/__tests__/tr01-inc06-benchmark.test.ts",
+    "liveDataFabricated": false
+  },
+  "governance": {
+    "M00": "NOT ACCEPTED",
+    "GateAuth2": "CLOSED",
+    "GateAuth3": "CLOSED",
+    "GateAuth4": "CLOSED",
+    "DEC13Stage2": "CLOSED",
+    "P1_3": "NOT AUTHORIZED",
+    "M02": "BLOCKED ON GATE AUTH-2",
+    "AC09": "PENDING",
+    "isProductionReady": false,
+    "isCertified": false,
+    "externalCadInteroperabilityVerified": false,
+    "cutOffsetSynthesizedInTs": false,
+    "payloadV2AndV3": "FROZEN",
+    "threeIndependentAuthoringHistoryStacks": "PRESERVED",
+    "OPP2A": "INDEPENDENT AND UNTOUCHED",
+    "WP_D": "NOT AUTHORIZED, NOT PREPARED, NOT STARTED",
+    "M04a": "ACCEPTED",
+    "M04b": "BLOCKED"
+  }
+}

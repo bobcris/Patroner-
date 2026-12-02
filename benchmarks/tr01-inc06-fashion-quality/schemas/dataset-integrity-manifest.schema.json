@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PatronerTR01Inc06DatasetIntegrityManifest",
+  "description": "JSON Schema for TR-01-INC-06 dataset integrity manifest recording original image SHA-256 hashes, licensing provenance, dimensions, PII checks, and deterministic partition assignments.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "manifestVersion",
+    "benchmarkId",
+    "parentFrameworkVersion",
+    "createdAt",
+    "recoveredFromLq01",
+    "integrityStatus",
+    "totalImages",
+    "images"
+  ],
+  "properties": {
+    "manifestVersion": { "const": "tr01-inc06-v1" },
+    "benchmarkId": { "const": "patroner-tr01-inc06-fashion-quality" },
+    "parentFrameworkVersion": { "const": "tr01-inc05-v1" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "recoveredFromLq01": { "const": false },
+    "integrityStatus": {
+      "type": "string",
+      "enum": [
+        "EMPTY_AWAITING_AUTHORIZED_INTAKE",
+        "PARTIAL_INTAKE_IN_PROGRESS",
+        "VERIFIED_COMPLETE"
+      ]
+    },
+    "totalImages": { "type": "integer", "minimum": 0 },
+    "images": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "imageId",
+          "garmentGroupId",
+          "relativePath",
+          "source",
+          "acquisitionMethod",
+          "licenseOrPermissionBasis",
+          "acquisitionDate",
+          "originalSha256",
+          "widthPx",
+          "heightPx",
+          "sizeBytes",
+          "format",
+          "preprocessingApplied",
+          "viewTypes",
+          "targetCategoryBucket",
+          "piiMinimizedVerified",
+          "containsIdentifiableFace",
+          "partition"
+        ],
+        "properties": {
+          "imageId": { "type": "string", "pattern": "^[a-z0-9_-]{4,64}$" },
+          "garmentGroupId": { "type": "string", "pattern": "^[a-z0-9_-]{3,64}$" },
+          "relativePath": { "type": "string", "minLength": 1, "maxLength": 260 },
+          "source": { "type": "string", "minLength": 3, "maxLength": 240 },
+          "acquisitionMethod": {
+            "type": "string",
+            "enum": [
+              "direct_studio_photography",
+              "explicit_owner_grant",
+              "public_domain_archive",
+              "open_license_verified"
+            ]
+          },
+          "licenseOrPermissionBasis": { "type": "string", "minLength": 4, "maxLength": 240 },
+          "acquisitionDate": { "type": "string" },
+          "originalSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "widthPx": { "type": "integer", "minimum": 64, "maximum": 4096 },
+          "heightPx": { "type": "integer", "minimum": 64, "maximum": 4096 },
+          "sizeBytes": { "type": "integer", "minimum": 100, "maximum": 8388608 },
+          "format": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp"] },
+          "preprocessingApplied": { "type": "array", "items": { "type": "string" } },
+          "viewTypes": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "enum": ["front", "back", "side", "detail", "multiple", "unknown"] }
+          },
+          "targetCategoryBucket": {
+            "type": "string",
+            "enum": [
+              "dresses",
+              "skirts",
+              "trousers",
+              "jackets",
+              "coats",
+              "shirts_and_blouses",
+              "knitwear_and_other"
+            ]
+          },
+          "piiMinimizedVerified": { "const": true },
+          "containsIdentifiableFace": { "const": false },
+          "partition": { "type": ["string", "null"], "enum": ["development", "validation", "held_out", null] }
+        }
+      }
+    }
+  }
+}

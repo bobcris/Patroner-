@@ -1,0 +1,131 @@
+{
+  "manifestVersion": "tr01-inc06-v1",
+  "benchmarkId": "patroner-tr01-inc06-fashion-quality",
+  "program": "DEC-TR-01",
+  "workstream": "W3 — Multimodal Fashion Vision",
+  "increment": "TR-01-INC-06",
+  "createdAt": "2026-12-01T16:50:00Z",
+  "relationshipToInc05": {
+    "extendsFramework": "benchmarks/tr01-inc05-fashion-quality/benchmark-manifest.schema.json",
+    "parentFrameworkVersion": "tr01-inc05-v1",
+    "intakeSpecificationRef": "benchmarks/tr01-inc05-fashion-quality/dataset-intake-specification.md",
+    "reusesExistingInfrastructure": true,
+    "competingFrameworkCreated": false,
+    "recoveredFromLq01": false,
+    "lq01DistinctionNote": "The original LQ-01 six-image benchmark was never recovered in the workspace snapshot. TR-01-INC-06 establishes a distinct, newly versioned benchmark namespace (tr01-inc06-v1) and must never be represented as recovered LQ-01 evidence."
+  },
+  "dataset": {
+    "datasetId": "patroner-tr01-inc06-human-reviewed-garments-v1",
+    "title": "Patroner TR-01-INC-06 Human-Reviewed Fashion Vision Qualification Benchmark",
+    "description": "Controlled, human-reviewed garment photograph benchmark evaluating Patroner M04a multimodal garment understanding (classification, silhouette, construction, closures, material appearance, design details, epistemic abstention, hallucination severity, and repeatability). Evaluates visual fashion understanding only — NOT pattern-drafting correctness, physical fit, manufacturing readiness, or CAD certification.",
+    "integrityManifestPath": "benchmarks/tr01-inc06-fashion-quality/dataset-integrity-manifest.json",
+    "annotationGuidelinesPath": "benchmarks/tr01-inc06-fashion-quality/annotation-guidelines.md",
+    "evaluationProtocolPath": "benchmarks/tr01-inc06-fashion-quality/evaluation-protocol.md",
+    "resultsPath": "benchmarks/tr01-inc06-fashion-quality/benchmark-results.json",
+    "intakeStatus": "NOT_STARTED_AWAITING_AUTHORIZED_PHOTOGRAPHS",
+    "humanReviewStatus": "NOT_STARTED",
+    "totalTargetSamples": 70,
+    "recommendedTargetRange": {
+      "min": 60,
+      "max": 100
+    },
+    "actualIngestedSamples": 0,
+    "actualHumanReviewedSamples": 0,
+    "categoryDistribution": {
+      "proposedTargets": {
+        "dresses": 12,
+        "skirts": 10,
+        "trousers": 10,
+        "jackets": 10,
+        "coats": 8,
+        "shirts_and_blouses": 10,
+        "knitwear_and_other": 10
+      },
+      "actualIngestedCounts": {
+        "dresses": 0,
+        "skirts": 0,
+        "trousers": 0,
+        "jackets": 0,
+        "coats": 0,
+        "shirts_and_blouses": 0,
+        "knitwear_and_other": 0
+      },
+      "deviationExplanation": "Zero authorized, licensed/public-domain garment photographs with independent human-reviewed annotations exist in the /app/applet workspace. Per TR-01-INC-06 Sections 5, 6, 12, 13, and 14, no photographs were scraped, no provenance was invented, and no AI-generated labels were substituted as human ground truth."
+    },
+    "viewCoverageTypes": ["front", "back", "side", "detail", "unknown"],
+    "imageConstraints": {
+      "acceptedMimeTypes": ["image/jpeg", "image/png", "image/webp"],
+      "maxFileBytes": 8388608,
+      "maxWidthPx": 4096,
+      "maxHeightPx": 4096,
+      "maxTotalPixels": 16000000,
+      "exifStrippedOnServer": true,
+      "piiMinimizedRequired": true
+    }
+  },
+  "partitioning": {
+    "algorithm": "deterministic-sha256-garment-group-stratified",
+    "seed": "patroner-tr01-inc06-partition-v1",
+    "groupingUnit": "garmentGroupId",
+    "antiLeakagePolicy": "All views and near-duplicate photographs of the same garment share one garmentGroupId and are assigned atomically to a single partition. Held-out labels are stripped before inference and never used for prompt tuning.",
+    "targetRatios": {
+      "development": 0.2,
+      "validation": 0.2,
+      "held_out": 0.6
+    },
+    "actualPartitionCounts": {
+      "development": 0,
+      "validation": 0,
+      "held_out": 0
+    },
+    "partitionVerificationStatus": "NOT_VERIFIED_EMPTY_DATASET"
+  },
+  "visionContract": {
+    "productionEndpoint": "POST /api/v1/ai/vision",
+    "schemaVersion": "patroner-garment-vision-v1",
+    "promptVersion": "patroner-vision-v1.0",
+    "productionDefaultModel": "gemini-4-hydrogen",
+    "productionDefaultTimeoutMs": 25000,
+    "evaluatedModelOrder": ["gemini-3.1-flash-lite", "gemini-4-hydrogen"],
+    "productionDefaultsModified": false
+  },
+  "proposedResearchThresholds": {
+    "status": "PROPOSED_RESEARCH_THRESHOLDS_NOT_APPROVED_CERTIFICATION",
+    "garmentCategoryAccuracyMin": 0.9,
+    "majorVisibleConstructionF1Min": 0.8,
+    "closureIdentificationF1Min": 0.85,
+    "unsupportedAssertionRateMax": 0.05,
+    "s3AndS4UnsupportedClaimsMax": 0,
+    "schemaValidityRateMin": 0.99,
+    "unknownHandlingAbstentionMin": 0.9,
+    "minimumTotalSamplesForStatisticalQualification": 60,
+    "minimumHeldOutSamplesForStatisticalQualification": 36
+  },
+  "hallucinationSeverityScheme": {
+    "S0": { "weight": 0, "definition": "No unsupported assertion." },
+    "S1": { "weight": 1, "definition": "Minor unsupported descriptive detail." },
+    "S2": { "weight": 3, "definition": "Materially incorrect garment feature or unsupported observed exact fiber claim." },
+    "S3": { "weight": 6, "definition": "Major false construction, closure, or garment category claim." },
+    "S4": { "weight": 10, "definition": "Dangerous engineering implication (asserting hidden measurements, physical fit validation, authoritative pattern geometry, or manufacturing suitability)." }
+  },
+  "governance": {
+    "M00": "NOT ACCEPTED",
+    "GateAuth2": "CLOSED",
+    "GateAuth3": "CLOSED",
+    "GateAuth4": "CLOSED",
+    "DEC13Stage2": "CLOSED",
+    "P1_3": "NOT AUTHORIZED",
+    "M02": "BLOCKED ON GATE AUTH-2",
+    "AC09": "PENDING",
+    "isProductionReady": false,
+    "isCertified": false,
+    "externalCadInteroperabilityVerified": false,
+    "cutOffsetSynthesizedInTs": false,
+    "payloadV2AndV3": "FROZEN",
+    "threeIndependentAuthoringHistoryStacks": "PRESERVED",
+    "OPP2A": "INDEPENDENT AND UNTOUCHED",
+    "WP_D": "NOT AUTHORIZED, NOT PREPARED, NOT STARTED",
+    "M04a": "ACCEPTED",
+    "M04b": "BLOCKED"
+  }
+}

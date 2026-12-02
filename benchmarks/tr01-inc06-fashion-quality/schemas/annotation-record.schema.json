@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PatronerTR01Inc06HumanAnnotationRecord",
+  "description": "JSON Schema for independent human-reviewed garment ground-truth annotations, preserving original reviewer snapshots, disagreement records, adjudication rationale, and strict non-AI authorship.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "annotationId",
+    "imageId",
+    "benchmarkVersion",
+    "reviewStatus",
+    "reviewMode",
+    "singleReviewLimitationDisclosed",
+    "importedOnlyMarker",
+    "originalReviewerRecords",
+    "disagreements",
+    "consensus"
+  ],
+  "properties": {
+    "annotationId": { "type": "string", "minLength": 4, "maxLength": 64 },
+    "imageId": { "type": "string", "pattern": "^[a-z0-9_-]{4,64}$" },
+    "benchmarkVersion": { "const": "tr01-inc06-v1" },
+    "reviewStatus": { "type": "string", "enum": ["reviewed", "pending_adjudication"] },
+    "reviewMode": { "type": "string", "enum": ["dual_reviewed", "adjudicated", "single_review"] },
+    "singleReviewLimitationDisclosed": { "type": "boolean" },
+    "importedOnlyMarker": { "const": false },
+    "originalReviewerRecords": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/reviewerSnapshot" }
+    },
+    "disagreements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "disagreementId",
+          "fieldPath",
+          "reviewerValues",
+          "adjudicatedBy",
+          "adjudicatedAt",
+          "adjudicatedValue",
+          "adjudicatedEpistemicStatus",
+          "adjudicationRationale"
+        ],
+        "properties": {
+          "disagreementId": { "type": "string" },
+          "fieldPath": { "type": "string" },
+          "reviewerValues": { "type": "object" },
+          "adjudicatedBy": { "type": ["string", "null"], "pattern": "^rev_[a-z0-9_-]{3,24}$" },
+          "adjudicatedAt": { "type": ["string", "null"] },
+          "adjudicatedValue": { "type": ["string", "null"] },
+          "adjudicatedEpistemicStatus": {
+            "type": ["string", "null"],
+            "enum": ["observed", "inferred", "unknown", "not_visible", "not_applicable", null]
+          },
+          "adjudicationRationale": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "consensus": { "$ref": "#/$defs/reviewerSnapshot" }
+  },
+  "$defs": {
+    "annotatedAttribute": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attributeKey", "value", "epistemicStatus"],
+      "properties": {
+        "attributeKey": { "type": "string" },
+        "value": { "type": ["string", "null"] },
+        "epistemicStatus": {
+          "type": "string",
+          "enum": ["observed", "inferred", "unknown", "not_visible", "not_applicable"]
+        },
+        "evidenceNote": { "type": "string" }
+      }
+    },
+    "reviewerSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reviewerId",
+        "authorType",
+        "annotatedAt",
+        "garmentIdentity",
+        "silhouette",
+        "construction",
+        "closures",
+        "materialAppearance",
+        "designDetails",
+        "ambiguityTags"
+      ],
+      "properties": {
+        "reviewerId": { "type": "string", "pattern": "^rev_[a-z0-9_-]{3,24}$" },
+        "authorType": { "const": "human" },
+        "annotatedAt": { "type": "string" },
+        "garmentIdentity": { "type": "object" },
+        "silhouette": { "type": "object" },
+        "construction": { "type": "object" },
+        "closures": { "type": "array", "items": { "$ref": "#/$defs/annotatedAttribute" } },
+        "materialAppearance": {
+          "type": "object",
+          "required": ["exactFiberCompositionClaimed"],
+          "properties": {
+            "exactFiberCompositionClaimed": { "const": false }
+          }
+        },
+        "designDetails": { "type": "array", "items": { "$ref": "#/$defs/annotatedAttribute" } },
+        "ambiguityTags": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

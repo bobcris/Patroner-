@@ -1,0 +1,10 @@
+{
+  "manifestVersion": "tr01-inc06-v1",
+  "benchmarkId": "patroner-tr01-inc06-fashion-quality",
+  "parentFrameworkVersion": "tr01-inc05-v1",
+  "createdAt": "2026-12-01T16:50:00Z",
+  "recoveredFromLq01": false,
+  "integrityStatus": "EMPTY_AWAITING_AUTHORIZED_INTAKE",
+  "totalImages": 0,
+  "images": []
+}
