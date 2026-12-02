@@ -10,6 +10,7 @@ import {
   PanelLeft,
   PanelRight,
   ShieldAlert,
+  Shield,
   Sparkles,
   Scissors,
   Box,
@@ -48,6 +49,9 @@ export const StudioTopBar: React.FC<StudioTopBarProps> = React.memo(({ onAnnounc
   const { currentSpec, activeSize, workspaceBundle, isPackageStale, isSynchronized } =
     useProjectWorkspace();
   const {
+    activeSurface,
+    openAdminDashboard,
+    closeAdminDashboard,
     canonicalEnvironment,
     setEnvironment,
     splitView2d3d,
@@ -225,7 +229,7 @@ export const StudioTopBar: React.FC<StudioTopBarProps> = React.memo(({ onAnnounc
         </div>
       </div>
 
-      {/* Zone 2: Four First-Class Environments + 2D|3D Split Toggle */}
+      {/* Zone 2: Four First-Class Environments + 2D|3D Split Toggle + Central Administration Entry */}
       <div className="flex items-center gap-1.5 shrink-0">
         <nav
           role="tablist"
@@ -235,7 +239,8 @@ export const StudioTopBar: React.FC<StudioTopBarProps> = React.memo(({ onAnnounc
         >
           {ENVIRONMENT_ITEMS.map(item => {
             const Icon = item.icon;
-            const isActive = !splitView2d3d && canonicalEnvironment === item.id;
+            const isActive =
+              activeSurface === 'workspace' && !splitView2d3d && canonicalEnvironment === item.id;
             return (
               <button
                 key={item.id}
@@ -259,20 +264,46 @@ export const StudioTopBar: React.FC<StudioTopBarProps> = React.memo(({ onAnnounc
           })}
         </nav>
 
+        {activeSurface === 'workspace' && (
+          <button
+            type="button"
+            onClick={toggleSplitView2d3d}
+            aria-pressed={splitView2d3d}
+            data-testid="toggle-split-2d3d-btn"
+            title="Toggle 2D Pattern Atelier | 3D Simulation Split View (Shift+S)"
+            className={`h-7 px-2 rounded-sm text-[11px] font-medium border flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 ${
+              splitView2d3d
+                ? 'bg-neutral-100 text-neutral-950 border-neutral-100'
+                : 'bg-[#202227] text-neutral-300 border-neutral-800 hover:text-white hover:border-neutral-600'
+            }`}
+          >
+            <Columns2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">2D|3D</span>
+          </button>
+        )}
+
         <button
           type="button"
-          onClick={toggleSplitView2d3d}
-          aria-pressed={splitView2d3d}
-          data-testid="toggle-split-2d3d-btn"
-          title="Toggle 2D Pattern Atelier | 3D Simulation Split View (Shift+S)"
-          className={`h-7 px-2 rounded-sm text-[11px] font-medium border flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 ${
-            splitView2d3d
+          onClick={() => {
+            if (activeSurface === 'admin') {
+              closeAdminDashboard();
+              onAnnounce?.('Returned to Patroner workspaces.');
+            } else {
+              openAdminDashboard();
+              onAnnounce?.('Opened Patroner Administration Dashboard.');
+            }
+          }}
+          aria-pressed={activeSurface === 'admin'}
+          data-testid="open-admin-dashboard-btn"
+          title="Open Patroner Administration Dashboard & Dataset Atelier"
+          className={`h-7 px-2 rounded-sm text-[11px] font-medium border flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 ${
+            activeSurface === 'admin'
               ? 'bg-neutral-100 text-neutral-950 border-neutral-100'
               : 'bg-[#202227] text-neutral-300 border-neutral-800 hover:text-white hover:border-neutral-600'
           }`}
         >
-          <Columns2 className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden sm:inline">2D|3D</span>
+          <Shield className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden sm:inline">Admin</span>
         </button>
       </div>
 
@@ -291,41 +322,43 @@ export const StudioTopBar: React.FC<StudioTopBarProps> = React.memo(({ onAnnounc
         </button>
 
         {/* Active Independent History Pill (explicit stack indicator + routed Undo/Redo) */}
-        <div
-          data-testid="active-history-pill"
-          data-history-stack={activeHistory.stack}
-          className="flex items-center bg-[#202227] border border-neutral-800 rounded-sm px-1 gap-0.5"
-          aria-label={activeHistory.label}
-        >
-          <span
-            className="hidden lg:inline px-1 text-[10px] font-mono text-neutral-400 whitespace-nowrap"
-            title={`Active Undo/Redo stack: ${activeHistory.label}`}
+        {activeSurface === 'workspace' && (
+          <div
+            data-testid="active-history-pill"
+            data-history-stack={activeHistory.stack}
+            className="flex items-center bg-[#202227] border border-neutral-800 rounded-sm px-1 gap-0.5"
+            aria-label={activeHistory.label}
           >
-            {activeHistory.shortLabel}
-          </span>
-          <button
-            type="button"
-            onClick={handleUndo}
-            disabled={!canUndo}
-            data-testid="viewport-undo-btn"
-            title={undoTitle}
-            aria-label={`Undo ${activeHistory.label}`}
-            className="h-6 w-6 flex items-center justify-center rounded-xs text-neutral-300 hover:bg-neutral-800 hover:text-white disabled:opacity-35 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer transition-colors"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={handleRedo}
-            disabled={!canRedo}
-            data-testid="viewport-redo-btn"
-            title={redoTitle}
-            aria-label={`Redo ${activeHistory.label}`}
-            className="h-6 w-6 flex items-center justify-center rounded-xs text-neutral-300 hover:bg-neutral-800 hover:text-white disabled:opacity-35 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer transition-colors"
-          >
-            <Redo2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
+            <span
+              className="hidden lg:inline px-1 text-[10px] font-mono text-neutral-400 whitespace-nowrap"
+              title={`Active Undo/Redo stack: ${activeHistory.label}`}
+            >
+              {activeHistory.shortLabel}
+            </span>
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={!canUndo}
+              data-testid="viewport-undo-btn"
+              title={undoTitle}
+              aria-label={`Undo ${activeHistory.label}`}
+              className="h-6 w-6 flex items-center justify-center rounded-xs text-neutral-300 hover:bg-neutral-800 hover:text-white disabled:opacity-35 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer transition-colors"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={!canRedo}
+              data-testid="viewport-redo-btn"
+              title={redoTitle}
+              aria-label={`Redo ${activeHistory.label}`}
+              className="h-6 w-6 flex items-center justify-center rounded-xs text-neutral-300 hover:bg-neutral-800 hover:text-white disabled:opacity-35 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer transition-colors"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         <ThemeToggleButton
           onThemeChange={mode =>
@@ -333,54 +366,62 @@ export const StudioTopBar: React.FC<StudioTopBarProps> = React.memo(({ onAnnounc
           }
         />
 
-        <button
-          type="button"
-          onClick={toggleLayersPanel}
-          aria-pressed={layersPanelOpen}
-          data-testid="toggle-organizer-btn"
-          title={layersPanelOpen ? 'Hide Left Organizer (Cmd/Ctrl+\\)' : 'Show Left Organizer (Cmd/Ctrl+\\)'}
-          aria-label="Toggle Left Organizer Panel"
-          className={`tr01-topbar-btn h-7 w-7 rounded-sm flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
-            layersPanelOpen
-              ? 'bg-neutral-800 text-white'
-              : 'text-neutral-400 hover:bg-neutral-800/70 hover:text-white'
-          }`}
-        >
-          <PanelLeft className="w-3.5 h-3.5" />
-        </button>
+        {activeSurface === 'workspace' && (
+          <>
+            <button
+              type="button"
+              onClick={toggleLayersPanel}
+              aria-pressed={layersPanelOpen}
+              data-testid="toggle-organizer-btn"
+              title={
+                layersPanelOpen
+                  ? 'Hide Left Organizer (Cmd/Ctrl+\\)'
+                  : 'Show Left Organizer (Cmd/Ctrl+\\)'
+              }
+              aria-label="Toggle Left Organizer Panel"
+              className={`tr01-topbar-btn h-7 w-7 rounded-sm flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                layersPanelOpen
+                  ? 'bg-neutral-800 text-white'
+                  : 'text-neutral-400 hover:bg-neutral-800/70 hover:text-white'
+              }`}
+            >
+              <PanelLeft className="w-3.5 h-3.5" />
+            </button>
 
-        <button
-          type="button"
-          onClick={toggleInspector}
-          aria-pressed={inspectorOpen}
-          data-testid="toggle-inspector-btn"
-          title={inspectorOpen ? 'Hide Inspector (Cmd/Ctrl+.)' : 'Show Inspector (Cmd/Ctrl+.)'}
-          aria-label="Toggle Contextual Inspector"
-          className={`tr01-topbar-btn h-7 w-7 rounded-sm flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
-            inspectorOpen
-              ? 'bg-neutral-800 text-white'
-              : 'text-neutral-400 hover:bg-neutral-800/70 hover:text-white'
-          }`}
-        >
-          <PanelRight className="w-3.5 h-3.5" />
-        </button>
+            <button
+              type="button"
+              onClick={toggleInspector}
+              aria-pressed={inspectorOpen}
+              data-testid="toggle-inspector-btn"
+              title={inspectorOpen ? 'Hide Inspector (Cmd/Ctrl+.)' : 'Show Inspector (Cmd/Ctrl+.)'}
+              aria-label="Toggle Contextual Inspector"
+              className={`tr01-topbar-btn h-7 w-7 rounded-sm flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                inspectorOpen
+                  ? 'bg-neutral-800 text-white'
+                  : 'text-neutral-400 hover:bg-neutral-800/70 hover:text-white'
+              }`}
+            >
+              <PanelRight className="w-3.5 h-3.5" />
+            </button>
 
-        <button
-          type="button"
-          onClick={() => openDockTab('engineering')}
-          data-testid="open-engineering-view-btn"
-          title="Open Engineering Quality, Traceability & Governance View"
-          className={`h-7 px-2 rounded-sm text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors border ${
-            needsEngineeringReview
-              ? 'border-amber-700/60 bg-amber-950/50 text-amber-200 hover:bg-amber-950/80'
-              : 'border-neutral-700 bg-neutral-800/70 text-neutral-200 hover:bg-neutral-800'
-          }`}
-        >
-          <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden lg:inline">
-            {isCadSupported && isPackageStale ? 'Stale' : 'Eng'}
-          </span>
-        </button>
+            <button
+              type="button"
+              onClick={() => openDockTab('engineering')}
+              data-testid="open-engineering-view-btn"
+              title="Open Engineering Quality, Traceability & Governance View"
+              className={`h-7 px-2 rounded-sm text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors border ${
+                needsEngineeringReview
+                  ? 'border-amber-700/60 bg-amber-950/50 text-amber-200 hover:bg-amber-950/80'
+                  : 'border-neutral-700 bg-neutral-800/70 text-neutral-200 hover:bg-neutral-800'
+              }`}
+            >
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">
+                {isCadSupported && isPackageStale ? 'Stale' : 'Eng'}
+              </span>
+            </button>
+          </>
+        )}
       </div>
     </header>
   );

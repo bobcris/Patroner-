@@ -42,6 +42,12 @@ const LazyProductionWorkspace = lazy(() =>
   }))
 );
 
+const LazyAdminDashboardShell = lazy(() =>
+  import('./features/admin/AdminDashboardShell').then(m => ({
+    default: m.AdminDashboardShell
+  }))
+);
+
 const ConnectedVisualWorkspace: React.FC = () => {
   const {
     currentSpec,
@@ -221,6 +227,18 @@ const ConnectedVisualWorkspace: React.FC = () => {
         </Suspense>
       )}
       renderProductionOverview={renderProductionOverview}
+      renderAdminDashboard={({ onAnnounce }) => (
+        <Suspense
+          fallback={
+            <WorkspaceLoadingFallback
+              label="Administration Dashboard"
+              detail="Loading Patroner Central Administration and Dataset Atelier module registry."
+            />
+          }
+        >
+          <LazyAdminDashboardShell onAnnounce={onAnnounce} />
+        </Suspense>
+      )}
     />
   );
 };

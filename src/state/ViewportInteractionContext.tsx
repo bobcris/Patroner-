@@ -16,6 +16,14 @@ import {
   computeResponsivePanelPolicy,
   resolveCanonicalEnvironment
 } from './interaction-contract';
+import {
+  DEFAULT_ADMIN_ROUTE,
+  formatAdminPath,
+  parseAdminPath
+} from '../features/admin/admin-registry';
+import type { AdminRouteTarget } from '../features/admin/types';
+
+export type AppSurfaceMode = 'workspace' | 'admin';
 
 export type {
   CanonicalEnvironment,
@@ -515,6 +523,8 @@ export interface ViewportHistoryEntry {
 }
 
 export interface ViewportInteractionState {
+  activeSurface: AppSurfaceMode;
+  adminRoute: AdminRouteTarget;
   activeEnvironment: StudioEnvironment;
   simProdSubView: SimulationProductionSubView;
   splitView2d3d: boolean;
@@ -602,6 +612,8 @@ export function extractSelectedPieceId(entity: SelectedEntity | null): string | 
 
 export function createInitialViewportState(options?: {
   initialEnvironment?: StudioEnvironment;
+  initialSurface?: AppSurfaceMode;
+  initialAdminRoute?: AdminRouteTarget;
   initialInspectorOpen?: boolean;
   initialLayersPanelOpen?: boolean;
   initialViewportWidth?: number;
@@ -612,6 +624,8 @@ export function createInitialViewportState(options?: {
   const policy = computeResponsivePanelPolicy(viewportWidth, canonical);
 
   return {
+    activeSurface: options?.initialSurface ?? 'workspace',
+    adminRoute: options?.initialAdminRoute ?? DEFAULT_ADMIN_ROUTE,
     activeEnvironment: initialEnv,
     simProdSubView: 'production-overview',
     splitView2d3d: false,
@@ -676,6 +690,9 @@ function pushUndoHistory(
 }
 
 export type ViewportInteractionAction =
+  | { type: 'OPEN_ADMIN_DASHBOARD'; route?: AdminRouteTarget }
+  | { type: 'CLOSE_ADMIN_DASHBOARD' }
+  | { type: 'SET_ADMIN_ROUTE'; route: AdminRouteTarget }
   | { type: 'SET_ENVIRONMENT'; environment: StudioEnvironment }
   | { type: 'SET_SIM_PROD_SUBVIEW'; subView: SimulationProductionSubView }
   | { type: 'SET_SPLIT_VIEW_2D_3D'; enabled: boolean }
@@ -724,6 +741,32 @@ export function viewportInteractionReducer(
   action: ViewportInteractionAction
 ): ViewportInteractionState {
   switch (action.type) {
+    case 'OPEN_ADMIN_DASHBOARD': {
+      const nextRoute = action.route ?? state.adminRoute;
+      return {
+        ...state,
+        activeSurface: 'admin',
+        adminRoute: nextRoute,
+        hoveredEntity: null
+      };
+    }
+
+    case 'CLOSE_ADMIN_DASHBOARD': {
+      if (state.activeSurface === 'workspace') return state;
+      return {
+        ...state,
+        activeSurface: 'workspace'
+      };
+    }
+
+    case 'SET_ADMIN_ROUTE': {
+      return {
+        ...state,
+        activeSurface: 'admin',
+        adminRoute: action.route
+      };
+    }
+
     case 'SET_ENVIRONMENT': {
       const nextCanonical = resolveCanonicalEnvironment(action.environment, state.simProdSubView);
       const prevCanonical = resolveCanonicalEnvironment(state.activeEnvironment, state.simProdSubView);
@@ -740,11 +783,16 @@ export function viewportInteractionReducer(
             : nextPolicy.defaultOrganizerOpen
           : state.layersPanelOpen;
 
-      if (state.activeEnvironment === action.environment && state.splitView2d3d === nextSplit) {
+      if (
+        state.activeSurface === 'workspace' &&
+        state.activeEnvironment === action.environment &&
+        state.splitView2d3d === nextSplit
+      ) {
         return state;
       }
       return {
         ...state,
+        activeSurface: 'workspace',
         activeEnvironment: action.environment,
         simProdSubView:
           action.environment === 'simulation-3d'
@@ -783,6 +831,7 @@ export function viewportInteractionReducer(
           : state.activeEnvironment;
       return {
         ...state,
+        activeSurface: 'workspace',
         activeEnvironment: nextEnv,
         splitView2d3d: action.enabled,
         layersPanelOpen: action.enabled ? false : state.layersPanelOpen
@@ -798,6 +847,7 @@ export function viewportInteractionReducer(
           : state.activeEnvironment;
       return {
         ...state,
+        activeSurface: 'workspace',
         activeEnvironment: nextEnv,
         splitView2d3d: nextEnabled,
         layersPanelOpen: nextEnabled ? false : state.layersPanelOpen
@@ -1019,6 +1069,7 @@ export function viewportInteractionReducer(
     case 'OPEN_DOCK_TAB':
       return {
         ...state,
+        activeSurface: 'workspace',
         dockOpen: true,
         activeDockTab: action.tab
       };
@@ -1125,6 +1176,8 @@ export function viewportInteractionReducer(
 
 export interface ViewportInteractionContextValue {
   state: ViewportInteractionState;
+  activeSurface: AppSurfaceMode;
+  adminRoute: AdminRouteTarget;
   activeEnvironment: StudioEnvironment;
   canonicalEnvironment: CanonicalEnvironment;
   simProdSubView: SimulationProductionSubView;
@@ -1151,6 +1204,9 @@ export interface ViewportInteractionContextValue {
   historyPast: readonly ViewportHistoryEntry[];
   historyFuture: readonly ViewportHistoryEntry[];
 
+  openAdminDashboard: (route?: AdminRouteTarget) => void;
+  closeAdminDashboard: () => void;
+  setAdminRoute: (route: AdminRouteTarget) => void;
   setEnvironment: (env: StudioEnvironment) => void;
   setSimProdSubView: (subView: SimulationProductionSubView) => void;
   setSplitView2d3d: (enabled: boolean) => void;
@@ -1192,6 +1248,20 @@ function detectInitialViewportWidth(): number {
   return window.innerWidth;
 }
 
+function detectInitialAdminRoute(): {
+  initialSurface: AppSurfaceMode;
+  initialAdminRoute: AdminRouteTarget;
+} {
+  if (typeof window === 'undefined') {
+    return { initialSurface: 'workspace', initialAdminRoute: DEFAULT_ADMIN_ROUTE };
+  }
+  const parsed = parseAdminPath(window.location.pathname);
+  if (parsed) {
+    return { initialSurface: 'admin', initialAdminRoute: parsed };
+  }
+  return { initialSurface: 'workspace', initialAdminRoute: DEFAULT_ADMIN_ROUTE };
+}
+
 export interface ViewportInteractionProviderProps {
   children: React.ReactNode;
   initialEnvironment?: StudioEnvironment;
@@ -1201,10 +1271,13 @@ export const ViewportInteractionProvider: React.FC<ViewportInteractionProviderPr
   children,
   initialEnvironment = 'creative-studio'
 }) => {
+  const initialAdmin = detectInitialAdminRoute();
   const [state, dispatch] = useReducer(
     viewportInteractionReducer,
     {
       initialEnvironment,
+      initialSurface: initialAdmin.initialSurface,
+      initialAdminRoute: initialAdmin.initialAdminRoute,
       initialViewportWidth: detectInitialViewportWidth()
     },
     createInitialViewportState
@@ -1222,6 +1295,49 @@ export const ViewportInteractionProvider: React.FC<ViewportInteractionProviderPr
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Keep browser URL synchronized with /admin/* navigation and support back/forward
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const desiredPath =
+      state.activeSurface === 'admin'
+        ? state.adminRoute.unknownPath ?? formatAdminPath(state.adminRoute)
+        : '/';
+    const currentPath = window.location.pathname.replace(/\/+$/, '') || '/';
+    if (currentPath !== desiredPath) {
+      try {
+        window.history.pushState(null, '', desiredPath);
+      } catch {
+        // Ignore history restrictions in sandboxed environments
+      }
+    }
+  }, [state.activeSurface, state.adminRoute]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      const parsed = parseAdminPath(window.location.pathname);
+      if (parsed) {
+        dispatch({ type: 'SET_ADMIN_ROUTE', route: parsed });
+      } else {
+        dispatch({ type: 'CLOSE_ADMIN_DASHBOARD' });
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const openAdminDashboard = useCallback((route?: AdminRouteTarget) => {
+    dispatch({ type: 'OPEN_ADMIN_DASHBOARD', route });
+  }, []);
+
+  const closeAdminDashboard = useCallback(() => {
+    dispatch({ type: 'CLOSE_ADMIN_DASHBOARD' });
+  }, []);
+
+  const setAdminRoute = useCallback((route: AdminRouteTarget) => {
+    dispatch({ type: 'SET_ADMIN_ROUTE', route });
   }, []);
 
   const setEnvironment = useCallback((environment: StudioEnvironment) => {
@@ -1364,6 +1480,8 @@ export const ViewportInteractionProvider: React.FC<ViewportInteractionProviderPr
   const value = useMemo<ViewportInteractionContextValue>(
     () => ({
       state,
+      activeSurface: state.activeSurface,
+      adminRoute: state.adminRoute,
       activeEnvironment: state.activeEnvironment,
       canonicalEnvironment,
       simProdSubView: state.simProdSubView,
@@ -1392,6 +1510,9 @@ export const ViewportInteractionProvider: React.FC<ViewportInteractionProviderPr
       canRedo: state.historyFuture.length > 0,
       historyPast: state.historyPast,
       historyFuture: state.historyFuture,
+      openAdminDashboard,
+      closeAdminDashboard,
+      setAdminRoute,
       setEnvironment,
       setSimProdSubView,
       setSplitView2d3d,
@@ -1429,6 +1550,9 @@ export const ViewportInteractionProvider: React.FC<ViewportInteractionProviderPr
       state,
       canonicalEnvironment,
       responsivePolicy,
+      openAdminDashboard,
+      closeAdminDashboard,
+      setAdminRoute,
       setEnvironment,
       setSimProdSubView,
       setSplitView2d3d,

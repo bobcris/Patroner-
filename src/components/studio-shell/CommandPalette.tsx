@@ -70,6 +70,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ simulationAction
     setCommandPaletteOpen,
     activeEnvironment,
     canonicalEnvironment,
+    openAdminDashboard,
     setEnvironment,
     splitView2d3d,
     toggleSplitView2d3d,
@@ -154,6 +155,23 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ simulationAction
         shortcut: '⇧S',
         keywords: ['split', '2d', '3d', 'dual', 'side by side'],
         execute: () => toggleSplitView2d3d()
+      },
+      {
+        id: 'nav-admin-dashboard',
+        label: 'Go to Administration Dashboard',
+        description: 'Central platform overview, registered administrative modules & governance status',
+        category: 'Navigate',
+        keywords: ['admin', 'administration', 'dashboard', 'platform', 'overview'],
+        execute: () => openAdminDashboard({ moduleId: 'platform-overview' })
+      },
+      {
+        id: 'nav-dataset-atelier',
+        label: 'Go to Dataset Atelier (PGQ-001)',
+        description: 'PATRONER OWNED GARMENT BENCHMARK v1.0 overview & evidence separation foundation',
+        category: 'Navigate',
+        keywords: ['admin', 'dataset', 'atelier', 'pgq-001', 'benchmark', 'garment', 'vision'],
+        execute: () =>
+          openAdminDashboard({ moduleId: 'dataset-atelier', subModuleId: 'dataset-dashboard' })
       },
 
       // 2. Panels
@@ -434,6 +452,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ simulationAction
     activeEnvironment,
     canonicalEnvironment,
     currentSpec.id,
+    openAdminDashboard,
     openDockTab,
     patternAtelier,
     proposalSummary,

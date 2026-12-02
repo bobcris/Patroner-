@@ -40,6 +40,7 @@ export interface VisualStudioShellProps {
   renderSimulation3D?: (options: { readonly compactSplitMode: boolean }) => React.ReactNode;
   renderProductionWorkbench?: () => React.ReactNode;
   renderProductionOverview: () => React.ReactNode;
+  renderAdminDashboard?: (options: { readonly onAnnounce: (message: string) => void }) => React.ReactNode;
 }
 
 /**
@@ -96,11 +97,13 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
   renderPatternAtelier,
   renderSimulation3D,
   renderProductionWorkbench,
-  renderProductionOverview
+  renderProductionOverview,
+  renderAdminDashboard
 }) => {
   const { workspaceBundle, resetWorkspace } = useProjectWorkspace();
 
   const {
+    activeSurface,
     activeEnvironment,
     canonicalEnvironment,
     splitView2d3d,
@@ -187,6 +190,7 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
       const isTextFocused = isTextEditingTarget(event.target as HTMLElement | null);
 
       if (
+        activeSurface === 'workspace' &&
         shouldActivateClothPinShortcut(
           {
             key: event.key,
@@ -231,23 +235,28 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
           setEnvironment(intent.environment);
           return;
         case 'TOGGLE_SPLIT_2D_3D':
+          if (activeSurface !== 'workspace') return;
           event.preventDefault();
           toggleSplitView2d3d();
           return;
         case 'TOGGLE_ORGANIZER':
+          if (activeSurface !== 'workspace') return;
           event.preventDefault();
           toggleLayersPanel();
           return;
         case 'TOGGLE_INSPECTOR':
+          if (activeSurface !== 'workspace') return;
           event.preventDefault();
           toggleInspector();
           return;
         case 'TOGGLE_DOCK':
+          if (activeSurface !== 'workspace') return;
           event.preventDefault();
           toggleDock();
           return;
         case 'HISTORY_UNDO':
         case 'HISTORY_REDO': {
+          if (activeSurface !== 'workspace') return;
           event.preventDefault();
           const isUndo = intent.type === 'HISTORY_UNDO';
           const resolved = resolveActiveHistoryStack({
@@ -295,6 +304,7 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    activeSurface,
     canonicalEnvironment,
     splitView2d3d,
     activeTool,
@@ -370,105 +380,120 @@ export const VisualStudioShell: React.FC<VisualStudioShellProps> = ({
         <StudioTopBar onAnnounce={setLiveAnnouncement} />
       </StudioPerfBoundary>
 
-      {/* Main Horizontal Workspace Frame: 44px Tool Rail + Dominant Center Viewport + Right Inspector */}
-      <div className="flex-1 min-h-0 flex relative overflow-hidden">
-        {/* Contextual Left Tool Rail (44px) */}
-        <ContextualToolRail />
-
-        {/* Dominant Center Visual Viewport Column */}
-        <div
-          data-testid="primary-workspace-viewport"
-          className="flex-1 min-w-0 h-full flex flex-col overflow-hidden"
+      {/* Main Horizontal Workspace Frame */}
+      {activeSurface === 'admin' && renderAdminDashboard ? (
+        <main
+          id="workspace-stage-main"
+          tabIndex={-1}
+          data-testid="workspace-stage-main"
+          className="flex-1 min-h-0 relative overflow-hidden flex flex-col focus:outline-none"
         >
-          {/* Conditional 28px Workspace Alert Banner (Zero Height When Nominal) */}
-          <WorkspaceAlertBanner />
+          <WorkspaceErrorBoundary onResetWorkspace={resetWorkspace}>
+            {renderAdminDashboard({ onAnnounce: setLiveAnnouncement })}
+          </WorkspaceErrorBoundary>
+        </main>
+      ) : (
+        <>
+          <div className="flex-1 min-h-0 flex relative overflow-hidden">
+            {/* Contextual Left Tool Rail (44px) */}
+            <ContextualToolRail />
 
-          {/* Main Environment Work Surface (Internal Scroll Only — Zero Document Scroll) */}
-          <main
-            id="workspace-stage-main"
-            tabIndex={-1}
-            data-testid="workspace-stage-main"
-            className="flex-1 min-h-0 relative overflow-hidden flex flex-col focus:outline-none"
-          >
-            {/* Ephemeral Unverified Visual Overlay Bar (strictly non-canonical, conditional) */}
-            {camera.showOverlayNotes && activeEnvNotes.length > 0 && (
-              <div
-                data-testid="ephemeral-overlay-banner"
-                className="shrink-0 z-10 px-3 py-1 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center gap-2 text-[11px]"
+            {/* Dominant Center Visual Viewport Column */}
+            <div
+              data-testid="primary-workspace-viewport"
+              className="flex-1 min-w-0 h-full flex flex-col overflow-hidden"
+            >
+              {/* Conditional 28px Workspace Alert Banner (Zero Height When Nominal) */}
+              <WorkspaceAlertBanner />
+
+              {/* Main Environment Work Surface (Internal Scroll Only — Zero Document Scroll) */}
+              <main
+                id="workspace-stage-main"
+                tabIndex={-1}
+                data-testid="workspace-stage-main"
+                className="flex-1 min-h-0 relative overflow-hidden flex flex-col focus:outline-none"
               >
-                <span className="font-medium text-amber-900">
-                  Unverified Visual Notes (Non-Canonical):
-                </span>
-                {activeEnvNotes.map(note => (
-                  <span
-                    key={note.id}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs bg-white border border-amber-300 text-amber-950"
+                {/* Ephemeral Unverified Visual Overlay Bar (strictly non-canonical, conditional) */}
+                {camera.showOverlayNotes && activeEnvNotes.length > 0 && (
+                  <div
+                    data-testid="ephemeral-overlay-banner"
+                    className="shrink-0 z-10 px-3 py-1 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center gap-2 text-[11px]"
                   >
-                    <StickyNote className="w-3 h-3 text-amber-600" />
-                    <span>{note.label}</span>
-                    <button
-                      type="button"
-                      onClick={() => removeEphemeralOverlay(note.id)}
-                      aria-label={`Dismiss ${note.label}`}
-                      className="text-neutral-400 hover:text-rose-700 cursor-pointer"
+                    <span className="font-medium text-amber-900">
+                      Unverified Visual Notes (Non-Canonical):
+                    </span>
+                    {activeEnvNotes.map(note => (
+                      <span
+                        key={note.id}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs bg-white border border-amber-300 text-amber-950"
+                      >
+                        <StickyNote className="w-3 h-3 text-amber-600" />
+                        <span>{note.label}</span>
+                        <button
+                          type="button"
+                          onClick={() => removeEphemeralOverlay(note.id)}
+                          aria-label={`Dismiss ${note.label}`}
+                          className="text-neutral-400 hover:text-rose-700 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <WorkspaceErrorBoundary onResetWorkspace={resetWorkspace}>
+                  {splitView2d3d ? (
+                    <Split2D3DWorkspace
+                      renderPatternAtelier={renderPatternAtelier}
+                      renderSimulation3D={effectiveSim3D}
+                    />
+                  ) : canonicalEnvironment === 'creative-studio' ? (
+                    <div
+                      data-testid="env-surface-creative-studio"
+                      className="w-full h-full flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
                     >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
+                      {renderCreativeStudio()}
+                    </div>
+                  ) : canonicalEnvironment === 'pattern-atelier' ? (
+                    <div
+                      data-testid="env-surface-pattern-atelier"
+                      className="w-full h-full flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
+                    >
+                      {renderPatternAtelier()}
+                    </div>
+                  ) : canonicalEnvironment === 'simulation-3d' ? (
+                    <div
+                      data-testid="env-surface-simulation-3d"
+                      className="w-full h-full flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
+                    >
+                      {effectiveSim3D({ compactSplitMode: false })}
+                    </div>
+                  ) : (
+                    <div
+                      data-testid="env-surface-production"
+                      className="w-full h-full flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
+                    >
+                      {effectiveProduction()}
+                    </div>
+                  )}
+                </WorkspaceErrorBoundary>
+              </main>
 
-            <WorkspaceErrorBoundary onResetWorkspace={resetWorkspace}>
-              {splitView2d3d ? (
-                <Split2D3DWorkspace
-                  renderPatternAtelier={renderPatternAtelier}
-                  renderSimulation3D={effectiveSim3D}
-                />
-              ) : canonicalEnvironment === 'creative-studio' ? (
-                <div
-                  data-testid="env-surface-creative-studio"
-                  className="w-full h-full flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
-                >
-                  {renderCreativeStudio()}
-                </div>
-              ) : canonicalEnvironment === 'pattern-atelier' ? (
-                <div
-                  data-testid="env-surface-pattern-atelier"
-                  className="w-full h-full flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
-                >
-                  {renderPatternAtelier()}
-                </div>
-              ) : canonicalEnvironment === 'simulation-3d' ? (
-                <div
-                  data-testid="env-surface-simulation-3d"
-                  className="w-full h-full flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
-                >
-                  {effectiveSim3D({ compactSplitMode: false })}
-                </div>
-              ) : (
-                <div
-                  data-testid="env-surface-production"
-                  className="w-full h-full flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
-                >
-                  {effectiveProduction()}
-                </div>
-              )}
-            </WorkspaceErrorBoundary>
-          </main>
+              {/* Collapsible Bottom Dock Content (header tabs merged into UnifiedBottomStatusBar) */}
+              <CollapsibleBottomDock hideHeaderBar />
+            </div>
 
-          {/* Collapsible Bottom Dock Content (header tabs merged into UnifiedBottomStatusBar) */}
-          <CollapsibleBottomDock hideHeaderBar />
-        </div>
+            {/* Contextual Right Inspector (Docked / Slide-Over per responsivePolicy) */}
+            <StudioPerfBoundary id="ContextualInspector">
+              <ContextualInspector />
+            </StudioPerfBoundary>
+          </div>
 
-        {/* Contextual Right Inspector (Docked / Slide-Over per responsivePolicy) */}
-        <StudioPerfBoundary id="ContextualInspector">
-          <ContextualInspector />
-        </StudioPerfBoundary>
-      </div>
-
-      {/* Unified 26px Bottom Status & Dock Bar */}
-      <UnifiedBottomStatusBar simulationTelemetry={simulationTelemetry} />
+          {/* Unified 26px Bottom Status & Dock Bar */}
+          <UnifiedBottomStatusBar simulationTelemetry={simulationTelemetry} />
+        </>
+      )}
 
       {/* Cmd/Ctrl+K Command Palette (lazy-loaded on demand) */}
       {commandPaletteOpen && (

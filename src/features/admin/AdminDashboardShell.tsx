@@ -1,0 +1,506 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  ChevronRight,
+  Database,
+  LayoutDashboard,
+  Lock,
+  Menu,
+  Server,
+  Settings,
+  ShieldCheck,
+  Users,
+  X
+} from 'lucide-react';
+import { fetchAiCapabilities } from '../../services/ai/fashion-service';
+import type { AiCapabilitiesSummary } from '../creative-studio/types';
+import { useViewportInteraction } from '../../state/ViewportInteractionContext';
+import {
+  ADMIN_MODULE_REGISTRY,
+  DATASET_ATELIER_SUBMODULES,
+  buildAdminBreadcrumbs,
+  formatAdminPath,
+  getAdminModuleById,
+  getDatasetAtelierSubModuleById
+} from './admin-registry';
+import type { AdminModuleId, AdminRouteTarget } from './types';
+import { PlatformOverviewPage } from './PlatformOverviewPage';
+import { DatasetAtelierDashboard } from './DatasetAtelierDashboard';
+import { AdminStateNotice } from './AdminStateNotice';
+
+function renderModuleIcon(moduleId: AdminModuleId): React.ReactNode {
+  switch (moduleId) {
+    case 'platform-overview':
+      return <LayoutDashboard className="w-4 h-4 shrink-0" aria-hidden="true" />;
+    case 'dataset-atelier':
+      return <Database className="w-4 h-4 shrink-0" aria-hidden="true" />;
+    case 'user-access':
+      return <Users className="w-4 h-4 shrink-0" aria-hidden="true" />;
+    case 'ai-system-ops':
+      return <Server className="w-4 h-4 shrink-0" aria-hidden="true" />;
+    case 'governance-audit':
+      return <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />;
+    case 'platform-config':
+      return <Settings className="w-4 h-4 shrink-0" aria-hidden="true" />;
+  }
+}
+
+export interface AdminDashboardShellProps {
+  readonly onAnnounce?: (message: string) => void;
+}
+
+/**
+ * Central Patroner Administration Dashboard Shell (AD-01).
+ * Hosted cleanly inside VisualStudioShell without creating a duplicate application shell.
+ */
+export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({ onAnnounce }) => {
+  const { adminRoute, setAdminRoute, closeAdminDashboard } = useViewportInteraction();
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  const [capabilities, setCapabilities] = useState<AiCapabilitiesSummary | null>(null);
+  const [capabilitiesLoading, setCapabilitiesLoading] = useState(true);
+  const [capabilitiesError, setCapabilitiesError] = useState<string | null>(null);
+
+  const loadCapabilities = useCallback(async (signal?: AbortSignal) => {
+    setCapabilitiesLoading(true);
+    setCapabilitiesError(null);
+    try {
+      const summary = await fetchAiCapabilities({ signal });
+      if (signal?.aborted) return;
+      setCapabilities(summary);
+      if (!summary.reachable && summary.errorMessage) {
+        setCapabilitiesError(summary.errorMessage);
+      }
+    } catch (err) {
+      if (signal?.aborted) return;
+      setCapabilitiesError(
+        err instanceof Error ? err.message : 'Failed to query /api/v1/capabilities.'
+      );
+    } finally {
+      if (!signal?.aborted) {
+        setCapabilitiesLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadCapabilities(controller.signal);
+    return () => controller.abort();
+  }, [loadCapabilities]);
+
+  // Close narrow-viewport sidebar on Escape
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileNavOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileNavOpen]);
+
+  const handleNavigate = useCallback(
+    (target: AdminRouteTarget) => {
+      setAdminRoute(target);
+      setMobileNavOpen(false);
+      const mod = getAdminModuleById(target.moduleId);
+      const sub =
+        target.moduleId === 'dataset-atelier' && target.subModuleId
+          ? getDatasetAtelierSubModuleById(target.subModuleId)
+          : null;
+      onAnnounce?.(
+        sub && sub.id !== 'dataset-dashboard'
+          ? `Administration: ${mod.label} — ${sub.label}`
+          : `Administration: ${mod.label}`
+      );
+    },
+    [setAdminRoute, onAnnounce]
+  );
+
+  const activeModule = getAdminModuleById(adminRoute.moduleId);
+  const activeDatasetSubModule =
+    adminRoute.moduleId === 'dataset-atelier'
+      ? getDatasetAtelierSubModuleById(adminRoute.subModuleId ?? 'dataset-dashboard')
+      : null;
+  const breadcrumbs = buildAdminBreadcrumbs(adminRoute);
+  const canonicalRoutePath = formatAdminPath(adminRoute);
+
+  const sidebarNavContent = (
+    <div className="flex flex-col h-full bg-[var(--patroner-surface)] text-[var(--patroner-ink)] text-start">
+      <div className="px-4 py-3.5 border-b border-[var(--patroner-border)] flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <p className="font-serif text-base font-semibold leading-tight text-[var(--patroner-ink)] truncate">
+            Administration
+          </p>
+          <p className="text-[11px] font-mono text-[var(--patroner-ink-muted)] truncate">
+            Central Platform Console
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setMobileNavOpen(false)}
+          aria-label="Close administration navigation"
+          className="lg:hidden h-8 w-8 rounded-xs flex items-center justify-center text-[var(--patroner-ink-muted)] hover:text-[var(--patroner-ink)] hover:bg-[var(--patroner-surface-muted)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)]"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      <nav
+        aria-label="Administration Modules"
+        data-testid="admin-sidebar-nav"
+        className="flex-1 overflow-y-auto px-2.5 py-3 space-y-5"
+      >
+        {/* Active Core Modules */}
+        <div className="space-y-1">
+          <p className="px-2 text-[10px] font-mono uppercase tracking-wider text-[var(--patroner-ink-muted)]">
+            Active Modules
+          </p>
+          <ul className="space-y-0.5">
+            {ADMIN_MODULE_REGISTRY.filter(m => m.category === 'core').map(mod => {
+              const isCurrentModule = adminRoute.moduleId === mod.id && !adminRoute.unknownPath;
+              const isDatasetRootActive =
+                mod.id === 'dataset-atelier' &&
+                isCurrentModule &&
+                (adminRoute.subModuleId ?? 'dataset-dashboard') === 'dataset-dashboard';
+
+              return (
+                <li key={mod.id} className="space-y-0.5">
+                  <button
+                    type="button"
+                    data-testid={`admin-nav-${mod.id}`}
+                    aria-current={
+                      mod.id === 'dataset-atelier'
+                        ? isDatasetRootActive
+                          ? 'page'
+                          : undefined
+                        : isCurrentModule
+                          ? 'page'
+                          : undefined
+                    }
+                    onClick={() =>
+                      handleNavigate(
+                        mod.id === 'dataset-atelier'
+                          ? { moduleId: 'dataset-atelier', subModuleId: 'dataset-dashboard' }
+                          : { moduleId: mod.id }
+                      )
+                    }
+                    className={`w-full px-2.5 py-2 rounded-xs text-xs font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)] ${
+                      (mod.id === 'dataset-atelier' ? isDatasetRootActive : isCurrentModule)
+                        ? 'bg-[var(--patroner-ink)] text-[var(--patroner-surface)]'
+                        : 'text-[var(--patroner-ink)] hover:bg-[var(--patroner-surface-muted)]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      {renderModuleIcon(mod.id)}
+                      <span className="truncate">{mod.label}</span>
+                    </span>
+                    {mod.id === 'dataset-atelier' && (
+                      <span
+                        className={`font-mono text-[10px] shrink-0 ${
+                          isDatasetRootActive
+                            ? 'text-[var(--patroner-surface)] opacity-80'
+                            : 'text-[var(--patroner-ink-muted)]'
+                        }`}
+                      >
+                        PGQ-001
+                      </span>
+                    )}
+                  </button>
+
+                  {/* Dataset Atelier Sub-Navigation Tree */}
+                  {mod.id === 'dataset-atelier' && (
+                    <ul
+                      aria-label="Dataset Atelier Sections"
+                      className="ms-3.5 ps-2.5 border-s border-[var(--patroner-border)] space-y-0.5 py-1"
+                    >
+                      {DATASET_ATELIER_SUBMODULES.map(sub => {
+                        const isSubCurrent =
+                          adminRoute.moduleId === 'dataset-atelier' &&
+                          !adminRoute.unknownPath &&
+                          (adminRoute.subModuleId ?? 'dataset-dashboard') === sub.id;
+                        const isPlanned = sub.status === 'planned';
+                        return (
+                          <li key={sub.id}>
+                            <button
+                              type="button"
+                              data-testid={`admin-subnav-${sub.id}`}
+                              aria-current={isSubCurrent ? 'page' : undefined}
+                              onClick={() =>
+                                handleNavigate({
+                                  moduleId: 'dataset-atelier',
+                                  subModuleId: sub.id
+                                })
+                              }
+                              className={`w-full px-2 py-1.5 rounded-xs text-[11px] flex items-center justify-between gap-1.5 transition-colors cursor-pointer text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)] ${
+                                isSubCurrent
+                                  ? 'bg-[var(--patroner-surface-muted)] text-[var(--patroner-ink)] font-semibold border border-[var(--patroner-border)]'
+                                  : isPlanned
+                                    ? 'text-[var(--patroner-ink-muted)] hover:bg-[var(--patroner-surface-muted)] hover:text-[var(--patroner-ink)]'
+                                    : 'text-[var(--patroner-ink)] hover:bg-[var(--patroner-surface-muted)]'
+                              }`}
+                            >
+                              <span className="truncate">{sub.label}</span>
+                              {isPlanned && (
+                                <Lock
+                                  className="w-3 h-3 shrink-0 opacity-65"
+                                  aria-label="Planned — not yet implemented"
+                                />
+                              )}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+
+        {/* Planned Platform Modules */}
+        <div className="space-y-1">
+          <p className="px-2 text-[10px] font-mono uppercase tracking-wider text-[var(--patroner-ink-muted)]">
+            Planned Modules
+          </p>
+          <ul className="space-y-0.5">
+            {ADMIN_MODULE_REGISTRY.filter(m => m.category === 'operations').map(mod => {
+              const isCurrentModule = adminRoute.moduleId === mod.id && !adminRoute.unknownPath;
+              return (
+                <li key={mod.id}>
+                  <button
+                    type="button"
+                    data-testid={`admin-nav-${mod.id}`}
+                    aria-current={isCurrentModule ? 'page' : undefined}
+                    onClick={() => handleNavigate({ moduleId: mod.id })}
+                    className={`w-full px-2.5 py-2 rounded-xs text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)] ${
+                      isCurrentModule
+                        ? 'bg-[var(--patroner-surface-muted)] text-[var(--patroner-ink)] font-medium border border-[var(--patroner-border)]'
+                        : 'text-[var(--patroner-ink-muted)] hover:bg-[var(--patroner-surface-muted)] hover:text-[var(--patroner-ink)]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      {renderModuleIcon(mod.id)}
+                      <span className="truncate">{mod.label}</span>
+                    </span>
+                    <Lock
+                      className="w-3 h-3 shrink-0 opacity-65"
+                      aria-label="Planned — not yet implemented"
+                    />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      </nav>
+
+      {/* Footer Return to Creative/Engineering Workspaces */}
+      <div className="p-3 border-t border-[var(--patroner-border)] space-y-2">
+        <button
+          type="button"
+          onClick={closeAdminDashboard}
+          data-testid="admin-return-workspaces-btn"
+          className="w-full px-2.5 py-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] text-xs font-medium text-[var(--patroner-ink)] hover:bg-[var(--patroner-canvas)] flex items-center justify-center gap-1.5 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)]"
+        >
+          <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" aria-hidden="true" />
+          <span>Return to Workspaces</span>
+        </button>
+        <p className="text-[10px] font-mono text-[var(--patroner-ink-muted)] text-center">
+          No auth / RBAC configured
+        </p>
+      </div>
+    </div>
+  );
+
+  return (
+    <div
+      data-testid="admin-dashboard-shell"
+      className="flex-1 min-h-0 flex relative bg-[var(--patroner-canvas)] text-[var(--patroner-ink)] overflow-hidden"
+    >
+      {/* Desktop Persistent Sidebar (260px) */}
+      <aside
+        aria-label="Administration Sidebar"
+        className="hidden lg:flex lg:w-[260px] shrink-0 flex-col border-e border-[var(--patroner-border)]"
+      >
+        {sidebarNavContent}
+      </aside>
+
+      {/* Narrow / Tablet Slide-Over Drawer */}
+      {mobileNavOpen && (
+        <div
+          className="lg:hidden fixed inset-0 top-11 z-40 flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Administration Navigation Drawer"
+        >
+          <div className="w-[272px] max-w-[85vw] h-full border-e border-[var(--patroner-border)] shadow-xl relative z-10">
+            {sidebarNavContent}
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss administration navigation backdrop"
+            onClick={() => setMobileNavOpen(false)}
+            className="flex-1 bg-black/45 cursor-pointer"
+          />
+        </div>
+      )}
+
+      {/* Main Administrative Content Column */}
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+        {/* Contextual Administrative Sub-Header with Breadcrumbs */}
+        <div className="h-11 shrink-0 px-4 lg:px-6 border-b border-[var(--patroner-border)] bg-[var(--patroner-surface)] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              data-testid="admin-mobile-menu-btn"
+              aria-label="Open administration navigation"
+              aria-expanded={mobileNavOpen}
+              className="lg:hidden h-8 w-8 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] flex items-center justify-center text-[var(--patroner-ink)] hover:bg-[var(--patroner-canvas)] shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)]"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+
+            <nav aria-label="Breadcrumb" data-testid="admin-breadcrumbs" className="min-w-0">
+              <ol className="flex items-center gap-1.5 text-xs min-w-0 overflow-hidden">
+                {breadcrumbs.map((crumb, idx) => (
+                  <li key={crumb.id} className="flex items-center gap-1.5 min-w-0">
+                    {idx > 0 && (
+                      <ChevronRight
+                        className="w-3.5 h-3.5 text-[var(--patroner-ink-muted)] shrink-0 rtl:rotate-180"
+                        aria-hidden="true"
+                      />
+                    )}
+                    {crumb.isCurrent || !crumb.target ? (
+                      <span
+                        aria-current={crumb.isCurrent ? 'page' : undefined}
+                        className="font-medium text-[var(--patroner-ink)] truncate"
+                      >
+                        {crumb.label}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleNavigate(crumb.target!)}
+                        className="text-[var(--patroner-ink-muted)] hover:text-[var(--patroner-ink)] truncate cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)] rounded-xs"
+                      >
+                        {crumb.label}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            </nav>
+          </div>
+
+          <span
+            dir="ltr"
+            data-testid="admin-current-route-path"
+            className="hidden sm:inline font-mono text-[11px] text-[var(--patroner-ink-muted)] whitespace-nowrap shrink-0"
+          >
+            {adminRoute.unknownPath ?? canonicalRoutePath}
+          </span>
+        </div>
+
+        {/* Scrollable Viewport */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 py-6 lg:px-8 lg:py-7">
+          <div className="max-w-6xl mx-auto">
+            {adminRoute.unknownPath ? (
+              <AdminStateNotice
+                variant="unavailable"
+                testId="admin-unknown-route-notice"
+                title="Administrative Route Not Recognized"
+                statusTag="Route Unavailable"
+                description={`The requested path "${adminRoute.unknownPath}" does not match any active or registered Patroner administrative module.`}
+                actionLabel="Return to Platform Overview"
+                onAction={() => handleNavigate({ moduleId: 'platform-overview' })}
+              />
+            ) : adminRoute.moduleId === 'platform-overview' ? (
+              <PlatformOverviewPage
+                capabilities={capabilities}
+                capabilitiesLoading={capabilitiesLoading}
+                capabilitiesError={capabilitiesError}
+                onRefreshCapabilities={() => void loadCapabilities()}
+                onNavigateAdmin={handleNavigate}
+              />
+            ) : adminRoute.moduleId === 'dataset-atelier' &&
+              activeDatasetSubModule?.id === 'dataset-dashboard' ? (
+              <DatasetAtelierDashboard onNavigateAdmin={handleNavigate} />
+            ) : adminRoute.moduleId === 'dataset-atelier' && activeDatasetSubModule ? (
+              <div className="space-y-5">
+                <header className="pb-4 border-b border-[var(--patroner-border)] space-y-1">
+                  <p className="text-[11px] font-mono uppercase tracking-wider text-[var(--patroner-ink-muted)]">
+                    Dataset Atelier · Planned Sub-Module
+                  </p>
+                  <h1 className="font-serif text-3xl font-semibold text-[var(--patroner-ink)]">
+                    {activeDatasetSubModule.label}
+                  </h1>
+                  <p className="text-xs text-[var(--patroner-ink-muted)] max-w-2xl">
+                    {activeDatasetSubModule.summary}
+                  </p>
+                </header>
+
+                <AdminStateNotice
+                  variant="unavailable"
+                  testId={`admin-unavailable-submodule-${activeDatasetSubModule.id}`}
+                  title={`${activeDatasetSubModule.label} is Not Yet Implemented`}
+                  statusTag="Planned · Out of AD-01 Scope"
+                  description={
+                    activeDatasetSubModule.plannedScopeNote ??
+                    'This Dataset Atelier operational workflow is intentionally unavailable in AD-01.'
+                  }
+                  secondaryNote={activeDatasetSubModule.futureIncrementHint}
+                  actionLabel="Return to Dataset Dashboard"
+                  onAction={() =>
+                    handleNavigate({
+                      moduleId: 'dataset-atelier',
+                      subModuleId: 'dataset-dashboard'
+                    })
+                  }
+                />
+              </div>
+            ) : (
+              <div className="space-y-5">
+                <header className="pb-4 border-b border-[var(--patroner-border)] space-y-1">
+                  <p className="text-[11px] font-mono uppercase tracking-wider text-[var(--patroner-ink-muted)]">
+                    Administration Dashboard · Registered Future Module
+                  </p>
+                  <h1 className="font-serif text-3xl font-semibold text-[var(--patroner-ink)]">
+                    {activeModule.label}
+                  </h1>
+                  <p className="text-xs text-[var(--patroner-ink-muted)] max-w-2xl">
+                    {activeModule.summary}
+                  </p>
+                </header>
+
+                <AdminStateNotice
+                  variant="unavailable"
+                  testId={`admin-unavailable-module-${activeModule.id}`}
+                  title={`${activeModule.label} is Not Yet Implemented`}
+                  statusTag="Planned Module"
+                  description={
+                    activeModule.unavailableReason ??
+                    'This administrative module is registered in the dashboard architecture and will be activated when separately authorized.'
+                  }
+                  details={activeModule.plannedCapabilities}
+                  secondaryNote="Zero mock metrics, placeholder forms, or simulated backend state are rendered."
+                  actionLabel="Return to Platform Overview"
+                  onAction={() => handleNavigate({ moduleId: 'platform-overview' })}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
