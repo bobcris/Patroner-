@@ -1,0 +1,34 @@
+{
+  "manifestVersion": "tr01-inc05-v1",
+  "program": "DEC-TR-01",
+  "workstream": "W3 — Multimodal Fashion Vision",
+  "increment": "TR-01-INC-05",
+  "status": "not_started",
+  "executionSummary": {
+    "totalSamplesEvaluated": 0,
+    "modelsTested": [
+      "gemini-4-hydrogen",
+      "gemini-3.1-flash-lite"
+    ],
+    "overallPassingRate": null,
+    "lastEvaluatedAt": null,
+    "note": "Benchmark framework established under TR-01-INC-05. Full live qualitative execution is pending authorized human-reviewed dataset intake and quota availability."
+  },
+  "modelResults": {
+    "gemini-3.1-flash-lite": {
+      "technicalVisionVerified": true,
+      "lastVerificationSource": "INC-04 live test (HTTP 200 OK, 5,379 ms)",
+      "qualitativeEvaluationStatus": "not_started"
+    },
+    "gemini-4-hydrogen": {
+      "technicalVisionVerified": false,
+      "lastVerificationSource": "Free-tier quota restriction (HTTP 429 RESOURCE_EXHAUSTED)",
+      "qualitativeEvaluationStatus": "blocked_on_quota"
+    }
+  },
+  "governance": {
+    "fabricationProhibited": true,
+    "epistemicStrictness": "enforced",
+    "isCertified": false
+  }
+}

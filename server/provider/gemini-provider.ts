@@ -1072,10 +1072,15 @@ export class GeminiAiProvider implements AiProvider {
   private lastStatus: ProviderAvailabilityStatus | null = null;
   private lastReason: string | null = null;
   private lastCheckedAtMs: number | null = null;
-  private lastVisionStatus: VisionCapabilityStatus | null = null;
-  private lastVisionReason: string | null = null;
-  private lastVisionCheckedAtMs: number | null = null;
-  private lastVisionVerifiedAtMs: number | null = null;
+  private readonly modelVisionState = new Map<
+    string,
+    {
+      readonly status: VisionCapabilityStatus;
+      readonly reason: string;
+      readonly checkedAtMs: number;
+      readonly verifiedAtMs: number | null;
+    }
+  >();
 
   constructor(
     config: GeminiProviderConfig = resolveGeminiProviderConfig(),
@@ -1091,12 +1096,13 @@ export class GeminiAiProvider implements AiProvider {
     }
   }
 
-  private isVisionCapableModel(): boolean {
-    return (VISION_CAPABLE_GEMINI_MODELS as readonly string[]).includes(this.config.model);
+  private isVisionCapableModel(modelName: string = this.config.model): boolean {
+    return (VISION_CAPABLE_GEMINI_MODELS as readonly string[]).includes(modelName);
   }
 
   private buildVisionSnapshot(): ProviderVisionAvailabilitySnapshot {
-    const modelSupportsVision = this.isVisionCapableModel();
+    const currentModel = this.config.model;
+    const modelSupportsVision = this.isVisionCapableModel(currentModel);
 
     if (this.config.disabled) {
       return {
@@ -1106,7 +1112,7 @@ export class GeminiAiProvider implements AiProvider {
         availabilityReason: 'Server-side AI gateway is disabled (AI_GATEWAY_DISABLED=true).',
         verifiedByVisionOperation: false,
         lastVerifiedAt: null,
-        activeModel: this.config.model
+        activeModel: currentModel
       };
     }
 
@@ -1119,7 +1125,7 @@ export class GeminiAiProvider implements AiProvider {
           'Server-side GEMINI_API_KEY is not configured. Live multimodal garment vision is unavailable.',
         verifiedByVisionOperation: false,
         lastVerifiedAt: null,
-        activeModel: this.config.model
+        activeModel: currentModel
       };
     }
 
@@ -1128,45 +1134,46 @@ export class GeminiAiProvider implements AiProvider {
         modelSupportsVision: false,
         supported: false,
         availabilityStatus: 'UNSUPPORTED_MODEL',
-        availabilityReason: `Configured model "${this.config.model}" does not support multimodal image input for M04a vision analysis.`,
+        availabilityReason: `Configured model "${currentModel}" does not support multimodal image input for M04a vision analysis.`,
         verifiedByVisionOperation: false,
         lastVerifiedAt: null,
-        activeModel: this.config.model
+        activeModel: currentModel
       };
     }
 
     const now = Date.now();
+    const storedState = this.modelVisionState.get(currentModel);
     const visionCacheValid =
-      this.lastVisionCheckedAtMs !== null &&
-      now - this.lastVisionCheckedAtMs < this.config.healthCacheTtlMs &&
-      this.lastVisionStatus !== null;
+      storedState &&
+      storedState.checkedAtMs !== null &&
+      now - storedState.checkedAtMs < this.config.healthCacheTtlMs;
 
-    if (visionCacheValid && this.lastVisionStatus) {
+    if (visionCacheValid && storedState) {
       return {
         modelSupportsVision: true,
         supported: true,
-        availabilityStatus: this.lastVisionStatus,
-        availabilityReason: this.lastVisionReason ?? 'Cached multimodal vision status.',
-        verifiedByVisionOperation: this.lastVisionStatus === 'VERIFIED',
-        lastVerifiedAt: this.lastVisionVerifiedAtMs
-          ? new Date(this.lastVisionVerifiedAtMs).toISOString()
+        availabilityStatus: storedState.status,
+        availabilityReason: storedState.reason,
+        verifiedByVisionOperation: storedState.status === 'VERIFIED',
+        lastVerifiedAt: storedState.verifiedAtMs
+          ? new Date(storedState.verifiedAtMs).toISOString()
           : null,
-        activeModel: this.config.model
+        activeModel: currentModel
       };
     }
 
-    // Text-only capability probes NEVER promote multimodal vision to VERIFIED.
+    // Default status for a supported model that has not yet completed a live vision execution in this session
     return {
       modelSupportsVision: true,
       supported: true,
       availabilityStatus: 'CONFIGURED_UNVERIFIED',
       availabilityReason:
-        `Model "${this.config.model}" supports image input, but live multimodal vision has not been verified by an actual image analysis request yet.`,
+        `Model "${currentModel}" supports image input, but live multimodal vision has not been verified by an actual image analysis request yet.`,
       verifiedByVisionOperation: false,
-      lastVerifiedAt: this.lastVisionVerifiedAtMs
-        ? new Date(this.lastVisionVerifiedAtMs).toISOString()
+      lastVerifiedAt: storedState?.verifiedAtMs
+        ? new Date(storedState.verifiedAtMs).toISOString()
         : null,
-      activeModel: this.config.model
+      activeModel: currentModel
     };
   }
 
@@ -1195,12 +1202,16 @@ export class GeminiAiProvider implements AiProvider {
 
   private recordVisionResult(status: VisionCapabilityStatus, reason: string): void {
     const now = Date.now();
-    this.lastVisionStatus = status;
-    this.lastVisionReason = reason;
-    this.lastVisionCheckedAtMs = now;
-    if (status === 'VERIFIED') {
-      this.lastVisionVerifiedAtMs = now;
-    }
+    const currentModel = this.config.model;
+    const existing = this.modelVisionState.get(currentModel);
+    const verifiedAtMs = status === 'VERIFIED' ? now : existing?.verifiedAtMs ?? null;
+
+    this.modelVisionState.set(currentModel, {
+      status,
+      reason,
+      checkedAtMs: now,
+      verifiedAtMs
+    });
   }
 
   async getAvailability(options?: {
