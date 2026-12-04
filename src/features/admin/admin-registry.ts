@@ -144,17 +144,11 @@ export const ADMIN_MODULE_REGISTRY: readonly AdminModuleDefinition[] = Object.fr
     label: 'User & Access Management',
     shortLabel: 'Users & Access',
     path: '/admin/user-access',
-    status: 'planned',
-    category: 'operations',
+    status: 'active',
+    category: 'core',
+    badgeText: 'PF-01 Active',
     summary:
-      'Operator accounts, role-based access control (RBAC), workspace memberships, and reviewer permissions.',
-    unavailableReason:
-      'Authentication and RBAC are not implemented in this application environment (authenticationImplemented: false, tenantIsolationImplemented: false).',
-    plannedCapabilities: [
-      'Identity provider integration and authenticated operator sessions',
-      'Role-based access control separating Designers, Annotators, Adjudicators, and Platform Administrators',
-      'Per-tenant workspace and dataset access boundaries'
-    ]
+      'PF-01 single-deployment operator authentication (Argon2id + TOTP MFA), server-side sessions, canonical RBAC roles, platform break-glass controls, and security audit trail. Multi-tenant isolation deferred to PF-02.'
   },
   {
     id: 'ai-system-ops',

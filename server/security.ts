@@ -53,11 +53,23 @@ export function wrapUntrustedPromptContent(
   ].join('\n');
 }
 
+const AUTH_SECRET_PATTERNS: readonly { readonly pattern: RegExp; readonly replacement: string }[] = [
+  { pattern: API_KEY_PATTERN_RE, replacement: '[REDACTED_API_KEY]' },
+  { pattern: /\$argon2id\$[^\s"']+/gi, replacement: '[REDACTED_PASSWORD_HASH]' },
+  { pattern: /otpauth:\/\/totp\/[^\s"']+/gi, replacement: '[REDACTED_TOTP_URI]' },
+  { pattern: /\b(?:__Host-)?patroner_sid=[^;\s"']+/gi, replacement: 'patroner_sid=[REDACTED_SESSION]' },
+  { pattern: /\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi, replacement: 'Bearer [REDACTED_TOKEN]' }
+];
+
 /**
- * Redacts literal API keys or known secret values from any error string or log message.
+ * Redacts literal API keys, auth hashes, session cookies, TOTP URIs, or known secret values
+ * from any error string or log message.
  */
 export function redactSecrets(input: string, knownSecrets: readonly (string | undefined)[] = []): string {
-  let result = input.replace(API_KEY_PATTERN_RE, '[REDACTED_API_KEY]');
+  let result = input;
+  for (const entry of AUTH_SECRET_PATTERNS) {
+    result = result.replace(entry.pattern, entry.replacement);
+  }
   for (const secret of knownSecrets) {
     if (secret && secret.trim().length >= 8) {
       result = result.split(secret.trim()).join('[REDACTED_SECRET]');

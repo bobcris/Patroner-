@@ -47,15 +47,18 @@
 
 ---
 
-## 3. Unresolved Decisions Requiring Project Owner Approval Before `PF-01`
+## 3. Project Owner Decisions Record (`OD-01` – `OD-08` — APPROVED 03 Dec 2026)
 
-| Decision ID | Question Requiring Owner Approval | Recommended Default | Impacted Packages |
+> **Non-Provisioning Rule:** Preferred future infrastructure targets (`OD-02` Cloud SQL, `OD-03` Private GCS) are recorded strictly as architecture defaults. They do **NOT** authorize creating cloud accounts, provisioning services, or incurring costs in `PF-01`.
+> **Canonical Role Normalization (`PF-ADR-013`):** The read-only auditor role code is standardized as `read_only_auditor` across server, API, tests, and UI, preserving all `PF-08` permission matrix rules verbatim.
+
+| Decision ID | Decision Topic | Approved Project Owner Default | PF-01 Status |
 | :--- | :--- | :--- | :--- |
-| **`OD-01`** | **Identity Provider Strategy:** Proceed with self-contained email/password + TOTP MFA + OIDC-ready schema, or require Google Workspace / Firebase Auth OIDC from `PF-01`? | Self-contained local auth + TOTP MFA + OIDC-ready schema (zero external cost; Google OIDC pluggable). | `PF-01`, `PF-02` |
-| **`OD-02`** | **PostgreSQL Hosting Target:** Managed Cloud SQL (PostgreSQL 16) in GCP, Supabase/Neon, or self-managed container PostgreSQL for initial controlled deployment? | Managed Cloud SQL for PostgreSQL 16 (single controlled GCP project; matches Cloud Run runtime). | `PF-04`, `PF-07` |
-| **`OD-03`** | **Object Storage Provider:** Google Cloud Storage (private bucket, CMEK/AES-256, Object Versioning/WORM), AWS S3, or self-hosted MinIO? | Google Cloud Storage private bucket (co-located in `europe-west3` with Cloud Run deployment). | `PF-05`, `PF-07` |
-| **`OD-04`** | **Adjudicator Staffing Policy (`PF-ADR-012`):** Enforce strict 3-person Separation of Duties (`adjudicator !== reviewer_a && adjudicator !== reviewer_b`) on `PGQ-001`, or allow an `org_admin` override if only 2 workshop reviewers are initially staffed? | Strict 3-person SoD enabled by default on `PGQ-001` (`strict_adjudicator_sod = true`); configurable per non-qualification org. | `PF-02`, `PF-04` |
-| **`OD-05`** | **Media Delivery Mechanism:** Stream E1 previews/originals & E3 patterns exclusively through the authenticated Express backend, or issue short-lived (`<= 60s`) pre-signed object-storage URLs? | Backend authenticated proxy for initial controlled deployment (simplest CSP/CORS & audit control); optional `?mode=signed-url` for large CAD downloads. | `PF-05` |
-| **`OD-06`** | **Malware Scanning on Uploads:** Enable ClamAV/managed malware scanning gate on E1/E3 uploads in initial deployment, or defer to post-initial rollout while retaining strict magic-byte/CRC-32 + forced non-raster attachment downloads? | Include `scan_status` column & pluggable hook in `PF-05`; activate ClamAV sidecar when external/partner orgs onboard. | `PF-05` |
-| **`OD-07`** | **Lockfile Standardization (`GAP-07`):** Standardize repository on `package-lock.json` (`npm ci` + `npm audit`) or `bun.lock` (`bun install --frozen-lockfile` + `bun audit`)? | Standardize on `package-lock.json` for `npm` toolchain alignment (or formally codify `bun.lock` + `bun audit` in CI). | `PF-01`, `PF-07` |
-| **`OD-08`** | **Embedded Preview Auth Mode:** Should the AI Studio iframe preview use `SameSite=None; Partitioned` cookies or in-memory Bearer + `HttpOnly` refresh token? | Standard `HttpOnly; Secure; SameSite=Lax` in standalone prod; `SameSite=None; Partitioned` + strict `Origin` + `X-Patroner-CSRF` strictly when `EMBEDDED_PREVIEW_MODE=true`. | `PF-01` |
+| **`OD-01`** | **Identity Provider Strategy** | Self-contained email/password authentication, **Argon2id** password hashing (`@noble/hashes/argon2`), **TOTP MFA**, and **OIDC-ready** identity schema (without pretending an external OIDC provider is configured). | **Implemented in `PF-01`** |
+| **`OD-02`** | **PostgreSQL Hosting Target** | **PostgreSQL 16+** database target; Cloud SQL preferred for a future managed deployment (**do not provision**). | **Recorded (Deferred to `PF-04`)** |
+| **`OD-03`** | **Object Storage Provider** | **Private Google Cloud Storage** preferred future object-storage target (**do not provision**). | **Recorded (Deferred to `PF-05`)** |
+| **`OD-04`** | **Adjudicator Staffing Policy (`PF-ADR-012`)** | **Strict three-person separation of duties** — adjudicator must be distinct from Reviewer A and Reviewer B on every garment. | **Enforced in `PF-01`** |
+| **`OD-05`** | **Media Delivery Mechanism** | **Authenticated Express media proxy** as the initial delivery mechanism. | **Enforced in `PF-01`** |
+| **`OD-06`** | **Malware Scanning on Uploads** | Pluggable malware-scan status and policy interface; ClamAV integration deferred. | **Interface added in `PF-01`; ClamAV deferred to `PF-05`** |
+| **`OD-07`** | **Lockfile Standardization (`GAP-07`)** | Preserve **`bun.lock`** and formalize **Bun** as the package-management standard. Do not introduce a competing `package-lock.json`. | **Adopted in `PF-01`** |
+| **`OD-08`** | **Session Cookie & Embedded Preview Mode** | `HttpOnly` secure cookie sessions (`SameSite=Lax`) in standalone production; explicit opt-in embedded preview mode requires strict `Origin` validation, CSRF protection, and `SameSite=None; Partitioned` cookie behavior. | **Implemented in `PF-01`** |

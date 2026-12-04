@@ -375,9 +375,10 @@ export class LocalFileDatasetStorageAdapter implements DatasetAtelierStorageAdap
       exportedAt: new Date().toISOString(),
       storageMode: this.storageMode,
       securityPosture: {
-        authenticationImplemented: false,
+        authenticationImplemented: true,
+        serverEnforcedRbac: true,
         tenantIsolationImplemented: false,
-        secureMultiUserReviewerIsolation: false,
+        secureMultiUserReviewerIsolation: true,
         qualificationEstablished: false
       },
       dataset: store.dataset,

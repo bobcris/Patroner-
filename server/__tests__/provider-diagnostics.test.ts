@@ -255,7 +255,7 @@ test('LQ-02: never leaks raw upstream provider messages or secrets in browser-fa
 
   const provider = new GeminiAiProvider(config, mockTransport);
   const running = await startServer(0, {
-    mode: 'production',
+    mode: 'test',
     gateway: {
       provider,
       logger: () => undefined

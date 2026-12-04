@@ -32,11 +32,11 @@ function findTestFiles(dir: string): string[] {
 }
 
 const rootDir = process.cwd();
-const srcDir = path.join(rootDir, 'src');
-const testFiles = findTestFiles(srcDir);
+const testRoots = [path.join(rootDir, 'src'), path.join(rootDir, 'server')];
+const testFiles = testRoots.flatMap(dir => findTestFiles(dir));
 
 if (testFiles.length === 0) {
-  console.error('No test files found under src/');
+  console.error('No test files found under src/ or server/');
   process.exit(1);
 }
 

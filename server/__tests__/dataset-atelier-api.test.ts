@@ -10,7 +10,10 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { startServer } from '../../server';
+import { LocalDevFileIdentityRepository } from '../auth/adapters';
 import { createEmptyObservationMap } from '../../src/features/dataset-atelier/domain/rules';
+
+const FAST_ARGON2 = { m: 512, t: 1, p: 1, dkLen: 32 } as const;
 
 // Minimal valid 2x2 RGBA PNG builder with IEEE CRC-32 so it passes strict magic-byte + CRC validation
 const CRC_TABLE = (() => {
@@ -61,36 +64,127 @@ function buildValidTestPng(seedByte = 0x80): Buffer {
   ]);
 }
 
-test('Dataset Atelier API: End-to-end persistence, security, E1/E2/E3 separation, blind review, adjudication, layout isolation, and disk integrity', async () => {
+class SessionClient {
+  baseOrigin: string;
+  cookie = '';
+  csrfToken: string | null = null;
+
+  constructor(port: number) {
+    this.baseOrigin = `http://127.0.0.1:${port}`;
+  }
+
+  retarget(port: number) {
+    this.baseOrigin = `http://127.0.0.1:${port}`;
+  }
+
+  async fetch(urlPath: string, init: RequestInit = {}): Promise<Response> {
+    const method = (init.method ?? 'GET').toUpperCase();
+    const headers: Record<string, string> = {};
+    if (init.headers) {
+      Object.assign(headers, init.headers);
+    }
+    if (this.cookie) {
+      headers.Cookie = this.cookie;
+    }
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      headers.Origin = this.baseOrigin;
+      if (this.csrfToken) {
+        headers['X-Patroner-CSRF'] = this.csrfToken;
+      }
+    }
+    const res = await fetch(`${this.baseOrigin}${urlPath}`, { ...init, method, headers });
+    const getSetCookie = (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
+    const rawList = typeof getSetCookie === 'function' ? getSetCookie.call(res.headers) : [];
+    const fallback = res.headers.get('set-cookie');
+    const cookies = rawList.length > 0 ? rawList : fallback ? [fallback] : [];
+    for (const sc of cookies) {
+      const pair = sc.split(';')[0];
+      if (pair.includes('=')) {
+        this.cookie = pair;
+      }
+    }
+    return res;
+  }
+
+  async json(urlPath: string, init: RequestInit = {}): Promise<{ res: Response; data: any }> {
+    const res = await this.fetch(urlPath, init);
+    const data = await res.json().catch(() => null);
+    if (res.ok && data && typeof data.csrfToken === 'string') {
+      this.csrfToken = data.csrfToken;
+    }
+    return { res, data };
+  }
+}
+
+test('Dataset Atelier API: End-to-end persistence, PF-01 RBAC, E1/E2/E3 separation, blind review, adjudication, layout isolation, and disk integrity', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'patroner-da-test-'));
+  const authDir = path.join(tempDir, 'auth');
   let handle = await startServer(0, {
-    mode: 'production',
-    datasetAtelier: { storageDir: tempDir }
+    mode: 'test',
+    datasetAtelier: { storageDir: tempDir },
+    auth: {
+      repository: new LocalDevFileIdentityRepository(authDir),
+      argon2Params: FAST_ARGON2
+    }
   });
-  let baseUrl = `http://127.0.0.1:${handle.port}/api/v1/dataset-atelier`;
 
   try {
-    // 1. Honest initial empty state
-    const initRes = await fetch(`${baseUrl}/state`);
+    // 0. Bootstrap Platform Admin and provision Dataset Admin, Reviewer A, Reviewer B, Adjudicator
+    const platformAdmin = new SessionClient(handle.port);
+    const boot = await platformAdmin.json('/api/v1/auth/bootstrap', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'admin@patroner.test',
+        displayName: 'Platform Admin',
+        password: 'AdminPassword2026!'
+      })
+    });
+    assert.equal(boot.res.status, 201);
+
+    const provision = async (email: string, displayName: string, roles: string[]) => {
+      const created = await platformAdmin.json('/api/v1/admin/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, displayName, password: 'OperatorPassword2026!', roles })
+      });
+      assert.equal(created.res.status, 201);
+      const client = new SessionClient(handle.port);
+      const login = await client.json('/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password: 'OperatorPassword2026!' })
+      });
+      assert.equal(login.res.status, 200);
+      return { user: created.data.user, client };
+    };
+
+    const datasetAdmin = await provision('curator@patroner.test', 'Atelier Curator', ['dataset_admin']);
+    const reviewerA = await provision('alice@patroner.test', 'Alice', ['reviewer_a']);
+    const reviewerB = await provision('bob@patroner.test', 'Bob', ['reviewer_b']);
+    const adjudicator = await provision('lead@patroner.test', 'Lead Curator', ['adjudicator']);
+
+    // 1. Honest initial empty state (PF-01 authenticated & server-enforced RBAC, PF-02 multi-tenancy deferred)
+    const { res: initRes, data: initJson } = await datasetAdmin.client.json('/api/v1/dataset-atelier/state');
     assert.equal(initRes.status, 200);
-    const initJson = (await initRes.json()) as any;
     assert.equal(initJson.ok, true);
     assert.equal(initJson.storageMode, 'local-development-file-store');
-    assert.equal(initJson.securityPosture.authenticationImplemented, false);
+    assert.equal(initJson.securityPosture.authenticationImplemented, true);
+    assert.equal(initJson.securityPosture.serverEnforcedRbac, true);
+    assert.equal(initJson.securityPosture.tenantIsolationImplemented, false);
     assert.equal(initJson.store.dataset.id, 'PGQ-001');
     assert.equal(initJson.store.garments.length, 0);
     assert.equal(initJson.integrity.qualificationEstablished, false);
 
     // 2. Create Collection + Garment
-    const colRes = await fetch(`${baseUrl}/collections`, {
+    const { res: colRes, data: colJson } = await datasetAdmin.client.json('/api/v1/dataset-atelier/collections', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: 'Atelier Core', code: 'AC-01' })
     });
     assert.equal(colRes.status, 201);
-    const colJson = (await colRes.json()) as any;
 
-    const gRes = await fetch(`${baseUrl}/garments`, {
+    const { res: gRes, data: gJson } = await datasetAdmin.client.json('/api/v1/dataset-atelier/garments', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -102,7 +196,6 @@ test('Dataset Atelier API: End-to-end persistence, security, E1/E2/E3 separation
       })
     });
     assert.equal(gRes.status, 201);
-    const gJson = (await gRes.json()) as any;
     const garmentId: string = gJson.garment.id;
     assert.equal(garmentId, 'PGQ-001-DR-001');
     assert.equal(gJson.garment.recordVersion, 1);
@@ -117,7 +210,7 @@ test('Dataset Atelier API: End-to-end persistence, security, E1/E2/E3 separation
       }),
       'spoofed.png'
     );
-    const badUpload = await fetch(`${baseUrl}/garments/${garmentId}/evidence`, {
+    const badUpload = await datasetAdmin.client.fetch(`/api/v1/dataset-atelier/garments/${garmentId}/evidence`, {
       method: 'POST',
       body: badForm
     });
@@ -135,163 +228,190 @@ test('Dataset Atelier API: End-to-end persistence, security, E1/E2/E3 separation
       const pngBytes = new Uint8Array(buildValidTestPng(0x30 + i * 0x20));
       form.append('files', new Blob([pngBytes], { type: 'image/png' }), `${views[i]}.png`);
 
-      const upRes: Response = await fetch(`${baseUrl}/garments/${garmentId}/evidence`, {
-        method: 'POST',
-        body: form
-      });
+      const { res: upRes, data: upJson } = await datasetAdmin.client.json(
+        `/api/v1/dataset-atelier/garments/${garmentId}/evidence`,
+        { method: 'POST', body: form }
+      );
       assert.equal(upRes.status, 201);
-      const upJson = (await upRes.json()) as any;
       const ev = upJson.evidenceImages[0];
       uploadedIds.push(ev.id);
       assert.equal(ev.previewMetadataStripped, true);
       assert.notEqual(ev.originalSha256, ev.previewSha256);
 
-      // Safe preview stream includes nosniff
-      const prevRes = await fetch(`http://127.0.0.1:${handle.port}${ev.previewUrl}`);
+      // Authenticated safe preview stream includes nosniff
+      const prevRes = await datasetAdmin.client.fetch(ev.previewUrl);
       assert.equal(prevRes.status, 200);
       assert.equal(prevRes.headers.get('x-content-type-options'), 'nosniff');
     }
 
     // 5. Hard delete must be blocked once evidence is attached
-    const delBlocked = await fetch(`${baseUrl}/garments/${garmentId}?confirm=true`, {
+    const delBlocked = await datasetAdmin.client.fetch(`/api/v1/dataset-atelier/garments/${garmentId}?confirm=true`, {
       method: 'DELETE'
     });
     assert.equal(delBlocked.status, 409);
 
-    // 6. Technical Pattern Vault: Original Approved PDF vs AI Reconstruction & safe SVG attachment
+    // 6. Technical Pattern Vault: Original Approved PDF vs AI Reconstruction & safe attachment download
     const pdfForm = new FormData();
     pdfForm.append('classification', 'original-approved-production');
     pdfForm.append('sourceFormat', 'pdf');
     pdfForm.append('originalFileName', 'PGQ-001-DR-001-master.pdf');
     pdfForm.append('approvalState', 'approved');
-    pdfForm.append('file', new Blob(['%PDF-1.4\n%Patroner Test Pattern\n%%EOF'], { type: 'application/pdf' }), 'master.pdf');
-    const pdfRes = await fetch(`${baseUrl}/garments/${garmentId}/patterns`, {
-      method: 'POST',
-      body: pdfForm
-    });
+    pdfForm.append(
+      'file',
+      new Blob(['%PDF-1.4\n%Patroner Test Pattern\n%%EOF'], { type: 'application/pdf' }),
+      'master.pdf'
+    );
+    const { res: pdfRes, data: pdfJson } = await datasetAdmin.client.json(
+      `/api/v1/dataset-atelier/garments/${garmentId}/patterns`,
+      { method: 'POST', body: pdfForm }
+    );
     assert.equal(pdfRes.status, 201);
-    const pdfJson = (await pdfRes.json()) as any;
     assert.equal(pdfJson.pattern.authorityLevel, 'E3_ORIGINAL_APPROVED');
     assert.equal(pdfJson.pattern.isE3GroundTruth, true);
     assert.equal(pdfJson.pattern.nativePreviewSupported, false);
 
-    // Download pattern file must have attachment disposition and nosniff
-    const patDl = await fetch(`http://127.0.0.1:${handle.port}${pdfJson.pattern.fileUrl}`);
+    // Download pattern file must have attachment disposition, nosniff, and private no-store
+    const patDl = await datasetAdmin.client.fetch(pdfJson.pattern.fileUrl);
     assert.equal(patDl.status, 200);
     assert.equal(patDl.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(patDl.headers.get('cache-control'), 'private, no-store');
     assert.match(patDl.headers.get('content-disposition') ?? '', /^attachment;/);
 
     // AI Reconstruction pattern must NEVER become E3 ground truth
-    const aiPatRes = await fetch(`${baseUrl}/garments/${garmentId}/patterns`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        classification: 'ai-generated-reconstruction',
-        sourceFormat: 'svg',
-        originalFileName: 'ai-draft.svg',
-        approvalState: 'approved' // Server must coerce to not-applicable & non-E3!
-      })
-    });
+    const { res: aiPatRes, data: aiPatJson } = await datasetAdmin.client.json(
+      `/api/v1/dataset-atelier/garments/${garmentId}/patterns`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          classification: 'ai-generated-reconstruction',
+          sourceFormat: 'svg',
+          originalFileName: 'ai-draft.svg',
+          approvalState: 'approved' // Server must coerce to not-applicable & non-E3!
+        })
+      }
+    );
     assert.equal(aiPatRes.status, 201);
-    const aiPatJson = (await aiPatRes.json()) as any;
     assert.equal(aiPatJson.pattern.isE3GroundTruth, false);
     assert.equal(aiPatJson.pattern.authorityLevel, 'AI_RECONSTRUCTION_NON_GROUND_TRUTH');
     assert.equal(aiPatJson.pattern.approvalState, 'not-applicable');
 
-    // 7. Dual Independent Review blind isolation + locking + adjudication
+    // 7. Assign Reviewer A & Reviewer B, then enforce blind dual-review isolation + locking + 3-person adjudication
+    const assignRes = await datasetAdmin.client.fetch(
+      `/api/v1/dataset-atelier/garments/${garmentId}/review-assignment`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reviewerAUserId: reviewerA.user.id,
+          reviewerBUserId: reviewerB.user.id
+        })
+      }
+    );
+    assert.equal(assignRes.status, 200);
+
     const obsA = createEmptyObservationMap();
     obsA.garmentCategory = { value: 'Dress', status: 'observed', confidence: 'high', evidenceIds: [uploadedIds[0]], note: '' };
     obsA.silhouette = { value: 'Wrap', status: 'observed', confidence: 'high', evidenceIds: [uploadedIds[0]], note: '' };
 
     // Reviewer A saves draft
-    const draftA = await fetch(`${baseUrl}/garments/${garmentId}/annotations/reviewer-a`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        reviewerName: 'Alice',
-        action: 'save-draft',
-        observations: obsA,
-        regionMarkers: [],
-        reviewerComments: 'Draft A'
-      })
-    });
+    const draftA = await reviewerA.client.fetch(
+      `/api/v1/dataset-atelier/garments/${garmentId}/annotations/reviewer-a`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save-draft',
+          observations: obsA,
+          regionMarkers: [],
+          reviewerComments: 'Draft A'
+        })
+      }
+    );
     assert.equal(draftA.status, 200);
 
     // Reviewer B queries state -> must NOT see Reviewer A's draft!
-    const blindState = await fetch(`${baseUrl}/state?viewerRole=reviewer-b`);
-    const blindJson = (await blindState.json()) as any;
+    const { data: blindJson } = await reviewerB.client.json('/api/v1/dataset-atelier/state');
     assert.equal(blindJson.store.annotations.length, 0);
 
     // Reviewer A submits & locks
-    const submitA = await fetch(`${baseUrl}/garments/${garmentId}/annotations/reviewer-a`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        reviewerName: 'Alice',
-        action: 'submit',
-        observations: obsA,
-        regionMarkers: [],
-        reviewerComments: 'Final A'
-      })
-    });
+    const submitA = await reviewerA.client.fetch(
+      `/api/v1/dataset-atelier/garments/${garmentId}/annotations/reviewer-a`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'submit',
+          observations: obsA,
+          regionMarkers: [],
+          reviewerComments: 'Final A'
+        })
+      }
+    );
     assert.equal(submitA.status, 200);
 
     // In-place edit on locked revision must fail with 409
-    const lockedEdit = await fetch(`${baseUrl}/garments/${garmentId}/annotations/reviewer-a`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        reviewerName: 'Alice',
-        action: 'save-draft',
-        observations: obsA,
-        regionMarkers: [],
-        reviewerComments: 'Should fail'
-      })
-    });
+    const lockedEdit = await reviewerA.client.fetch(
+      `/api/v1/dataset-atelier/garments/${garmentId}/annotations/reviewer-a`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save-draft',
+          observations: obsA,
+          regionMarkers: [],
+          reviewerComments: 'Should fail'
+        })
+      }
+    );
     assert.equal(lockedEdit.status, 409);
 
     // Reviewer B submits independently
     const obsB = createEmptyObservationMap();
     obsB.garmentCategory = { value: 'Dress', status: 'observed', confidence: 'high', evidenceIds: [uploadedIds[0]], note: '' };
     obsB.silhouette = { value: 'A-line', status: 'observed', confidence: 'medium', evidenceIds: [uploadedIds[0]], note: '' };
-    const submitB = await fetch(`${baseUrl}/garments/${garmentId}/annotations/reviewer-b`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        reviewerName: 'Bob',
-        action: 'submit',
-        observations: obsB,
-        regionMarkers: [],
-        reviewerComments: 'Final B'
-      })
-    });
+    const submitB = await reviewerB.client.fetch(
+      `/api/v1/dataset-atelier/garments/${garmentId}/annotations/reviewer-b`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'submit',
+          observations: obsB,
+          regionMarkers: [],
+          reviewerComments: 'Final B'
+        })
+      }
+    );
     assert.equal(submitB.status, 200);
 
-    // Adjudicate consensus -> preserves both original A and B submissions
-    const adjRes = await fetch(`${baseUrl}/garments/${garmentId}/adjudication`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        adjudicatorName: 'Lead Curator',
-        summaryJustification: 'Confirmed wrap silhouette from front and detail views.',
-        decisions: {
-          silhouette: {
-            finalValue: 'Wrap',
-            finalStatus: 'observed',
-            resolutionSource: 'reviewer-a',
-            justification: 'Overlap tie clearly visible in front view.'
+    // Independent 3rd Adjudicator resolves consensus -> preserves both original A and B submissions
+    const { res: adjRes, data: adjJson } = await adjudicator.client.json(
+      `/api/v1/dataset-atelier/garments/${garmentId}/adjudication`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          summaryJustification: 'Confirmed wrap silhouette from front and detail views.',
+          decisions: {
+            silhouette: {
+              finalValue: 'Wrap',
+              finalStatus: 'observed',
+              resolutionSource: 'reviewer-a',
+              justification: 'Overlap tie clearly visible in front view.'
+            }
           }
-        }
-      })
-    });
+        })
+      }
+    );
     assert.equal(adjRes.status, 200);
-    const adjJson = (await adjRes.json()) as any;
     assert.equal(adjJson.adjudication.status, 'resolved');
+    assert.equal(adjJson.adjudication.adjudicatorName, 'Lead Curator');
     assert.equal(adjJson.workspace.integrity.garmentsEligibleForBenchmark, 1);
     assert.equal(adjJson.workspace.store.annotations.length, 2);
 
     // 8. Graph layout persistence is strictly separate and does NOT bump garment recordVersion
-    const layoutRes = await fetch(`${baseUrl}/graph-layout`, {
+    const layoutRes = await datasetAdmin.client.fetch('/api/v1/dataset-atelier/graph-layout', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -303,7 +423,7 @@ test('Dataset Atelier API: End-to-end persistence, security, E1/E2/E3 separation
     assert.equal(layoutRes.status, 200);
 
     // Semantic edge validation rejects E1 -> E3 edge
-    const badEdge = await fetch(`${baseUrl}/graph-edges`, {
+    const badEdge = await datasetAdmin.client.fetch('/api/v1/dataset-atelier/graph-edges', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -316,49 +436,59 @@ test('Dataset Atelier API: End-to-end persistence, security, E1/E2/E3 separation
     assert.equal(badEdge.status, 422);
 
     // 9. Benchmark partition, Snapshot & Export Manifest
-    const partRes = await fetch(`${baseUrl}/benchmark/partitions`, {
+    const partRes = await datasetAdmin.client.fetch('/api/v1/dataset-atelier/benchmark/partitions', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ partitions: { [garmentId]: 'qualification' } })
     });
     assert.equal(partRes.status, 200);
 
-    const snapRes = await fetch(`${baseUrl}/benchmark/snapshots`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'PGQ-001 Test Snap' })
-    });
+    const { res: snapRes, data: snapJson } = await datasetAdmin.client.json(
+      '/api/v1/dataset-atelier/benchmark/snapshots',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'PGQ-001 Test Snap' })
+      }
+    );
     assert.equal(snapRes.status, 201);
-    const snapJson = (await snapRes.json()) as any;
     assert.match(snapJson.snapshot.manifestSha256, /^[a-f0-9]{64}$/);
     assert.equal(snapJson.snapshot.qualificationClaimed, false);
 
     // Live disk integrity verification passes
-    const verifyRes = await fetch(`${baseUrl}/integrity/verify`, { method: 'POST' });
+    const { res: verifyRes, data: verifyJson } = await datasetAdmin.client.json(
+      '/api/v1/dataset-atelier/integrity/verify',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }
+    );
     assert.equal(verifyRes.status, 200);
-    const verifyJson = (await verifyRes.json()) as any;
     assert.equal(verifyJson.verificationSummary.checkedEvidenceCount, 3);
     assert.equal(verifyJson.verificationSummary.missingEvidenceIds.length, 0);
     assert.equal(verifyJson.verificationSummary.mismatchedEvidenceIds.length, 0);
 
     // Export manifest returns valid JSON with SHA-256 and never leaks filesystem paths
-    const exportRes = await fetch(`${baseUrl}/export`);
+    const exportRes = await datasetAdmin.client.fetch('/api/v1/dataset-atelier/export');
     assert.equal(exportRes.status, 200);
     const exportText = await exportRes.text();
     assert.equal(exportText.includes(tempDir), false);
     const exportJson = JSON.parse(exportText);
     assert.match(exportJson.manifestSha256, /^[a-f0-9]{64}$/);
 
-    // 10. Restart server against same tempDir -> verify full persistence + untouched recordVersion!
+    // 10. Restart server against same tempDir & authDir -> verify BOTH dataset AND session persistence!
     await handle.close();
     handle = await startServer(0, {
-      mode: 'production',
-      datasetAtelier: { storageDir: tempDir }
+      mode: 'test',
+      datasetAtelier: { storageDir: tempDir },
+      auth: {
+        repository: new LocalDevFileIdentityRepository(authDir),
+        argon2Params: FAST_ARGON2
+      }
     });
-    baseUrl = `http://127.0.0.1:${handle.port}/api/v1/dataset-atelier`;
+    datasetAdmin.client.retarget(handle.port);
 
-    const afterRestartRes = await fetch(`${baseUrl}/state`);
-    const afterRestart = (await afterRestartRes.json()) as any;
+    const { res: afterRestartRes, data: afterRestart } = await datasetAdmin.client.json(
+      '/api/v1/dataset-atelier/state'
+    );
+    assert.equal(afterRestartRes.status, 200);
     assert.equal(afterRestart.store.garments.length, 1);
     assert.equal(afterRestart.store.garments[0].recordVersion, 1);
     assert.equal(afterRestart.graphLayout.activePreset, 'manual');

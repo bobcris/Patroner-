@@ -144,6 +144,7 @@ export interface EvidenceImageRecord {
   readonly integrityState: EvidenceIntegrityState;
   readonly qualityWarnings: readonly string[];
   readonly processingHistory: readonly string[];
+  readonly malwareScanStatus?: string;
   readonly originalUrl: string;
   readonly previewUrl: string;
 }
@@ -201,6 +202,7 @@ export interface TechnicalPatternRecord {
   readonly technicalDocumentation: string;
   readonly createdAt: string;
   readonly createdBy: string;
+  readonly malwareScanStatus?: string;
   readonly fileUrl: string | null;
 }
 
@@ -273,6 +275,7 @@ export interface AnnotationRecord {
   readonly garmentId: string;
   readonly evidenceLevel: 'E2_HUMAN_DRAFT' | 'E2_HUMAN_SUBMITTED';
   readonly reviewerSlot: ReviewerSlot;
+  readonly reviewerUserId?: string | null;
   readonly reviewerName: string;
   readonly revision: number;
   readonly status: 'draft' | 'submitted';
@@ -287,6 +290,7 @@ export interface AnnotationRecord {
 
 export interface ReviewSlotAssignment {
   readonly slot: ReviewerSlot;
+  readonly reviewerUserId?: string | null;
   readonly reviewerName: string;
   readonly status: 'unassigned' | 'assigned' | 'in-progress' | 'submitted';
   readonly latestAnnotationId: string | null;
@@ -336,6 +340,7 @@ export interface AdjudicationRecord {
   readonly reviewerBSubmissionId: string;
   readonly status: 'open' | 'resolved';
   readonly disagreementCount: number;
+  readonly adjudicatorUserId?: string | null;
   readonly adjudicatorName: string | null;
   readonly summaryJustification: string;
   readonly decisions: Readonly<Partial<Record<AnnotationFieldKey, AdjudicatedFieldDecision>>>;
@@ -551,9 +556,9 @@ export interface DatasetAtelierWorkspacePayload {
   readonly ok: true;
   readonly storageMode: 'local-development-file-store';
   readonly securityPosture: {
-    readonly authenticationImplemented: false;
-    readonly tenantIsolationImplemented: false;
-    readonly secureMultiUserReviewerIsolation: false;
+    readonly authenticationImplemented: boolean;
+    readonly tenantIsolationImplemented: boolean;
+    readonly secureMultiUserReviewerIsolation: boolean;
     readonly disclosure: string;
   };
   readonly store: DatasetAtelierStoreData;

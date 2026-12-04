@@ -64,6 +64,19 @@ import {
   parseMultipartUpload
 } from '../vision/multipart-parser';
 import {
+  createCsrfOriginMiddleware,
+  recordSecurityAudit,
+  requireAuth,
+  requirePermission,
+  type AuthRuntimeConfig
+} from '../auth/middleware';
+import { isBreakGlassGrantActive } from '../auth/rbac';
+import {
+  DEFERRED_CLAMAV_SCAN_POLICY,
+  type AuthenticatedContext,
+  type MalwareScanPolicy
+} from '../auth/types';
+import {
   LocalFileDatasetStorageAdapter,
   mimeToExtension,
   patternFormatToExtension,
@@ -71,17 +84,20 @@ import {
 } from './storage-adapter';
 
 export interface DatasetAtelierRouterOptions {
+  readonly auth: AuthRuntimeConfig;
   readonly storage?: DatasetAtelierStorageAdapter;
   readonly storageDir?: string;
   readonly rateLimitMaxRequests?: number;
+  readonly malwareScanPolicy?: MalwareScanPolicy;
 }
 
 const SECURITY_POSTURE_DISCLOSURE = Object.freeze({
-  authenticationImplemented: false as const,
-  tenantIsolationImplemented: false as const,
-  secureMultiUserReviewerIsolation: false as const,
+  authenticationImplemented: true,
+  serverEnforcedRbac: true,
+  tenantIsolationImplemented: false,
+  secureMultiUserReviewerIsolation: true,
   disclosure:
-    'Local development file store active. Operator authentication, RBAC, and cryptographically enforced multi-user reviewer isolation are not implemented in this environment; reviewer role switching is an explicit workflow discipline aid.'
+    'PF-01 server-enforced authentication, opaque HttpOnly sessions, RBAC, and server-side blind dual-review isolation are active for this single deployment. Multi-tenant isolation (PF-02), PostgreSQL persistence (PF-04), object storage migration (PF-05), and ClamAV malware scanning (OD-06) remain deferred.'
 });
 
 const MAX_PATTERN_FILE_BYTES = 15 * 1024 * 1024; // 15 MiB
@@ -242,9 +258,8 @@ const patternMetadataSchema = z.object({
 });
 
 const reviewAssignmentSchema = z.object({
-  reviewerAName: z.string().trim().max(80),
-  reviewerBName: z.string().trim().max(80),
-  actor: z.string().trim().max(80).optional().default('Atelier Operator')
+  reviewerAUserId: z.string().trim().min(1).max(80).nullable(),
+  reviewerBUserId: z.string().trim().min(1).max(80).nullable()
 });
 
 const observationStatusSchema = z.enum([
@@ -273,7 +288,7 @@ const regionMarkerSchema = z.object({
 });
 
 const saveAnnotationSchema = z.object({
-  reviewerName: z.string().trim().min(1).max(80),
+  reviewerName: z.string().trim().max(80).optional(),
   action: z.enum(['save-draft', 'submit', 'create-revision']).default('save-draft'),
   observations: z.record(z.string(), observationSchema),
   regionMarkers: z.array(regionMarkerSchema).max(60).optional().default([]),
@@ -288,7 +303,7 @@ const adjudicationDecisionSchema = z.object({
 });
 
 const submitAdjudicationSchema = z.object({
-  adjudicatorName: z.string().trim().min(1).max(80),
+  adjudicatorName: z.string().trim().max(80).optional(),
   summaryJustification: z.string().trim().min(3).max(1000),
   decisions: z.record(z.string(), adjudicationDecisionSchema)
 });
@@ -409,35 +424,154 @@ function validateNonRasterPatternSignature(format: TechnicalPatternFormat, buf: 
   }
 }
 
-/**
- * Enforces blind dual-review isolation in API responses when viewerRole is reviewer-a or reviewer-b:
- * - Never exposes the other reviewer's unfinished draft.
- * - While the active reviewer has not yet submitted for a garment, also masks the other reviewer's
- *   submitted observations for that garment so independent review remains uncontaminated.
- */
-function applyViewerRoleIsolation(
-  store: DatasetAtelierStoreData,
-  viewerRole: string
-): DatasetAtelierStoreData {
-  if (viewerRole !== 'reviewer-a' && viewerRole !== 'reviewer-b') {
-    return store;
+function hasDatasetOverseerRole(auth: AuthenticatedContext, nowMs: number): boolean {
+  const roles = auth.user.roles;
+  if (
+    roles.includes('org_admin') ||
+    roles.includes('dataset_admin') ||
+    roles.includes('read_only_auditor')
+  ) {
+    return true;
   }
-  const mySlot: ReviewerSlot = viewerRole;
-  const submittedByMe = new Set(
-    store.annotations
-      .filter(a => a.reviewerSlot === mySlot && a.status === 'submitted')
-      .map(a => a.garmentId)
+  return roles.includes('platform_admin') && isBreakGlassGrantActive(auth.activeBreakGlass, nowMs);
+}
+
+function isUserAssignedToGarment(
+  store: DatasetAtelierStoreData,
+  garmentId: string,
+  userId: string
+): boolean {
+  const assignment = store.reviewAssignments.find(r => r.garmentId === garmentId);
+  if (!assignment) return false;
+  return (
+    assignment.reviewerA.reviewerUserId === userId ||
+    assignment.reviewerB.reviewerUserId === userId
   );
+}
 
-  const filteredAnnotations = store.annotations.filter(a => {
-    if (a.reviewerSlot === mySlot) return true;
-    // Hide the other reviewer's drafts completely, and hide submitted records until this reviewer submits
-    return a.status === 'submitted' && submittedByMe.has(a.garmentId);
-  });
+/**
+ * Server-enforced PF-01 blind dual-review & role projection boundary.
+ * Client query parameters (e.g. `?viewerRole=`) are completely ignored; visibility is derived
+ * exclusively from the authenticated session's verified user ID and canonical roles.
+ */
+function applyAuthorizedStateIsolation(
+  store: DatasetAtelierStoreData,
+  auth: AuthenticatedContext,
+  nowMs: number
+): DatasetAtelierStoreData {
+  const roles = auth.user.roles;
+  const userId = auth.user.id;
+  const isOverseer = hasDatasetOverseerRole(auth, nowMs);
+  const isAdjudicator = roles.includes('adjudicator');
+  const isReviewerA = roles.includes('reviewer_a');
+  const isReviewerB = roles.includes('reviewer_b');
 
+  // Overseers (org_admin, dataset_admin, read_only_auditor, break-glass platform_admin):
+  // May inspect all submitted records, E3 patterns, AI suggestions, and audit logs,
+  // but NEVER unfinished reviewer drafts (PF-02 §5.2 / PF-08).
+  if (isOverseer) {
+    return {
+      ...store,
+      annotations: store.annotations.filter(a => a.status === 'submitted')
+    };
+  }
+
+  // Adjudicators (without overseer role):
+  // See ONLY locked submitted annotations for garments where BOTH Reviewer A and Reviewer B have submitted.
+  // Never see drafts, non-authoritative AI suggestions, or org audit logs.
+  if (isAdjudicator && !isReviewerA && !isReviewerB) {
+    const submittedAGarments = new Set(
+      store.annotations
+        .filter(a => a.reviewerSlot === 'reviewer-a' && a.status === 'submitted')
+        .map(a => a.garmentId)
+    );
+    const submittedBGarments = new Set(
+      store.annotations
+        .filter(a => a.reviewerSlot === 'reviewer-b' && a.status === 'submitted')
+        .map(a => a.garmentId)
+    );
+    const bothSubmitted = new Set(
+      Array.from(submittedAGarments).filter(gId => submittedBGarments.has(gId))
+    );
+
+    return {
+      ...store,
+      annotations: store.annotations.filter(
+        a => a.status === 'submitted' && bothSubmitted.has(a.garmentId)
+      ),
+      aiSuggestions: [],
+      auditEvents: []
+    };
+  }
+
+  // Independent Reviewers (reviewer_a / reviewer_b):
+  // - Own slot annotations bound strictly to auth.user.id
+  // - Peer slot drafts NEVER exposed
+  // - Peer slot submitted annotations hidden until THIS reviewer has locked a submission on that garment
+  // - E3 technical patterns, non-authoritative AI suggestions, and audit events are hidden during review
+  if (isReviewerA || isReviewerB) {
+    const mySlots = new Set<ReviewerSlot>();
+    if (isReviewerA) mySlots.add('reviewer-a');
+    if (isReviewerB) mySlots.add('reviewer-b');
+
+    const submittedByMe = new Set(
+      store.annotations
+        .filter(
+          a =>
+            mySlots.has(a.reviewerSlot) &&
+            a.status === 'submitted' &&
+            a.reviewerUserId === userId
+        )
+        .map(a => a.garmentId)
+    );
+
+    const filteredAnnotations = store.annotations.filter(a => {
+      if (mySlots.has(a.reviewerSlot)) {
+        return a.reviewerUserId === userId;
+      }
+      return a.status === 'submitted' && submittedByMe.has(a.garmentId);
+    });
+
+    const maskedAssignments = store.reviewAssignments.map(assignment => {
+      const unlocked = submittedByMe.has(assignment.garmentId);
+      const maskSlot = (slotState: ReviewAssignmentRecord['reviewerA']) => {
+        if (slotState.reviewerUserId === userId || unlocked) {
+          return slotState;
+        }
+        return {
+          ...slotState,
+          latestAnnotationId: null,
+          submittedAnnotationId: null
+        };
+      };
+      return {
+        ...assignment,
+        reviewerA: maskSlot(assignment.reviewerA),
+        reviewerB: maskSlot(assignment.reviewerB)
+      };
+    });
+
+    return {
+      ...store,
+      annotations: filteredAnnotations,
+      reviewAssignments: maskedAssignments,
+      adjudications: store.adjudications.filter(
+        adj => adj.status === 'resolved' && submittedByMe.has(adj.garmentId)
+      ),
+      technicalPatterns: [],
+      aiSuggestions: [],
+      auditEvents: []
+    };
+  }
+
+  // Fail-closed fallback
   return {
     ...store,
-    annotations: filteredAnnotations
+    annotations: [],
+    adjudications: [],
+    technicalPatterns: [],
+    aiSuggestions: [],
+    auditEvents: []
   };
 }
 
@@ -514,11 +648,12 @@ function ensureReviewAssignment(
 
 function buildWorkspacePayload(
   storage: DatasetAtelierStorageAdapter,
-  viewerRole = 'operator',
+  auth: AuthenticatedContext,
+  nowMs: number,
   verifiedFilesOnDisk = false
 ): DatasetAtelierWorkspacePayload {
   const rawStore = storage.readStore();
-  const visibleStore = applyViewerRoleIsolation(rawStore, viewerRole);
+  const visibleStore = applyAuthorizedStateIsolation(rawStore, auth, nowMs);
   const graphLayout = storage.readGraphLayout();
   const integrity = computeDatasetIntegrityReport(rawStore, { verifiedFilesOnDisk });
 
@@ -536,7 +671,10 @@ function buildWorkspacePayload(
 // Express Router Factory
 // ============================================================================
 
-export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions = {}): Router {
+export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions): Router {
+  const auth = options.auth;
+  const malwareScanPolicy: MalwareScanPolicy =
+    options.malwareScanPolicy ?? DEFERRED_CLAMAV_SCAN_POLICY;
   const storage: DatasetAtelierStorageAdapter =
     options.storage ?? new LocalFileDatasetStorageAdapter(options.storageDir);
 
@@ -562,19 +700,22 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
     next(err);
   });
 
+  // PF-01 Global Fail-Closed Authentication & CSRF/Origin Protection on all 23 routes
+  router.use(requireAuth(auth));
+  router.use(createCsrfOriginMiddleware(auth, { requireCsrfToken: true }));
+
   // --------------------------------------------------------------------------
-  // GET /state — Complete authoritative workspace payload
+  // GET /state — Complete authoritative workspace payload (server-derived isolation)
   // --------------------------------------------------------------------------
-  router.get('/state', (req, res) => {
-    const viewerRole =
-      typeof req.query.viewerRole === 'string' ? req.query.viewerRole : 'operator';
-    res.json(buildWorkspacePayload(storage, viewerRole, false));
+  router.get('/state', requirePermission(auth, 'dataset:read'), (req, res) => {
+    // Client-supplied ?viewerRole= is strictly ignored; visibility comes solely from req.auth
+    res.json(buildWorkspacePayload(storage, req.auth!, auth.now(), false));
   });
 
   // --------------------------------------------------------------------------
   // Collections CRUD
   // --------------------------------------------------------------------------
-  router.post('/collections', (req, res) => {
+  router.post('/collections', requirePermission(auth, 'dataset:collections:write'), (req, res) => {
     const parsed = createCollectionSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -588,6 +729,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
 
     const store = storage.readStore();
     const nowIso = new Date().toISOString();
+    const actor = req.auth!.user.displayName;
     const collection: CollectionRecord = {
       id: makeId('col'),
       datasetId: store.dataset.id,
@@ -596,7 +738,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
       seasonOrGroup: sanitizeUntrustedText(parsed.data.seasonOrGroup, 80),
       description: sanitizeUntrustedText(parsed.data.description, 500),
       createdAt: nowIso,
-      createdBy: sanitizeUntrustedText(parsed.data.actor, 80)
+      createdBy: actor
     };
 
     const nextStore: DatasetAtelierStoreData = {
@@ -604,7 +746,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
       dataset: { ...store.dataset, updatedAt: nowIso },
       collections: [...store.collections, collection],
       auditEvents: appendAudit(store, {
-        actor: collection.createdBy,
+        actor,
         eventType: 'COLLECTION_CREATED',
         entityType: 'collection',
         entityId: collection.id,
@@ -616,43 +758,48 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
     res.status(201).json({
       ok: true,
       collection,
-      workspace: buildWorkspacePayload(storage)
+      workspace: buildWorkspacePayload(storage, req.auth!, auth.now())
     });
   });
 
-  router.delete('/collections/:collectionId', (req, res) => {
-    const store = storage.readStore();
-    const { collectionId } = req.params;
-    const target = store.collections.find(c => c.id === collectionId);
-    if (!target) {
-      res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Collection not found.' });
-      return;
-    }
+  router.delete(
+    '/collections/:collectionId',
+    requirePermission(auth, 'dataset:collections:write'),
+    (req, res) => {
+      const store = storage.readStore();
+      const { collectionId } = req.params;
+      const target = store.collections.find(c => c.id === collectionId);
+      if (!target) {
+        res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Collection not found.' });
+        return;
+      }
 
-    const nowIso = new Date().toISOString();
-    const nextStore: DatasetAtelierStoreData = {
-      ...store,
-      dataset: { ...store.dataset, updatedAt: nowIso },
-      collections: store.collections.filter(c => c.id !== collectionId),
-      garments: store.garments.map(g =>
-        g.collectionId === collectionId ? { ...g, collectionId: null } : g
-      ),
-      auditEvents: appendAudit(store, {
-        actor: 'Atelier Operator',
-        eventType: 'COLLECTION_DELETED',
-        entityType: 'collection',
-        entityId: collectionId,
-        summary: `Removed collection "${target.name}" and detached member garments.`
-      })
-    };
-    storage.writeStore(nextStore);
-    res.json({ ok: true, workspace: buildWorkspacePayload(storage) });
-  });
+      const nowIso = new Date().toISOString();
+      const actor = req.auth!.user.displayName;
+      const nextStore: DatasetAtelierStoreData = {
+        ...store,
+        dataset: { ...store.dataset, updatedAt: nowIso },
+        collections: store.collections.filter(c => c.id !== collectionId),
+        garments: store.garments.map(g =>
+          g.collectionId === collectionId ? { ...g, collectionId: null } : g
+        ),
+        auditEvents: appendAudit(store, {
+          actor,
+          eventType: 'COLLECTION_DELETED',
+          entityType: 'collection',
+          entityId: collectionId,
+          summary: `Removed collection "${target.name}" and detached member garments.`
+        })
+      };
+      storage.writeStore(nextStore);
+      res.json({ ok: true, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
+    }
+  );
 
   // --------------------------------------------------------------------------
   // Garment Registry CRUD
   // --------------------------------------------------------------------------
-  router.post('/garments', (req, res) => {
+  router.post('/garments', requirePermission(auth, 'garment:write'), (req, res) => {
     const parsed = createGarmentSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -678,7 +825,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
     }
 
     const nowIso = new Date().toISOString();
-    const actor = sanitizeUntrustedText(parsed.data.actor, 80);
+    const actor = req.auth!.user.displayName;
     const displayName = sanitizeUntrustedText(parsed.data.displayName, 140);
     const duplicateNameWarning = store.garments.some(
       g =>
@@ -745,11 +892,11 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
       ok: true,
       garment,
       duplicateNameWarning,
-      workspace: buildWorkspacePayload(storage)
+      workspace: buildWorkspacePayload(storage, req.auth!, auth.now())
     });
   });
 
-  router.patch('/garments/:garmentId', (req, res) => {
+  router.patch('/garments/:garmentId', requirePermission(auth, 'garment:write'), (req, res) => {
     const parsed = updateGarmentSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -770,7 +917,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
     }
 
     const nowIso = new Date().toISOString();
-    const actor = sanitizeUntrustedText(parsed.data.actor, 80);
+    const actor = req.auth!.user.displayName;
     const nextVersion = existing.recordVersion + 1;
     const summary =
       parsed.data.changeSummary && parsed.data.changeSummary.length > 0
@@ -840,305 +987,338 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
     };
     storage.writeStore(nextStore);
 
-    res.json({ ok: true, garment: updated, workspace: buildWorkspacePayload(storage) });
+    res.json({ ok: true, garment: updated, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
   });
 
-  router.post('/garments/:garmentId/lifecycle', (req, res) => {
-    const parsed = lifecycleUpdateSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ ok: false, errorCode: 'VALIDATION_ERROR', message: 'Invalid lifecycle request.' });
-      return;
-    }
-    const store = storage.readStore();
-    const { garmentId } = req.params;
-    const existing = store.garments.find(g => g.id === garmentId);
-    if (!existing) {
-      res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
-      return;
-    }
-
-    const nowIso = new Date().toISOString();
-    const actor = sanitizeUntrustedText(parsed.data.actor, 80);
-    const nextVersion = existing.recordVersion + 1;
-    const reasonText = sanitizeUntrustedText(parsed.data.reason, 300);
-    const summary = `Changed lifecycle state from "${existing.lifecycleState}" to "${parsed.data.lifecycleState}"${reasonText ? `: ${reasonText}` : ''}.`;
-
-    const updated: GarmentRecord = {
-      ...existing,
-      recordVersion: nextVersion,
-      lifecycleState: parsed.data.lifecycleState,
-      rightsClearanceState:
-        parsed.data.lifecycleState === 'withdrawn' ? 'withdrawn' : existing.rightsClearanceState,
-      updatedAt: nowIso,
-      updatedBy: actor,
-      history: [
-        {
-          id: makeId('gh'),
-          version: nextVersion,
-          timestamp: nowIso,
-          actor,
-          action: `lifecycle:${parsed.data.lifecycleState}`,
-          summary
-        },
-        ...existing.history
-      ]
-    };
-
-    const nextStore: DatasetAtelierStoreData = {
-      ...store,
-      dataset: { ...store.dataset, updatedAt: nowIso },
-      garments: store.garments.map(g => (g.id === garmentId ? updated : g)),
-      auditEvents: appendAudit(store, {
-        actor,
-        eventType: 'GARMENT_LIFECYCLE_CHANGED',
-        entityType: 'garment',
-        entityId: garmentId,
-        summary
-      })
-    };
-    storage.writeStore(nextStore);
-
-    res.json({ ok: true, garment: updated, workspace: buildWorkspacePayload(storage) });
-  });
-
-  router.delete('/garments/:garmentId', (req, res) => {
-    const store = storage.readStore();
-    const { garmentId } = req.params;
-    const existing = store.garments.find(g => g.id === garmentId);
-    if (!existing) {
-      res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
-      return;
-    }
-
-    if (req.query.confirm !== 'true') {
-      res.status(400).json({
-        ok: false,
-        errorCode: 'CONFIRMATION_REQUIRED',
-        message: 'Explicit deletion confirmation (?confirm=true) is required.'
-      });
-      return;
-    }
-
-    const hasEvidence = store.evidenceImages.some(e => e.garmentId === garmentId);
-    const hasPatterns = store.technicalPatterns.some(p => p.garmentId === garmentId);
-    const hasAnnotations = store.annotations.some(a => a.garmentId === garmentId);
-    if (hasEvidence || hasPatterns || hasAnnotations) {
-      res.status(409).json({
-        ok: false,
-        errorCode: 'EVIDENCE_PROTECTED',
-        message:
-          'Garment has attached E1/E2/E3 evidence records and cannot be hard-deleted. Use archive or withdraw instead to preserve provenance.'
-      });
-      return;
-    }
-
-    const nowIso = new Date().toISOString();
-    const nextPartitions = { ...store.benchmarkPartitions };
-    delete nextPartitions[garmentId];
-
-    const nextStore: DatasetAtelierStoreData = {
-      ...store,
-      dataset: { ...store.dataset, updatedAt: nowIso },
-      garments: store.garments.filter(g => g.id !== garmentId),
-      benchmarkPartitions: nextPartitions,
-      customEdges: store.customEdges.filter(
-        e => e.sourceNodeId !== `garment:${garmentId}` && e.targetNodeId !== `garment:${garmentId}`
-      ),
-      auditEvents: appendAudit(store, {
-        actor: 'Atelier Operator',
-        eventType: 'GARMENT_DELETED_EMPTY',
-        entityType: 'garment',
-        entityId: garmentId,
-        summary: `Removed empty garment record ${garmentId} (0 evidence records attached).`
-      })
-    };
-    storage.writeStore(nextStore);
-    res.json({ ok: true, workspace: buildWorkspacePayload(storage) });
-  });
-
-  // --------------------------------------------------------------------------
-  // E1 Visual Evidence Upload & Inspection (Multipart + Magic-Byte Verification)
-  // --------------------------------------------------------------------------
-  router.post('/garments/:garmentId/evidence', async (req, res) => {
-    const store = storage.readStore();
-    const { garmentId } = req.params;
-    const garment = store.garments.find(g => g.id === garmentId);
-    if (!garment) {
-      res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
-      return;
-    }
-
-    const abortController = new AbortController();
-    req.on('aborted', () => abortController.abort());
-
-    try {
-      const parsedUpload = await parseMultipartUpload(req, {
-        maxFiles: 5,
-        maxFileBytes: VISION_IMAGE_LIMITS.maxFileBytes,
-        maxTotalBytes: 5 * VISION_IMAGE_LIMITS.maxFileBytes + VISION_IMAGE_LIMITS.maxMultipartOverheadBytes,
-        maxFields: 20,
-        maxFieldBytes: 4096,
-        signal: abortController.signal
-      });
-
-      if (parsedUpload.files.length === 0) {
-        res.status(400).json({
-          ok: false,
-          errorCode: 'NO_FILES',
-          message: 'Select at least one JPEG, PNG, or WebP garment photograph.'
-        });
+  router.post(
+    '/garments/:garmentId/lifecycle',
+    requirePermission(auth, 'garment:write'),
+    (req, res) => {
+      const parsed = lifecycleUpdateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ ok: false, errorCode: 'VALIDATION_ERROR', message: 'Invalid lifecycle request.' });
+        return;
+      }
+      const store = storage.readStore();
+      const { garmentId } = req.params;
+      const existing = store.garments.find(g => g.id === garmentId);
+      if (!existing) {
+        res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
         return;
       }
 
-      const rawViewType = parsedUpload.fields.viewType ?? 'front';
-      const viewParsed = evidenceViewSchema.safeParse(rawViewType);
-      const viewType: EvidenceViewType = viewParsed.success ? viewParsed.data : 'other';
-
-      const rawRights = parsedUpload.fields.rightsDeclaration ?? garment.rightsClearanceState;
-      const rightsParsed = rightsStateSchema.safeParse(rawRights);
-      const rightsDeclaration: RightsClearanceState = rightsParsed.success
-        ? rightsParsed.data
-        : 'pending-verification';
-
-      const sourceIdentity = sanitizeUntrustedText(
-        parsedUpload.fields.sourceIdentity || garment.ownerReference || 'Workshop capture',
-        160
-      );
-      const captureDate = sanitizeUntrustedText(
-        parsedUpload.fields.captureDate || 'unknown',
-        40
-      );
-      const uploadedBy = sanitizeUntrustedText(
-        parsedUpload.fields.uploadedBy || 'Atelier Operator',
-        80
-      );
-
       const nowIso = new Date().toISOString();
-      const existingDigests = new Set(store.evidenceImages.map(e => e.originalSha256));
-      const newRecords: EvidenceImageRecord[] = [];
-      const currentGarmentImages = store.evidenceImages.filter(e => e.garmentId === garmentId);
+      const actor = req.auth!.user.displayName;
+      const nextVersion = existing.recordVersion + 1;
+      const reasonText = sanitizeUntrustedText(parsed.data.reason, 300);
+      const summary = `Changed lifecycle state from "${existing.lifecycleState}" to "${parsed.data.lifecycleState}"${reasonText ? `: ${reasonText}` : ''}.`;
 
-      for (let idx = 0; idx < parsedUpload.files.length; idx += 1) {
-        const file = parsedUpload.files[idx];
-        // Allow per-file view override (`viewType_0`, `viewType_1`, ...)
-        const perFileViewRaw = parsedUpload.fields[`viewType_${idx}`];
-        const perFileViewParsed = perFileViewRaw ? evidenceViewSchema.safeParse(perFileViewRaw) : null;
-        const resolvedViewType: EvidenceViewType =
-          perFileViewParsed && perFileViewParsed.success ? perFileViewParsed.data : viewType;
-
-        const validated = validateAndNormalizeImageBuffer({
-          buffer: file.buffer,
-          fileName: file.fileName,
-          suppliedMimeType: file.mimeType,
-          imageIndex: idx
-        });
-
-        const ext = mimeToExtension(validated.detectedFormat);
-        // Preserve unmodified original buffer AND metadata-stripped preview separately
-        const origStored = storage.putBlob('originals', ext, file.buffer);
-        const previewStored = storage.putBlob('previews', ext, validated.normalizedBuffer);
-
-        const qualityWarnings: string[] = [];
-        if (Math.min(validated.width, validated.height) < 640) {
-          qualityWarnings.push(
-            `Low resolution (${validated.width}×${validated.height}px): short edge is below 640px workshop benchmark guidance.`
-          );
-        }
-        if (existingDigests.has(origStored.sha256)) {
-          qualityWarnings.push(
-            'Duplicate original SHA-256 digest detected: an identical image already exists in PGQ-001.'
-          );
-        }
-        existingDigests.add(origStored.sha256);
-
-        const sameViewRevisions = currentGarmentImages
-          .concat(newRecords)
-          .filter(img => img.viewType === resolvedViewType).length;
-
-        const evidenceId = makeId('ev');
-        const record: EvidenceImageRecord = {
-          id: evidenceId,
-          datasetId: store.dataset.id,
-          garmentId,
-          evidenceLevel: 'E1',
-          revision: sameViewRevisions + 1,
-          viewType: resolvedViewType,
-          originalFileName: sanitizeUntrustedText(file.fileName, 160),
-          detectedMimeType: validated.detectedFormat,
-          width: validated.width,
-          height: validated.height,
-          pixelCount: validated.pixelCount,
-          originalSizeBytes: origStored.sizeBytes,
-          originalSha256: origStored.sha256,
-          previewSizeBytes: previewStored.sizeBytes,
-          previewSha256: previewStored.sha256,
-          previewMetadataStripped: validated.metadataStripped,
-          sourceIdentity,
-          captureDate,
-          uploadedAt: nowIso,
-          uploadedBy,
-          rightsDeclaration,
-          integrityState: 'verified',
-          qualityWarnings,
-          processingHistory: [
-            `Ingested unmodified original (${origStored.sizeBytes} B, SHA-256 ${origStored.sha256.slice(0, 12)}…)`,
-            validated.metadataStripped
-              ? `Generated EXIF/metadata-stripped preview (${previewStored.sizeBytes} B)`
-              : `Verified clean preview buffer (${previewStored.sizeBytes} B)`
-          ],
-          originalUrl: `/api/v1/dataset-atelier/media/${evidenceId}/original`,
-          previewUrl: `/api/v1/dataset-atelier/media/${evidenceId}/preview`
-        };
-
-        newRecords.push(record);
-      }
+      const updated: GarmentRecord = {
+        ...existing,
+        recordVersion: nextVersion,
+        lifecycleState: parsed.data.lifecycleState,
+        rightsClearanceState:
+          parsed.data.lifecycleState === 'withdrawn' ? 'withdrawn' : existing.rightsClearanceState,
+        updatedAt: nowIso,
+        updatedBy: actor,
+        history: [
+          {
+            id: makeId('gh'),
+            version: nextVersion,
+            timestamp: nowIso,
+            actor,
+            action: `lifecycle:${parsed.data.lifecycleState}`,
+            summary
+          },
+          ...existing.history
+        ]
+      };
 
       const nextStore: DatasetAtelierStoreData = {
         ...store,
         dataset: { ...store.dataset, updatedAt: nowIso },
-        evidenceImages: [...store.evidenceImages, ...newRecords],
+        garments: store.garments.map(g => (g.id === garmentId ? updated : g)),
         auditEvents: appendAudit(store, {
-          actor: uploadedBy,
-          eventType: 'E1_EVIDENCE_INGESTED',
+          actor,
+          eventType: 'GARMENT_LIFECYCLE_CHANGED',
           entityType: 'garment',
           entityId: garmentId,
-          summary: `Ingested ${newRecords.length} E1 garment photograph(s) for ${garmentId} (${newRecords.map(r => r.viewType).join(', ')}).`
+          summary
         })
       };
       storage.writeStore(nextStore);
 
-      res.status(201).json({
-        ok: true,
-        evidenceImages: newRecords,
-        workspace: buildWorkspacePayload(storage)
-      });
-    } catch (err) {
-      if (err instanceof MultipartParseError) {
-        res.status(err.statusCode).json({
-          ok: false,
-          errorCode: err.errorCode,
-          message: err.message
-        });
-        return;
-      }
-      if (err instanceof ImageValidationError) {
-        res.status(err.statusCode).json({
-          ok: false,
-          errorCode: err.errorCode,
-          reasonCode: err.reasonCode,
-          message: err.message
-        });
-        return;
-      }
-      res.status(500).json({
-        ok: false,
-        errorCode: 'EVIDENCE_UPLOAD_FAILED',
-        message: 'Failed to ingest evidence photograph.'
-      });
+      res.json({ ok: true, garment: updated, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
     }
-  });
+  );
 
-  router.patch('/evidence/:evidenceId', (req, res) => {
+  router.delete(
+    '/garments/:garmentId',
+    requirePermission(auth, 'garment:delete_empty'),
+    (req, res) => {
+      const store = storage.readStore();
+      const { garmentId } = req.params;
+      const existing = store.garments.find(g => g.id === garmentId);
+      if (!existing) {
+        res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
+        return;
+      }
+
+      if (req.query.confirm !== 'true') {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'CONFIRMATION_REQUIRED',
+          message: 'Explicit deletion confirmation (?confirm=true) is required.'
+        });
+        return;
+      }
+
+      const hasEvidence = store.evidenceImages.some(e => e.garmentId === garmentId);
+      const hasPatterns = store.technicalPatterns.some(p => p.garmentId === garmentId);
+      const hasAnnotations = store.annotations.some(a => a.garmentId === garmentId);
+      if (hasEvidence || hasPatterns || hasAnnotations) {
+        res.status(409).json({
+          ok: false,
+          errorCode: 'EVIDENCE_PROTECTED',
+          message:
+            'Garment has attached E1/E2/E3 evidence records and cannot be hard-deleted. Use archive or withdraw instead to preserve provenance.'
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const actor = req.auth!.user.displayName;
+      const nextPartitions = { ...store.benchmarkPartitions };
+      delete nextPartitions[garmentId];
+
+      const nextStore: DatasetAtelierStoreData = {
+        ...store,
+        dataset: { ...store.dataset, updatedAt: nowIso },
+        garments: store.garments.filter(g => g.id !== garmentId),
+        benchmarkPartitions: nextPartitions,
+        customEdges: store.customEdges.filter(
+          e => e.sourceNodeId !== `garment:${garmentId}` && e.targetNodeId !== `garment:${garmentId}`
+        ),
+        auditEvents: appendAudit(store, {
+          actor,
+          eventType: 'GARMENT_DELETED_EMPTY',
+          entityType: 'garment',
+          entityId: garmentId,
+          summary: `Removed empty garment record ${garmentId} (0 evidence records attached).`
+        })
+      };
+      storage.writeStore(nextStore);
+      res.json({ ok: true, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
+    }
+  );
+
+  // --------------------------------------------------------------------------
+  // E1 Visual Evidence Upload & Inspection (Multipart + Magic-Byte Verification)
+  // --------------------------------------------------------------------------
+  router.post(
+    '/garments/:garmentId/evidence',
+    requirePermission(auth, 'evidence:e1:upload'),
+    async (req, res) => {
+      const store = storage.readStore();
+      const { garmentId } = req.params;
+      const garment = store.garments.find(g => g.id === garmentId);
+      if (!garment) {
+        res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
+        return;
+      }
+
+      const abortController = new AbortController();
+      req.on('aborted', () => abortController.abort());
+
+      try {
+        const parsedUpload = await parseMultipartUpload(req, {
+          maxFiles: 5,
+          maxFileBytes: VISION_IMAGE_LIMITS.maxFileBytes,
+          maxTotalBytes: 5 * VISION_IMAGE_LIMITS.maxFileBytes + VISION_IMAGE_LIMITS.maxMultipartOverheadBytes,
+          maxFields: 20,
+          maxFieldBytes: 4096,
+          signal: abortController.signal
+        });
+
+        if (parsedUpload.files.length === 0) {
+          res.status(400).json({
+            ok: false,
+            errorCode: 'NO_FILES',
+            message: 'Select at least one JPEG, PNG, or WebP garment photograph.'
+          });
+          return;
+        }
+
+        const rawViewType = parsedUpload.fields.viewType ?? 'front';
+        const viewParsed = evidenceViewSchema.safeParse(rawViewType);
+        const viewType: EvidenceViewType = viewParsed.success ? viewParsed.data : 'other';
+
+        const rawRights = parsedUpload.fields.rightsDeclaration ?? garment.rightsClearanceState;
+        const rightsParsed = rightsStateSchema.safeParse(rawRights);
+        const rightsDeclaration: RightsClearanceState = rightsParsed.success
+          ? rightsParsed.data
+          : 'pending-verification';
+
+        const sourceIdentity = sanitizeUntrustedText(
+          parsedUpload.fields.sourceIdentity || garment.ownerReference || 'Workshop capture',
+          160
+        );
+        const captureDate = sanitizeUntrustedText(
+          parsedUpload.fields.captureDate || 'unknown',
+          40
+        );
+        // Server-derived uploader attribution (never trust client form field)
+        const uploadedBy = req.auth!.user.displayName;
+
+        const nowIso = new Date().toISOString();
+        const existingDigests = new Set(store.evidenceImages.map(e => e.originalSha256));
+        const newRecords: EvidenceImageRecord[] = [];
+        const currentGarmentImages = store.evidenceImages.filter(e => e.garmentId === garmentId);
+
+        for (let idx = 0; idx < parsedUpload.files.length; idx += 1) {
+          const file = parsedUpload.files[idx];
+          const perFileViewRaw = parsedUpload.fields[`viewType_${idx}`];
+          const perFileViewParsed = perFileViewRaw ? evidenceViewSchema.safeParse(perFileViewRaw) : null;
+          const resolvedViewType: EvidenceViewType =
+            perFileViewParsed && perFileViewParsed.success ? perFileViewParsed.data : viewType;
+
+          const validated = validateAndNormalizeImageBuffer({
+            buffer: file.buffer,
+            fileName: file.fileName,
+            suppliedMimeType: file.mimeType,
+            imageIndex: idx
+          });
+
+          const scanResult = await malwareScanPolicy.scanBuffer({
+            fileName: file.fileName,
+            mimeType: validated.detectedFormat,
+            buffer: file.buffer
+          });
+          if (!scanResult.allowed) {
+            await recordSecurityAudit(auth, {
+              req,
+              eventType: 'UPLOAD_MALWARE_REJECTED',
+              targetType: 'garment',
+              targetId: garmentId,
+              outcome: 'deny',
+              summary: `Rejected E1 upload "${sanitizeUntrustedText(file.fileName, 120)}": ${scanResult.detail}`
+            });
+            res.status(422).json({
+              ok: false,
+              errorCode: 'MALWARE_SCAN_REJECTED',
+              message: scanResult.detail
+            });
+            return;
+          }
+
+          const ext = mimeToExtension(validated.detectedFormat);
+          const origStored = storage.putBlob('originals', ext, file.buffer);
+          const previewStored = storage.putBlob('previews', ext, validated.normalizedBuffer);
+
+          const qualityWarnings: string[] = [];
+          if (Math.min(validated.width, validated.height) < 640) {
+            qualityWarnings.push(
+              `Low resolution (${validated.width}×${validated.height}px): short edge is below 640px workshop benchmark guidance.`
+            );
+          }
+          if (existingDigests.has(origStored.sha256)) {
+            qualityWarnings.push(
+              'Duplicate original SHA-256 digest detected: an identical image already exists in PGQ-001.'
+            );
+          }
+          existingDigests.add(origStored.sha256);
+
+          const sameViewRevisions = currentGarmentImages
+            .concat(newRecords)
+            .filter(img => img.viewType === resolvedViewType).length;
+
+          const evidenceId = makeId('ev');
+          const record: EvidenceImageRecord = {
+            id: evidenceId,
+            datasetId: store.dataset.id,
+            garmentId,
+            evidenceLevel: 'E1',
+            revision: sameViewRevisions + 1,
+            viewType: resolvedViewType,
+            originalFileName: sanitizeUntrustedText(file.fileName, 160),
+            detectedMimeType: validated.detectedFormat,
+            width: validated.width,
+            height: validated.height,
+            pixelCount: validated.pixelCount,
+            originalSizeBytes: origStored.sizeBytes,
+            originalSha256: origStored.sha256,
+            previewSizeBytes: previewStored.sizeBytes,
+            previewSha256: previewStored.sha256,
+            previewMetadataStripped: validated.metadataStripped,
+            sourceIdentity,
+            captureDate,
+            uploadedAt: nowIso,
+            uploadedBy,
+            rightsDeclaration,
+            integrityState: 'verified',
+            malwareScanStatus: scanResult.status,
+            qualityWarnings,
+            processingHistory: [
+              `Ingested unmodified original (${origStored.sizeBytes} B, SHA-256 ${origStored.sha256.slice(0, 12)}…)`,
+              validated.metadataStripped
+                ? `Generated EXIF/metadata-stripped preview (${previewStored.sizeBytes} B)`
+                : `Verified clean preview buffer (${previewStored.sizeBytes} B)`,
+              `Malware scan policy (${scanResult.scannerName}): ${scanResult.status}`
+            ],
+            originalUrl: `/api/v1/dataset-atelier/media/${evidenceId}/original`,
+            previewUrl: `/api/v1/dataset-atelier/media/${evidenceId}/preview`
+          };
+
+          newRecords.push(record);
+        }
+
+        const nextStore: DatasetAtelierStoreData = {
+          ...store,
+          dataset: { ...store.dataset, updatedAt: nowIso },
+          evidenceImages: [...store.evidenceImages, ...newRecords],
+          auditEvents: appendAudit(store, {
+            actor: uploadedBy,
+            eventType: 'E1_EVIDENCE_INGESTED',
+            entityType: 'garment',
+            entityId: garmentId,
+            summary: `Ingested ${newRecords.length} E1 garment photograph(s) for ${garmentId} (${newRecords.map(r => r.viewType).join(', ')}).`
+          })
+        };
+        storage.writeStore(nextStore);
+
+        res.status(201).json({
+          ok: true,
+          evidenceImages: newRecords,
+          workspace: buildWorkspacePayload(storage, req.auth!, auth.now())
+        });
+      } catch (err) {
+        if (err instanceof MultipartParseError) {
+          res.status(err.statusCode).json({
+            ok: false,
+            errorCode: err.errorCode,
+            message: err.message
+          });
+          return;
+        }
+        if (err instanceof ImageValidationError) {
+          res.status(err.statusCode).json({
+            ok: false,
+            errorCode: err.errorCode,
+            reasonCode: err.reasonCode,
+            message: err.message
+          });
+          return;
+        }
+        res.status(500).json({
+          ok: false,
+          errorCode: 'EVIDENCE_UPLOAD_FAILED',
+          message: 'Failed to ingest evidence photograph.'
+        });
+      }
+    }
+  );
+
+  router.patch('/evidence/:evidenceId', requirePermission(auth, 'evidence:e1:upload'), (req, res) => {
     const parsed = updateEvidenceSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ ok: false, errorCode: 'VALIDATION_ERROR', message: 'Invalid evidence metadata update.' });
@@ -1153,7 +1333,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
     }
 
     const nowIso = new Date().toISOString();
-    const actor = sanitizeUntrustedText(parsed.data.actor, 80);
+    const actor = req.auth!.user.displayName;
     const updated: EvidenceImageRecord = {
       ...existing,
       viewType: parsed.data.viewType ?? existing.viewType,
@@ -1185,11 +1365,11 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
       })
     };
     storage.writeStore(nextStore);
-    res.json({ ok: true, evidence: updated, workspace: buildWorkspacePayload(storage) });
+    res.json({ ok: true, evidence: updated, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
   });
 
-  // Safe Media Streaming Routes (never exposes server paths, enforces nosniff)
-  router.get('/media/:evidenceId/:variant', (req, res) => {
+  // Authenticated Media Proxy (OD-05: enforces session, RBAC, reviewer assignment & private no-store on originals)
+  router.get('/media/:evidenceId/:variant', requirePermission(auth, 'evidence:media:read'), async (req, res) => {
     const { evidenceId, variant } = req.params;
     if (variant !== 'preview' && variant !== 'original') {
       res.status(400).json({ ok: false, errorCode: 'INVALID_VARIANT', message: 'Use preview or original.' });
@@ -1199,6 +1379,27 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
     const record = store.evidenceImages.find(e => e.id === evidenceId);
     if (!record) {
       res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Evidence image not found.' });
+      return;
+    }
+
+    // Pure reviewers may only stream media for garments explicitly assigned to them
+    const caller = req.auth!;
+    const isOverseerOrAdjudicator =
+      hasDatasetOverseerRole(caller, auth.now()) || caller.user.roles.includes('adjudicator');
+    if (!isOverseerOrAdjudicator && !isUserAssignedToGarment(store, record.garmentId, caller.user.id)) {
+      await recordSecurityAudit(auth, {
+        req,
+        eventType: 'REVIEW_ISOLATION_VIOLATION',
+        targetType: 'evidence-image',
+        targetId: evidenceId,
+        outcome: 'deny',
+        summary: `Reviewer ${caller.user.email} denied media access for unassigned garment ${record.garmentId}.`
+      });
+      res.status(403).json({
+        ok: false,
+        errorCode: 'REVIEW_ISOLATION_VIOLATION',
+        message: 'Reviewers may only access media for garments assigned to them.'
+      });
       return;
     }
 
@@ -1213,7 +1414,10 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
 
     res.setHeader('Content-Type', record.detectedMimeType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader(
+      'Cache-Control',
+      variant === 'original' ? 'private, no-store' : 'private, max-age=300'
+    );
     if (variant === 'original') {
       res.setHeader(
         'Content-Disposition',
@@ -1226,161 +1430,190 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
   // --------------------------------------------------------------------------
   // Technical Pattern Vault (E3 Ground Truth vs AI Reconstructions)
   // --------------------------------------------------------------------------
-  router.post('/garments/:garmentId/patterns', async (req, res) => {
-    const store = storage.readStore();
-    const { garmentId } = req.params;
-    const garment = store.garments.find(g => g.id === garmentId);
-    if (!garment) {
-      res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
-      return;
-    }
-
-    const contentType = req.headers['content-type'] ?? '';
-    const isMultipart = /^multipart\/form-data\b/i.test(contentType);
-
-    try {
-      let metadataInput: Record<string, unknown>;
-      let fileBuffer: Buffer | null = null;
-      let uploadedFileName: string | null = null;
-
-      if (isMultipart) {
-        const parsedUpload = await parseMultipartUpload(req, {
-          maxFiles: 1,
-          maxFileBytes: MAX_PATTERN_FILE_BYTES,
-          maxTotalBytes: MAX_PATTERN_FILE_BYTES + 256 * 1024,
-          maxFields: 24,
-          maxFieldBytes: 4096
-        });
-        const uploaded = parsedUpload.files[0];
-        if (uploaded) {
-          fileBuffer = uploaded.buffer;
-          uploadedFileName = uploaded.fileName;
-        }
-        metadataInput = {
-          ...parsedUpload.fields,
-          originalFileName: parsedUpload.fields.originalFileName || uploadedFileName || 'pattern-reference'
-        };
-      } else {
-        metadataInput = req.body ?? {};
-      }
-
-      const parsed = patternMetadataSchema.safeParse(metadataInput);
-      if (!parsed.success) {
-        res.status(400).json({
-          ok: false,
-          errorCode: 'VALIDATION_ERROR',
-          message: 'Invalid technical pattern metadata.',
-          details: parsed.error.flatten()
-        });
+  router.post(
+    '/garments/:garmentId/patterns',
+    requirePermission(auth, 'pattern:e3:write'),
+    async (req, res) => {
+      const store = storage.readStore();
+      const { garmentId } = req.params;
+      const garment = store.garments.find(g => g.id === garmentId);
+      if (!garment) {
+        res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
         return;
       }
 
-      const { authorityLevel, isE3GroundTruth } = resolvePatternAuthority(parsed.data.classification);
-      let sha256: string | null = null;
-      let fileSizeBytes = 0;
+      const contentType = req.headers['content-type'] ?? '';
+      const isMultipart = /^multipart\/form-data\b/i.test(contentType);
 
-      if (fileBuffer) {
-        const fmt = parsed.data.sourceFormat;
-        if (fmt === 'raster-png' || fmt === 'raster-jpg' || fmt === 'raster-webp') {
-          const validated = validateAndNormalizeImageBuffer({
-            buffer: fileBuffer,
-            fileName: parsed.data.originalFileName,
-            imageIndex: 0
+      try {
+        let metadataInput: Record<string, unknown>;
+        let fileBuffer: Buffer | null = null;
+        let uploadedFileName: string | null = null;
+
+        if (isMultipart) {
+          const parsedUpload = await parseMultipartUpload(req, {
+            maxFiles: 1,
+            maxFileBytes: MAX_PATTERN_FILE_BYTES,
+            maxTotalBytes: MAX_PATTERN_FILE_BYTES + 256 * 1024,
+            maxFields: 24,
+            maxFieldBytes: 4096
           });
-          const ext = patternFormatToExtension(fmt);
-          const stored = storage.putBlob('patterns', ext, validated.normalizedBuffer);
-          sha256 = stored.sha256;
-          fileSizeBytes = stored.sizeBytes;
+          const uploaded = parsedUpload.files[0];
+          if (uploaded) {
+            fileBuffer = uploaded.buffer;
+            uploadedFileName = uploaded.fileName;
+          }
+          metadataInput = {
+            ...parsedUpload.fields,
+            originalFileName: parsedUpload.fields.originalFileName || uploadedFileName || 'pattern-reference'
+          };
         } else {
-          const sigError = validateNonRasterPatternSignature(fmt, fileBuffer);
-          if (sigError) {
-            res.status(415).json({
+          metadataInput = req.body ?? {};
+        }
+
+        const parsed = patternMetadataSchema.safeParse(metadataInput);
+        if (!parsed.success) {
+          res.status(400).json({
+            ok: false,
+            errorCode: 'VALIDATION_ERROR',
+            message: 'Invalid technical pattern metadata.',
+            details: parsed.error.flatten()
+          });
+          return;
+        }
+
+        const { authorityLevel, isE3GroundTruth } = resolvePatternAuthority(parsed.data.classification);
+        let sha256: string | null = null;
+        let fileSizeBytes = 0;
+        let malwareScanStatus: TechnicalPatternRecord['malwareScanStatus'] = undefined;
+
+        if (fileBuffer) {
+          const scanResult = await malwareScanPolicy.scanBuffer({
+            fileName: parsed.data.originalFileName,
+            mimeType: parsed.data.sourceFormat,
+            buffer: fileBuffer
+          });
+          if (!scanResult.allowed) {
+            await recordSecurityAudit(auth, {
+              req,
+              eventType: 'UPLOAD_MALWARE_REJECTED',
+              targetType: 'garment',
+              targetId: garmentId,
+              outcome: 'deny',
+              summary: `Rejected E3 pattern upload "${sanitizeUntrustedText(parsed.data.originalFileName, 120)}": ${scanResult.detail}`
+            });
+            res.status(422).json({
               ok: false,
-              errorCode: 'INVALID_PATTERN_SIGNATURE',
-              message: sigError
+              errorCode: 'MALWARE_SCAN_REJECTED',
+              message: scanResult.detail
             });
             return;
           }
-          const ext = patternFormatToExtension(fmt);
-          const stored = storage.putBlob('patterns', ext, fileBuffer);
-          sha256 = stored.sha256;
-          fileSizeBytes = stored.sizeBytes;
+          malwareScanStatus = scanResult.status;
+
+          const fmt = parsed.data.sourceFormat;
+          if (fmt === 'raster-png' || fmt === 'raster-jpg' || fmt === 'raster-webp') {
+            const validated = validateAndNormalizeImageBuffer({
+              buffer: fileBuffer,
+              fileName: parsed.data.originalFileName,
+              imageIndex: 0
+            });
+            const ext = patternFormatToExtension(fmt);
+            const stored = storage.putBlob('patterns', ext, validated.normalizedBuffer);
+            sha256 = stored.sha256;
+            fileSizeBytes = stored.sizeBytes;
+          } else {
+            const sigError = validateNonRasterPatternSignature(fmt, fileBuffer);
+            if (sigError) {
+              res.status(415).json({
+                ok: false,
+                errorCode: 'INVALID_PATTERN_SIGNATURE',
+                message: sigError
+              });
+              return;
+            }
+            const ext = patternFormatToExtension(fmt);
+            const stored = storage.putBlob('patterns', ext, fileBuffer);
+            sha256 = stored.sha256;
+            fileSizeBytes = stored.sizeBytes;
+          }
         }
-      }
 
-      const nowIso = new Date().toISOString();
-      const patternId = makeId('pat');
-      const actor = sanitizeUntrustedText(parsed.data.actor, 80);
-      const nativePreviewSupported =
-        Boolean(sha256) && isNativePatternPreviewSupported(parsed.data.sourceFormat);
+        const nowIso = new Date().toISOString();
+        const patternId = makeId('pat');
+        const actor = req.auth!.user.displayName;
+        const nativePreviewSupported =
+          Boolean(sha256) && isNativePatternPreviewSupported(parsed.data.sourceFormat);
 
-      const record: TechnicalPatternRecord = {
-        id: patternId,
-        datasetId: store.dataset.id,
-        garmentId,
-        classification: parsed.data.classification,
-        authorityLevel,
-        isE3GroundTruth,
-        sourceFormat: parsed.data.sourceFormat,
-        nativePreviewSupported,
-        originalFileName: sanitizeUntrustedText(parsed.data.originalFileName, 180),
-        fileSizeBytes,
-        sha256,
-        revision: sanitizeUntrustedText(parsed.data.revision, 40),
-        sourceAttribution: sanitizeUntrustedText(parsed.data.sourceAttribution, 200),
-        approvalState:
-          parsed.data.classification === 'ai-generated-reconstruction'
-            ? 'not-applicable'
-            : parsed.data.approvalState,
-        approvalDate: sanitizeUntrustedText(parsed.data.approvalDate, 40),
-        sizeRange: sanitizeUntrustedText(parsed.data.sizeRange, 80),
-        units: parsed.data.units,
-        seamAllowanceMetadata: sanitizeUntrustedText(parsed.data.seamAllowanceMetadata, 240),
-        grainlineNotchMetadata: sanitizeUntrustedText(parsed.data.grainlineNotchMetadata, 240),
-        technicalDocumentation: sanitizeUntrustedText(parsed.data.technicalDocumentation, 1000),
-        createdAt: nowIso,
-        createdBy: actor,
-        fileUrl: sha256 ? `/api/v1/dataset-atelier/patterns/${patternId}/file` : null
-      };
+        const record: TechnicalPatternRecord = {
+          id: patternId,
+          datasetId: store.dataset.id,
+          garmentId,
+          classification: parsed.data.classification,
+          authorityLevel,
+          isE3GroundTruth,
+          sourceFormat: parsed.data.sourceFormat,
+          nativePreviewSupported,
+          originalFileName: sanitizeUntrustedText(parsed.data.originalFileName, 180),
+          fileSizeBytes,
+          sha256,
+          malwareScanStatus,
+          revision: sanitizeUntrustedText(parsed.data.revision, 40),
+          sourceAttribution: sanitizeUntrustedText(parsed.data.sourceAttribution, 200),
+          approvalState:
+            parsed.data.classification === 'ai-generated-reconstruction'
+              ? 'not-applicable'
+              : parsed.data.approvalState,
+          approvalDate: sanitizeUntrustedText(parsed.data.approvalDate, 40),
+          sizeRange: sanitizeUntrustedText(parsed.data.sizeRange, 80),
+          units: parsed.data.units,
+          seamAllowanceMetadata: sanitizeUntrustedText(parsed.data.seamAllowanceMetadata, 240),
+          grainlineNotchMetadata: sanitizeUntrustedText(parsed.data.grainlineNotchMetadata, 240),
+          technicalDocumentation: sanitizeUntrustedText(parsed.data.technicalDocumentation, 1000),
+          createdAt: nowIso,
+          createdBy: actor,
+          fileUrl: sha256 ? `/api/v1/dataset-atelier/patterns/${patternId}/file` : null
+        };
 
-      const nextStore: DatasetAtelierStoreData = {
-        ...store,
-        dataset: { ...store.dataset, updatedAt: nowIso },
-        technicalPatterns: [...store.technicalPatterns, record],
-        auditEvents: appendAudit(store, {
-          actor,
-          eventType: isE3GroundTruth ? 'E3_ORIGINAL_PATTERN_REGISTERED' : 'DERIVED_PATTERN_REGISTERED',
-          entityType: 'technical-pattern',
-          entityId: patternId,
-          summary: `Registered pattern "${record.originalFileName}" for ${garmentId} [${record.authorityLevel}].`
-        })
-      };
-      storage.writeStore(nextStore);
+        const nextStore: DatasetAtelierStoreData = {
+          ...store,
+          dataset: { ...store.dataset, updatedAt: nowIso },
+          technicalPatterns: [...store.technicalPatterns, record],
+          auditEvents: appendAudit(store, {
+            actor,
+            eventType: isE3GroundTruth ? 'E3_ORIGINAL_PATTERN_REGISTERED' : 'DERIVED_PATTERN_REGISTERED',
+            entityType: 'technical-pattern',
+            entityId: patternId,
+            summary: `Registered pattern "${record.originalFileName}" for ${garmentId} [${record.authorityLevel}].`
+          })
+        };
+        storage.writeStore(nextStore);
 
-      res.status(201).json({
-        ok: true,
-        pattern: record,
-        workspace: buildWorkspacePayload(storage)
-      });
-    } catch (err) {
-      if (err instanceof MultipartParseError || err instanceof ImageValidationError) {
-        res.status(err.statusCode).json({
-          ok: false,
-          errorCode: err.errorCode,
-          message: err.message
+        res.status(201).json({
+          ok: true,
+          pattern: record,
+          workspace: buildWorkspacePayload(storage, req.auth!, auth.now())
         });
-        return;
+      } catch (err) {
+        if (err instanceof MultipartParseError || err instanceof ImageValidationError) {
+          res.status(err.statusCode).json({
+            ok: false,
+            errorCode: err.errorCode,
+            message: err.message
+          });
+          return;
+        }
+        res.status(500).json({
+          ok: false,
+          errorCode: 'PATTERN_UPLOAD_FAILED',
+          message: 'Failed to register technical pattern reference.'
+        });
       }
-      res.status(500).json({
-        ok: false,
-        errorCode: 'PATTERN_UPLOAD_FAILED',
-        message: 'Failed to register technical pattern reference.'
-      });
     }
-  });
+  );
 
-  // Safe pattern file serving (non-raster files ALWAYS served as attachment with nosniff — never inline SVG!)
-  router.get('/patterns/:patternId/file', (req, res) => {
+  // Authenticated Pattern Proxy (OD-05: reviewers denied via pattern:e3:read, Cache-Control private no-store, non-raster forced attachment)
+  router.get('/patterns/:patternId/file', requirePermission(auth, 'pattern:e3:read'), (req, res) => {
     const store = storage.readStore();
     const record = store.technicalPatterns.find(p => p.id === req.params.patternId);
     if (!record || !record.sha256) {
@@ -1396,7 +1629,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
     }
 
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader('Cache-Control', 'private, no-store');
 
     if (record.nativePreviewSupported) {
       const mime =
@@ -1407,7 +1640,6 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
             : 'image/webp';
       res.setHeader('Content-Type', mime);
     } else {
-      // Security: never render untrusted SVG/PDF/CAD inline; force safe download
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader(
         'Content-Disposition',
@@ -1420,340 +1652,515 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
   // --------------------------------------------------------------------------
   // Dual Independent Review & Structured Human Annotations (E2)
   // --------------------------------------------------------------------------
-  router.put('/garments/:garmentId/review-assignment', (req, res) => {
-    const parsed = reviewAssignmentSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ ok: false, errorCode: 'VALIDATION_ERROR', message: 'Invalid reviewer assignment.' });
-      return;
-    }
-    const store = storage.readStore();
-    const { garmentId } = req.params;
-    if (!store.garments.some(g => g.id === garmentId)) {
-      res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
-      return;
-    }
+  router.put(
+    '/garments/:garmentId/review-assignment',
+    requirePermission(auth, 'review:assign'),
+    async (req, res) => {
+      const parsed = reviewAssignmentSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'VALIDATION_ERROR',
+          message: 'Invalid reviewer assignment. Provide reviewerAUserId and reviewerBUserId.'
+        });
+        return;
+      }
+      const store = storage.readStore();
+      const { garmentId } = req.params;
+      if (!store.garments.some(g => g.id === garmentId)) {
+        res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
+        return;
+      }
 
-    const nowIso = new Date().toISOString();
-    const base = ensureReviewAssignment(store, garmentId, nowIso);
-    const nameA = sanitizeUntrustedText(parsed.data.reviewerAName, 80);
-    const nameB = sanitizeUntrustedText(parsed.data.reviewerBName, 80);
+      const { reviewerAUserId, reviewerBUserId } = parsed.data;
+      if (reviewerAUserId && reviewerBUserId && reviewerAUserId === reviewerBUserId) {
+        await recordSecurityAudit(auth, {
+          req,
+          eventType: 'SOD_REVIEWER_CONFLICT',
+          targetType: 'garment',
+          targetId: garmentId,
+          outcome: 'deny',
+          summary: `Blocked assigning the same user (${reviewerAUserId}) to both Reviewer A and Reviewer B on ${garmentId}.`
+        });
+        res.status(409).json({
+          ok: false,
+          errorCode: 'SOD_REVIEWER_CONFLICT',
+          message: 'Reviewer A and Reviewer B must be two distinct user accounts.'
+        });
+        return;
+      }
 
-    const updated: ReviewAssignmentRecord = {
-      ...base,
-      reviewerA: {
-        ...base.reviewerA,
-        reviewerName: nameA,
-        status:
-          base.reviewerA.status === 'submitted'
-            ? 'submitted'
-            : nameA.length > 0
-              ? base.reviewerA.latestAnnotationId
-                ? 'in-progress'
-                : 'assigned'
-              : 'unassigned'
-      },
-      reviewerB: {
-        ...base.reviewerB,
-        reviewerName: nameB,
-        status:
-          base.reviewerB.status === 'submitted'
-            ? 'submitted'
-            : nameB.length > 0
-              ? base.reviewerB.latestAnnotationId
-                ? 'in-progress'
-                : 'assigned'
-              : 'unassigned'
-      },
-      updatedAt: nowIso
-    };
+      const userA = reviewerAUserId ? await auth.repository.findUserById(reviewerAUserId) : null;
+      if (reviewerAUserId && (!userA || userA.status !== 'active' || !userA.roles.includes('reviewer_a'))) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'INVALID_REVIEWER_ASSIGNMENT',
+          message: 'Reviewer A must be an active user account with the reviewer_a role.'
+        });
+        return;
+      }
 
-    const exists = store.reviewAssignments.some(r => r.garmentId === garmentId);
-    const nextAssignments = exists
-      ? store.reviewAssignments.map(r => (r.garmentId === garmentId ? updated : r))
-      : [...store.reviewAssignments, updated];
+      const userB = reviewerBUserId ? await auth.repository.findUserById(reviewerBUserId) : null;
+      if (reviewerBUserId && (!userB || userB.status !== 'active' || !userB.roles.includes('reviewer_b'))) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'INVALID_REVIEWER_ASSIGNMENT',
+          message: 'Reviewer B must be an active user account with the reviewer_b role.'
+        });
+        return;
+      }
 
-    const nextStore: DatasetAtelierStoreData = {
-      ...store,
-      dataset: { ...store.dataset, updatedAt: nowIso },
-      reviewAssignments: nextAssignments,
-      auditEvents: appendAudit(store, {
-        actor: sanitizeUntrustedText(parsed.data.actor, 80),
-        eventType: 'REVIEW_ASSIGNED',
-        entityType: 'garment',
-        entityId: garmentId,
-        summary: `Assigned independent reviewers for ${garmentId} (A: "${nameA || 'Unassigned'}", B: "${nameB || 'Unassigned'}").`
-      })
-    };
-    storage.writeStore(nextStore);
-    res.json({ ok: true, assignment: updated, workspace: buildWorkspacePayload(storage) });
-  });
+      const nowIso = new Date().toISOString();
+      const base = ensureReviewAssignment(store, garmentId, nowIso);
+      const nameA = userA ? userA.displayName : '';
+      const nameB = userB ? userB.displayName : '';
 
-  router.put('/garments/:garmentId/annotations/:slot', (req, res) => {
-    const slotParam = req.params.slot;
-    if (slotParam !== 'reviewer-a' && slotParam !== 'reviewer-b') {
-      res.status(400).json({ ok: false, errorCode: 'INVALID_SLOT', message: 'Slot must be reviewer-a or reviewer-b.' });
-      return;
-    }
-    const slot: ReviewerSlot = slotParam;
-
-    const parsed = saveAnnotationSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({
-        ok: false,
-        errorCode: 'VALIDATION_ERROR',
-        message: 'Invalid annotation payload.',
-        details: parsed.error.flatten()
-      });
-      return;
-    }
-
-    const store = storage.readStore();
-    const { garmentId } = req.params;
-    if (!store.garments.some(g => g.id === garmentId)) {
-      res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
-      return;
-    }
-
-    const nowIso = new Date().toISOString();
-    const reviewerName = sanitizeUntrustedText(parsed.data.reviewerName, 80);
-    const normalizedObs = normalizeObservationMap(parsed.data.observations);
-    const regionMarkers: AnnotationRegionMarker[] = parsed.data.regionMarkers.map(m => ({
-      id: sanitizeUntrustedText(m.id, 80),
-      evidenceId: sanitizeUntrustedText(m.evidenceId, 80),
-      xPct: m.xPct,
-      yPct: m.yPct,
-      label: sanitizeUntrustedText(m.label, 120),
-      fieldKey: m.fieldKey as AnnotationFieldKey | undefined
-    }));
-    const reviewerComments = sanitizeUntrustedText(parsed.data.reviewerComments, 1500);
-
-    const latest = getLatestAnnotationForSlot(store.annotations, garmentId, slot);
-    let savedRecord: AnnotationRecord;
-    let nextAnnotations: readonly AnnotationRecord[];
-
-    if (latest && latest.locked && parsed.data.action !== 'create-revision') {
-      res.status(409).json({
-        ok: false,
-        errorCode: 'SUBMISSION_LOCKED',
-        message: `Revision v${latest.revision} for ${slot} is submitted and locked. Create a new revision explicitly to record an amended review.`
-      });
-      return;
-    }
-
-    if (latest && !latest.locked) {
-      const isSubmit = parsed.data.action === 'submit';
-      savedRecord = {
-        ...latest,
-        reviewerName,
-        evidenceLevel: isSubmit ? 'E2_HUMAN_SUBMITTED' : 'E2_HUMAN_DRAFT',
-        status: isSubmit ? 'submitted' : 'draft',
-        locked: isSubmit,
-        observations: normalizedObs,
-        regionMarkers,
-        reviewerComments,
-        updatedAt: nowIso,
-        submittedAt: isSubmit ? nowIso : null
+      const updated: ReviewAssignmentRecord = {
+        ...base,
+        reviewerA: {
+          ...base.reviewerA,
+          reviewerUserId: userA?.id ?? null,
+          reviewerName: nameA,
+          status:
+            base.reviewerA.status === 'submitted'
+              ? 'submitted'
+              : userA
+                ? base.reviewerA.latestAnnotationId
+                  ? 'in-progress'
+                  : 'assigned'
+                : 'unassigned'
+        },
+        reviewerB: {
+          ...base.reviewerB,
+          reviewerUserId: userB?.id ?? null,
+          reviewerName: nameB,
+          status:
+            base.reviewerB.status === 'submitted'
+              ? 'submitted'
+              : userB
+                ? base.reviewerB.latestAnnotationId
+                  ? 'in-progress'
+                  : 'assigned'
+                : 'unassigned'
+        },
+        updatedAt: nowIso
       };
-      nextAnnotations = store.annotations.map(a => (a.id === latest.id ? savedRecord : a));
-    } else {
-      const isSubmit = parsed.data.action === 'submit';
-      const nextRevision = latest ? latest.revision + 1 : 1;
-      savedRecord = {
-        id: makeId('ann'),
-        datasetId: store.dataset.id,
-        garmentId,
-        evidenceLevel: isSubmit ? 'E2_HUMAN_SUBMITTED' : 'E2_HUMAN_DRAFT',
-        reviewerSlot: slot,
-        reviewerName,
-        revision: nextRevision,
-        status: isSubmit ? 'submitted' : 'draft',
-        locked: isSubmit,
-        observations: normalizedObs,
-        regionMarkers,
-        reviewerComments,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-        submittedAt: isSubmit ? nowIso : null
+
+      const exists = store.reviewAssignments.some(r => r.garmentId === garmentId);
+      const nextAssignments = exists
+        ? store.reviewAssignments.map(r => (r.garmentId === garmentId ? updated : r))
+        : [...store.reviewAssignments, updated];
+
+      const actor = req.auth!.user.displayName;
+      const nextStore: DatasetAtelierStoreData = {
+        ...store,
+        dataset: { ...store.dataset, updatedAt: nowIso },
+        reviewAssignments: nextAssignments,
+        auditEvents: appendAudit(store, {
+          actor,
+          eventType: 'REVIEW_ASSIGNED',
+          entityType: 'garment',
+          entityId: garmentId,
+          summary: `Assigned independent reviewers for ${garmentId} (A: "${nameA || 'Unassigned'}", B: "${nameB || 'Unassigned'}").`
+        })
       };
-      nextAnnotations = [...store.annotations, savedRecord];
+      storage.writeStore(nextStore);
+
+      await recordSecurityAudit(auth, {
+        req,
+        eventType: 'REVIEW_ASSIGNMENT_UPDATED',
+        targetType: 'garment',
+        targetId: garmentId,
+        outcome: 'allow',
+        summary: `Assigned Reviewer A=${userA?.id ?? 'none'}, Reviewer B=${userB?.id ?? 'none'} on ${garmentId}.`
+      });
+
+      res.json({
+        ok: true,
+        assignment: updated,
+        workspace: buildWorkspacePayload(storage, req.auth!, auth.now())
+      });
     }
+  );
 
-    // Sync review assignment state
-    const baseAssignment = ensureReviewAssignment(store, garmentId, nowIso);
-    const updatedSlot = {
-      slot,
-      reviewerName,
-      status: savedRecord.status === 'submitted' ? ('submitted' as const) : ('in-progress' as const),
-      latestAnnotationId: savedRecord.id,
-      submittedAnnotationId:
-        savedRecord.status === 'submitted'
-          ? savedRecord.id
-          : slot === 'reviewer-a'
-            ? baseAssignment.reviewerA.submittedAnnotationId
-            : baseAssignment.reviewerB.submittedAnnotationId,
-      submittedAt:
-        savedRecord.status === 'submitted'
-          ? nowIso
-          : slot === 'reviewer-a'
-            ? baseAssignment.reviewerA.submittedAt
-            : baseAssignment.reviewerB.submittedAt
-    };
+  router.put(
+    '/garments/:garmentId/annotations/:slot',
+    (req, res, next) => {
+      const slotParam = req.params.slot;
+      if (slotParam !== 'reviewer-a' && slotParam !== 'reviewer-b') {
+        res.status(400).json({ ok: false, errorCode: 'INVALID_SLOT', message: 'Slot must be reviewer-a or reviewer-b.' });
+        return;
+      }
+      const requiredPerm =
+        slotParam === 'reviewer-a' ? 'annotation:slot_a:write' : 'annotation:slot_b:write';
+      return requirePermission(auth, requiredPerm)(req, res, next);
+    },
+    async (req, res) => {
+      const slot = req.params.slot as ReviewerSlot;
 
-    const nextAssignment: ReviewAssignmentRecord = {
-      ...baseAssignment,
-      reviewerA: slot === 'reviewer-a' ? updatedSlot : baseAssignment.reviewerA,
-      reviewerB: slot === 'reviewer-b' ? updatedSlot : baseAssignment.reviewerB,
-      updatedAt: nowIso
-    };
-    const nextAssignments = store.reviewAssignments.some(r => r.garmentId === garmentId)
-      ? store.reviewAssignments.map(r => (r.garmentId === garmentId ? nextAssignment : r))
-      : [...store.reviewAssignments, nextAssignment];
+      const parsed = saveAnnotationSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'VALIDATION_ERROR',
+          message: 'Invalid annotation payload.',
+          details: parsed.error.flatten()
+        });
+        return;
+      }
 
-    // If both Reviewer A and Reviewer B now have submitted records, automatically open an adjudication record if none exists
-    let nextAdjudications = store.adjudications;
-    const subA = getLatestAnnotationForSlot(nextAnnotations, garmentId, 'reviewer-a', 'submitted');
-    const subB = getLatestAnnotationForSlot(nextAnnotations, garmentId, 'reviewer-b', 'submitted');
-    if (subA && subB && !store.adjudications.some(adj => adj.garmentId === garmentId)) {
+      const store = storage.readStore();
+      const { garmentId } = req.params;
+      if (!store.garments.some(g => g.id === garmentId)) {
+        res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
+        return;
+      }
+
+      const caller = req.auth!;
+      const assignment = store.reviewAssignments.find(r => r.garmentId === garmentId);
+      const targetSlotState =
+        slot === 'reviewer-a' ? assignment?.reviewerA : assignment?.reviewerB;
+      const oppositeSlotState =
+        slot === 'reviewer-a' ? assignment?.reviewerB : assignment?.reviewerA;
+
+      // Strict slot & assignment binding: caller must be explicitly assigned to this exact slot
+      if (!targetSlotState || targetSlotState.reviewerUserId !== caller.user.id) {
+        await recordSecurityAudit(auth, {
+          req,
+          eventType: 'REVIEW_ISOLATION_VIOLATION',
+          targetType: 'garment',
+          targetId: garmentId,
+          outcome: 'deny',
+          summary: `User ${caller.user.email} (${caller.user.id}) attempted to write ${slot} on ${garmentId} without matching slot assignment.`
+        });
+        res.status(403).json({
+          ok: false,
+          errorCode: 'REVIEW_ISOLATION_VIOLATION',
+          message: `You are not assigned as ${slot} for garment ${garmentId}.`
+        });
+        return;
+      }
+
+      if (oppositeSlotState?.reviewerUserId === caller.user.id) {
+        await recordSecurityAudit(auth, {
+          req,
+          eventType: 'SOD_REVIEWER_CONFLICT',
+          targetType: 'garment',
+          targetId: garmentId,
+          outcome: 'deny',
+          summary: `Blocked user ${caller.user.email} assigned to both reviewer slots on ${garmentId}.`
+        });
+        res.status(403).json({
+          ok: false,
+          errorCode: 'SOD_REVIEWER_CONFLICT',
+          message: 'The same user cannot author both Reviewer A and Reviewer B annotations.'
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      // Server-derived reviewer identity (never trust client-supplied reviewerName)
+      const reviewerName = caller.user.displayName;
+      const reviewerUserId = caller.user.id;
+      const normalizedObs = normalizeObservationMap(parsed.data.observations);
+      const regionMarkers: AnnotationRegionMarker[] = parsed.data.regionMarkers.map(m => ({
+        id: sanitizeUntrustedText(m.id, 80),
+        evidenceId: sanitizeUntrustedText(m.evidenceId, 80),
+        xPct: m.xPct,
+        yPct: m.yPct,
+        label: sanitizeUntrustedText(m.label, 120),
+        fieldKey: m.fieldKey as AnnotationFieldKey | undefined
+      }));
+      const reviewerComments = sanitizeUntrustedText(parsed.data.reviewerComments, 1500);
+
+      const latest = getLatestAnnotationForSlot(store.annotations, garmentId, slot);
+      let savedRecord: AnnotationRecord;
+      let nextAnnotations: readonly AnnotationRecord[];
+
+      if (latest && latest.locked && parsed.data.action !== 'create-revision') {
+        res.status(409).json({
+          ok: false,
+          errorCode: 'SUBMISSION_LOCKED',
+          message: `Revision v${latest.revision} for ${slot} is submitted and locked. Create a new revision explicitly to record an amended review.`
+        });
+        return;
+      }
+
+      if (latest && !latest.locked) {
+        const isSubmit = parsed.data.action === 'submit';
+        savedRecord = {
+          ...latest,
+          reviewerUserId,
+          reviewerName,
+          evidenceLevel: isSubmit ? 'E2_HUMAN_SUBMITTED' : 'E2_HUMAN_DRAFT',
+          status: isSubmit ? 'submitted' : 'draft',
+          locked: isSubmit,
+          observations: normalizedObs,
+          regionMarkers,
+          reviewerComments,
+          updatedAt: nowIso,
+          submittedAt: isSubmit ? nowIso : null
+        };
+        nextAnnotations = store.annotations.map(a => (a.id === latest.id ? savedRecord : a));
+      } else {
+        const isSubmit = parsed.data.action === 'submit';
+        const nextRevision = latest ? latest.revision + 1 : 1;
+        savedRecord = {
+          id: makeId('ann'),
+          datasetId: store.dataset.id,
+          garmentId,
+          evidenceLevel: isSubmit ? 'E2_HUMAN_SUBMITTED' : 'E2_HUMAN_DRAFT',
+          reviewerSlot: slot,
+          reviewerUserId,
+          reviewerName,
+          revision: nextRevision,
+          status: isSubmit ? 'submitted' : 'draft',
+          locked: isSubmit,
+          observations: normalizedObs,
+          regionMarkers,
+          reviewerComments,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          submittedAt: isSubmit ? nowIso : null
+        };
+        nextAnnotations = [...store.annotations, savedRecord];
+      }
+
+      // Sync review assignment state
+      const baseAssignment = ensureReviewAssignment(store, garmentId, nowIso);
+      const updatedSlot = {
+        slot,
+        reviewerUserId,
+        reviewerName,
+        status: savedRecord.status === 'submitted' ? ('submitted' as const) : ('in-progress' as const),
+        latestAnnotationId: savedRecord.id,
+        submittedAnnotationId:
+          savedRecord.status === 'submitted'
+            ? savedRecord.id
+            : slot === 'reviewer-a'
+              ? baseAssignment.reviewerA.submittedAnnotationId
+              : baseAssignment.reviewerB.submittedAnnotationId,
+        submittedAt:
+          savedRecord.status === 'submitted'
+            ? nowIso
+            : slot === 'reviewer-a'
+              ? baseAssignment.reviewerA.submittedAt
+              : baseAssignment.reviewerB.submittedAt
+      };
+
+      const nextAssignment: ReviewAssignmentRecord = {
+        ...baseAssignment,
+        reviewerA: slot === 'reviewer-a' ? updatedSlot : baseAssignment.reviewerA,
+        reviewerB: slot === 'reviewer-b' ? updatedSlot : baseAssignment.reviewerB,
+        updatedAt: nowIso
+      };
+      const nextAssignments = store.reviewAssignments.some(r => r.garmentId === garmentId)
+        ? store.reviewAssignments.map(r => (r.garmentId === garmentId ? nextAssignment : r))
+        : [...store.reviewAssignments, nextAssignment];
+
+      // If both Reviewer A and Reviewer B now have submitted records, open an adjudication record if none exists
+      let nextAdjudications = store.adjudications;
+      const subA = getLatestAnnotationForSlot(nextAnnotations, garmentId, 'reviewer-a', 'submitted');
+      const subB = getLatestAnnotationForSlot(nextAnnotations, garmentId, 'reviewer-b', 'submitted');
+      if (subA && subB && !store.adjudications.some(adj => adj.garmentId === garmentId)) {
+        const comparison = computeReviewComparison(subA, subB);
+        const openAdj: AdjudicationRecord = {
+          id: makeId('adj'),
+          datasetId: store.dataset.id,
+          garmentId,
+          evidenceLevel: 'E2_ADJUDICATED_GROUND_TRUTH',
+          reviewerASubmissionId: subA.id,
+          reviewerBSubmissionId: subB.id,
+          status: 'open',
+          disagreementCount: comparison.conflictCount + comparison.missingCount,
+          adjudicatorUserId: null,
+          adjudicatorName: null,
+          summaryJustification: '',
+          decisions: {},
+          createdAt: nowIso,
+          resolvedAt: null
+        };
+        nextAdjudications = [...store.adjudications, openAdj];
+      }
+
+      const nextStore: DatasetAtelierStoreData = {
+        ...store,
+        dataset: { ...store.dataset, updatedAt: nowIso },
+        annotations: nextAnnotations,
+        reviewAssignments: nextAssignments,
+        adjudications: nextAdjudications,
+        auditEvents: appendAudit(store, {
+          actor: reviewerName,
+          eventType:
+            savedRecord.status === 'submitted'
+              ? 'E2_ANNOTATION_SUBMITTED_LOCKED'
+              : 'E2_ANNOTATION_DRAFT_SAVED',
+          entityType: 'annotation',
+          entityId: savedRecord.id,
+          summary: `${reviewerName} (${slot}) ${savedRecord.status === 'submitted' ? 'submitted & locked' : 'saved draft'} E2 annotation v${savedRecord.revision} for ${garmentId}.`
+        })
+      };
+      storage.writeStore(nextStore);
+
+      res.json({
+        ok: true,
+        annotation: savedRecord,
+        workspace: buildWorkspacePayload(storage, caller, auth.now())
+      });
+    }
+  );
+
+  // --------------------------------------------------------------------------
+  // Adjudication Sign-off (Strict 3-Person Separation of Duties — OD-04)
+  // --------------------------------------------------------------------------
+  router.post(
+    '/garments/:garmentId/adjudication',
+    requirePermission(auth, 'adjudication:resolve'),
+    async (req, res) => {
+      const parsed = submitAdjudicationSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'VALIDATION_ERROR',
+          message: 'Invalid adjudication decision payload.',
+          details: parsed.error.flatten()
+        });
+        return;
+      }
+
+      const store = storage.readStore();
+      const { garmentId } = req.params;
+      const subA = getLatestAnnotationForSlot(store.annotations, garmentId, 'reviewer-a', 'submitted');
+      const subB = getLatestAnnotationForSlot(store.annotations, garmentId, 'reviewer-b', 'submitted');
+      if (!subA || !subB) {
+        res.status(409).json({
+          ok: false,
+          errorCode: 'DUAL_REVIEW_INCOMPLETE',
+          message: 'Both Reviewer A and Reviewer B must submit locked annotations before adjudication.'
+        });
+        return;
+      }
+
+      const caller = req.auth!;
+      const assignment = store.reviewAssignments.find(r => r.garmentId === garmentId);
+
+      // Fail-closed SoD defense: Reviewer A and Reviewer B must be distinct identities
+      if (subA.reviewerUserId && subB.reviewerUserId && subA.reviewerUserId === subB.reviewerUserId) {
+        res.status(409).json({
+          ok: false,
+          errorCode: 'SOD_REVIEWER_CONFLICT',
+          message: 'Cannot adjudicate a garment whose Reviewer A and Reviewer B submissions share a user ID.'
+        });
+        return;
+      }
+
+      // OD-04 Strict 3-Person Separation of Duties:
+      // Adjudicator MUST NOT be Reviewer A OR Reviewer B on this garment.
+      const participatingReviewerIds = new Set(
+        [
+          subA.reviewerUserId,
+          subB.reviewerUserId,
+          assignment?.reviewerA.reviewerUserId,
+          assignment?.reviewerB.reviewerUserId
+        ].filter((id): id is string => typeof id === 'string' && id.length > 0)
+      );
+
+      if (participatingReviewerIds.has(caller.user.id)) {
+        await recordSecurityAudit(auth, {
+          req,
+          eventType: 'SOD_ADJUDICATION_BLOCKED',
+          targetType: 'garment',
+          targetId: garmentId,
+          outcome: 'deny',
+          summary: `Blocked 3-person SoD violation: ${caller.user.email} attempted to adjudicate ${garmentId} after participating as a reviewer.`
+        });
+        res.status(403).json({
+          ok: false,
+          errorCode: 'SOD_ADJUDICATION_BLOCKED',
+          message:
+            'Separation of duties (OD-04): an adjudicator cannot resolve a garment on which they participated as Reviewer A or Reviewer B.'
+        });
+        return;
+      }
+
       const comparison = computeReviewComparison(subA, subB);
-      const openAdj: AdjudicationRecord = {
-        id: makeId('adj'),
+      const nowIso = new Date().toISOString();
+      // Server-derived adjudicator attribution (never trust client adjudicatorName)
+      const adjudicatorUserId = caller.user.id;
+      const adjudicatorName = caller.user.displayName;
+      const summaryJustification = sanitizeUntrustedText(parsed.data.summaryJustification, 1000);
+
+      const normalizedDecisions: Partial<Record<AnnotationFieldKey, AdjudicatedFieldDecision>> = {};
+      for (const field of ANNOTATION_TAXONOMY) {
+        const dec = parsed.data.decisions[field.key];
+        if (dec) {
+          normalizedDecisions[field.key] = {
+            fieldKey: field.key,
+            finalValue: dec.finalValue === null ? null : sanitizeUntrustedText(dec.finalValue, 400),
+            finalStatus: dec.finalStatus,
+            resolutionSource: dec.resolutionSource,
+            justification: sanitizeUntrustedText(dec.justification, 600)
+          };
+        }
+      }
+
+      const existingAdj = store.adjudications.find(adj => adj.garmentId === garmentId);
+      const resolvedAdj: AdjudicationRecord = {
+        id: existingAdj?.id ?? makeId('adj'),
         datasetId: store.dataset.id,
         garmentId,
         evidenceLevel: 'E2_ADJUDICATED_GROUND_TRUTH',
         reviewerASubmissionId: subA.id,
         reviewerBSubmissionId: subB.id,
-        status: 'open',
+        status: 'resolved',
         disagreementCount: comparison.conflictCount + comparison.missingCount,
-        adjudicatorName: null,
-        summaryJustification: '',
-        decisions: {},
-        createdAt: nowIso,
-        resolvedAt: null
+        adjudicatorUserId,
+        adjudicatorName,
+        summaryJustification,
+        decisions: normalizedDecisions,
+        createdAt: existingAdj?.createdAt ?? nowIso,
+        resolvedAt: nowIso
       };
-      nextAdjudications = [...store.adjudications, openAdj];
-    }
 
-    const nextStore: DatasetAtelierStoreData = {
-      ...store,
-      dataset: { ...store.dataset, updatedAt: nowIso },
-      annotations: nextAnnotations,
-      reviewAssignments: nextAssignments,
-      adjudications: nextAdjudications,
-      auditEvents: appendAudit(store, {
-        actor: reviewerName,
-        eventType:
-          savedRecord.status === 'submitted'
-            ? 'E2_ANNOTATION_SUBMITTED_LOCKED'
-            : 'E2_ANNOTATION_DRAFT_SAVED',
-        entityType: 'annotation',
-        entityId: savedRecord.id,
-        summary: `${reviewerName} (${slot}) ${savedRecord.status === 'submitted' ? 'submitted & locked' : 'saved draft'} E2 annotation v${savedRecord.revision} for ${garmentId}.`
-      })
-    };
-    storage.writeStore(nextStore);
+      const nextAdjudications = existingAdj
+        ? store.adjudications.map(a => (a.garmentId === garmentId ? resolvedAdj : a))
+        : [...store.adjudications, resolvedAdj];
 
-    const viewerRole =
-      typeof req.query.viewerRole === 'string' ? req.query.viewerRole : slot;
-    res.json({
-      ok: true,
-      annotation: savedRecord,
-      workspace: buildWorkspacePayload(storage, viewerRole)
-    });
-  });
+      const nextStore: DatasetAtelierStoreData = {
+        ...store,
+        dataset: { ...store.dataset, updatedAt: nowIso },
+        adjudications: nextAdjudications,
+        auditEvents: appendAudit(store, {
+          actor: adjudicatorName,
+          eventType: 'E2_ADJUDICATION_RESOLVED',
+          entityType: 'adjudication',
+          entityId: resolvedAdj.id,
+          summary: `Adjudicator "${adjudicatorName}" locked E2 consensus ground truth for ${garmentId} (preserving Reviewer A & B records).`
+        })
+      };
+      storage.writeStore(nextStore);
 
-  // --------------------------------------------------------------------------
-  // Adjudication Sign-off (Preserves Reviewer A & B submissions intact)
-  // --------------------------------------------------------------------------
-  router.post('/garments/:garmentId/adjudication', (req, res) => {
-    const parsed = submitAdjudicationSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({
-        ok: false,
-        errorCode: 'VALIDATION_ERROR',
-        message: 'Invalid adjudication decision payload.',
-        details: parsed.error.flatten()
-      });
-      return;
-    }
-
-    const store = storage.readStore();
-    const { garmentId } = req.params;
-    const subA = getLatestAnnotationForSlot(store.annotations, garmentId, 'reviewer-a', 'submitted');
-    const subB = getLatestAnnotationForSlot(store.annotations, garmentId, 'reviewer-b', 'submitted');
-    if (!subA || !subB) {
-      res.status(409).json({
-        ok: false,
-        errorCode: 'DUAL_REVIEW_INCOMPLETE',
-        message: 'Both Reviewer A and Reviewer B must submit locked annotations before adjudication.'
-      });
-      return;
-    }
-
-    const comparison = computeReviewComparison(subA, subB);
-    const nowIso = new Date().toISOString();
-    const adjudicatorName = sanitizeUntrustedText(parsed.data.adjudicatorName, 80);
-    const summaryJustification = sanitizeUntrustedText(parsed.data.summaryJustification, 1000);
-
-    const normalizedDecisions: Partial<Record<AnnotationFieldKey, AdjudicatedFieldDecision>> = {};
-    for (const field of ANNOTATION_TAXONOMY) {
-      const dec = parsed.data.decisions[field.key];
-      if (dec) {
-        normalizedDecisions[field.key] = {
-          fieldKey: field.key,
-          finalValue: dec.finalValue === null ? null : sanitizeUntrustedText(dec.finalValue, 400),
-          finalStatus: dec.finalStatus,
-          resolutionSource: dec.resolutionSource,
-          justification: sanitizeUntrustedText(dec.justification, 600)
-        };
-      }
-    }
-
-    const existingAdj = store.adjudications.find(adj => adj.garmentId === garmentId);
-    const resolvedAdj: AdjudicationRecord = {
-      id: existingAdj?.id ?? makeId('adj'),
-      datasetId: store.dataset.id,
-      garmentId,
-      evidenceLevel: 'E2_ADJUDICATED_GROUND_TRUTH',
-      reviewerASubmissionId: subA.id,
-      reviewerBSubmissionId: subB.id,
-      status: 'resolved',
-      disagreementCount: comparison.conflictCount + comparison.missingCount,
-      adjudicatorName,
-      summaryJustification,
-      decisions: normalizedDecisions,
-      createdAt: existingAdj?.createdAt ?? nowIso,
-      resolvedAt: nowIso
-    };
-
-    const nextAdjudications = existingAdj
-      ? store.adjudications.map(a => (a.garmentId === garmentId ? resolvedAdj : a))
-      : [...store.adjudications, resolvedAdj];
-
-    const nextStore: DatasetAtelierStoreData = {
-      ...store,
-      dataset: { ...store.dataset, updatedAt: nowIso },
-      adjudications: nextAdjudications,
-      auditEvents: appendAudit(store, {
-        actor: adjudicatorName,
+      await recordSecurityAudit(auth, {
+        req,
         eventType: 'E2_ADJUDICATION_RESOLVED',
-        entityType: 'adjudication',
-        entityId: resolvedAdj.id,
-        summary: `Adjudicator "${adjudicatorName}" locked E2 consensus ground truth for ${garmentId} (preserving Reviewer A & B records).`
-      })
-    };
-    storage.writeStore(nextStore);
+        targetType: 'adjudication',
+        targetId: resolvedAdj.id,
+        outcome: 'allow',
+        summary: `Independent adjudicator ${caller.user.email} resolved ${garmentId} (A=${subA.reviewerUserId ?? 'legacy'}, B=${subB.reviewerUserId ?? 'legacy'}).`
+      });
 
-    res.json({
-      ok: true,
-      adjudication: resolvedAdj,
-      workspace: buildWorkspacePayload(storage)
-    });
-  });
+      res.json({
+        ok: true,
+        adjudication: resolvedAdj,
+        workspace: buildWorkspacePayload(storage, caller, auth.now())
+      });
+    }
+  );
 
   // --------------------------------------------------------------------------
   // Graph Layout Persistence (STRICTLY SEPARATE from garment/dataset store)
   // --------------------------------------------------------------------------
-  router.put('/graph-layout', (req, res) => {
+  router.put('/graph-layout', requirePermission(auth, 'graph:layout:write_own'), (req, res) => {
     const parsed = graphLayoutSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ ok: false, errorCode: 'VALIDATION_ERROR', message: 'Invalid graph layout payload.' });
@@ -1774,7 +2181,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
   });
 
   // Semantic Graph Custom Edges
-  router.post('/graph-edges', (req, res) => {
+  router.post('/graph-edges', requirePermission(auth, 'graph:edges:write'), (req, res) => {
     const parsed = createGraphEdgeSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ ok: false, errorCode: 'VALIDATION_ERROR', message: 'Invalid graph edge request.' });
@@ -1806,11 +2213,12 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
         e.kind === validation.edgeKind
     );
     if (duplicate) {
-      res.json({ ok: true, edge: duplicate, workspace: buildWorkspacePayload(storage) });
+      res.json({ ok: true, edge: duplicate, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
       return;
     }
 
     const nowIso = new Date().toISOString();
+    const actor = req.auth!.user.displayName;
     const edge: GraphCustomEdgeRecord = {
       id: makeId('edge'),
       datasetId: store.dataset.id,
@@ -1823,7 +2231,6 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
       createdAt: nowIso
     };
 
-    // If connecting garment <-> collection, also keep garment.collectionId synchronized!
     let nextGarments = store.garments;
     if (edge.kind === 'garment-belongs-to-collection') {
       const gId =
@@ -1844,7 +2251,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
       garments: nextGarments,
       customEdges: [...store.customEdges, edge],
       auditEvents: appendAudit(store, {
-        actor: sanitizeUntrustedText(parsed.data.actor, 80),
+        actor,
         eventType: 'GRAPH_EDGE_CREATED',
         entityType: 'graph-edge',
         entityId: edge.id,
@@ -1852,10 +2259,10 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
       })
     };
     storage.writeStore(nextStore);
-    res.status(201).json({ ok: true, edge, workspace: buildWorkspacePayload(storage) });
+    res.status(201).json({ ok: true, edge, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
   });
 
-  router.delete('/graph-edges/:edgeId', (req, res) => {
+  router.delete('/graph-edges/:edgeId', requirePermission(auth, 'graph:edges:write'), (req, res) => {
     const store = storage.readStore();
     const { edgeId } = req.params;
     const existing = store.customEdges.find(e => e.id === edgeId);
@@ -1864,11 +2271,12 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
       return;
     }
 
+    const actor = req.auth!.user.displayName;
     const nextStore: DatasetAtelierStoreData = {
       ...store,
       customEdges: store.customEdges.filter(e => e.id !== edgeId),
       auditEvents: appendAudit(store, {
-        actor: 'Atelier Operator',
+        actor,
         eventType: 'GRAPH_EDGE_REMOVED',
         entityType: 'graph-edge',
         entityId: edgeId,
@@ -1876,109 +2284,118 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
       })
     };
     storage.writeStore(nextStore);
-    res.json({ ok: true, workspace: buildWorkspacePayload(storage) });
+    res.json({ ok: true, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
   });
 
   // --------------------------------------------------------------------------
   // Benchmark Laboratory — Garment-Level Partitions & Immutable Snapshots
   // --------------------------------------------------------------------------
-  router.put('/benchmark/partitions', (req, res) => {
-    const parsed = updatePartitionsSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ ok: false, errorCode: 'VALIDATION_ERROR', message: 'Invalid partition map.' });
-      return;
+  router.put(
+    '/benchmark/partitions',
+    requirePermission(auth, 'benchmark:partitions:write'),
+    (req, res) => {
+      const parsed = updatePartitionsSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ ok: false, errorCode: 'VALIDATION_ERROR', message: 'Invalid partition map.' });
+        return;
+      }
+
+      const store = storage.readStore();
+      const validation = validateBenchmarkPartitions(
+        store,
+        parsed.data.partitions as Record<string, BenchmarkSplitName>
+      );
+      if (!validation.valid) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'INVALID_PARTITION_REFERENCE',
+          message: validation.errors.join(' ')
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const actor = req.auth!.user.displayName;
+      const nextStore: DatasetAtelierStoreData = {
+        ...store,
+        dataset: { ...store.dataset, updatedAt: nowIso },
+        benchmarkPartitions: parsed.data.partitions,
+        auditEvents: appendAudit(store, {
+          actor,
+          eventType: 'BENCHMARK_PARTITIONS_UPDATED',
+          entityType: 'dataset',
+          entityId: store.dataset.id,
+          summary: `Updated garment-level partitions (dev: ${validation.counts.development}, qual: ${validation.counts.qualification}, holdout: ${validation.counts.holdout}).`
+        })
+      };
+      storage.writeStore(nextStore);
+      res.json({ ok: true, validation, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
     }
+  );
 
-    const store = storage.readStore();
-    const validation = validateBenchmarkPartitions(
-      store,
-      parsed.data.partitions as Record<string, BenchmarkSplitName>
-    );
-    if (!validation.valid) {
-      res.status(400).json({
-        ok: false,
-        errorCode: 'INVALID_PARTITION_REFERENCE',
-        message: validation.errors.join(' ')
-      });
-      return;
+  router.post(
+    '/benchmark/snapshots',
+    requirePermission(auth, 'benchmark:snapshots:create'),
+    (req, res) => {
+      const parsed = createSnapshotSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ ok: false, errorCode: 'VALIDATION_ERROR', message: 'Invalid snapshot request.' });
+        return;
+      }
+
+      const store = storage.readStore();
+      const integrity = computeDatasetIntegrityReport(store);
+      const partCheck = validateBenchmarkPartitions(store, store.benchmarkPartitions);
+      const { manifestSha256 } = storage.buildExportManifest(store);
+      const nowIso = new Date().toISOString();
+      const actor = req.auth!.user.displayName;
+
+      const snapshot: DatasetSnapshotRecord = {
+        id: makeId('snap'),
+        datasetId: store.dataset.id,
+        datasetVersion: store.dataset.version,
+        label: sanitizeUntrustedText(parsed.data.label, 120),
+        createdAt: nowIso,
+        createdBy: actor,
+        totalGarments: integrity.activeGarments,
+        eligibleGarments: integrity.garmentsEligibleForBenchmark,
+        totalEvidenceImages: integrity.totalEvidenceImages,
+        partitionSummary: partCheck.counts,
+        manifestSha256,
+        qualificationClaimed: false,
+        notes: sanitizeUntrustedText(parsed.data.notes, 800)
+      };
+
+      const nextStore: DatasetAtelierStoreData = {
+        ...store,
+        dataset: { ...store.dataset, updatedAt: nowIso },
+        snapshots: [snapshot, ...store.snapshots],
+        auditEvents: appendAudit(store, {
+          actor,
+          eventType: 'DATASET_SNAPSHOT_CREATED',
+          entityType: 'snapshot',
+          entityId: snapshot.id,
+          summary: `Captured dataset snapshot "${snapshot.label}" (SHA-256 ${manifestSha256.slice(0, 12)}…, eligible: ${snapshot.eligibleGarments}/${snapshot.totalGarments}).`
+        })
+      };
+      storage.writeStore(nextStore);
+      res.status(201).json({ ok: true, snapshot, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
     }
-
-    const nowIso = new Date().toISOString();
-    const actor = sanitizeUntrustedText(parsed.data.actor, 80);
-    const nextStore: DatasetAtelierStoreData = {
-      ...store,
-      dataset: { ...store.dataset, updatedAt: nowIso },
-      benchmarkPartitions: parsed.data.partitions,
-      auditEvents: appendAudit(store, {
-        actor,
-        eventType: 'BENCHMARK_PARTITIONS_UPDATED',
-        entityType: 'dataset',
-        entityId: store.dataset.id,
-        summary: `Updated garment-level partitions (dev: ${validation.counts.development}, qual: ${validation.counts.qualification}, holdout: ${validation.counts.holdout}).`
-      })
-    };
-    storage.writeStore(nextStore);
-    res.json({ ok: true, validation, workspace: buildWorkspacePayload(storage) });
-  });
-
-  router.post('/benchmark/snapshots', (req, res) => {
-    const parsed = createSnapshotSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ ok: false, errorCode: 'VALIDATION_ERROR', message: 'Invalid snapshot request.' });
-      return;
-    }
-
-    const store = storage.readStore();
-    const integrity = computeDatasetIntegrityReport(store);
-    const partCheck = validateBenchmarkPartitions(store, store.benchmarkPartitions);
-    const { manifestSha256 } = storage.buildExportManifest(store);
-    const nowIso = new Date().toISOString();
-    const actor = sanitizeUntrustedText(parsed.data.actor, 80);
-
-    const snapshot: DatasetSnapshotRecord = {
-      id: makeId('snap'),
-      datasetId: store.dataset.id,
-      datasetVersion: store.dataset.version,
-      label: sanitizeUntrustedText(parsed.data.label, 120),
-      createdAt: nowIso,
-      createdBy: actor,
-      totalGarments: integrity.activeGarments,
-      eligibleGarments: integrity.garmentsEligibleForBenchmark,
-      totalEvidenceImages: integrity.totalEvidenceImages,
-      partitionSummary: partCheck.counts,
-      manifestSha256,
-      qualificationClaimed: false,
-      notes: sanitizeUntrustedText(parsed.data.notes, 800)
-    };
-
-    const nextStore: DatasetAtelierStoreData = {
-      ...store,
-      dataset: { ...store.dataset, updatedAt: nowIso },
-      snapshots: [snapshot, ...store.snapshots],
-      auditEvents: appendAudit(store, {
-        actor,
-        eventType: 'DATASET_SNAPSHOT_CREATED',
-        entityType: 'snapshot',
-        entityId: snapshot.id,
-        summary: `Captured dataset snapshot "${snapshot.label}" (SHA-256 ${manifestSha256.slice(0, 12)}…, eligible: ${snapshot.eligibleGarments}/${snapshot.totalGarments}).`
-      })
-    };
-    storage.writeStore(nextStore);
-    res.status(201).json({ ok: true, snapshot, workspace: buildWorkspacePayload(storage) });
-  });
+  );
 
   // --------------------------------------------------------------------------
   // Live Disk Integrity Verification & Export Manifest
   // --------------------------------------------------------------------------
-  router.post('/integrity/verify', (_req, res) => {
+  router.post('/integrity/verify', requirePermission(auth, 'integrity:verify'), (req, res) => {
     const store = storage.readStore();
     const { updatedStore, summary } = storage.verifyBlobsOnDisk(store);
     const nowIso = new Date().toISOString();
+    const actor = req.auth!.user.displayName;
 
     const nextStore: DatasetAtelierStoreData = {
       ...updatedStore,
       auditEvents: appendAudit(updatedStore, {
-        actor: 'Atelier Operator',
+        actor,
         eventType: 'INTEGRITY_DISK_VERIFIED',
         entityType: 'dataset',
         entityId: store.dataset.id,
@@ -1991,15 +2408,51 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
     res.json({
       ok: true,
       verificationSummary: summary,
-      workspace: buildWorkspacePayload(storage, 'operator', true)
+      workspace: buildWorkspacePayload(storage, req.auth!, auth.now(), true)
     });
   });
 
-  router.get('/export', (_req, res) => {
+  router.get('/export', requirePermission(auth, 'dataset:export'), async (req, res) => {
     const store = storage.readStore();
-    const { manifest, manifestSha256 } = storage.buildExportManifest(store);
+    // Security & rights boundary: exclude unsubmitted drafts AND withdrawn/restricted garments from exports
+    const allowedGarments = store.garments.filter(
+      g =>
+        g.lifecycleState !== 'withdrawn' &&
+        g.rightsClearanceState !== 'withdrawn' &&
+        g.rightsClearanceState !== 'restricted'
+    );
+    const allowedGarmentIds = new Set(allowedGarments.map(g => g.id));
+    const exportStore: DatasetAtelierStoreData = {
+      ...store,
+      garments: allowedGarments,
+      evidenceImages: store.evidenceImages.filter(
+        e =>
+          allowedGarmentIds.has(e.garmentId) &&
+          e.rightsDeclaration !== 'withdrawn' &&
+          e.rightsDeclaration !== 'restricted'
+      ),
+      technicalPatterns: store.technicalPatterns.filter(p => allowedGarmentIds.has(p.garmentId)),
+      annotations: store.annotations.filter(
+        a => allowedGarmentIds.has(a.garmentId) && a.status === 'submitted'
+      ),
+      adjudications: store.adjudications.filter(adj => allowedGarmentIds.has(adj.garmentId)),
+      reviewAssignments: store.reviewAssignments.filter(ra => allowedGarmentIds.has(ra.garmentId))
+    };
+
+    const { manifest, manifestSha256 } = storage.buildExportManifest(exportStore);
+
+    await recordSecurityAudit(auth, {
+      req,
+      eventType: 'DATASET_EXPORT_DOWNLOADED',
+      targetType: 'dataset',
+      targetId: store.dataset.id,
+      outcome: 'allow',
+      summary: `Exported dataset manifest (${allowedGarments.length}/${store.garments.length} garments, SHA-256 ${manifestSha256.slice(0, 12)}…).`
+    });
+
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader(
       'Content-Disposition',
       `attachment; filename="pgq-001-manifest-${manifestSha256.slice(0, 10)}.json"`
@@ -2010,86 +2463,91 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions 
   // --------------------------------------------------------------------------
   // Optional AI Assistance (Strictly Non-Authoritative, Never Mutates E2/E3)
   // --------------------------------------------------------------------------
-  router.post('/garments/:garmentId/ai-suggestions', (req, res) => {
-    const store = storage.readStore();
-    const { garmentId } = req.params;
-    const garment = store.garments.find(g => g.id === garmentId);
-    if (!garment) {
-      res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
-      return;
-    }
-
-    const summary = summarizeGarmentEvidence(garment, store);
-    const garmentImgs = store.evidenceImages.filter(i => i.garmentId === garmentId);
-    const duplicateWarnings = garmentImgs
-      .flatMap(i => i.qualityWarnings)
-      .filter(w => /duplicate|low resolution/i.test(w));
-
-    const visibleDetailHints: string[] = [];
-    if (garmentImgs.length === 0) {
-      visibleDetailHints.push('Upload Front, Back, and Detail workshop photographs before starting independent review.');
-    } else {
-      if (summary.missingRequiredViews.length > 0) {
-        visibleDetailHints.push(
-          `Missing required benchmark angles: ${summary.missingRequiredViews.join(', ')}.`
-        );
+  router.post(
+    '/garments/:garmentId/ai-suggestions',
+    requirePermission(auth, 'ai_suggestion:generate'),
+    (req, res) => {
+      const store = storage.readStore();
+      const { garmentId } = req.params;
+      const garment = store.garments.find(g => g.id === garmentId);
+      if (!garment) {
+        res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
+        return;
       }
-      if (!garmentImgs.some(i => i.viewType === 'construction-detail')) {
-        visibleDetailHints.push(
-          'Optional: add a Construction Detail photo (seams, closure, or hem finish) to lower reviewer disagreement.'
-        );
-      }
-      if (summary.patternCount === 0) {
-        visibleDetailHints.push(
-          'Optional E3: register the original workshop production pattern in Technical Pattern Vault if available.'
-        );
-      }
-    }
 
-    const nowIso = new Date().toISOString();
-    const suggestion: AiSuggestionRecord = {
-      id: makeId('aisug'),
-      datasetId: store.dataset.id,
-      garmentId,
-      authority: 'AI_SUGGESTION_NON_AUTHORITATIVE',
-      sourceType: 'deterministic-health-heuristic',
-      modelId: null,
-      createdAt: nowIso,
-      summary:
-        summary.missingRequiredViews.length === 0
-          ? `Required E1 angles (${REQUIRED_EVIDENCE_VIEWS.join(', ')}) are present for ${garment.id}. Proceed with independent human review.`
-          : `${garment.id} needs ${summary.missingRequiredViews.join(', ')} photograph(s) to complete E1 required views.`,
-      suggestedCategory: garment.category as GarmentDatasetCategory,
-      suggestedSubtype: garment.subtype,
-      missingViews: summary.missingRequiredViews,
-      duplicateWarnings,
-      visibleDetailHints,
-      disclaimer:
-        'Non-authoritative Dataset Health Assistant guidance only. Never modifies E1 evidence, E2 human ground truth, or E3 pattern authority.'
-    };
+      const summary = summarizeGarmentEvidence(garment, store);
+      const garmentImgs = store.evidenceImages.filter(i => i.garmentId === garmentId);
+      const duplicateWarnings = garmentImgs
+        .flatMap(i => i.qualityWarnings)
+        .filter(w => /duplicate|low resolution/i.test(w));
 
-    const nextStore: DatasetAtelierStoreData = {
-      ...store,
-      aiSuggestions: [
+      const visibleDetailHints: string[] = [];
+      if (garmentImgs.length === 0) {
+        visibleDetailHints.push('Upload Front, Back, and Detail workshop photographs before starting independent review.');
+      } else {
+        if (summary.missingRequiredViews.length > 0) {
+          visibleDetailHints.push(
+            `Missing required benchmark angles: ${summary.missingRequiredViews.join(', ')}.`
+          );
+        }
+        if (!garmentImgs.some(i => i.viewType === 'construction-detail')) {
+          visibleDetailHints.push(
+            'Optional: add a Construction Detail photo (seams, closure, or hem finish) to lower reviewer disagreement.'
+          );
+        }
+        if (summary.patternCount === 0) {
+          visibleDetailHints.push(
+            'Optional E3: register the original workshop production pattern in Technical Pattern Vault if available.'
+          );
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const actor = req.auth!.user.displayName;
+      const suggestion: AiSuggestionRecord = {
+        id: makeId('aisug'),
+        datasetId: store.dataset.id,
+        garmentId,
+        authority: 'AI_SUGGESTION_NON_AUTHORITATIVE',
+        sourceType: 'deterministic-health-heuristic',
+        modelId: null,
+        createdAt: nowIso,
+        summary:
+          summary.missingRequiredViews.length === 0
+            ? `Required E1 angles (${REQUIRED_EVIDENCE_VIEWS.join(', ')}) are present for ${garment.id}. Proceed with independent human review.`
+            : `${garment.id} needs ${summary.missingRequiredViews.join(', ')} photograph(s) to complete E1 required views.`,
+        suggestedCategory: garment.category as GarmentDatasetCategory,
+        suggestedSubtype: garment.subtype,
+        missingViews: summary.missingRequiredViews,
+        duplicateWarnings,
+        visibleDetailHints,
+        disclaimer:
+          'Non-authoritative Dataset Health Assistant guidance only. Never modifies E1 evidence, E2 human ground truth, or E3 pattern authority.'
+      };
+
+      const nextStore: DatasetAtelierStoreData = {
+        ...store,
+        aiSuggestions: [
+          suggestion,
+          ...store.aiSuggestions.filter(s => s.garmentId !== garmentId)
+        ],
+        auditEvents: appendAudit(store, {
+          actor: `Dataset Health Assistant (requested by ${actor})`,
+          eventType: 'NON_AUTHORITATIVE_SUGGESTION_RECORDED',
+          entityType: 'garment',
+          entityId: garmentId,
+          summary: `Generated non-authoritative completeness guidance for ${garmentId}.`
+        })
+      };
+      storage.writeStore(nextStore);
+
+      res.status(201).json({
+        ok: true,
         suggestion,
-        ...store.aiSuggestions.filter(s => s.garmentId !== garmentId)
-      ],
-      auditEvents: appendAudit(store, {
-        actor: 'Dataset Health Assistant',
-        eventType: 'NON_AUTHORITATIVE_SUGGESTION_RECORDED',
-        entityType: 'garment',
-        entityId: garmentId,
-        summary: `Generated non-authoritative completeness guidance for ${garmentId}.`
-      })
-    };
-    storage.writeStore(nextStore);
-
-    res.status(201).json({
-      ok: true,
-      suggestion,
-      workspace: buildWorkspacePayload(storage)
-    });
-  });
+        workspace: buildWorkspacePayload(storage, req.auth!, auth.now())
+      });
+    }
+  );
 
   // Catch-all 404 inside /api/v1/dataset-atelier
   router.use((_req, res) => {

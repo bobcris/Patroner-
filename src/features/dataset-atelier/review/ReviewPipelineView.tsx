@@ -36,6 +36,8 @@ import {
   saveReviewAssignment,
   submitAdjudication
 } from '../../../services/dataset-atelier/client';
+import { fetchAdminUsers, type AuthUserSummary } from '../../../services/auth/client';
+import { useAuthSession } from '../../../state/AuthSessionContext';
 import { useDatasetAtelier } from '../DatasetAtelierContext';
 
 // ============================================================================
@@ -48,14 +50,17 @@ export const AnnotationWorkspaceView: React.FC = () => {
     selectedGarment,
     selectedGarmentId,
     setSelectedGarmentId,
-    viewerRole,
-    setViewerRole,
     applyWorkspace,
     showNotice
   } = useDatasetAtelier();
+  const { user, hasRole } = useAuthSession();
 
-  const [activeSlot, setActiveSlot] = useState<ReviewerSlot>('reviewer-a');
-  const [reviewerName, setReviewerName] = useState('Reviewer A (Atelier)');
+  const activeSlot: ReviewerSlot | null = hasRole('reviewer_a')
+    ? 'reviewer-a'
+    : hasRole('reviewer_b')
+      ? 'reviewer-b'
+      : null;
+
   const [observations, setObservations] = useState<
     Record<AnnotationFieldKey, AnnotationFieldObservation>
   >(() => createEmptyObservationMap());
@@ -78,8 +83,20 @@ export const AnnotationWorkspaceView: React.FC = () => {
   const activeEvidence =
     garmentImages.find(i => i.id === selectedEvidenceId) ?? garmentImages[0] ?? null;
 
-  const latestSlotAnnotation = useMemo(() => {
+  const currentAssignment = useMemo(() => {
     if (!workspace || !selectedGarment) return null;
+    return workspace.store.reviewAssignments.find(r => r.garmentId === selectedGarment.id) ?? null;
+  }, [workspace, selectedGarment]);
+
+  const isAssignedToActiveSlot = useMemo(() => {
+    if (!activeSlot || !user || !currentAssignment) return false;
+    return activeSlot === 'reviewer-a'
+      ? currentAssignment.reviewerA.reviewerUserId === user.id
+      : currentAssignment.reviewerB.reviewerUserId === user.id;
+  }, [activeSlot, user, currentAssignment]);
+
+  const latestSlotAnnotation = useMemo(() => {
+    if (!workspace || !selectedGarment || !activeSlot) return null;
     return (
       workspace.store.annotations
         .filter(a => a.garmentId === selectedGarment.id && a.reviewerSlot === activeSlot)
@@ -89,23 +106,11 @@ export const AnnotationWorkspaceView: React.FC = () => {
 
   useEffect(() => {
     if (!selectedGarment || !workspace) return;
-    const assignment = workspace.store.reviewAssignments.find(
-      r => r.garmentId === selectedGarment.id
-    );
-    const assignedName =
-      activeSlot === 'reviewer-a'
-        ? assignment?.reviewerA.reviewerName
-        : assignment?.reviewerB.reviewerName;
-
     if (latestSlotAnnotation) {
-      setReviewerName(latestSlotAnnotation.reviewerName);
       setObservations({ ...createEmptyObservationMap(), ...latestSlotAnnotation.observations });
       setRegionMarkers([...latestSlotAnnotation.regionMarkers]);
       setReviewerComments(latestSlotAnnotation.reviewerComments);
     } else {
-      setReviewerName(
-        assignedName || (activeSlot === 'reviewer-a' ? 'Reviewer A (Atelier)' : 'Reviewer B (Atelier)')
-      );
       setObservations(createEmptyObservationMap());
       setRegionMarkers([]);
       setReviewerComments('');
@@ -116,12 +121,13 @@ export const AnnotationWorkspaceView: React.FC = () => {
 
   const activeGarments = workspace.store.garments.filter(g => g.lifecycleState === 'active');
   const isLocked = Boolean(latestSlotAnnotation?.locked);
+  const canEditAnnotation = Boolean(activeSlot && isAssignedToActiveSlot && !isLocked);
 
   const updateField = (
     key: AnnotationFieldKey,
     patch: Partial<AnnotationFieldObservation>
   ) => {
-    if (isLocked) return;
+    if (!canEditAnnotation) return;
     setObservations(prev => ({
       ...prev,
       [key]: { ...prev[key], ...patch }
@@ -129,7 +135,7 @@ export const AnnotationWorkspaceView: React.FC = () => {
   };
 
   const handleImageClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!pinPlacementMode || !activeEvidence || isLocked) return;
+    if (!pinPlacementMode || !activeEvidence || !canEditAnnotation) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const xPct = Math.round(((e.clientX - rect.left) / rect.width) * 1000) / 10;
     const yPct = Math.round(((e.clientY - rect.top) / rect.height) * 1000) / 10;
@@ -145,21 +151,15 @@ export const AnnotationWorkspaceView: React.FC = () => {
   };
 
   const handlePersist = async (action: 'save-draft' | 'submit' | 'create-revision') => {
-    if (!selectedGarment) return;
+    if (!selectedGarment || !activeSlot || !isAssignedToActiveSlot) return;
     setSaving(true);
     try {
-      const res = await saveHumanAnnotation(
-        selectedGarment.id,
-        activeSlot,
-        {
-          reviewerName: reviewerName.trim() || activeSlot,
-          action,
-          observations,
-          regionMarkers,
-          reviewerComments
-        },
-        viewerRole
-      );
+      const res = await saveHumanAnnotation(selectedGarment.id, activeSlot, {
+        action,
+        observations,
+        regionMarkers,
+        reviewerComments
+      });
       applyWorkspace(res.workspace);
       showNotice(
         'success',
@@ -211,40 +211,42 @@ export const AnnotationWorkspaceView: React.FC = () => {
             )}
           </select>
 
-          {/* Active Reviewer Slot & Isolation Switcher */}
-          <div className="inline-flex rounded-xs border border-[var(--patroner-border)] overflow-hidden text-xs">
-            {(['reviewer-a', 'reviewer-b'] as const).map(slot => (
-              <button
-                key={slot}
-                type="button"
-                data-testid={`annotation-slot-${slot}`}
-                onClick={() => {
-                  setActiveSlot(slot);
-                  setViewerRole(slot);
-                }}
-                className={`h-9 px-3 font-medium cursor-pointer transition-colors ${
-                  activeSlot === slot
-                    ? 'bg-[var(--patroner-ink)] text-[var(--patroner-surface)]'
-                    : 'bg-[var(--patroner-surface)] text-[var(--patroner-ink)] hover:bg-[var(--patroner-surface-muted)]'
-                }`}
-              >
-                {slot === 'reviewer-a' ? 'Reviewer A' : 'Reviewer B'}
-              </button>
-            ))}
+          {/* Server-Derived Authenticated Reviewer Identity Badge (no client role switching) */}
+          <div
+            data-testid="annotation-authenticated-slot-badge"
+            className="h-9 px-3 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] text-xs font-mono inline-flex items-center gap-2"
+          >
+            <Lock className="w-3.5 h-3.5 text-[var(--patroner-ink-muted)]" />
+            <span>
+              {activeSlot
+                ? `${activeSlot === 'reviewer-a' ? 'Reviewer A' : 'Reviewer B'} · ${user?.displayName ?? ''}`
+                : `Non-Reviewer Role · ${user?.displayName ?? ''}`}
+            </span>
           </div>
         </div>
       </header>
 
-      {/* Honest Single-User Isolation Disclosure */}
-      <div className="px-3.5 py-2.5 rounded-xs border border-[var(--patroner-status-warn-border)] bg-[var(--patroner-status-warn-bg)] text-[var(--patroner-status-warn-ink)] text-[11px] flex items-start gap-2">
+      {/* PF-01 Server-Enforced Blind Dual-Review Isolation Banner */}
+      <div className="px-3.5 py-2.5 rounded-xs border border-[var(--patroner-status-ok-border)] bg-[var(--patroner-status-ok-bg)] text-[var(--patroner-status-ok-ink)] text-[11px] flex items-start gap-2">
         <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
         <span>
-          <strong>Blind Review Discipline:</strong> Switching to Reviewer A or B hides the other
-          reviewer&apos;s unfinished draft and unsubmitted answers via API role filtering. Because
-          authentication/RBAC is not yet configured (<code className="font-mono">secureMultiUserReviewerIsolation: false</code>),
-          true cryptographic multi-user isolation awaits identity integration.
+          <strong>PF-01 Server-Enforced Blind Dual-Review Isolation:</strong> Reviewer slot and
+          attribution are derived exclusively from your authenticated session. Peer drafts,
+          unsubmitted peer reviews, E3 original patterns, AI suggestions, and audit logs are hidden
+          server-side. (Single-deployment mode; multi-tenant isolation deferred to PF-02.)
         </span>
       </div>
+
+      {selectedGarment && (!activeSlot || !isAssignedToActiveSlot) && (
+        <div
+          data-testid="annotation-assignment-warning"
+          className="px-3.5 py-2.5 rounded-xs border border-[var(--patroner-status-warn-border)] bg-[var(--patroner-status-warn-bg)] text-[var(--patroner-status-warn-ink)] text-xs"
+        >
+          {!activeSlot
+            ? 'Your authenticated account does not hold the reviewer_a or reviewer_b role. Annotation submission is restricted to assigned human reviewers.'
+            : `You are not currently assigned to ${activeSlot} for ${selectedGarment.id}. Ask a Dataset Administrator to assign your account in Review & Adjudication before annotating.`}
+        </div>
+      )}
 
       {!selectedGarment ? (
         <div className="p-10 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-center text-xs text-[var(--patroner-ink-muted)]">
@@ -261,7 +263,7 @@ export const AnnotationWorkspaceView: React.FC = () => {
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={!activeEvidence || isLocked}
+                  disabled={!activeEvidence || !canEditAnnotation}
                   onClick={() => setPinPlacementMode(v => !v)}
                   className={`h-7 px-2 rounded-xs border text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 ${
                     pinPlacementMode
@@ -372,14 +374,9 @@ export const AnnotationWorkspaceView: React.FC = () => {
           <section className="xl:col-span-6 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] overflow-hidden text-xs">
             <div className="px-4 py-3 border-b border-[var(--patroner-border)] flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  aria-label="Reviewer name"
-                  value={reviewerName}
-                  disabled={isLocked}
-                  onChange={e => setReviewerName(e.target.value)}
-                  className="h-8 px-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] font-medium w-44"
-                />
+                <span className="h-8 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] font-medium inline-flex items-center">
+                  {user?.displayName ?? 'Authenticated Reviewer'}
+                </span>
                 <span className="font-mono text-[11px] text-[var(--patroner-ink-muted)]">
                   {completedCount}/{ANNOTATION_TAXONOMY.length} recorded
                 </span>
@@ -393,9 +390,9 @@ export const AnnotationWorkspaceView: React.FC = () => {
                   </span>
                   <button
                     type="button"
-                    disabled={saving}
+                    disabled={saving || !activeSlot || !isAssignedToActiveSlot}
                     onClick={() => void handlePersist('create-revision')}
-                    className="h-7 px-2.5 rounded-xs border border-[var(--patroner-border)] hover:bg-[var(--patroner-surface-muted)] text-[11px] cursor-pointer"
+                    className="h-7 px-2.5 rounded-xs border border-[var(--patroner-border)] hover:bg-[var(--patroner-surface-muted)] text-[11px] cursor-pointer disabled:opacity-45"
                   >
                     New Revision
                   </button>
@@ -404,19 +401,19 @@ export const AnnotationWorkspaceView: React.FC = () => {
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={saving}
+                    disabled={saving || !canEditAnnotation}
                     data-testid="annotation-save-draft-btn"
                     onClick={() => void handlePersist('save-draft')}
-                    className="h-8 px-3 rounded-xs border border-[var(--patroner-border)] hover:bg-[var(--patroner-surface-muted)] font-medium cursor-pointer"
+                    className="h-8 px-3 rounded-xs border border-[var(--patroner-border)] hover:bg-[var(--patroner-surface-muted)] font-medium cursor-pointer disabled:opacity-45"
                   >
                     Save Draft
                   </button>
                   <button
                     type="button"
-                    disabled={saving}
+                    disabled={saving || !canEditAnnotation}
                     data-testid="annotation-submit-lock-btn"
                     onClick={() => void handlePersist('submit')}
-                    className="h-8 px-3 rounded-xs bg-[var(--patroner-ink)] text-[var(--patroner-surface)] font-medium hover:opacity-90 cursor-pointer"
+                    className="h-8 px-3 rounded-xs bg-[var(--patroner-ink)] text-[var(--patroner-surface)] font-medium hover:opacity-90 cursor-pointer disabled:opacity-45"
                   >
                     Submit &amp; Lock
                   </button>
@@ -478,7 +475,7 @@ export const AnnotationWorkspaceView: React.FC = () => {
                       <div className="flex items-center gap-1.5">
                         <select
                           aria-label={`${field.label} observation status`}
-                          disabled={isLocked}
+                          disabled={!canEditAnnotation}
                           value={obs.status}
                           onChange={e =>
                             updateField(field.key, {
@@ -495,7 +492,7 @@ export const AnnotationWorkspaceView: React.FC = () => {
                         </select>
                         <select
                           aria-label={`${field.label} confidence`}
-                          disabled={isLocked}
+                          disabled={!canEditAnnotation}
                           value={obs.confidence ?? ''}
                           onChange={e =>
                             updateField(field.key, {
@@ -514,7 +511,7 @@ export const AnnotationWorkspaceView: React.FC = () => {
 
                     <input
                       type="text"
-                      disabled={isLocked}
+                      disabled={!canEditAnnotation}
                       data-testid={`annotation-field-${field.key}`}
                       value={obs.value ?? ''}
                       onChange={e =>
@@ -541,7 +538,7 @@ export const AnnotationWorkspaceView: React.FC = () => {
                 <span className="font-medium">Reviewer Summary Comments</span>
                 <textarea
                   rows={2}
-                  disabled={isLocked}
+                  disabled={!canEditAnnotation}
                   value={reviewerComments}
                   onChange={e => setReviewerComments(e.target.value)}
                   placeholder="Optional ambiguity notes for adjudicator review…"
@@ -566,24 +563,46 @@ export const ReviewAdjudicationView: React.FC = () => {
     selectedGarment,
     selectedGarmentId,
     setSelectedGarmentId,
-    setViewerRole,
     applyWorkspace,
     showNotice
   } = useDatasetAtelier();
+  const { user, hasPermission } = useAuthSession();
 
-  const [reviewerAName, setReviewerAName] = useState('Reviewer A');
-  const [reviewerBName, setReviewerBName] = useState('Reviewer B');
-  const [adjudicatorName, setAdjudicatorName] = useState('Lead Fashion Adjudicator');
+  const canAssign = hasPermission('review:assign');
+  const canAdjudicate = hasPermission('adjudication:resolve');
+
+  const [directoryUsers, setDirectoryUsers] = useState<readonly AuthUserSummary[]>([]);
+  const [reviewerAUserId, setReviewerAUserId] = useState('');
+  const [reviewerBUserId, setReviewerBUserId] = useState('');
   const [summaryJustification, setSummaryJustification] = useState('');
   const [decisions, setDecisions] = useState<
     Partial<Record<AnnotationFieldKey, Omit<AdjudicatedFieldDecision, 'fieldKey'>>>
   >({});
   const [submitting, setSubmitting] = useState(false);
 
-  // Adjudication view switches role to adjudicator so both locked submissions are visible
   useEffect(() => {
-    setViewerRole('adjudicator');
-  }, [setViewerRole]);
+    if (!canAssign) return;
+    let active = true;
+    fetchAdminUsers()
+      .then(res => {
+        if (active) setDirectoryUsers(res.users);
+      })
+      .catch(() => {
+        // Directory lookup is optional when user lacks directory access
+      });
+    return () => {
+      active = false;
+    };
+  }, [canAssign]);
+
+  const reviewerAOptions = useMemo(
+    () => directoryUsers.filter(u => u.status === 'active' && u.roles.includes('reviewer_a')),
+    [directoryUsers]
+  );
+  const reviewerBOptions = useMemo(
+    () => directoryUsers.filter(u => u.status === 'active' && u.roles.includes('reviewer_b')),
+    [directoryUsers]
+  );
 
   const assignment = useMemo(() => {
     if (!workspace || !selectedGarment) return null;
@@ -624,12 +643,9 @@ export const ReviewAdjudicationView: React.FC = () => {
   }, [workspace, selectedGarment]);
 
   useEffect(() => {
-    if (assignment) {
-      setReviewerAName(assignment.reviewerA.reviewerName || 'Reviewer A');
-      setReviewerBName(assignment.reviewerB.reviewerName || 'Reviewer B');
-    }
+    setReviewerAUserId(assignment?.reviewerA.reviewerUserId ?? '');
+    setReviewerBUserId(assignment?.reviewerB.reviewerUserId ?? '');
     if (existingAdj && existingAdj.status === 'resolved') {
-      setAdjudicatorName(existingAdj.adjudicatorName || 'Lead Fashion Adjudicator');
       setSummaryJustification(existingAdj.summaryJustification);
     }
   }, [assignment, existingAdj]);
@@ -644,11 +660,11 @@ export const ReviewAdjudicationView: React.FC = () => {
   const activeGarments = workspace.store.garments.filter(g => g.lifecycleState === 'active');
 
   const handleSaveAssignment = async () => {
-    if (!selectedGarment) return;
+    if (!selectedGarment || !canAssign) return;
     try {
       const res = await saveReviewAssignment(selectedGarment.id, {
-        reviewerAName,
-        reviewerBName
+        reviewerAUserId: reviewerAUserId || null,
+        reviewerBUserId: reviewerBUserId || null
       });
       applyWorkspace(res.workspace);
       showNotice('success', `Updated Reviewer A & B assignment for ${selectedGarment.id}.`);
@@ -671,7 +687,7 @@ export const ReviewAdjudicationView: React.FC = () => {
   };
 
   const handleLockAdjudication = async () => {
-    if (!selectedGarment) return;
+    if (!selectedGarment || !canAdjudicate) return;
     if (summaryJustification.trim().length < 3) {
       showNotice('warning', 'Provide an adjudicator rationale before locking consensus ground truth.');
       return;
@@ -679,7 +695,6 @@ export const ReviewAdjudicationView: React.FC = () => {
     setSubmitting(true);
     try {
       const res = await submitAdjudication(selectedGarment.id, {
-        adjudicatorName: adjudicatorName.trim() || 'Lead Adjudicator',
         summaryJustification: summaryJustification.trim(),
         decisions
       });
@@ -730,38 +745,67 @@ export const ReviewAdjudicationView: React.FC = () => {
         </div>
       ) : (
         <>
-          {/* Reviewer Assignment Strip */}
+          {/* Reviewer Assignment Strip (User-ID Bound, OD-04 Enforced) */}
           <section className="p-4 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] flex flex-wrap items-end justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-end gap-3">
-              <label className="space-y-1">
-                <span className="font-mono text-[10px] uppercase text-[var(--patroner-ink-muted)] flex items-center gap-1">
-                  <UserCheck className="w-3 h-3" /> Reviewer A ({subA ? 'SUBMITTED' : 'PENDING'})
-                </span>
-                <input
-                  type="text"
-                  value={reviewerAName}
-                  onChange={e => setReviewerAName(e.target.value)}
-                  className="h-8 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] w-44"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="font-mono text-[10px] uppercase text-[var(--patroner-ink-muted)] flex items-center gap-1">
-                  <UserCheck className="w-3 h-3" /> Reviewer B ({subB ? 'SUBMITTED' : 'PENDING'})
-                </span>
-                <input
-                  type="text"
-                  value={reviewerBName}
-                  onChange={e => setReviewerBName(e.target.value)}
-                  className="h-8 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] w-44"
-                />
-              </label>
-              <button
-                type="button"
-                onClick={() => void handleSaveAssignment()}
-                className="h-8 px-3 rounded-xs border border-[var(--patroner-border)] hover:bg-[var(--patroner-surface-muted)] font-medium cursor-pointer"
-              >
-                Save Assignment
-              </button>
+              {canAssign ? (
+                <>
+                  <label className="space-y-1">
+                    <span className="font-mono text-[10px] uppercase text-[var(--patroner-ink-muted)] flex items-center gap-1">
+                      <UserCheck className="w-3 h-3" /> Reviewer A ({subA ? 'SUBMITTED' : 'PENDING'})
+                    </span>
+                    <select
+                      aria-label="Assign Reviewer A user"
+                      value={reviewerAUserId}
+                      onChange={e => setReviewerAUserId(e.target.value)}
+                      className="h-8 px-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] min-w-[190px]"
+                    >
+                      <option value="">Unassigned</option>
+                      {reviewerAOptions.map(u => (
+                        <option key={u.id} value={u.id}>
+                          {u.displayName} ({u.email})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="font-mono text-[10px] uppercase text-[var(--patroner-ink-muted)] flex items-center gap-1">
+                      <UserCheck className="w-3 h-3" /> Reviewer B ({subB ? 'SUBMITTED' : 'PENDING'})
+                    </span>
+                    <select
+                      aria-label="Assign Reviewer B user"
+                      value={reviewerBUserId}
+                      onChange={e => setReviewerBUserId(e.target.value)}
+                      className="h-8 px-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] min-w-[190px]"
+                    >
+                      <option value="">Unassigned</option>
+                      {reviewerBOptions.map(u => (
+                        <option key={u.id} value={u.id}>
+                          {u.displayName} ({u.email})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveAssignment()}
+                    className="h-8 px-3 rounded-xs border border-[var(--patroner-border)] hover:bg-[var(--patroner-surface-muted)] font-medium cursor-pointer"
+                  >
+                    Save Assignment
+                  </button>
+                </>
+              ) : (
+                <div className="flex flex-wrap items-center gap-4 font-mono text-[11px]">
+                  <span>
+                    Reviewer A: <strong>{assignment?.reviewerA.reviewerName || 'Unassigned'}</strong>{' '}
+                    ({subA ? 'SUBMITTED' : 'PENDING'})
+                  </span>
+                  <span>
+                    Reviewer B: <strong>{assignment?.reviewerB.reviewerName || 'Unassigned'}</strong>{' '}
+                    ({subB ? 'SUBMITTED' : 'PENDING'})
+                  </span>
+                </div>
+              )}
             </div>
 
             {existingAdj?.status === 'resolved' && (
@@ -923,24 +967,25 @@ export const ReviewAdjudicationView: React.FC = () => {
               {/* Consensus Sign-Off Footer */}
               <div className="p-4 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] space-y-3 text-xs">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <label className="space-y-1 block">
-                    <span className="font-medium">Adjudicator Name *</span>
-                    <input
-                      type="text"
-                      value={adjudicatorName}
-                      onChange={e => setAdjudicatorName(e.target.value)}
-                      className="w-full h-9 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)]"
-                    />
-                  </label>
+                  <div className="space-y-1">
+                    <span className="font-medium block">Authenticated Adjudicator</span>
+                    <div className="h-9 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] flex items-center justify-between font-mono text-[11px]">
+                      <span className="truncate">{user?.displayName ?? 'Signed-in user'}</span>
+                      <span className="text-[10px] text-[var(--patroner-ink-muted)] shrink-0">
+                        OD-04 SoD
+                      </span>
+                    </div>
+                  </div>
                   <label className="space-y-1 block md:col-span-2">
                     <span className="font-medium">Consensus Justification *</span>
                     <input
                       type="text"
+                      disabled={!canAdjudicate}
                       data-testid="adjudication-justification-input"
                       value={summaryJustification}
                       onChange={e => setSummaryJustification(e.target.value)}
                       placeholder="Explain resolution of disagreements and confirm visual evidence basis…"
-                      className="w-full h-9 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)]"
+                      className="w-full h-9 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] disabled:opacity-50"
                     />
                   </label>
                 </div>
@@ -948,16 +993,21 @@ export const ReviewAdjudicationView: React.FC = () => {
                   <p className="text-[11px] text-[var(--patroner-ink-muted)] flex items-center gap-1.5">
                     <ClipboardCheck className="w-3.5 h-3.5" />
                     Creates separate <code className="font-mono">E2_ADJUDICATED_GROUND_TRUTH</code>{' '}
-                    record without overwriting Reviewer A or B submissions.
+                    record without overwriting Reviewer A or B submissions (server enforces 3-person
+                    SoD).
                   </p>
                   <button
                     type="button"
-                    disabled={submitting}
+                    disabled={submitting || !canAdjudicate}
                     data-testid="lock-adjudication-btn"
                     onClick={() => void handleLockAdjudication()}
-                    className="h-9 px-4 rounded-xs bg-[var(--patroner-ink)] text-[var(--patroner-surface)] font-medium hover:opacity-90 cursor-pointer"
+                    className="h-9 px-4 rounded-xs bg-[var(--patroner-ink)] text-[var(--patroner-surface)] font-medium hover:opacity-90 cursor-pointer disabled:opacity-45"
                   >
-                    {submitting ? 'Locking Consensus…' : 'Sign Off & Lock E2 Consensus'}
+                    {submitting
+                      ? 'Locking Consensus…'
+                      : canAdjudicate
+                        ? 'Sign Off & Lock E2 Consensus'
+                        : 'Adjudicator Role Required'}
                   </button>
                 </div>
               </div>

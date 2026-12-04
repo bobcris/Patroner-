@@ -27,11 +27,22 @@ export interface PlatformOverviewDatasetSummary {
   readonly recentAuditCount: number;
 }
 
+export interface PlatformOverviewAuthSummary {
+  readonly displayName: string;
+  readonly email: string;
+  readonly roles: readonly string[];
+  readonly totpEnabled: boolean;
+  readonly identityAdapterMode: string;
+  readonly hasActiveBreakGlass: boolean;
+  readonly canReadAudit: boolean;
+}
+
 export interface PlatformOverviewPageProps {
   readonly capabilities: AiCapabilitiesSummary | null;
   readonly capabilitiesLoading: boolean;
   readonly capabilitiesError: string | null;
   readonly datasetSummary?: PlatformOverviewDatasetSummary | null;
+  readonly authSummary?: PlatformOverviewAuthSummary | null;
   readonly onRefreshCapabilities: () => void;
   readonly onNavigateAdmin: (target: AdminRouteTarget) => void;
 }
@@ -54,6 +65,7 @@ export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
   capabilitiesLoading,
   capabilitiesError,
   datasetSummary,
+  authSummary,
   onRefreshCapabilities,
   onNavigateAdmin
 }) => {
@@ -158,11 +170,23 @@ export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
 
           <div className="p-4 space-y-1 bg-[var(--patroner-surface)]">
             <p className="text-[11px] text-[var(--patroner-ink-muted)]">Access Control / RBAC</p>
-            <p className="font-mono text-sm font-semibold text-[var(--patroner-status-warn-ink)]">
-              NOT IMPLEMENTED
+            <p
+              data-testid="overview-rbac-status-value"
+              className="font-mono text-sm font-semibold text-[var(--patroner-status-ok-ink)]"
+            >
+              PF-01 ACTIVE
             </p>
-            <p className="text-[11px] text-[var(--patroner-ink-muted)]">
-              Single-session environment · No user auth
+            <p
+              className="text-[11px] text-[var(--patroner-ink-muted)] truncate"
+              title={
+                authSummary
+                  ? `Signed in: ${authSummary.roles.join(', ')} · Multi-tenant isolation deferred to PF-02`
+                  : 'Server sessions & RBAC · Single deployment (PF-02 multi-tenancy deferred)'
+              }
+            >
+              {authSummary
+                ? `${authSummary.roles.join(', ')} · Multi-tenant: PF-02`
+                : 'Single deployment · Multi-tenant: PF-02'}
             </p>
           </div>
         </div>
@@ -446,10 +470,20 @@ export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
           <AdminStateNotice
             variant="empty"
             testId="admin-recent-activity-empty"
-            title="Recent Administrative Activity"
-            statusTag="Audit Log Unavailable"
-            description="No administrative audit events are available. A persistent backend audit log and authenticated operator identity store have not yet been implemented."
+            title="Security & Administrative Audit Trail"
+            statusTag={authSummary?.canReadAudit ? 'PF-01 Local Store' : 'Role-Restricted'}
+            description={
+              authSummary?.canReadAudit
+                ? 'Authentication, role assignment, break-glass, and session events are recorded in the PF-01 security audit trail inside User & Access Management. Durable PostgreSQL multi-tenant audit ledgers are deferred to PF-02.'
+                : 'Security audit inspection requires platform_admin, org_admin, or read_only_auditor permission. Synthetic activity feeds and fabricated timestamps are strictly prohibited.'
+            }
             secondaryNote="Truthfulness policy: synthetic activity logs, sample user counts, and fabricated timestamps are strictly prohibited."
+            actionLabel={authSummary?.canReadAudit ? 'Open User & Access Audit Trail' : undefined}
+            onAction={
+              authSummary?.canReadAudit
+                ? () => onNavigateAdmin({ moduleId: 'user-access' })
+                : undefined
+            }
           />
         </div>
 

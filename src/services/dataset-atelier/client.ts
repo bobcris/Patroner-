@@ -36,7 +36,7 @@ import type {
   TechnicalPatternRecord
 } from '../../features/dataset-atelier/domain/types';
 
-export type ViewerRole = 'operator' | 'reviewer-a' | 'reviewer-b' | 'adjudicator';
+import { getCsrfToken, notifyAuthSessionExpired } from '../auth/client';
 
 export class DatasetAtelierApiError extends Error {
   readonly status: number;
@@ -51,15 +51,24 @@ export class DatasetAtelierApiError extends Error {
 }
 
 const BASE = '/api/v1/dataset-atelier';
+const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? 'GET').toUpperCase();
+  const csrfToken = getCsrfToken();
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+    ...(STATE_CHANGING_METHODS.has(method) && csrfToken ? { 'X-Patroner-CSRF': csrfToken } : {})
+  };
+  if (init?.headers) {
+    Object.assign(headers, init.headers);
+  }
+
   const res = await fetch(url, {
     ...init,
-    headers: {
-      Accept: 'application/json',
-      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
-      ...(init?.headers ?? {})
-    }
+    credentials: 'include',
+    headers
   });
 
   const payload = await res.json().catch(() => null);
@@ -69,17 +78,21 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
       `Request failed (${res.status})`;
     const code =
       (payload && typeof payload.errorCode === 'string' && payload.errorCode) || 'API_ERROR';
+    if (
+      res.status === 401 &&
+      (code === 'SESSION_EXPIRED' || code === 'UNAUTHENTICATED' || code === 'ACCOUNT_DISABLED')
+    ) {
+      notifyAuthSessionExpired(code === 'SESSION_EXPIRED' ? 'expired' : 'unauthenticated');
+    }
     throw new DatasetAtelierApiError(msg, res.status, code);
   }
   return payload as T;
 }
 
 export function fetchDatasetWorkspace(
-  viewerRole: ViewerRole = 'operator',
   signal?: AbortSignal
 ): Promise<DatasetAtelierWorkspacePayload> {
-  const query = new URLSearchParams({ viewerRole });
-  return requestJson<DatasetAtelierWorkspacePayload>(`${BASE}/state?${query.toString()}`, {
+  return requestJson<DatasetAtelierWorkspacePayload>(`${BASE}/state`, {
     method: 'GET',
     signal
   });
@@ -287,9 +300,8 @@ export function registerTechnicalPattern(
 export function saveReviewAssignment(
   garmentId: string,
   input: {
-    readonly reviewerAName: string;
-    readonly reviewerBName: string;
-    readonly actor?: string;
+    readonly reviewerAUserId: string | null;
+    readonly reviewerBUserId: string | null;
   }
 ): Promise<{
   readonly ok: true;
@@ -306,32 +318,27 @@ export function saveHumanAnnotation(
   garmentId: string,
   slot: ReviewerSlot,
   input: {
-    readonly reviewerName: string;
+    readonly reviewerName?: string;
     readonly action: 'save-draft' | 'submit' | 'create-revision';
     readonly observations: Readonly<Record<AnnotationFieldKey, AnnotationFieldObservation>>;
     readonly regionMarkers: readonly AnnotationRegionMarker[];
     readonly reviewerComments: string;
-  },
-  viewerRole: ViewerRole = slot
+  }
 ): Promise<{
   readonly ok: true;
   readonly annotation: AnnotationRecord;
   readonly workspace: DatasetAtelierWorkspacePayload;
 }> {
-  const query = new URLSearchParams({ viewerRole });
-  return requestJson(
-    `${BASE}/garments/${encodeURIComponent(garmentId)}/annotations/${slot}?${query.toString()}`,
-    {
-      method: 'PUT',
-      body: JSON.stringify(input)
-    }
-  );
+  return requestJson(`${BASE}/garments/${encodeURIComponent(garmentId)}/annotations/${slot}`, {
+    method: 'PUT',
+    body: JSON.stringify(input)
+  });
 }
 
 export function submitAdjudication(
   garmentId: string,
   input: {
-    readonly adjudicatorName: string;
+    readonly adjudicatorName?: string;
     readonly summaryJustification: string;
     readonly decisions: Readonly<Partial<Record<AnnotationFieldKey, Omit<AdjudicatedFieldDecision, 'fieldKey'>>>>;
   }

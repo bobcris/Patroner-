@@ -8,17 +8,13 @@ import type {
   DatasetAtelierWorkspacePayload,
   GarmentRecord
 } from './domain/types';
-import {
-  fetchDatasetWorkspace,
-  type ViewerRole
-} from '../../services/dataset-atelier/client';
+import { fetchDatasetWorkspace } from '../../services/dataset-atelier/client';
+import { useAuthSession } from '../../state/AuthSessionContext';
 
 export interface DatasetAtelierContextValue {
   readonly workspace: DatasetAtelierWorkspacePayload | null;
   readonly loading: boolean;
   readonly error: string | null;
-  readonly viewerRole: ViewerRole;
-  readonly setViewerRole: (role: ViewerRole) => void;
   readonly selectedGarmentId: string | null;
   readonly setSelectedGarmentId: (garmentId: string | null) => void;
   readonly selectedGarment: GarmentRecord | null;
@@ -33,7 +29,7 @@ export interface DatasetAtelierContextValue {
     text: string
   ) => void;
   readonly clearNotice: () => void;
-  readonly refresh: (roleOverride?: ViewerRole) => Promise<void>;
+  readonly refresh: () => Promise<void>;
   readonly applyWorkspace: (next: DatasetAtelierWorkspacePayload) => void;
   readonly createGarmentModalOpen: boolean;
   readonly setCreateGarmentModalOpen: (open: boolean) => void;
@@ -46,10 +42,12 @@ const DatasetAtelierContext = createContext<DatasetAtelierContextValue | null>(n
 export const DatasetAtelierProvider: React.FC<{
   readonly children: React.ReactNode;
 }> = ({ children }) => {
+  const { status: authStatus, user, hasPermission, activeBreakGlass } = useAuthSession();
+  const canReadDataset = authStatus === 'authenticated' && hasPermission('dataset:read');
+
   const [workspace, setWorkspace] = useState<DatasetAtelierWorkspacePayload | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [viewerRole, setViewerRoleState] = useState<ViewerRole>('operator');
   const [selectedGarmentId, setSelectedGarmentId] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>('dataset:PGQ-001');
   const [comparisonGarmentIds, setComparisonGarmentIds] = useState<readonly string[]>([]);
@@ -66,34 +64,44 @@ export const DatasetAtelierProvider: React.FC<{
 
   const clearNotice = useCallback(() => setNotice(null), []);
 
-  const refresh = useCallback(
-    async (roleOverride?: ViewerRole) => {
-      const targetRole = roleOverride ?? viewerRole;
-      setLoading(true);
+  const refresh = useCallback(async () => {
+    if (!canReadDataset) {
+      setWorkspace(null);
+      setLoading(false);
       setError(null);
-      try {
-        const data = await fetchDatasetWorkspace(targetRole);
-        setWorkspace(data);
-        setSelectedGarmentId(prev => {
-          if (prev && data.store.garments.some(g => g.id === prev)) return prev;
-          return data.store.garments[0]?.id ?? null;
-        });
-      } catch (err) {
-        setError(
-          err instanceof Error ? err.message : 'Failed to load Dataset Atelier state.'
-        );
-      } finally {
-        setLoading(false);
-      }
-    },
-    [viewerRole]
-  );
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await fetchDatasetWorkspace();
+      setWorkspace(data);
+      setSelectedGarmentId(prev => {
+        if (prev && data.store.garments.some(g => g.id === prev)) return prev;
+        return data.store.garments[0]?.id ?? null;
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to load Dataset Atelier state.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [canReadDataset]);
 
   useEffect(() => {
+    if (!canReadDataset) {
+      setWorkspace(null);
+      setLoading(false);
+      setError(null);
+      setSelectedGarmentId(null);
+      return;
+    }
+
     const controller = new AbortController();
     setLoading(true);
     setError(null);
-    fetchDatasetWorkspace(viewerRole, controller.signal)
+    fetchDatasetWorkspace(controller.signal)
       .then(data => {
         if (controller.signal.aborted) return;
         setWorkspace(data);
@@ -115,11 +123,7 @@ export const DatasetAtelierProvider: React.FC<{
       });
 
     return () => controller.abort();
-  }, [viewerRole]);
-
-  const setViewerRole = useCallback((role: ViewerRole) => {
-    setViewerRoleState(role);
-  }, []);
+  }, [canReadDataset, user?.id, activeBreakGlass?.id]);
 
   const applyWorkspace = useCallback((next: DatasetAtelierWorkspacePayload) => {
     setWorkspace(next);
@@ -154,8 +158,6 @@ export const DatasetAtelierProvider: React.FC<{
       workspace,
       loading,
       error,
-      viewerRole,
-      setViewerRole,
       selectedGarmentId,
       setSelectedGarmentId,
       selectedGarment,
@@ -178,8 +180,6 @@ export const DatasetAtelierProvider: React.FC<{
       workspace,
       loading,
       error,
-      viewerRole,
-      setViewerRole,
       selectedGarmentId,
       selectedGarment,
       selectedNodeId,

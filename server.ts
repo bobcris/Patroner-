@@ -10,22 +10,49 @@ import path from 'node:path';
 import express, { type Express } from 'express';
 import { createAiGatewayRouter, type AiGatewayRouterOptions } from './server/ai-gateway';
 import {
+  InMemoryTestIdentityRepository,
+  LocalDevFileIdentityRepository,
+  assertIdentityAdapterSafeForMode
+} from './server/auth/adapters';
+import type { Argon2idParams } from './server/auth/crypto';
+import {
+  createDefaultAuthRuntimeConfig,
+  createSessionResolverMiddleware
+} from './server/auth/middleware';
+import { createAuthRouters } from './server/auth/router';
+import type { IdentityRepository } from './server/auth/types';
+import {
   createDatasetAtelierRouter,
   type DatasetAtelierRouterOptions
 } from './server/dataset-atelier/router';
 import { applySecurityHeaders } from './server/security';
 
+export interface ServerAuthOptions {
+  readonly repository?: IdentityRepository;
+  readonly storageDir?: string;
+  readonly encryptionKey?: string;
+  readonly embeddedPreviewMode?: boolean;
+  readonly trustedOrigins?: readonly string[];
+  readonly argon2Params?: Argon2idParams;
+  readonly idleTimeoutMs?: number;
+  readonly absoluteLifetimeMs?: number;
+  readonly platformAdminLifetimeMs?: number;
+  readonly now?: () => number;
+}
+
 export interface CreateServerAppOptions {
-  readonly mode?: 'development' | 'production';
+  readonly mode?: 'development' | 'production' | 'test';
   readonly distDir?: string;
+  readonly auth?: ServerAuthOptions;
   readonly gateway?: AiGatewayRouterOptions;
-  readonly datasetAtelier?: DatasetAtelierRouterOptions;
+  readonly datasetAtelier?: Omit<DatasetAtelierRouterOptions, 'auth'>;
   readonly httpServer?: Server;
   readonly deferViteStartup?: boolean;
 }
 
 export interface PatronerServerHandle {
   readonly app: Express;
+  readonly authRepository: IdentityRepository;
   readonly close: () => Promise<void>;
 }
 
@@ -60,7 +87,9 @@ function parseCliServerArgs(argv: readonly string[]): { port?: number; host?: st
 /**
  * Builds the unified Patroner Express application:
  * - Preview-compatible security headers
- * - Dataset Atelier persistent API (`/api/v1/dataset-atelier/*`)
+ * - PF-01 Server-side Identity, Sessions, TOTP MFA & RBAC (`/api/v1/auth/*`, `/api/v1/admin/*`, `/api/v1/platform/*`)
+ * - Fail-closed production guard refusing insecure development/test identity adapters
+ * - Dataset Atelier authenticated & RBAC-enforced API (`/api/v1/dataset-atelier/*`)
  * - Canonical `/api/v1/*` AI Gateway (mounted before SPA fallback so unknown `/api/*` returns JSON 404)
  * - Vite dev middleware in development (sharing the Express HTTP server for HMR to avoid port 24678 conflicts)
  * - Static `dist/` asset serving + SPA HTML fallback in production
@@ -71,13 +100,54 @@ export async function createServerApp(
   const mode = options.mode ?? (process.env.NODE_ENV === 'production' ? 'production' : 'development');
   const distDir = options.distDir ?? path.resolve(process.cwd(), 'dist');
 
+  const identityRepository: IdentityRepository =
+    options.auth?.repository ??
+    (mode === 'test'
+      ? new InMemoryTestIdentityRepository()
+      : new LocalDevFileIdentityRepository(options.auth?.storageDir));
+
+  const authConfig = createDefaultAuthRuntimeConfig({
+    mode,
+    repository: identityRepository,
+    encryptionKey: options.auth?.encryptionKey,
+    embeddedPreviewMode: options.auth?.embeddedPreviewMode,
+    trustedOrigins: options.auth?.trustedOrigins,
+    argon2Params: options.auth?.argon2Params,
+    idleTimeoutMs: options.auth?.idleTimeoutMs,
+    absoluteLifetimeMs: options.auth?.absoluteLifetimeMs,
+    platformAdminLifetimeMs: options.auth?.platformAdminLifetimeMs,
+    now: options.auth?.now
+  });
+
+  // Fail-closed production check: refuses to start with insecure dev/test identity adapters or missing key
+  assertIdentityAdapterSafeForMode({
+    mode,
+    repository: authConfig.repository,
+    encryptionKey: authConfig.encryptionKey
+  });
+
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use(applySecurityHeaders);
 
-  // Mount Dataset Atelier operational API before /api catch-all
-  app.use('/api/v1/dataset-atelier', createDatasetAtelierRouter(options.datasetAtelier));
+  // Resolve opaque session cookies on all /api requests
+  app.use('/api', createSessionResolverMiddleware(authConfig));
+
+  // Mount PF-01 Identity, Platform Break-Glass & Admin User/Role routers
+  const { authRouter, adminUsersRouter, platformRouter } = createAuthRouters(authConfig);
+  app.use('/api/v1/auth', authRouter);
+  app.use('/api/v1/platform', platformRouter);
+  app.use('/api/v1/admin', adminUsersRouter);
+
+  // Mount Dataset Atelier operational API (globally authenticated + RBAC-enforced)
+  app.use(
+    '/api/v1/dataset-atelier',
+    createDatasetAtelierRouter({
+      ...options.datasetAtelier,
+      auth: authConfig
+    })
+  );
 
   // Mount canonical AI gateway under /api
   app.use('/api', createAiGatewayRouter(options.gateway));
@@ -85,7 +155,7 @@ export async function createServerApp(
   let viteClose: (() => Promise<void>) | null = null;
   let viteReadyPromise: Promise<import('vite').ViteDevServer> | null = null;
 
-  if (mode !== 'production') {
+  if (mode === 'development') {
     const initVite = async (): Promise<import('vite').ViteDevServer> => {
       const { createServer: createViteServer } = await import('vite');
       const isHmrDisabled = process.env.DISABLE_HMR === 'true';
@@ -160,6 +230,7 @@ export async function createServerApp(
 
   return {
     app,
+    authRepository: identityRepository,
     close: async () => {
       if (viteReadyPromise && !viteClose) {
         try {
@@ -180,7 +251,7 @@ export async function createServerApp(
 export async function startServer(
   port = Number(process.env.PORT) || 3000,
   options: CreateServerAppOptions & { readonly host?: string } = {}
-): Promise<{ server: Server; port: number; close: () => Promise<void> }> {
+): Promise<{ server: Server; port: number; authRepository: IdentityRepository; close: () => Promise<void> }> {
   const host = options.host ?? '0.0.0.0';
   const server = http.createServer();
   const handle = await createServerApp({
@@ -207,6 +278,7 @@ export async function startServer(
   return {
     server,
     port: actualPort,
+    authRepository: handle.authRepository,
     close: async () => {
       await new Promise<void>((resolve, reject) => {
         server.close(err => (err ? reject(err) : resolve()));

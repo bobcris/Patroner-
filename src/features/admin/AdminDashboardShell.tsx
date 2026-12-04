@@ -10,9 +10,11 @@ import {
   Database,
   LayoutDashboard,
   Lock,
+  LogOut,
   Menu,
   Server,
   Settings,
+  Shield,
   ShieldCheck,
   Users,
   X
@@ -20,6 +22,7 @@ import {
 import { fetchAiCapabilities } from '../../services/ai/fashion-service';
 import type { AiCapabilitiesSummary } from '../creative-studio/types';
 import { useViewportInteraction } from '../../state/ViewportInteractionContext';
+import { AuthSessionProvider, useAuthSession } from '../../state/AuthSessionContext';
 import {
   ADMIN_MODULE_REGISTRY,
   DATASET_ATELIER_SUBMODULES,
@@ -31,6 +34,8 @@ import {
 import type { AdminModuleId, AdminRouteTarget } from './types';
 import { PlatformOverviewPage } from './PlatformOverviewPage';
 import { AdminStateNotice } from './AdminStateNotice';
+import { AuthScreen } from './auth/AuthScreen';
+import { UserAccessPage } from './auth/UserAccessPage';
 import {
   DatasetAtelierProvider,
   useDatasetAtelier
@@ -64,8 +69,18 @@ export interface AdminDashboardShellProps {
  */
 const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnounce }) => {
   const { adminRoute, setAdminRoute, closeAdminDashboard } = useViewportInteraction();
+  const {
+    status: authStatus,
+    user,
+    hasPermission,
+    hasRole,
+    activeBreakGlass,
+    identityAdapterMode,
+    logout
+  } = useAuthSession();
   const { workspace: datasetWorkspace } = useDatasetAtelier();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
 
   const [capabilities, setCapabilities] = useState<AiCapabilitiesSummary | null>(null);
   const [capabilitiesLoading, setCapabilitiesLoading] = useState(true);
@@ -129,6 +144,27 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
     [setAdminRoute, onAnnounce]
   );
 
+  if (authStatus === 'loading') {
+    return (
+      <div
+        data-testid="admin-auth-loading"
+        className="flex-1 min-h-0 flex items-center justify-center p-6 bg-[var(--patroner-canvas)] text-[var(--patroner-ink)]"
+      >
+        <div className="max-w-md w-full">
+          <AdminStateNotice
+            variant="loading"
+            title="Verifying Administrative Session"
+            description="Checking server-side session cookie and role permissions before loading Administration modules."
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (authStatus !== 'authenticated' || !user) {
+    return <AuthScreen onReturnWorkspaces={closeAdminDashboard} />;
+  }
+
   const activeModule = getAdminModuleById(adminRoute.moduleId);
   const activeDatasetSubModule =
     adminRoute.moduleId === 'dataset-atelier'
@@ -136,6 +172,17 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
       : null;
   const breadcrumbs = buildAdminBreadcrumbs(adminRoute);
   const canonicalRoutePath = formatAdminPath(adminRoute);
+  const canReadDataset = hasPermission('dataset:read');
+
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    try {
+      await logout();
+      onAnnounce?.('Signed out of Patroner Administration.');
+    } finally {
+      setSigningOut(false);
+    }
+  };
 
   const sidebarNavContent = (
     <div className="flex flex-col h-full bg-[var(--patroner-surface)] text-[var(--patroner-ink)] text-start">
@@ -308,20 +355,49 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
         </div>
       </nav>
 
-      {/* Footer Return to Creative/Engineering Workspaces */}
-      <div className="p-3 border-t border-[var(--patroner-border)] space-y-2">
-        <button
-          type="button"
-          onClick={closeAdminDashboard}
-          data-testid="admin-return-workspaces-btn"
-          className="w-full px-2.5 py-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] text-xs font-medium text-[var(--patroner-ink)] hover:bg-[var(--patroner-canvas)] flex items-center justify-center gap-1.5 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)]"
+      {/* Footer Authenticated Operator Summary & Return to Creative/Engineering Workspaces */}
+      <div className="p-3 border-t border-[var(--patroner-border)] space-y-2.5">
+        <div
+          data-testid="admin-signed-in-summary"
+          className="px-2.5 py-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] space-y-1"
         >
-          <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" aria-hidden="true" />
-          <span>Return to Workspaces</span>
-        </button>
-        <p className="text-[10px] font-mono text-[var(--patroner-ink-muted)] text-center">
-          No auth / RBAC configured
-        </p>
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-xs font-medium text-[var(--patroner-ink)] truncate">
+              {user.displayName}
+            </span>
+            <Shield className="w-3.5 h-3.5 text-[var(--patroner-ink-muted)] shrink-0" aria-hidden="true" />
+          </div>
+          <p className="text-[10px] font-mono text-[var(--patroner-ink-muted)] truncate">
+            {user.roles.join(', ')}
+          </p>
+          {activeBreakGlass && (
+            <p className="text-[10px] font-mono text-[var(--patroner-status-warn-ink)] truncate">
+              Break-glass active ({activeBreakGlass.ticketRef})
+            </p>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={closeAdminDashboard}
+            data-testid="admin-return-workspaces-btn"
+            className="flex-1 px-2 py-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] text-[11px] font-medium text-[var(--patroner-ink)] hover:bg-[var(--patroner-canvas)] flex items-center justify-center gap-1 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)]"
+          >
+            <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" aria-hidden="true" />
+            <span>Workspaces</span>
+          </button>
+          <button
+            type="button"
+            disabled={signingOut}
+            onClick={() => void handleSignOut()}
+            data-testid="admin-sign-out-btn"
+            className="px-2.5 py-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-[11px] font-medium text-[var(--patroner-ink)] hover:bg-[var(--patroner-surface-muted)] flex items-center justify-center gap-1 cursor-pointer transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)]"
+          >
+            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{signingOut ? '…' : 'Sign Out'}</span>
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -420,12 +496,40 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
         {!adminRoute.unknownPath &&
         adminRoute.moduleId === 'dataset-atelier' &&
         activeDatasetSubModule ? (
-          <DatasetAtelierWorkspace
-            activeSubModuleId={activeDatasetSubModule.id}
-            onSelectSubModule={subModuleId =>
-              handleNavigate({ moduleId: 'dataset-atelier', subModuleId })
-            }
-          />
+          canReadDataset ? (
+            <DatasetAtelierWorkspace
+              activeSubModuleId={activeDatasetSubModule.id}
+              onSelectSubModule={subModuleId =>
+                handleNavigate({ moduleId: 'dataset-atelier', subModuleId })
+              }
+            />
+          ) : (
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 py-6 lg:px-8 lg:py-7">
+              <div className="max-w-3xl mx-auto">
+                <AdminStateNotice
+                  variant="unavailable"
+                  testId="dataset-atelier-unauthorized-notice"
+                  title="Dataset Atelier Access Restricted"
+                  statusTag="403 Forbidden"
+                  description={
+                    hasRole('platform_admin')
+                      ? 'Platform Administrators do not receive implicit access to Dataset Atelier records. Activate a ticketed, time-bounded break-glass grant with MFA in User & Access Management when authorized to inspect dataset data.'
+                      : 'Your authenticated account does not hold the dataset:read permission required to open Dataset Atelier.'
+                  }
+                  actionLabel={
+                    hasRole('platform_admin')
+                      ? 'Open Break-Glass Controls'
+                      : 'Return to Platform Overview'
+                  }
+                  onAction={() =>
+                    handleNavigate({
+                      moduleId: hasRole('platform_admin') ? 'user-access' : 'platform-overview'
+                    })
+                  }
+                />
+              </div>
+            </div>
+          )
         ) : (
           <div className="flex-1 min-h-0 overflow-y-auto px-4 py-6 lg:px-8 lg:py-7">
             <div className="max-w-6xl mx-auto">
@@ -457,9 +561,21 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
                         }
                       : null
                   }
+                  authSummary={{
+                    displayName: user.displayName,
+                    email: user.email,
+                    roles: user.roles,
+                    totpEnabled: user.totpEnabled,
+                    identityAdapterMode,
+                    hasActiveBreakGlass: Boolean(activeBreakGlass),
+                    canReadAudit:
+                      hasPermission('audit:org:read') || hasPermission('audit:platform:read')
+                  }}
                   onRefreshCapabilities={() => void loadCapabilities()}
                   onNavigateAdmin={handleNavigate}
                 />
+              ) : adminRoute.moduleId === 'user-access' ? (
+                <UserAccessPage />
               ) : (
                 <div className="space-y-5">
                   <header className="pb-4 border-b border-[var(--patroner-border)] space-y-1">
@@ -499,7 +615,9 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
 };
 
 export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = props => (
-  <DatasetAtelierProvider>
-    <AdminDashboardShellInner {...props} />
-  </DatasetAtelierProvider>
+  <AuthSessionProvider>
+    <DatasetAtelierProvider>
+      <AdminDashboardShellInner {...props} />
+    </DatasetAtelierProvider>
+  </AuthSessionProvider>
 );

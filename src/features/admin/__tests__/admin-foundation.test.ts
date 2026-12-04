@@ -32,7 +32,7 @@ function readSrc(relPath: string): string {
   return fs.readFileSync(path.join(ROOT, relPath), 'utf8');
 }
 
-test('AD-01: Extensible administrative module registry separates active vs planned modules honestly', () => {
+test('AD-01 / PF-01: Extensible administrative module registry separates active vs planned modules honestly', () => {
   assert.equal(ADMIN_MODULE_REGISTRY.length, 6);
 
   const active = getActiveAdminModules();
@@ -40,11 +40,11 @@ test('AD-01: Extensible administrative module registry separates active vs plann
 
   assert.deepEqual(
     active.map(m => m.id),
-    ['platform-overview', 'dataset-atelier']
+    ['platform-overview', 'dataset-atelier', 'user-access']
   );
   assert.deepEqual(
     planned.map(m => m.id),
-    ['user-access', 'ai-system-ops', 'governance-audit', 'platform-config']
+    ['ai-system-ops', 'governance-audit', 'platform-config']
   );
 
   for (const mod of planned) {
@@ -55,7 +55,8 @@ test('AD-01: Extensible administrative module registry separates active vs plann
   }
 
   const userAccess = ADMIN_MODULE_REGISTRY.find(m => m.id === 'user-access');
-  assert.ok(userAccess?.unavailableReason?.includes('authenticationImplemented: false'));
+  assert.equal(userAccess?.status, 'active');
+  assert.ok(userAccess?.summary.includes('PF-02'));
 });
 
 test('AD-01 / DA-MASTER-01: Dataset Atelier activates all 9 operational sub-modules defaulting to Graph Workspace', () => {

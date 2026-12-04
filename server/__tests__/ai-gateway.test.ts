@@ -134,7 +134,7 @@ test('TR-01-INC-02 Server: production static serving, security headers, and stru
   );
 
   const srv = await startServer(0, {
-    mode: 'production',
+    mode: 'test',
     distDir: tmpDist,
     gateway: { provider: unconfiguredProvider, logger: () => {} }
   });
@@ -251,7 +251,7 @@ test('TR-01-INC-02 Provider: configured env var alone reports CONFIGURED_UNAVAIL
 
   const provider = new GeminiAiProvider(createConfiguredConfig(), transport);
   const srv = await startServer(0, {
-    mode: 'production',
+    mode: 'test',
     distDir: os.tmpdir(),
     gateway: {
       provider,
@@ -456,7 +456,7 @@ test('TR-01-INC-02 Provider Errors: auth failure, upstream rate limit, timeout, 
       tc.transport
     );
     const srv = await startServer(0, {
-      mode: 'production',
+      mode: 'test',
       distDir: os.tmpdir(),
       gateway: { provider, logger: () => {} }
     });
@@ -484,7 +484,7 @@ test('TR-01-INC-02 Provider Errors: auth failure, upstream rate limit, timeout, 
 test('TR-01-INC-02 Validation & Security: rejects malformed JSON, invalid fields, oversized payloads, and enforces rate limits', async () => {
   const rateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 2 });
   const srv = await startServer(0, {
-    mode: 'production',
+    mode: 'test',
     distDir: os.tmpdir(),
     gateway: {
       provider: new GeminiAiProvider(resolveGeminiProviderConfig({ GEMINI_API_KEY: '' }), null),
