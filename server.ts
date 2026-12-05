@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import http, { type Server } from 'node:http';
 import path from 'node:path';
 import express, { type Express } from 'express';
+import type { Pool } from 'pg';
 import { createAiGatewayRouter, type AiGatewayRouterOptions } from './server/ai-gateway';
 import {
   InMemoryTestIdentityRepository,
@@ -19,12 +20,15 @@ import {
   createDefaultAuthRuntimeConfig,
   createSessionResolverMiddleware
 } from './server/auth/middleware';
+import { PostgresIdentityRepository } from './server/auth/postgres-repository';
 import { createAuthRouters } from './server/auth/router';
 import type { IdentityRepository } from './server/auth/types';
+import { PostgresDatasetAtelierRepository } from './server/dataset-atelier/postgres-repository';
 import {
   createDatasetAtelierRouter,
   type DatasetAtelierRouterOptions
 } from './server/dataset-atelier/router';
+import { assertAppRoleLeastPrivilege, createPostgresPool } from './server/db/pool';
 import { applySecurityHeaders } from './server/security';
 
 export interface ServerAuthOptions {
@@ -43,6 +47,8 @@ export interface ServerAuthOptions {
 export interface CreateServerAppOptions {
   readonly mode?: 'development' | 'production' | 'test';
   readonly distDir?: string;
+  readonly postgresPool?: Pool;
+  readonly databaseUrl?: string;
   readonly auth?: ServerAuthOptions;
   readonly gateway?: AiGatewayRouterOptions;
   readonly datasetAtelier?: Omit<DatasetAtelierRouterOptions, 'auth'>;
@@ -88,8 +94,9 @@ function parseCliServerArgs(argv: readonly string[]): { port?: number; host?: st
  * Builds the unified Patroner Express application:
  * - Preview-compatible security headers
  * - PF-01 Server-side Identity, Sessions, TOTP MFA & RBAC (`/api/v1/auth/*`, `/api/v1/admin/*`, `/api/v1/platform/*`)
+ * - PF-02 Multi-Tenant Organization Domain, Tenant Context Resolver & PostgreSQL 16+ FORCE RLS support
  * - Fail-closed production guard refusing insecure development/test identity adapters
- * - Dataset Atelier authenticated & RBAC-enforced API (`/api/v1/dataset-atelier/*`)
+ * - Dataset Atelier authenticated, tenant-scoped & RBAC-enforced API (`/api/v1/dataset-atelier/*`)
  * - Canonical `/api/v1/*` AI Gateway (mounted before SPA fallback so unknown `/api/*` returns JSON 404)
  * - Vite dev middleware in development (sharing the Express HTTP server for HMR to avoid port 24678 conflicts)
  * - Static `dist/` asset serving + SPA HTML fallback in production
@@ -100,11 +107,27 @@ export async function createServerApp(
   const mode = options.mode ?? (process.env.NODE_ENV === 'production' ? 'production' : 'development');
   const distDir = options.distDir ?? path.resolve(process.cwd(), 'dist');
 
+  let ownedPool: Pool | null = null;
+  let activePool: Pool | null = options.postgresPool ?? null;
+  const resolvedDbUrl =
+    options.databaseUrl ?? (mode === 'test' ? undefined : process.env.PATRONER_DATABASE_URL);
+
+  if (!activePool && resolvedDbUrl && resolvedDbUrl.trim().length > 0) {
+    ownedPool = createPostgresPool({ connectionString: resolvedDbUrl.trim() });
+    activePool = ownedPool;
+  }
+
+  if (activePool) {
+    await assertAppRoleLeastPrivilege(activePool);
+  }
+
   const identityRepository: IdentityRepository =
     options.auth?.repository ??
-    (mode === 'test'
-      ? new InMemoryTestIdentityRepository()
-      : new LocalDevFileIdentityRepository(options.auth?.storageDir));
+    (activePool
+      ? new PostgresIdentityRepository(activePool)
+      : mode === 'test'
+        ? new InMemoryTestIdentityRepository()
+        : new LocalDevFileIdentityRepository(options.auth?.storageDir));
 
   const authConfig = createDefaultAuthRuntimeConfig({
     mode,
@@ -131,20 +154,29 @@ export async function createServerApp(
   app.set('trust proxy', 1);
   app.use(applySecurityHeaders);
 
-  // Resolve opaque session cookies on all /api requests
+  // Resolve opaque session cookies & active organization context on all /api requests
   app.use('/api', createSessionResolverMiddleware(authConfig));
 
-  // Mount PF-01 Identity, Platform Break-Glass & Admin User/Role routers
+  // Mount PF-01 / PF-02 Identity, Platform Orgs/Break-Glass & Org-Scoped Admin routers
   const { authRouter, adminUsersRouter, platformRouter } = createAuthRouters(authConfig);
   app.use('/api/v1/auth', authRouter);
   app.use('/api/v1/platform', platformRouter);
   app.use('/api/v1/admin', adminUsersRouter);
 
-  // Mount Dataset Atelier operational API (globally authenticated + RBAC-enforced)
+  const datasetStorage =
+    options.datasetAtelier?.storage ??
+    (activePool
+      ? new PostgresDatasetAtelierRepository(activePool, {
+          blobBaseDir: options.datasetAtelier?.storageDir
+        })
+      : undefined);
+
+  // Mount Dataset Atelier operational API (globally authenticated, tenant-scoped & RBAC-enforced)
   app.use(
     '/api/v1/dataset-atelier',
     createDatasetAtelierRouter({
       ...options.datasetAtelier,
+      storage: datasetStorage,
       auth: authConfig
     })
   );
@@ -232,17 +264,21 @@ export async function createServerApp(
     app,
     authRepository: identityRepository,
     close: async () => {
-      if (viteReadyPromise && !viteClose) {
-        try {
-          const vite = await viteReadyPromise;
-          await vite.close();
-          return;
-        } catch {
-          return;
+      try {
+        if (viteReadyPromise && !viteClose) {
+          try {
+            const vite = await viteReadyPromise;
+            await vite.close();
+          } catch {
+            // ignore vite init close failure
+          }
+        } else if (viteClose) {
+          await viteClose();
         }
-      }
-      if (viteClose) {
-        await viteClose();
+      } finally {
+        if (ownedPool) {
+          await ownedPool.end().catch(() => {});
+        }
       }
     }
   };

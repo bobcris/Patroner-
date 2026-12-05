@@ -14,10 +14,13 @@ import {
   logoutCurrentSession,
   setCsrfToken,
   subscribeAuthExpired,
+  switchActiveOrganization,
   type ActiveSessionInfo,
   type AuthUserSummary,
   type BreakGlassGrantInfo,
-  type CanonicalRole
+  type CanonicalRole,
+  type OrganizationSummary,
+  type PublicMembershipSummary
 } from '../services/auth/client';
 
 export type AuthSessionStatus = 'loading' | 'unauthenticated' | 'expired' | 'authenticated';
@@ -26,14 +29,19 @@ export interface AuthSessionContextValue {
   readonly status: AuthSessionStatus;
   readonly bootstrapRequired: boolean;
   readonly identityAdapterMode: string;
+  readonly postgresRlsActive: boolean;
+  readonly controlledOrganizationSlug: string;
   readonly embeddedPreviewMode: boolean;
   readonly user: AuthUserSummary | null;
+  readonly activeOrganization: OrganizationSummary | null;
+  readonly memberships: readonly PublicMembershipSummary[];
   readonly permissions: readonly string[];
   readonly session: ActiveSessionInfo | null;
   readonly activeBreakGlass: BreakGlassGrantInfo | null;
   readonly hasPermission: (permission: string) => boolean;
   readonly hasRole: (role: CanonicalRole) => boolean;
   readonly refreshSession: () => Promise<void>;
+  readonly switchOrganization: (organizationId: string) => Promise<void>;
   readonly bootstrapAdmin: (input: {
     readonly email: string;
     readonly displayName: string;
@@ -57,11 +65,25 @@ export const AuthSessionProvider: React.FC<{ readonly children: React.ReactNode 
   const [status, setStatus] = useState<AuthSessionStatus>('loading');
   const [bootstrapRequired, setBootstrapRequired] = useState(false);
   const [identityAdapterMode, setIdentityAdapterMode] = useState('development-local-file');
+  const [postgresRlsActive, setPostgresRlsActive] = useState(false);
+  const [controlledOrganizationSlug, setControlledOrganizationSlug] =
+    useState('org_patroner_atelier');
   const [embeddedPreviewMode, setEmbeddedPreviewMode] = useState(false);
   const [user, setUser] = useState<AuthUserSummary | null>(null);
+  const [activeOrganization, setActiveOrganization] = useState<OrganizationSummary | null>(null);
+  const [memberships, setMemberships] = useState<readonly PublicMembershipSummary[]>([]);
   const [permissions, setPermissions] = useState<readonly string[]>([]);
   const [session, setSession] = useState<ActiveSessionInfo | null>(null);
   const [activeBreakGlass, setActiveBreakGlass] = useState<BreakGlassGrantInfo | null>(null);
+
+  const clearAuthenticatedState = useCallback(() => {
+    setUser(null);
+    setActiveOrganization(null);
+    setMemberships([]);
+    setPermissions([]);
+    setSession(null);
+    setActiveBreakGlass(null);
+  }, []);
 
   const loadSessionState = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -69,13 +91,14 @@ export const AuthSessionProvider: React.FC<{ readonly children: React.ReactNode 
       if (signal?.aborted) return;
       setBootstrapRequired(boot.bootstrapRequired);
       setIdentityAdapterMode(boot.identityAdapterMode);
+      setPostgresRlsActive(Boolean(boot.securityPosture?.postgresRlsActive));
+      if (boot.controlledOrganizationSlug) {
+        setControlledOrganizationSlug(boot.controlledOrganizationSlug);
+      }
       setEmbeddedPreviewMode(boot.embeddedPreviewMode);
 
       if (boot.bootstrapRequired) {
-        setUser(null);
-        setPermissions([]);
-        setSession(null);
-        setActiveBreakGlass(null);
+        clearAuthenticatedState();
         setCsrfToken(null);
         setStatus('unauthenticated');
         return;
@@ -84,16 +107,18 @@ export const AuthSessionProvider: React.FC<{ readonly children: React.ReactNode 
       const me = await fetchCurrentSession(signal);
       if (signal?.aborted) return;
       setUser(me.user);
+      setActiveOrganization(me.activeOrganization ?? null);
+      setMemberships(me.memberships ?? []);
       setPermissions(me.permissions);
       setSession(me.session);
       setActiveBreakGlass(me.activeBreakGlass ?? null);
+      if (me.securityPosture) {
+        setPostgresRlsActive(Boolean(me.securityPosture.postgresRlsActive));
+      }
       setStatus('authenticated');
     } catch (err) {
       if (signal?.aborted) return;
-      setUser(null);
-      setPermissions([]);
-      setSession(null);
-      setActiveBreakGlass(null);
+      clearAuthenticatedState();
       setCsrfToken(null);
       if (err instanceof AuthApiError && err.errorCode === 'SESSION_EXPIRED') {
         setStatus('expired');
@@ -101,7 +126,7 @@ export const AuthSessionProvider: React.FC<{ readonly children: React.ReactNode 
         setStatus('unauthenticated');
       }
     }
-  }, []);
+  }, [clearAuthenticatedState]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -111,17 +136,24 @@ export const AuthSessionProvider: React.FC<{ readonly children: React.ReactNode 
 
   useEffect(() => {
     return subscribeAuthExpired(reason => {
-      setUser(null);
-      setPermissions([]);
-      setSession(null);
-      setActiveBreakGlass(null);
+      clearAuthenticatedState();
       setStatus(reason === 'expired' ? 'expired' : 'unauthenticated');
     });
-  }, []);
+  }, [clearAuthenticatedState]);
 
   const refreshSession = useCallback(async () => {
     await loadSessionState();
   }, [loadSessionState]);
+
+  const switchOrganization = useCallback(async (organizationId: string) => {
+    const res = await switchActiveOrganization(organizationId);
+    setUser(res.user);
+    setActiveOrganization(res.activeOrganization ?? null);
+    setMemberships(res.memberships ?? []);
+    setPermissions(res.permissions);
+    setSession(res.session);
+    setActiveBreakGlass(res.activeBreakGlass ?? null);
+  }, []);
 
   const bootstrapAdmin = useCallback(
     async (input: {
@@ -132,6 +164,8 @@ export const AuthSessionProvider: React.FC<{ readonly children: React.ReactNode 
       const res = await claimInitialPlatformAdmin(input);
       setBootstrapRequired(false);
       setUser(res.user);
+      setActiveOrganization(res.activeOrganization ?? null);
+      setMemberships(res.memberships ?? []);
       setPermissions(res.permissions);
       setSession(res.session);
       setActiveBreakGlass(null);
@@ -153,6 +187,8 @@ export const AuthSessionProvider: React.FC<{ readonly children: React.ReactNode 
       }
       setBootstrapRequired(false);
       setUser(res.user);
+      setActiveOrganization(res.activeOrganization ?? null);
+      setMemberships(res.memberships ?? []);
       setPermissions(res.permissions);
       setSession(res.session);
       setActiveBreakGlass(res.activeBreakGlass ?? null);
@@ -166,25 +202,19 @@ export const AuthSessionProvider: React.FC<{ readonly children: React.ReactNode 
     try {
       await logoutCurrentSession();
     } finally {
-      setUser(null);
-      setPermissions([]);
-      setSession(null);
-      setActiveBreakGlass(null);
+      clearAuthenticatedState();
       setStatus('unauthenticated');
     }
-  }, []);
+  }, [clearAuthenticatedState]);
 
   const logoutAll = useCallback(async () => {
     try {
       await logoutAllSessions();
     } finally {
-      setUser(null);
-      setPermissions([]);
-      setSession(null);
-      setActiveBreakGlass(null);
+      clearAuthenticatedState();
       setStatus('unauthenticated');
     }
-  }, []);
+  }, [clearAuthenticatedState]);
 
   const permissionSet = useMemo(() => new Set(permissions), [permissions]);
   const roleSet = useMemo(() => new Set(user?.roles ?? []), [user]);
@@ -201,14 +231,19 @@ export const AuthSessionProvider: React.FC<{ readonly children: React.ReactNode 
       status,
       bootstrapRequired,
       identityAdapterMode,
+      postgresRlsActive,
+      controlledOrganizationSlug,
       embeddedPreviewMode,
       user,
+      activeOrganization,
+      memberships,
       permissions,
       session,
       activeBreakGlass,
       hasPermission,
       hasRole,
       refreshSession,
+      switchOrganization,
       bootstrapAdmin,
       login,
       logout,
@@ -218,14 +253,19 @@ export const AuthSessionProvider: React.FC<{ readonly children: React.ReactNode 
       status,
       bootstrapRequired,
       identityAdapterMode,
+      postgresRlsActive,
+      controlledOrganizationSlug,
       embeddedPreviewMode,
       user,
+      activeOrganization,
+      memberships,
       permissions,
       session,
       activeBreakGlass,
       hasPermission,
       hasRole,
       refreshSession,
+      switchOrganization,
       bootstrapAdmin,
       login,
       logout,

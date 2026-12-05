@@ -5,6 +5,7 @@
 
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
+import { CONTROLLED_ORG_ID, CONTROLLED_ORG_SLUG } from '../db/constants';
 import { generateRequestId, sanitizeUntrustedText } from '../security';
 import {
   DEFAULT_ARGON2ID_PARAMS,
@@ -13,12 +14,22 @@ import {
   timingSafeStringEqual,
   type Argon2idParams
 } from './crypto';
-import { computeEffectivePermissions, evaluatePermission } from './rbac';
 import {
+  computeEffectivePermissions,
+  evaluatePermission,
+  isBreakGlassGrantActive
+} from './rbac';
+import {
+  composeEffectiveRoles,
   toPublicUserSummary,
   type AuthenticatedContext,
+  type BreakGlassGrantRecord,
+  type CanonicalRole,
   type IdentityRepository,
+  type OrganizationMembershipRecord,
+  type OrganizationRecord,
   type PermissionCode,
+  type PublicMembershipSummary,
   type SessionRecord,
   type UserAccountRecord
 } from './types';
@@ -26,6 +37,7 @@ import {
 export const STANDALONE_PROD_COOKIE_NAME = '__Host-patroner_sid';
 export const STANDARD_COOKIE_NAME = 'patroner_sid';
 export const CSRF_HEADER_NAME = 'x-patroner-csrf';
+export const ORG_CONTEXT_HEADER_NAME = 'x-patroner-org-id';
 
 export const SESSION_IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 export const SESSION_ABSOLUTE_LIFETIME_MS = 12 * 60 * 60 * 1000; // 12 hours
@@ -153,7 +165,6 @@ export function buildClearSessionCookieHeaders(
     embeddedPreviewMode
   });
   const headers = [clearStandard];
-  // Clear both names defensively to prevent stale cookie residue across mode switches
   if (secure) {
     headers.push(`${STANDALONE_PROD_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
     headers.push(
@@ -222,9 +233,10 @@ export function createSessionRecordForUser(params: {
   readonly req: Request;
   readonly config: AuthRuntimeConfig;
   readonly mfaVerifiedAt: string | null;
+  readonly activeOrganizationId?: string | null;
 }): { readonly rawToken: string; readonly session: SessionRecord; readonly maxAgeSeconds: number } {
   const nowMs = params.config.now();
-  const isPlatformAdmin = params.user.roles.includes('platform_admin');
+  const isPlatformAdmin = params.user.isPlatformAdmin || params.user.roles.includes('platform_admin');
   const lifetimeMs = isPlatformAdmin
     ? params.config.platformAdminLifetimeMs
     : params.config.absoluteLifetimeMs;
@@ -233,10 +245,11 @@ export function createSessionRecordForUser(params: {
   const nowIso = new Date(nowMs).toISOString();
 
   const session: SessionRecord = {
-    id: `ses_${crypto.randomBytes(8).toString('hex')}`,
+    id: crypto.randomUUID(),
     tokenHash: hashOpaqueToken(rawToken),
     csrfToken,
     userId: params.user.id,
+    activeOrganizationId: params.activeOrganizationId ?? null,
     createdAt: nowIso,
     lastSeenAt: nowIso,
     expiresAt: new Date(nowMs + lifetimeMs).toISOString(),
@@ -258,6 +271,7 @@ export async function recordSecurityAudit(
   config: AuthRuntimeConfig,
   input: {
     readonly req: Request;
+    readonly organizationId?: string | null;
     readonly eventType: string;
     readonly targetType: string;
     readonly targetId: string;
@@ -273,8 +287,14 @@ export async function recordSecurityAudit(
     (typeof input.req.res?.locals?.requestId === 'string'
       ? input.req.res.locals.requestId
       : generateRequestId());
+  const resolvedOrgId =
+    input.organizationId !== undefined
+      ? input.organizationId
+      : (input.req.auth?.activeOrganization?.id ?? null);
+
   await config.repository.appendAuditEvent({
-    id: `sec_${crypto.randomBytes(6).toString('hex')}`,
+    id: crypto.randomUUID(),
+    organizationId: resolvedOrgId,
     timestamp: new Date(config.now()).toISOString(),
     actorUserId: input.actorUserId ?? input.req.auth?.user.id ?? null,
     actorEmail: input.actorEmail ?? input.req.auth?.user.email ?? null,
@@ -287,6 +307,139 @@ export async function recordSecurityAudit(
     summary: sanitizeUntrustedText(input.summary, 400),
     metadata: input.metadata
   });
+}
+
+export interface ResolvedTenantSessionContext {
+  readonly activeOrganization: OrganizationRecord | null;
+  readonly activeMembership: OrganizationMembershipRecord | null;
+  readonly memberships: readonly PublicMembershipSummary[];
+  readonly effectiveRoles: readonly CanonicalRole[];
+  readonly activeBreakGlass: BreakGlassGrantRecord | null;
+  readonly permissions: readonly PermissionCode[];
+}
+
+/**
+ * Single authoritative server-side tenant & role resolver (PF-02).
+ *
+ * Derives active organization, active membership, effective canonical roles,
+ * org-scoped break-glass status, and permissions strictly from server persistence —
+ * NEVER from untrusted client headers, query params, or JWT-less payloads.
+ */
+export async function resolveUserTenantContext(params: {
+  readonly repository: IdentityRepository;
+  readonly user: UserAccountRecord;
+  readonly preferredOrganizationId: string | null;
+  readonly nowMs: number;
+}): Promise<ResolvedTenantSessionContext> {
+  const { repository, user, preferredOrganizationId, nowMs } = params;
+  const nowIso = new Date(nowMs).toISOString();
+  const isPlatformAdmin = user.isPlatformAdmin || user.roles.includes('platform_admin');
+
+  const [rawMemberships, allOrgs] = await Promise.all([
+    repository.listMembershipsForUser(user.id),
+    repository.listOrganizations()
+  ]);
+
+  const orgById = new Map<string, OrganizationRecord>(allOrgs.map(o => [o.id, o]));
+
+  const memberships: PublicMembershipSummary[] = rawMemberships
+    .map((m): PublicMembershipSummary | null => {
+      const org = orgById.get(m.organizationId);
+      if (!org) return null;
+      return {
+        id: m.id,
+        organizationId: m.organizationId,
+        organizationSlug: org.slug,
+        organizationDisplayName: org.displayName,
+        organizationStatus: org.status,
+        status: m.status,
+        roles: [...m.roles]
+      };
+    })
+    .filter((entry): entry is PublicMembershipSummary => entry !== null);
+
+  let activeOrganization: OrganizationRecord | null = null;
+  let activeMembership: OrganizationMembershipRecord | null = null;
+
+  // 1. Honor session.activeOrganizationId ONLY if verified server-side
+  if (preferredOrganizationId) {
+    const preferredOrg = orgById.get(preferredOrganizationId) ?? null;
+    const preferredMembership =
+      rawMemberships.find(m => m.organizationId === preferredOrganizationId) ?? null;
+
+    if (preferredOrg && preferredMembership && preferredMembership.status === 'active') {
+      activeOrganization = preferredOrg;
+      activeMembership = preferredMembership;
+    } else if (preferredOrg && isPlatformAdmin) {
+      // Platform admin may target an organization for control-plane ops or org-scoped break-glass;
+      // activeMembership remains null unless explicitly assigned & active (ZERO ambient tenant roles).
+      activeOrganization = preferredOrg;
+      activeMembership =
+        preferredMembership && preferredMembership.status === 'active'
+          ? preferredMembership
+          : null;
+    }
+  }
+
+  // 2. Otherwise select an unambiguous active membership in an active organization
+  if (!activeOrganization) {
+    const activeMembershipsInActiveOrgs = rawMemberships.filter(m => {
+      if (m.status !== 'active') return false;
+      const org = orgById.get(m.organizationId);
+      return org !== undefined && org.status === 'active';
+    });
+
+    if (activeMembershipsInActiveOrgs.length > 0) {
+      const preferredDefault =
+        activeMembershipsInActiveOrgs.find(m => m.organizationId === CONTROLLED_ORG_ID) ??
+        activeMembershipsInActiveOrgs[0];
+      activeMembership = preferredDefault;
+      activeOrganization = orgById.get(preferredDefault.organizationId) ?? null;
+    } else if (isPlatformAdmin) {
+      // Platform admin with zero tenant memberships defaults target org to controlled org (management only)
+      activeOrganization =
+        orgById.get(CONTROLLED_ORG_ID) ??
+        allOrgs.find(o => o.slug === CONTROLLED_ORG_SLUG) ??
+        allOrgs.find(o => o.status === 'active') ??
+        null;
+      activeMembership = null;
+    } else if (rawMemberships.length === 1) {
+      // Preserve single membership reference so middleware can return explicit SUSPENDED / INACTIVE reason
+      const sole = rawMemberships[0];
+      activeOrganization = orgById.get(sole.organizationId) ?? null;
+      activeMembership = sole;
+    }
+  }
+
+  // Tenant roles apply ONLY when both organization AND membership are strictly active
+  const activeTenantRoles =
+    activeOrganization?.status === 'active' && activeMembership?.status === 'active'
+      ? activeMembership.roles
+      : [];
+
+  const effectiveRoles = composeEffectiveRoles(isPlatformAdmin, activeTenantRoles);
+
+  // Break-glass grant MUST match the active organization explicitly
+  const activeBreakGlass =
+    isPlatformAdmin && activeOrganization
+      ? await repository.findActiveBreakGlassForUser(user.id, nowIso, activeOrganization.id)
+      : null;
+
+  const permissions = computeEffectivePermissions(
+    effectiveRoles,
+    activeBreakGlass,
+    nowMs,
+    activeOrganization?.id ?? null
+  );
+
+  return {
+    activeOrganization,
+    activeMembership,
+    memberships,
+    effectiveRoles,
+    activeBreakGlass,
+    permissions
+  };
 }
 
 /**
@@ -338,7 +491,6 @@ export function createSessionResolverMiddleware(config: AuthRuntimeConfig) {
         return;
       }
 
-      // Sliding idle renewal bounded by absolute session expiration
       const nextIdleMs = Math.min(Date.parse(session.expiresAt), nowMs + config.idleTimeoutMs);
       const nowIso = new Date(nowMs).toISOString();
       const updatedSession =
@@ -348,17 +500,21 @@ export function createSessionResolverMiddleware(config: AuthRuntimeConfig) {
           idleExpiresAt: new Date(nextIdleMs).toISOString()
         }))) ?? session;
 
-      const activeBreakGlass = user.roles.includes('platform_admin')
-        ? await config.repository.findActiveBreakGlassForUser(user.id, nowIso)
-        : null;
-
-      const permissions = computeEffectivePermissions(user.roles, activeBreakGlass, nowMs);
+      const resolved = await resolveUserTenantContext({
+        repository: config.repository,
+        user,
+        preferredOrganizationId: updatedSession.activeOrganizationId,
+        nowMs
+      });
 
       req.auth = {
-        user: toPublicUserSummary(user),
+        user: toPublicUserSummary(user, resolved.effectiveRoles),
         session: updatedSession,
-        permissions,
-        activeBreakGlass,
+        activeOrganization: resolved.activeOrganization,
+        activeMembership: resolved.activeMembership,
+        memberships: resolved.memberships,
+        permissions: resolved.permissions,
+        activeBreakGlass: resolved.activeBreakGlass,
         requestId
       };
       req.authFailureReason = undefined;
@@ -463,6 +619,7 @@ export function requireAuth(config: AuthRuntimeConfig) {
 
     await recordSecurityAudit(config, {
       req,
+      organizationId: null,
       eventType: 'AUTHZ_UNAUTHENTICATED_DENIED',
       targetType: 'http-request',
       targetId: `${req.method} ${req.originalUrl}`,
@@ -477,6 +634,149 @@ export function requireAuth(config: AuthRuntimeConfig) {
       errorCode,
       message
     });
+  };
+}
+
+/**
+ * Single fail-closed tenant-context enforcement middleware (PF-02).
+ *
+ * Guarantees before any tenant route handler runs:
+ * 1. Any client-supplied organization header/query hint is verified against the session's
+ *    server-resolved active organization; mismatches or spoofing attempts fail closed with 403.
+ * 2. Active organization exists and has lifecycle status `active`.
+ * 3. Caller holds an `active` organization membership OR (if `platform_admin`) an active
+ *    MFA-verified break-glass grant explicitly scoped to that organization.
+ */
+export function requireActiveOrganization(
+  config: AuthRuntimeConfig,
+  options: { readonly allowPlatformAdminWithoutBreakGlass?: boolean } = {}
+) {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    const auth = req.auth;
+    if (!auth) {
+      res.status(401).json({
+        ok: false,
+        apiVersion: 'v1',
+        requestId: res.locals.requestId ?? generateRequestId(),
+        errorCode: 'UNAUTHENTICATED',
+        message: 'Authentication required.'
+      });
+      return;
+    }
+
+    // Reject client-supplied org ID spoofing (header or query) that diverges from server-verified context
+    const headerOrgHint = req.header(ORG_CONTEXT_HEADER_NAME)?.trim();
+    const queryOrgHint =
+      typeof req.query.organizationId === 'string' ? req.query.organizationId.trim() : undefined;
+    const suppliedHint = headerOrgHint || queryOrgHint;
+    if (suppliedHint) {
+      const matchesActive =
+        auth.activeOrganization !== null &&
+        (suppliedHint === auth.activeOrganization.id ||
+          suppliedHint === auth.activeOrganization.slug);
+      if (!matchesActive) {
+        await recordSecurityAudit(config, {
+          req,
+          organizationId: auth.activeOrganization?.id ?? null,
+          eventType: 'CROSS_TENANT_ACCESS_DENIED',
+          targetType: 'organization',
+          targetId: sanitizeUntrustedText(suppliedHint, 80),
+          outcome: 'deny',
+          summary: `Blocked mismatched/spoofed client organization context "${sanitizeUntrustedText(suppliedHint, 80)}" for ${auth.user.email} (active org: ${auth.activeOrganization?.id ?? 'none'}).`
+        });
+        res.status(403).json({
+          ok: false,
+          apiVersion: 'v1',
+          requestId: auth.requestId,
+          errorCode: 'TENANT_CONTEXT_DENIED',
+          message:
+            'Requested organization context does not match your server-verified active organization. Switch organizations explicitly via /api/v1/auth/active-organization.'
+        });
+        return;
+      }
+    }
+
+    if (!auth.activeOrganization) {
+      await recordSecurityAudit(config, {
+        req,
+        organizationId: null,
+        eventType: 'TENANT_CONTEXT_MISSING',
+        targetType: 'http-request',
+        targetId: `${req.method} ${req.originalUrl}`,
+        outcome: 'deny',
+        summary: `Blocked tenant request for ${auth.user.email}: no active organization context.`
+      });
+      res.status(403).json({
+        ok: false,
+        apiVersion: 'v1',
+        requestId: auth.requestId,
+        errorCode: 'NO_ACTIVE_ORGANIZATION',
+        message: 'No active organization membership is assigned to this account.'
+      });
+      return;
+    }
+
+    if (auth.activeOrganization.status !== 'active') {
+      await recordSecurityAudit(config, {
+        req,
+        organizationId: auth.activeOrganization.id,
+        eventType: 'TENANT_ACCESS_DENIED_INACTIVE_ORG',
+        targetType: 'organization',
+        targetId: auth.activeOrganization.id,
+        outcome: 'deny',
+        summary: `Blocked tenant request for ${auth.user.email}: organization "${auth.activeOrganization.slug}" is "${auth.activeOrganization.status}".`
+      });
+      res.status(403).json({
+        ok: false,
+        apiVersion: 'v1',
+        requestId: auth.requestId,
+        errorCode: 'ORGANIZATION_NOT_ACTIVE',
+        message: `Organization "${auth.activeOrganization.slug}" is currently ${auth.activeOrganization.status} and cannot serve tenant requests.`
+      });
+      return;
+    }
+
+    const hasActiveMembership =
+      auth.activeMembership !== null &&
+      auth.activeMembership.organizationId === auth.activeOrganization.id &&
+      auth.activeMembership.status === 'active';
+
+    const hasValidBreakGlass =
+      auth.user.isPlatformAdmin &&
+      isBreakGlassGrantActive(auth.activeBreakGlass, config.now(), auth.activeOrganization.id);
+
+    if (!hasActiveMembership && !hasValidBreakGlass) {
+      if (auth.user.isPlatformAdmin && options.allowPlatformAdminWithoutBreakGlass) {
+        next();
+        return;
+      }
+      const isPlatformWithoutBg = auth.user.isPlatformAdmin;
+      await recordSecurityAudit(config, {
+        req,
+        organizationId: auth.activeOrganization.id,
+        eventType: isPlatformWithoutBg
+          ? 'PLATFORM_AMBIENT_TENANT_ACCESS_DENIED'
+          : 'TENANT_MEMBERSHIP_INACTIVE_DENIED',
+        targetType: 'organization',
+        targetId: auth.activeOrganization.id,
+        outcome: 'deny',
+        summary: isPlatformWithoutBg
+          ? `Platform Admin ${auth.user.email} denied ambient dataset access to "${auth.activeOrganization.slug}" without org-scoped break-glass.`
+          : `User ${auth.user.email} denied access to "${auth.activeOrganization.slug}": membership status is "${auth.activeMembership?.status ?? 'none'}".`
+      });
+      res.status(403).json({
+        ok: false,
+        apiVersion: 'v1',
+        requestId: auth.requestId,
+        errorCode: isPlatformWithoutBg ? 'FORBIDDEN' : 'MEMBERSHIP_NOT_ACTIVE',
+        message: isPlatformWithoutBg
+          ? 'Platform Administrators have no ambient access to tenant datasets without an active audited break-glass grant scoped to this organization.'
+          : 'Your membership in this organization is not active.'
+      });
+      return;
+    }
+
+    next();
   };
 }
 
@@ -506,6 +806,7 @@ export function requirePermission(
       roles: req.auth.user.roles,
       permission,
       activeBreakGlass: req.auth.activeBreakGlass,
+      targetOrganizationId: req.auth.activeOrganization?.id ?? null,
       actorUserId: req.auth.user.id,
       targetUserId: options.resolveTargetUserId?.(req),
       nowMs: config.now()
@@ -534,11 +835,12 @@ export function requirePermission(
     if (evalResult.viaBreakGlass) {
       await recordSecurityAudit(config, {
         req,
+        organizationId: req.auth.activeBreakGlass?.organizationId ?? req.auth.activeOrganization?.id ?? null,
         eventType: 'PLATFORM_BREAK_GLASS_ACCESSED',
         targetType: 'permission',
         targetId: permission,
         outcome: 'allow',
-        summary: `Platform Admin ${req.auth.user.email} exercised "${permission}" via break-glass ticket "${req.auth.activeBreakGlass?.ticketRef ?? 'unknown'}".`
+        summary: `Platform Admin ${req.auth.user.email} exercised "${permission}" on org ${req.auth.activeBreakGlass?.organizationId ?? 'unknown'} via break-glass ticket "${req.auth.activeBreakGlass?.ticketRef ?? 'unknown'}".`
       });
     }
 

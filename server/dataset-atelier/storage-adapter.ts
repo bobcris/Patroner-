@@ -15,8 +15,14 @@ import {
   type TechnicalPatternRecord
 } from '../../src/features/dataset-atelier/domain/types';
 import { computeDatasetIntegrityReport } from '../../src/features/dataset-atelier/domain/rules';
+import { CONTROLLED_ORG_ID, isValidUuid } from '../db/constants';
 
 export type BlobBucket = 'originals' | 'previews' | 'patterns';
+
+export interface TenantStorageContext {
+  readonly organizationId: string;
+  readonly userId?: string | null;
+}
 
 export interface StoredBlobMetadata {
   readonly sha256: string;
@@ -33,30 +39,61 @@ export interface BlobDiskVerificationSummary {
   readonly mismatchedPatternIds: readonly string[];
 }
 
+export type DatasetStorageMode = 'local-development-file-store' | 'postgresql-rls';
+
 export interface DatasetAtelierStorageAdapter {
-  readonly storageMode: 'local-development-file-store';
-  readStore(): DatasetAtelierStoreData;
-  writeStore(next: DatasetAtelierStoreData): void;
-  readGraphLayout(): GraphLayoutState;
-  writeGraphLayout(next: GraphLayoutState): void;
-  putBlob(bucket: BlobBucket, extension: string, buffer: Buffer): StoredBlobMetadata;
-  readBlob(bucket: BlobBucket, sha256: string, extension: string): Buffer | null;
-  blobExists(bucket: BlobBucket, sha256: string, extension: string): boolean;
-  verifyBlobsOnDisk(store: DatasetAtelierStoreData): {
-    readonly updatedStore: DatasetAtelierStoreData;
-    readonly summary: BlobDiskVerificationSummary;
-  };
-  buildExportManifest(store: DatasetAtelierStoreData): {
+  readonly storageMode: DatasetStorageMode;
+  readStore(ctx?: TenantStorageContext): Promise<DatasetAtelierStoreData> | DatasetAtelierStoreData;
+  writeStore(next: DatasetAtelierStoreData, ctx?: TenantStorageContext): Promise<void> | void;
+  readGraphLayout(ctx?: TenantStorageContext): Promise<GraphLayoutState> | GraphLayoutState;
+  writeGraphLayout(next: GraphLayoutState, ctx?: TenantStorageContext): Promise<void> | void;
+  putBlob(
+    bucket: BlobBucket,
+    extension: string,
+    buffer: Buffer,
+    ctx?: TenantStorageContext
+  ): Promise<StoredBlobMetadata> | StoredBlobMetadata;
+  readBlob(
+    bucket: BlobBucket,
+    sha256: string,
+    extension: string,
+    ctx?: TenantStorageContext
+  ): Promise<Buffer | null> | Buffer | null;
+  blobExists(
+    bucket: BlobBucket,
+    sha256: string,
+    extension: string,
+    ctx?: TenantStorageContext
+  ): Promise<boolean> | boolean;
+  verifyBlobsOnDisk(
+    store: DatasetAtelierStoreData,
+    ctx?: TenantStorageContext
+  ):
+    | Promise<{
+        readonly updatedStore: DatasetAtelierStoreData;
+        readonly summary: BlobDiskVerificationSummary;
+      }>
+    | {
+        readonly updatedStore: DatasetAtelierStoreData;
+        readonly summary: BlobDiskVerificationSummary;
+      };
+  buildExportManifest(
+    store: DatasetAtelierStoreData,
+    ctx?: TenantStorageContext
+  ): {
     readonly manifest: Record<string, unknown>;
     readonly manifestSha256: string;
   };
 }
 
-export function createInitialStoreData(nowIso = new Date().toISOString()): DatasetAtelierStoreData {
+export function createInitialStoreData(
+  nowIso = new Date().toISOString(),
+  datasetCode: 'PGQ-001' = 'PGQ-001'
+): DatasetAtelierStoreData {
   return {
     schemaVersion: DATASET_ATELIER_SCHEMA_VERSION,
     dataset: {
-      id: 'PGQ-001',
+      id: datasetCode,
       name: 'PATRONER OWNED GARMENT BENCHMARK',
       version: '1.0',
       schemaVersion: DATASET_ATELIER_SCHEMA_VERSION,
@@ -82,9 +119,12 @@ export function createInitialStoreData(nowIso = new Date().toISOString()): Datas
   };
 }
 
-export function createInitialGraphLayout(nowIso = new Date().toISOString()): GraphLayoutState {
+export function createInitialGraphLayout(
+  nowIso = new Date().toISOString(),
+  datasetCode = 'PGQ-001'
+): GraphLayoutState {
   return {
-    datasetId: 'PGQ-001',
+    datasetId: datasetCode,
     layoutVersion: 1,
     activePreset: 'hierarchical',
     nodePositions: {},
@@ -125,60 +165,185 @@ export function patternFormatToExtension(format: TechnicalPatternFormat): string
   }
 }
 
-const ALLOWED_EXTENSIONS = new Set(['jpg', 'png', 'webp', 'pdf', 'svg', 'dxf', 'ai', 'bin']);
-const SHA256_REGEX = /^[a-f0-9]{64}$/;
+export const ALLOWED_BLOB_EXTENSIONS = new Set([
+  'jpg',
+  'png',
+  'webp',
+  'pdf',
+  'svg',
+  'dxf',
+  'ai',
+  'bin'
+]);
+export const SHA256_HEX_REGEX = /^[a-f0-9]{64}$/;
+
+export function buildDatasetExportManifest(params: {
+  readonly store: DatasetAtelierStoreData;
+  readonly storageMode: DatasetStorageMode;
+  readonly organizationId?: string | null;
+}): {
+  readonly manifest: Record<string, unknown>;
+  readonly manifestSha256: string;
+} {
+  const { store, storageMode, organizationId } = params;
+  const integrity = computeDatasetIntegrityReport(store, { verifiedFilesOnDisk: false });
+  const isPgRls = storageMode === 'postgresql-rls';
+  const manifestBody = {
+    schemaVersion: DATASET_ATELIER_SCHEMA_VERSION,
+    exportedAt: new Date().toISOString(),
+    storageMode,
+    organizationId: organizationId ?? CONTROLLED_ORG_ID,
+    securityPosture: {
+      authenticationImplemented: true,
+      serverEnforcedRbac: true,
+      tenantIsolationImplemented: isPgRls,
+      postgresRlsActive: isPgRls,
+      secureMultiUserReviewerIsolation: true,
+      qualificationEstablished: false
+    },
+    dataset: store.dataset,
+    collections: store.collections,
+    garments: store.garments,
+    evidenceImages: store.evidenceImages.map(e => ({
+      id: e.id,
+      garmentId: e.garmentId,
+      evidenceLevel: e.evidenceLevel,
+      revision: e.revision,
+      viewType: e.viewType,
+      originalFileName: e.originalFileName,
+      detectedMimeType: e.detectedMimeType,
+      width: e.width,
+      height: e.height,
+      originalSizeBytes: e.originalSizeBytes,
+      originalSha256: e.originalSha256,
+      previewSha256: e.previewSha256,
+      previewMetadataStripped: e.previewMetadataStripped,
+      sourceIdentity: e.sourceIdentity,
+      captureDate: e.captureDate,
+      uploadedAt: e.uploadedAt,
+      uploadedBy: e.uploadedBy,
+      rightsDeclaration: e.rightsDeclaration,
+      integrityState: e.integrityState
+    })),
+    technicalPatterns: store.technicalPatterns.map((p: TechnicalPatternRecord) => ({
+      id: p.id,
+      garmentId: p.garmentId,
+      classification: p.classification,
+      authorityLevel: p.authorityLevel,
+      isE3GroundTruth: p.isE3GroundTruth,
+      sourceFormat: p.sourceFormat,
+      originalFileName: p.originalFileName,
+      fileSizeBytes: p.fileSizeBytes,
+      sha256: p.sha256,
+      revision: p.revision,
+      sourceAttribution: p.sourceAttribution,
+      approvalState: p.approvalState,
+      approvalDate: p.approvalDate,
+      sizeRange: p.sizeRange,
+      units: p.units,
+      createdAt: p.createdAt,
+      createdBy: p.createdBy
+    })),
+    annotations: store.annotations,
+    adjudications: store.adjudications,
+    benchmarkPartitions: store.benchmarkPartitions,
+    snapshots: store.snapshots,
+    integritySummary: {
+      totalGarments: integrity.totalGarments,
+      activeGarments: integrity.activeGarments,
+      totalEvidenceImages: integrity.totalEvidenceImages,
+      garmentsEligibleForBenchmark: integrity.garmentsEligibleForBenchmark,
+      duplicateDigestCount: integrity.duplicateDigestCount,
+      brokenReferenceCount: integrity.brokenReferenceCount,
+      exportReady: integrity.exportReady,
+      qualificationEstablished: false
+    }
+  };
+
+  const canonicalJson = JSON.stringify(manifestBody);
+  const manifestSha256 = crypto.createHash('sha256').update(canonicalJson).digest('hex');
+
+  return {
+    manifest: {
+      ...manifestBody,
+      manifestSha256
+    },
+    manifestSha256
+  };
+}
+
+interface ResolvedTenantPaths {
+  readonly rootDir: string;
+  readonly storeFilePath: string;
+  readonly layoutFilePath: string;
+  readonly bucketDirs: Record<BlobBucket, string>;
+}
 
 /**
  * Atomic, path-confined local development file-system storage adapter for Dataset Atelier.
  *
- * Strictly separates:
- * - `store.json` (authoritative PGQ-001 records, provenance, E1/E2/E3 metadata, audit log)
- * - `graph-layout.json` (node coordinates and canvas viewport only)
- * - `blobs/originals/` (immutable unmodified E1 uploads addressed by SHA-256)
- * - `blobs/previews/` (metadata-stripped E1 preview images addressed by SHA-256)
- * - `blobs/patterns/` (Technical Pattern Vault artifacts addressed by SHA-256)
+ * Preserves the legacy `.patroner-local-data/dataset-atelier/` directory layout for the
+ * single controlled organization (`org_patroner_atelier`) while strictly partitioning any
+ * additional organization UUIDs into isolated `tenants/<orgUuid>/` subdirectories.
  */
 export class LocalFileDatasetStorageAdapter implements DatasetAtelierStorageAdapter {
   readonly storageMode = 'local-development-file-store' as const;
   private readonly baseDir: string;
-  private readonly storeFilePath: string;
-  private readonly layoutFilePath: string;
-  private readonly bucketDirs: Record<BlobBucket, string>;
 
   constructor(baseDirOverride?: string) {
-    const resolvedBase = path.resolve(
+    this.baseDir = path.resolve(
       baseDirOverride ??
         process.env.PATRONER_DATASET_STORE_DIR ??
         path.resolve(process.cwd(), '.patroner-local-data', 'dataset-atelier')
     );
-    this.baseDir = resolvedBase;
-    this.storeFilePath = path.resolve(resolvedBase, 'store.json');
-    this.layoutFilePath = path.resolve(resolvedBase, 'graph-layout.json');
-    this.bucketDirs = {
-      originals: path.resolve(resolvedBase, 'blobs', 'originals'),
-      previews: path.resolve(resolvedBase, 'blobs', 'previews'),
-      patterns: path.resolve(resolvedBase, 'blobs', 'patterns')
-    };
-
-    this.ensureDirectories();
+    this.ensureDirectoriesFor(this.resolveTenantPaths());
   }
 
-  private ensureDirectories(): void {
-    fs.mkdirSync(this.baseDir, { recursive: true, mode: 0o700 });
-    for (const dir of Object.values(this.bucketDirs)) {
+  private resolveTenantPaths(ctx?: TenantStorageContext): ResolvedTenantPaths {
+    let rootDir = this.baseDir;
+    if (ctx && ctx.organizationId && ctx.organizationId !== CONTROLLED_ORG_ID) {
+      if (!isValidUuid(ctx.organizationId)) {
+        throw new Error('Invalid organization UUID for tenant-scoped local storage.');
+      }
+      rootDir = path.resolve(this.baseDir, 'tenants', ctx.organizationId);
+      if (!rootDir.startsWith(this.baseDir + path.sep)) {
+        throw new Error('Tenant storage root escaped confined base directory.');
+      }
+    }
+
+    return {
+      rootDir,
+      storeFilePath: path.resolve(rootDir, 'store.json'),
+      layoutFilePath: path.resolve(rootDir, 'graph-layout.json'),
+      bucketDirs: {
+        originals: path.resolve(rootDir, 'blobs', 'originals'),
+        previews: path.resolve(rootDir, 'blobs', 'previews'),
+        patterns: path.resolve(rootDir, 'blobs', 'patterns')
+      }
+    };
+  }
+
+  private ensureDirectoriesFor(paths: ResolvedTenantPaths): void {
+    fs.mkdirSync(paths.rootDir, { recursive: true, mode: 0o700 });
+    for (const dir of Object.values(paths.bucketDirs)) {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
   }
 
-  private resolveConfinedBlobPath(bucket: BlobBucket, sha256: string, extension: string): string {
+  private resolveConfinedBlobPath(
+    paths: ResolvedTenantPaths,
+    bucket: BlobBucket,
+    sha256: string,
+    extension: string
+  ): string {
     const cleanExt = extension.toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (!SHA256_REGEX.test(sha256)) {
+    if (!SHA256_HEX_REGEX.test(sha256)) {
       throw new Error('Invalid SHA-256 digest format for blob access.');
     }
-    if (!ALLOWED_EXTENSIONS.has(cleanExt)) {
+    if (!ALLOWED_BLOB_EXTENSIONS.has(cleanExt)) {
       throw new Error(`Unsupported storage blob extension "${extension}".`);
     }
-    const bucketDir = this.bucketDirs[bucket];
+    const bucketDir = paths.bucketDirs[bucket];
     const targetPath = path.resolve(bucketDir, `${sha256}.${cleanExt}`);
     if (!targetPath.startsWith(bucketDir + path.sep)) {
       throw new Error('Blob path escaped confined storage directory.');
@@ -186,26 +351,27 @@ export class LocalFileDatasetStorageAdapter implements DatasetAtelierStorageAdap
     return targetPath;
   }
 
-  private writeAtomicJson(targetPath: string, payload: unknown): void {
-    this.ensureDirectories();
-    if (!targetPath.startsWith(this.baseDir + path.sep)) {
+  private writeAtomicJson(paths: ResolvedTenantPaths, targetPath: string, payload: unknown): void {
+    this.ensureDirectoriesFor(paths);
+    if (!targetPath.startsWith(paths.rootDir + path.sep)) {
       throw new Error('JSON write target escaped confined base directory.');
     }
     const tmpName = `${path.basename(targetPath)}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
-    const tmpPath = path.resolve(this.baseDir, tmpName);
+    const tmpPath = path.resolve(paths.rootDir, tmpName);
     const serialized = JSON.stringify(payload, null, 2);
     fs.writeFileSync(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmpPath, targetPath);
   }
 
-  readStore(): DatasetAtelierStoreData {
-    this.ensureDirectories();
-    if (!fs.existsSync(this.storeFilePath)) {
+  readStore(ctx?: TenantStorageContext): DatasetAtelierStoreData {
+    const paths = this.resolveTenantPaths(ctx);
+    this.ensureDirectoriesFor(paths);
+    if (!fs.existsSync(paths.storeFilePath)) {
       const initial = createInitialStoreData();
-      this.writeAtomicJson(this.storeFilePath, initial);
+      this.writeAtomicJson(paths, paths.storeFilePath, initial);
       return initial;
     }
-    const raw = fs.readFileSync(this.storeFilePath, 'utf8');
+    const raw = fs.readFileSync(paths.storeFilePath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<DatasetAtelierStoreData>;
     const fallback = createInitialStoreData();
     return {
@@ -230,18 +396,20 @@ export class LocalFileDatasetStorageAdapter implements DatasetAtelierStorageAdap
     };
   }
 
-  writeStore(next: DatasetAtelierStoreData): void {
-    this.writeAtomicJson(this.storeFilePath, next);
+  writeStore(next: DatasetAtelierStoreData, ctx?: TenantStorageContext): void {
+    const paths = this.resolveTenantPaths(ctx);
+    this.writeAtomicJson(paths, paths.storeFilePath, next);
   }
 
-  readGraphLayout(): GraphLayoutState {
-    this.ensureDirectories();
-    if (!fs.existsSync(this.layoutFilePath)) {
+  readGraphLayout(ctx?: TenantStorageContext): GraphLayoutState {
+    const paths = this.resolveTenantPaths(ctx);
+    this.ensureDirectoriesFor(paths);
+    if (!fs.existsSync(paths.layoutFilePath)) {
       const initial = createInitialGraphLayout();
-      this.writeAtomicJson(this.layoutFilePath, initial);
+      this.writeAtomicJson(paths, paths.layoutFilePath, initial);
       return initial;
     }
-    const raw = fs.readFileSync(this.layoutFilePath, 'utf8');
+    const raw = fs.readFileSync(paths.layoutFilePath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<GraphLayoutState>;
     const fallback = createInitialGraphLayout();
     return {
@@ -263,14 +431,21 @@ export class LocalFileDatasetStorageAdapter implements DatasetAtelierStorageAdap
     };
   }
 
-  writeGraphLayout(next: GraphLayoutState): void {
-    this.writeAtomicJson(this.layoutFilePath, next);
+  writeGraphLayout(next: GraphLayoutState, ctx?: TenantStorageContext): void {
+    const paths = this.resolveTenantPaths(ctx);
+    this.writeAtomicJson(paths, paths.layoutFilePath, next);
   }
 
-  putBlob(bucket: BlobBucket, extension: string, buffer: Buffer): StoredBlobMetadata {
-    this.ensureDirectories();
+  putBlob(
+    bucket: BlobBucket,
+    extension: string,
+    buffer: Buffer,
+    ctx?: TenantStorageContext
+  ): StoredBlobMetadata {
+    const paths = this.resolveTenantPaths(ctx);
+    this.ensureDirectoriesFor(paths);
     const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
-    const targetPath = this.resolveConfinedBlobPath(bucket, sha256, extension);
+    const targetPath = this.resolveConfinedBlobPath(paths, bucket, sha256, extension);
     if (!fs.existsSync(targetPath)) {
       const tmpPath = `${targetPath}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
       fs.writeFileSync(tmpPath, buffer, { mode: 0o600 });
@@ -283,9 +458,15 @@ export class LocalFileDatasetStorageAdapter implements DatasetAtelierStorageAdap
     };
   }
 
-  readBlob(bucket: BlobBucket, sha256: string, extension: string): Buffer | null {
+  readBlob(
+    bucket: BlobBucket,
+    sha256: string,
+    extension: string,
+    ctx?: TenantStorageContext
+  ): Buffer | null {
     try {
-      const targetPath = this.resolveConfinedBlobPath(bucket, sha256, extension);
+      const paths = this.resolveTenantPaths(ctx);
+      const targetPath = this.resolveConfinedBlobPath(paths, bucket, sha256, extension);
       if (!fs.existsSync(targetPath)) return null;
       return fs.readFileSync(targetPath);
     } catch {
@@ -293,16 +474,25 @@ export class LocalFileDatasetStorageAdapter implements DatasetAtelierStorageAdap
     }
   }
 
-  blobExists(bucket: BlobBucket, sha256: string, extension: string): boolean {
+  blobExists(
+    bucket: BlobBucket,
+    sha256: string,
+    extension: string,
+    ctx?: TenantStorageContext
+  ): boolean {
     try {
-      const targetPath = this.resolveConfinedBlobPath(bucket, sha256, extension);
+      const paths = this.resolveTenantPaths(ctx);
+      const targetPath = this.resolveConfinedBlobPath(paths, bucket, sha256, extension);
       return fs.existsSync(targetPath);
     } catch {
       return false;
     }
   }
 
-  verifyBlobsOnDisk(store: DatasetAtelierStoreData): {
+  verifyBlobsOnDisk(
+    store: DatasetAtelierStoreData,
+    ctx?: TenantStorageContext
+  ): {
     readonly updatedStore: DatasetAtelierStoreData;
     readonly summary: BlobDiskVerificationSummary;
   } {
@@ -313,8 +503,8 @@ export class LocalFileDatasetStorageAdapter implements DatasetAtelierStorageAdap
 
     const updatedEvidence: EvidenceImageRecord[] = store.evidenceImages.map(img => {
       const ext = mimeToExtension(img.detectedMimeType);
-      const origBuf = this.readBlob('originals', img.originalSha256, ext);
-      const prevBuf = this.readBlob('previews', img.previewSha256, ext);
+      const origBuf = this.readBlob('originals', img.originalSha256, ext, ctx);
+      const prevBuf = this.readBlob('previews', img.previewSha256, ext, ctx);
 
       if (!origBuf || !prevBuf) {
         missingEvidenceIds.push(img.id);
@@ -336,7 +526,7 @@ export class LocalFileDatasetStorageAdapter implements DatasetAtelierStorageAdap
       if (!pat.sha256) continue;
       checkedPatternCount += 1;
       const ext = patternFormatToExtension(pat.sourceFormat);
-      const buf = this.readBlob('patterns', pat.sha256, ext);
+      const buf = this.readBlob('patterns', pat.sha256, ext, ctx);
       if (!buf) {
         missingPatternIds.push(pat.id);
       } else {
@@ -365,90 +555,17 @@ export class LocalFileDatasetStorageAdapter implements DatasetAtelierStorageAdap
     };
   }
 
-  buildExportManifest(store: DatasetAtelierStoreData): {
+  buildExportManifest(
+    store: DatasetAtelierStoreData,
+    ctx?: TenantStorageContext
+  ): {
     readonly manifest: Record<string, unknown>;
     readonly manifestSha256: string;
   } {
-    const integrity = computeDatasetIntegrityReport(store, { verifiedFilesOnDisk: false });
-    const manifestBody = {
-      schemaVersion: DATASET_ATELIER_SCHEMA_VERSION,
-      exportedAt: new Date().toISOString(),
+    return buildDatasetExportManifest({
+      store,
       storageMode: this.storageMode,
-      securityPosture: {
-        authenticationImplemented: true,
-        serverEnforcedRbac: true,
-        tenantIsolationImplemented: false,
-        secureMultiUserReviewerIsolation: true,
-        qualificationEstablished: false
-      },
-      dataset: store.dataset,
-      collections: store.collections,
-      garments: store.garments,
-      evidenceImages: store.evidenceImages.map(e => ({
-        id: e.id,
-        garmentId: e.garmentId,
-        evidenceLevel: e.evidenceLevel,
-        revision: e.revision,
-        viewType: e.viewType,
-        originalFileName: e.originalFileName,
-        detectedMimeType: e.detectedMimeType,
-        width: e.width,
-        height: e.height,
-        originalSizeBytes: e.originalSizeBytes,
-        originalSha256: e.originalSha256,
-        previewSha256: e.previewSha256,
-        previewMetadataStripped: e.previewMetadataStripped,
-        sourceIdentity: e.sourceIdentity,
-        captureDate: e.captureDate,
-        uploadedAt: e.uploadedAt,
-        uploadedBy: e.uploadedBy,
-        rightsDeclaration: e.rightsDeclaration,
-        integrityState: e.integrityState
-      })),
-      technicalPatterns: store.technicalPatterns.map((p: TechnicalPatternRecord) => ({
-        id: p.id,
-        garmentId: p.garmentId,
-        classification: p.classification,
-        authorityLevel: p.authorityLevel,
-        isE3GroundTruth: p.isE3GroundTruth,
-        sourceFormat: p.sourceFormat,
-        originalFileName: p.originalFileName,
-        fileSizeBytes: p.fileSizeBytes,
-        sha256: p.sha256,
-        revision: p.revision,
-        sourceAttribution: p.sourceAttribution,
-        approvalState: p.approvalState,
-        approvalDate: p.approvalDate,
-        sizeRange: p.sizeRange,
-        units: p.units,
-        createdAt: p.createdAt,
-        createdBy: p.createdBy
-      })),
-      annotations: store.annotations,
-      adjudications: store.adjudications,
-      benchmarkPartitions: store.benchmarkPartitions,
-      snapshots: store.snapshots,
-      integritySummary: {
-        totalGarments: integrity.totalGarments,
-        activeGarments: integrity.activeGarments,
-        totalEvidenceImages: integrity.totalEvidenceImages,
-        garmentsEligibleForBenchmark: integrity.garmentsEligibleForBenchmark,
-        duplicateDigestCount: integrity.duplicateDigestCount,
-        brokenReferenceCount: integrity.brokenReferenceCount,
-        exportReady: integrity.exportReady,
-        qualificationEstablished: false
-      }
-    };
-
-    const canonicalJson = JSON.stringify(manifestBody);
-    const manifestSha256 = crypto.createHash('sha256').update(canonicalJson).digest('hex');
-
-    return {
-      manifest: {
-        ...manifestBody,
-        manifestSha256
-      },
-      manifestSha256
-    };
+      organizationId: ctx?.organizationId ?? CONTROLLED_ORG_ID
+    });
   }
 }

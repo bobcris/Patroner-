@@ -217,6 +217,7 @@ test('PF-01 RBAC Matrix: exhaustive 7 roles x 27 permissions verification + brea
   const activeBg: BreakGlassGrantRecord = {
     id: 'bg_1',
     userId: 'u_pa',
+    organizationId: '10000000-0000-4000-8000-000000000001',
     ticketRef: 'INC-2026-001',
     reason: 'Emergency incident investigation',
     grantedAt: '2026-12-03T10:00:00.000Z',
@@ -307,6 +308,7 @@ test('PF-01 RBAC Matrix: exhaustive 7 roles x 27 permissions verification + brea
     displayName: id,
     passwordHash: '$argon2id$v=19$m=512,t=1,p=1$aaa$bbb',
     status: 'active',
+    isPlatformAdmin: roles.includes('platform_admin'),
     roles,
     totpEnabled: false,
     totpSecretEncrypted: null,

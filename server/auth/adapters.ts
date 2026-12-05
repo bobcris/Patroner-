@@ -6,30 +6,93 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type {
-  BreakGlassGrantRecord,
-  IdentityAdapterMode,
-  IdentityRepository,
-  SecurityAuditEventRecord,
-  SessionRecord,
-  UserAccountRecord
+import {
+  CONTROLLED_ORG_DISPLAY_NAME,
+  CONTROLLED_ORG_ID,
+  CONTROLLED_ORG_SLUG
+} from '../db/constants';
+import {
+  extractTenantRoles,
+  type BreakGlassGrantRecord,
+  type IdentityAdapterMode,
+  type IdentityRepository,
+  type MembershipStatus,
+  type OrganizationLifecycleStatus,
+  type OrganizationMembershipRecord,
+  type OrganizationRecord,
+  type SecurityAuditEventRecord,
+  type SessionRecord,
+  type UserAccountRecord
 } from './types';
 
 interface PersistedIdentitySnapshot {
-  readonly schemaVersion: '1.0';
+  readonly schemaVersion: '2.0';
+  readonly organizations: readonly OrganizationRecord[];
+  readonly memberships: readonly OrganizationMembershipRecord[];
   readonly users: readonly UserAccountRecord[];
   readonly sessions: readonly SessionRecord[];
   readonly breakGlassGrants: readonly BreakGlassGrantRecord[];
   readonly auditEvents: readonly SecurityAuditEventRecord[];
 }
 
-function emptySnapshot(): PersistedIdentitySnapshot {
+export function createControlledBootstrapOrganizationRecord(
+  nowIso = new Date().toISOString()
+): OrganizationRecord {
   return {
-    schemaVersion: '1.0',
+    id: CONTROLLED_ORG_ID,
+    slug: CONTROLLED_ORG_SLUG,
+    displayName: CONTROLLED_ORG_DISPLAY_NAME,
+    status: 'active',
+    strictAdjudicatorSod: true,
+    storageQuotaBytes: 10 * 1024 * 1024 * 1024,
+    garmentQuota: 1000,
+    retentionDays: 365,
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+}
+
+function emptySnapshot(nowIso = new Date().toISOString()): PersistedIdentitySnapshot {
+  return {
+    schemaVersion: '2.0',
+    organizations: [createControlledBootstrapOrganizationRecord(nowIso)],
+    memberships: [],
     users: [],
     sessions: [],
     breakGlassGrants: [],
     auditEvents: []
+  };
+}
+
+function normalizeUserRecord(raw: UserAccountRecord): UserAccountRecord {
+  const isPlatformAdmin =
+    typeof raw.isPlatformAdmin === 'boolean'
+      ? raw.isPlatformAdmin
+      : raw.roles.includes('platform_admin');
+  return {
+    ...raw,
+    isPlatformAdmin
+  };
+}
+
+function normalizeSessionRecord(raw: SessionRecord): SessionRecord {
+  return {
+    ...raw,
+    activeOrganizationId: raw.activeOrganizationId ?? null
+  };
+}
+
+function normalizeBreakGlassRecord(raw: BreakGlassGrantRecord): BreakGlassGrantRecord {
+  return {
+    ...raw,
+    organizationId: raw.organizationId || CONTROLLED_ORG_ID
+  };
+}
+
+function normalizeAuditRecord(raw: SecurityAuditEventRecord): SecurityAuditEventRecord {
+  return {
+    ...raw,
+    organizationId: raw.organizationId ?? null
   };
 }
 
@@ -58,7 +121,7 @@ export function assertIdentityAdapterSafeForMode(params: {
   if (!params.repository.isProductionSafe) {
     throw new ProductionIdentityAdapterError(
       `Production startup refused: identity adapter "${params.repository.adapterMode}" is NOT production-safe. ` +
-        'Configure a production-safe PostgreSQL identity repository (PF-04) before running with NODE_ENV=production.'
+        'Configure a least-privilege PostgreSQL 16+ identity repository (PF-02) before running with NODE_ENV=production.'
     );
   }
 
@@ -70,17 +133,126 @@ export function assertIdentityAdapterSafeForMode(params: {
 }
 
 /**
- * Isolated in-memory identity repository for unit and integration tests.
+ * Isolated in-memory identity & tenancy repository for unit and integration tests.
  * Marked `isProductionSafe: false` so production startup always refuses it.
  */
 export class InMemoryTestIdentityRepository implements IdentityRepository {
   readonly adapterMode: IdentityAdapterMode = 'isolated-test-memory';
   readonly isProductionSafe = false;
 
+  private organizations: OrganizationRecord[] = [createControlledBootstrapOrganizationRecord()];
+  private memberships: OrganizationMembershipRecord[] = [];
   private users: UserAccountRecord[] = [];
   private sessions: SessionRecord[] = [];
   private breakGlassGrants: BreakGlassGrantRecord[] = [];
   private auditEvents: SecurityAuditEventRecord[] = [];
+
+  async listOrganizations(): Promise<readonly OrganizationRecord[]> {
+    return this.organizations.map(o => ({ ...o }));
+  }
+
+  async findOrganizationById(organizationId: string): Promise<OrganizationRecord | null> {
+    return this.organizations.find(o => o.id === organizationId) ?? null;
+  }
+
+  async findOrganizationBySlug(slug: string): Promise<OrganizationRecord | null> {
+    return this.organizations.find(o => o.slug === slug) ?? null;
+  }
+
+  async createOrganization(org: OrganizationRecord): Promise<OrganizationRecord> {
+    if (this.organizations.some(o => o.slug === org.slug || o.id === org.id)) {
+      throw new Error('ORGANIZATION_ALREADY_EXISTS');
+    }
+    this.organizations.push(org);
+    return org;
+  }
+
+  async updateOrganizationStatus(
+    organizationId: string,
+    status: OrganizationLifecycleStatus,
+    updatedAt: string
+  ): Promise<OrganizationRecord | null> {
+    const idx = this.organizations.findIndex(o => o.id === organizationId);
+    if (idx === -1) return null;
+    const updated: OrganizationRecord = {
+      ...this.organizations[idx],
+      status,
+      updatedAt
+    };
+    this.organizations[idx] = updated;
+    return updated;
+  }
+
+  async ensureControlledBootstrapOrganization(): Promise<OrganizationRecord> {
+    const existing =
+      this.organizations.find(o => o.id === CONTROLLED_ORG_ID) ??
+      this.organizations.find(o => o.slug === CONTROLLED_ORG_SLUG);
+    if (existing) return existing;
+    const created = createControlledBootstrapOrganizationRecord();
+    this.organizations.push(created);
+    return created;
+  }
+
+  async listMembershipsForUser(userId: string): Promise<readonly OrganizationMembershipRecord[]> {
+    return this.memberships.filter(m => m.userId === userId).map(m => ({ ...m, roles: [...m.roles] }));
+  }
+
+  async listMembershipsForOrganization(
+    organizationId: string
+  ): Promise<readonly OrganizationMembershipRecord[]> {
+    return this.memberships
+      .filter(m => m.organizationId === organizationId)
+      .map(m => ({ ...m, roles: [...m.roles] }));
+  }
+
+  async findMembership(
+    organizationId: string,
+    userId: string
+  ): Promise<OrganizationMembershipRecord | null> {
+    const found = this.memberships.find(
+      m => m.organizationId === organizationId && m.userId === userId
+    );
+    return found ? { ...found, roles: [...found.roles] } : null;
+  }
+
+  async upsertMembership(
+    membership: OrganizationMembershipRecord
+  ): Promise<OrganizationMembershipRecord> {
+    const idx = this.memberships.findIndex(
+      m => m.organizationId === membership.organizationId && m.userId === membership.userId
+    );
+    if (idx >= 0) {
+      const updated: OrganizationMembershipRecord = {
+        ...this.memberships[idx],
+        status: membership.status,
+        roles: [...membership.roles],
+        updatedAt: membership.updatedAt
+      };
+      this.memberships[idx] = updated;
+      return updated;
+    }
+    this.memberships.push({ ...membership, roles: [...membership.roles] });
+    return membership;
+  }
+
+  async updateMembershipStatus(
+    organizationId: string,
+    userId: string,
+    status: MembershipStatus,
+    updatedAt: string
+  ): Promise<OrganizationMembershipRecord | null> {
+    const idx = this.memberships.findIndex(
+      m => m.organizationId === organizationId && m.userId === userId
+    );
+    if (idx === -1) return null;
+    const updated: OrganizationMembershipRecord = {
+      ...this.memberships[idx],
+      status,
+      updatedAt
+    };
+    this.memberships[idx] = updated;
+    return updated;
+  }
 
   async countUsers(): Promise<number> {
     return this.users.length;
@@ -99,11 +271,12 @@ export class InMemoryTestIdentityRepository implements IdentityRepository {
   }
 
   async createUser(user: UserAccountRecord): Promise<UserAccountRecord> {
-    if (this.users.some(u => u.normalizedEmail === user.normalizedEmail)) {
+    const normalized = normalizeUserRecord(user);
+    if (this.users.some(u => u.normalizedEmail === normalized.normalizedEmail)) {
       throw new Error('EMAIL_ALREADY_EXISTS');
     }
-    this.users.push(user);
-    return user;
+    this.users.push(normalized);
+    return normalized;
   }
 
   async claimInitialPlatformAdmin(
@@ -112,8 +285,9 @@ export class InMemoryTestIdentityRepository implements IdentityRepository {
     if (this.users.length > 0) {
       return { claimed: false };
     }
-    this.users.push(user);
-    return { claimed: true, user };
+    const normalized = normalizeUserRecord(user);
+    this.users.push(normalized);
+    return { claimed: true, user: normalized };
   }
 
   async updateUser(
@@ -122,14 +296,15 @@ export class InMemoryTestIdentityRepository implements IdentityRepository {
   ): Promise<UserAccountRecord | null> {
     const idx = this.users.findIndex(u => u.id === userId);
     if (idx === -1) return null;
-    const updated = updater(this.users[idx]);
+    const updated = normalizeUserRecord(updater(this.users[idx]));
     this.users[idx] = updated;
     return updated;
   }
 
   async createSession(session: SessionRecord): Promise<SessionRecord> {
-    this.sessions.push(session);
-    return session;
+    const normalized = normalizeSessionRecord(session);
+    this.sessions.push(normalized);
+    return normalized;
   }
 
   async findSessionByTokenHash(tokenHash: string): Promise<SessionRecord | null> {
@@ -156,7 +331,7 @@ export class InMemoryTestIdentityRepository implements IdentityRepository {
   ): Promise<SessionRecord | null> {
     const idx = this.sessions.findIndex(s => s.id === sessionId);
     if (idx === -1) return null;
-    const updated = updater(this.sessions[idx]);
+    const updated = normalizeSessionRecord(updater(this.sessions[idx]));
     this.sessions[idx] = updated;
     return updated;
   }
@@ -186,25 +361,41 @@ export class InMemoryTestIdentityRepository implements IdentityRepository {
   }
 
   async createBreakGlassGrant(grant: BreakGlassGrantRecord): Promise<BreakGlassGrantRecord> {
-    this.breakGlassGrants.push(grant);
-    return grant;
+    const normalized = normalizeBreakGlassRecord(grant);
+    this.breakGlassGrants.push(normalized);
+    return normalized;
   }
 
   async findActiveBreakGlassForUser(
     userId: string,
-    nowIso: string
+    nowIso: string,
+    organizationId?: string
   ): Promise<BreakGlassGrantRecord | null> {
     const nowMs = Date.parse(nowIso);
     const active = this.breakGlassGrants
-      .filter(g => g.userId === userId && g.revokedAt === null && Date.parse(g.expiresAt) > nowMs)
+      .filter(
+        g =>
+          g.userId === userId &&
+          g.revokedAt === null &&
+          Date.parse(g.expiresAt) > nowMs &&
+          (!organizationId || g.organizationId === organizationId)
+      )
       .sort((a, b) => Date.parse(b.grantedAt) - Date.parse(a.grantedAt));
     return active[0] ?? null;
   }
 
-  async revokeBreakGlassForUser(userId: string, revokedAt: string): Promise<number> {
+  async revokeBreakGlassForUser(
+    userId: string,
+    revokedAt: string,
+    organizationId?: string
+  ): Promise<number> {
     let count = 0;
     this.breakGlassGrants = this.breakGlassGrants.map(g => {
-      if (g.userId === userId && g.revokedAt === null) {
+      if (
+        g.userId === userId &&
+        g.revokedAt === null &&
+        (!organizationId || g.organizationId === organizationId)
+      ) {
         count += 1;
         return { ...g, revokedAt };
       }
@@ -214,21 +405,38 @@ export class InMemoryTestIdentityRepository implements IdentityRepository {
   }
 
   async appendAuditEvent(event: SecurityAuditEventRecord): Promise<SecurityAuditEventRecord> {
-    this.auditEvents.push(event);
-    return event;
+    const normalized = normalizeAuditRecord(event);
+    this.auditEvents.push(normalized);
+    return normalized;
   }
 
-  async listAuditEvents(limit = 200): Promise<readonly SecurityAuditEventRecord[]> {
-    const bounded = Math.max(1, Math.min(limit, 1000));
-    return this.auditEvents.slice(-bounded).reverse();
+  async listAuditEvents(
+    options: {
+      readonly organizationId?: string | null;
+      readonly includePlatform?: boolean;
+      readonly limit?: number;
+    } = {}
+  ): Promise<readonly SecurityAuditEventRecord[]> {
+    const limit = Math.max(1, Math.min(options.limit ?? 200, 1000));
+    const filtered = this.auditEvents.filter(e => {
+      if (options.organizationId) {
+        return e.organizationId === options.organizationId || (options.includePlatform && e.organizationId === null);
+      }
+      if (options.includePlatform) {
+        return e.organizationId === null;
+      }
+      return true;
+    });
+    return filtered.slice(-limit).reverse();
   }
 }
 
 /**
- * Development-only local file identity repository.
+ * Development-only local file identity & tenancy repository.
  * - Uses atomic write-temp + rename and `0o600` file permissions.
  * - Marked `isProductionSafe: false` so production startup REFUSES to operate with it.
- * - Scheduled to be replaced by PostgreSQL 16+ repository in PF-04.
+ * - Automatically seeds `org_patroner_atelier` idempotently and migrates legacy PF-01 v1.0 snapshots
+ *   in memory without destroying source data.
  */
 export class LocalDevFileIdentityRepository implements IdentityRepository {
   readonly adapterMode: IdentityAdapterMode = 'development-local-file';
@@ -256,12 +464,54 @@ export class LocalDevFileIdentityRepository implements IdentityRepository {
     }
     const raw = fs.readFileSync(this.storeFilePath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<PersistedIdentitySnapshot>;
+    const users = Array.isArray(parsed.users) ? parsed.users.map(normalizeUserRecord) : [];
+    const organizations =
+      Array.isArray(parsed.organizations) && parsed.organizations.length > 0
+        ? [...parsed.organizations]
+        : [createControlledBootstrapOrganizationRecord()];
+
+    // Ensure controlled bootstrap org always exists
+    if (!organizations.some(o => o.id === CONTROLLED_ORG_ID || o.slug === CONTROLLED_ORG_SLUG)) {
+      organizations.unshift(createControlledBootstrapOrganizationRecord());
+    }
+
+    let memberships: OrganizationMembershipRecord[] = Array.isArray(parsed.memberships)
+      ? parsed.memberships.map(m => ({ ...m, roles: [...m.roles] }))
+      : [];
+
+    // Backward-compatible projection for PF-01 v1.0 local dev files that stored org roles directly on users
+    if (memberships.length === 0 && users.length > 0) {
+      const synthesized: OrganizationMembershipRecord[] = [];
+      for (const u of users) {
+        const tenantRoles = extractTenantRoles(u.roles);
+        if (tenantRoles.length > 0) {
+          synthesized.push({
+            id: crypto.randomUUID(),
+            organizationId: CONTROLLED_ORG_ID,
+            userId: u.id,
+            status: u.status === 'active' ? 'active' : 'suspended',
+            roles: tenantRoles,
+            invitedByUserId: u.createdByUserId,
+            createdAt: u.createdAt,
+            updatedAt: u.updatedAt
+          });
+        }
+      }
+      memberships = synthesized;
+    }
+
     return {
-      schemaVersion: '1.0',
-      users: Array.isArray(parsed.users) ? parsed.users : [],
-      sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
-      breakGlassGrants: Array.isArray(parsed.breakGlassGrants) ? parsed.breakGlassGrants : [],
-      auditEvents: Array.isArray(parsed.auditEvents) ? parsed.auditEvents : []
+      schemaVersion: '2.0',
+      organizations,
+      memberships,
+      users,
+      sessions: Array.isArray(parsed.sessions) ? parsed.sessions.map(normalizeSessionRecord) : [],
+      breakGlassGrants: Array.isArray(parsed.breakGlassGrants)
+        ? parsed.breakGlassGrants.map(normalizeBreakGlassRecord)
+        : [],
+      auditEvents: Array.isArray(parsed.auditEvents)
+        ? parsed.auditEvents.map(normalizeAuditRecord)
+        : []
     };
   }
 
@@ -280,7 +530,7 @@ export class LocalDevFileIdentityRepository implements IdentityRepository {
     try {
       fs.chmodSync(this.storeFilePath, 0o600);
     } catch {
-      // Ignore chmod errors on filesystems that do not support POSIX modes
+      // Ignore chmod errors on non-POSIX filesystems
     }
   }
 
@@ -305,6 +555,141 @@ export class LocalDevFileIdentityRepository implements IdentityRepository {
     return run;
   }
 
+  async listOrganizations(): Promise<readonly OrganizationRecord[]> {
+    return this.readSnapshot().organizations;
+  }
+
+  async findOrganizationById(organizationId: string): Promise<OrganizationRecord | null> {
+    return this.readSnapshot().organizations.find(o => o.id === organizationId) ?? null;
+  }
+
+  async findOrganizationBySlug(slug: string): Promise<OrganizationRecord | null> {
+    return this.readSnapshot().organizations.find(o => o.slug === slug) ?? null;
+  }
+
+  async createOrganization(org: OrganizationRecord): Promise<OrganizationRecord> {
+    return this.serializedMutate(current => {
+      if (current.organizations.some(o => o.slug === org.slug || o.id === org.id)) {
+        throw new Error('ORGANIZATION_ALREADY_EXISTS');
+      }
+      return {
+        next: { ...current, organizations: [...current.organizations, org] },
+        result: org
+      };
+    });
+  }
+
+  async updateOrganizationStatus(
+    organizationId: string,
+    status: OrganizationLifecycleStatus,
+    updatedAt: string
+  ): Promise<OrganizationRecord | null> {
+    return this.serializedMutate(current => {
+      const existing = current.organizations.find(o => o.id === organizationId);
+      if (!existing) return { next: current, result: null };
+      const updated: OrganizationRecord = { ...existing, status, updatedAt };
+      return {
+        next: {
+          ...current,
+          organizations: current.organizations.map(o => (o.id === organizationId ? updated : o))
+        },
+        result: updated
+      };
+    });
+  }
+
+  async ensureControlledBootstrapOrganization(): Promise<OrganizationRecord> {
+    return this.serializedMutate(current => {
+      const existing =
+        current.organizations.find(o => o.id === CONTROLLED_ORG_ID) ??
+        current.organizations.find(o => o.slug === CONTROLLED_ORG_SLUG);
+      if (existing) return { next: current, result: existing };
+      const created = createControlledBootstrapOrganizationRecord();
+      return {
+        next: { ...current, organizations: [created, ...current.organizations] },
+        result: created
+      };
+    });
+  }
+
+  async listMembershipsForUser(userId: string): Promise<readonly OrganizationMembershipRecord[]> {
+    return this.readSnapshot().memberships.filter(m => m.userId === userId);
+  }
+
+  async listMembershipsForOrganization(
+    organizationId: string
+  ): Promise<readonly OrganizationMembershipRecord[]> {
+    return this.readSnapshot().memberships.filter(m => m.organizationId === organizationId);
+  }
+
+  async findMembership(
+    organizationId: string,
+    userId: string
+  ): Promise<OrganizationMembershipRecord | null> {
+    return (
+      this.readSnapshot().memberships.find(
+        m => m.organizationId === organizationId && m.userId === userId
+      ) ?? null
+    );
+  }
+
+  async upsertMembership(
+    membership: OrganizationMembershipRecord
+  ): Promise<OrganizationMembershipRecord> {
+    return this.serializedMutate(current => {
+      const existing = current.memberships.find(
+        m => m.organizationId === membership.organizationId && m.userId === membership.userId
+      );
+      if (existing) {
+        const updated: OrganizationMembershipRecord = {
+          ...existing,
+          status: membership.status,
+          roles: [...membership.roles],
+          updatedAt: membership.updatedAt
+        };
+        return {
+          next: {
+            ...current,
+            memberships: current.memberships.map(m =>
+              m.organizationId === membership.organizationId && m.userId === membership.userId
+                ? updated
+                : m
+            )
+          },
+          result: updated
+        };
+      }
+      return {
+        next: { ...current, memberships: [...current.memberships, membership] },
+        result: membership
+      };
+    });
+  }
+
+  async updateMembershipStatus(
+    organizationId: string,
+    userId: string,
+    status: MembershipStatus,
+    updatedAt: string
+  ): Promise<OrganizationMembershipRecord | null> {
+    return this.serializedMutate(current => {
+      const existing = current.memberships.find(
+        m => m.organizationId === organizationId && m.userId === userId
+      );
+      if (!existing) return { next: current, result: null };
+      const updated: OrganizationMembershipRecord = { ...existing, status, updatedAt };
+      return {
+        next: {
+          ...current,
+          memberships: current.memberships.map(m =>
+            m.organizationId === organizationId && m.userId === userId ? updated : m
+          )
+        },
+        result: updated
+      };
+    });
+  }
+
   async countUsers(): Promise<number> {
     return this.readSnapshot().users.length;
   }
@@ -322,13 +707,14 @@ export class LocalDevFileIdentityRepository implements IdentityRepository {
   }
 
   async createUser(user: UserAccountRecord): Promise<UserAccountRecord> {
+    const normalized = normalizeUserRecord(user);
     return this.serializedMutate(current => {
-      if (current.users.some(u => u.normalizedEmail === user.normalizedEmail)) {
+      if (current.users.some(u => u.normalizedEmail === normalized.normalizedEmail)) {
         throw new Error('EMAIL_ALREADY_EXISTS');
       }
       return {
-        next: { ...current, users: [...current.users, user] },
-        result: user
+        next: { ...current, users: [...current.users, normalized] },
+        result: normalized
       };
     });
   }
@@ -336,14 +722,15 @@ export class LocalDevFileIdentityRepository implements IdentityRepository {
   async claimInitialPlatformAdmin(
     user: UserAccountRecord
   ): Promise<{ readonly claimed: boolean; readonly user?: UserAccountRecord }> {
+    const normalized = normalizeUserRecord(user);
     return this.serializedMutate<{ readonly claimed: boolean; readonly user?: UserAccountRecord }>(
       current => {
         if (current.users.length > 0) {
           return { next: current, result: { claimed: false } };
         }
         return {
-          next: { ...current, users: [user] },
-          result: { claimed: true, user }
+          next: { ...current, users: [normalized] },
+          result: { claimed: true, user: normalized }
         };
       }
     );
@@ -356,7 +743,7 @@ export class LocalDevFileIdentityRepository implements IdentityRepository {
     return this.serializedMutate(current => {
       const existing = current.users.find(u => u.id === userId);
       if (!existing) return { next: current, result: null };
-      const updated = updater(existing);
+      const updated = normalizeUserRecord(updater(existing));
       return {
         next: {
           ...current,
@@ -368,9 +755,10 @@ export class LocalDevFileIdentityRepository implements IdentityRepository {
   }
 
   async createSession(session: SessionRecord): Promise<SessionRecord> {
+    const normalized = normalizeSessionRecord(session);
     return this.serializedMutate(current => ({
-      next: { ...current, sessions: [...current.sessions, session] },
-      result: session
+      next: { ...current, sessions: [...current.sessions, normalized] },
+      result: normalized
     }));
   }
 
@@ -399,7 +787,7 @@ export class LocalDevFileIdentityRepository implements IdentityRepository {
     return this.serializedMutate(current => {
       const existing = current.sessions.find(s => s.id === sessionId);
       if (!existing) return { next: current, result: null };
-      const updated = updater(existing);
+      const updated = normalizeSessionRecord(updater(existing));
       return {
         next: {
           ...current,
@@ -448,30 +836,44 @@ export class LocalDevFileIdentityRepository implements IdentityRepository {
   }
 
   async createBreakGlassGrant(grant: BreakGlassGrantRecord): Promise<BreakGlassGrantRecord> {
+    const normalized = normalizeBreakGlassRecord(grant);
     return this.serializedMutate(current => ({
-      next: { ...current, breakGlassGrants: [...current.breakGlassGrants, grant] },
-      result: grant
+      next: { ...current, breakGlassGrants: [...current.breakGlassGrants, normalized] },
+      result: normalized
     }));
   }
 
   async findActiveBreakGlassForUser(
     userId: string,
-    nowIso: string
+    nowIso: string,
+    organizationId?: string
   ): Promise<BreakGlassGrantRecord | null> {
     const nowMs = Date.parse(nowIso);
     const active = this.readSnapshot()
       .breakGlassGrants.filter(
-        g => g.userId === userId && g.revokedAt === null && Date.parse(g.expiresAt) > nowMs
+        g =>
+          g.userId === userId &&
+          g.revokedAt === null &&
+          Date.parse(g.expiresAt) > nowMs &&
+          (!organizationId || g.organizationId === organizationId)
       )
       .sort((a, b) => Date.parse(b.grantedAt) - Date.parse(a.grantedAt));
     return active[0] ?? null;
   }
 
-  async revokeBreakGlassForUser(userId: string, revokedAt: string): Promise<number> {
+  async revokeBreakGlassForUser(
+    userId: string,
+    revokedAt: string,
+    organizationId?: string
+  ): Promise<number> {
     return this.serializedMutate(current => {
       let count = 0;
       const breakGlassGrants = current.breakGlassGrants.map(g => {
-        if (g.userId === userId && g.revokedAt === null) {
+        if (
+          g.userId === userId &&
+          g.revokedAt === null &&
+          (!organizationId || g.organizationId === organizationId)
+        ) {
           count += 1;
           return { ...g, revokedAt };
         }
@@ -485,14 +887,30 @@ export class LocalDevFileIdentityRepository implements IdentityRepository {
   }
 
   async appendAuditEvent(event: SecurityAuditEventRecord): Promise<SecurityAuditEventRecord> {
+    const normalized = normalizeAuditRecord(event);
     return this.serializedMutate(current => ({
-      next: { ...current, auditEvents: [...current.auditEvents, event] },
-      result: event
+      next: { ...current, auditEvents: [...current.auditEvents, normalized] },
+      result: normalized
     }));
   }
 
-  async listAuditEvents(limit = 200): Promise<readonly SecurityAuditEventRecord[]> {
-    const bounded = Math.max(1, Math.min(limit, 1000));
-    return this.readSnapshot().auditEvents.slice(-bounded).reverse();
+  async listAuditEvents(
+    options: {
+      readonly organizationId?: string | null;
+      readonly includePlatform?: boolean;
+      readonly limit?: number;
+    } = {}
+  ): Promise<readonly SecurityAuditEventRecord[]> {
+    const limit = Math.max(1, Math.min(options.limit ?? 200, 1000));
+    const filtered = this.readSnapshot().auditEvents.filter(e => {
+      if (options.organizationId) {
+        return e.organizationId === options.organizationId || (options.includePlatform && e.organizationId === null);
+      }
+      if (options.includePlatform) {
+        return e.organizationId === null;
+      }
+      return true;
+    });
+    return filtered.slice(-limit).reverse();
   }
 }

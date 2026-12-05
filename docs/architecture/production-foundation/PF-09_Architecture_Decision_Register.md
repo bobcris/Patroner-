@@ -52,13 +52,13 @@
 > **Non-Provisioning Rule:** Preferred future infrastructure targets (`OD-02` Cloud SQL, `OD-03` Private GCS) are recorded strictly as architecture defaults. They do **NOT** authorize creating cloud accounts, provisioning services, or incurring costs in `PF-01`.
 > **Canonical Role Normalization (`PF-ADR-013`):** The read-only auditor role code is standardized as `read_only_auditor` across server, API, tests, and UI, preserving all `PF-08` permission matrix rules verbatim.
 
-| Decision ID | Decision Topic | Approved Project Owner Default | PF-01 Status |
+| Decision ID | Decision Topic | Approved Project Owner Default | PF-01 / PF-02 Status |
 | :--- | :--- | :--- | :--- |
-| **`OD-01`** | **Identity Provider Strategy** | Self-contained email/password authentication, **Argon2id** password hashing (`@noble/hashes/argon2`), **TOTP MFA**, and **OIDC-ready** identity schema (without pretending an external OIDC provider is configured). | **Implemented in `PF-01`** |
-| **`OD-02`** | **PostgreSQL Hosting Target** | **PostgreSQL 16+** database target; Cloud SQL preferred for a future managed deployment (**do not provision**). | **Recorded (Deferred to `PF-04`)** |
-| **`OD-03`** | **Object Storage Provider** | **Private Google Cloud Storage** preferred future object-storage target (**do not provision**). | **Recorded (Deferred to `PF-05`)** |
-| **`OD-04`** | **Adjudicator Staffing Policy (`PF-ADR-012`)** | **Strict three-person separation of duties** — adjudicator must be distinct from Reviewer A and Reviewer B on every garment. | **Enforced in `PF-01`** |
-| **`OD-05`** | **Media Delivery Mechanism** | **Authenticated Express media proxy** as the initial delivery mechanism. | **Enforced in `PF-01`** |
-| **`OD-06`** | **Malware Scanning on Uploads** | Pluggable malware-scan status and policy interface; ClamAV integration deferred. | **Interface added in `PF-01`; ClamAV deferred to `PF-05`** |
-| **`OD-07`** | **Lockfile Standardization (`GAP-07`)** | Preserve **`bun.lock`** and formalize **Bun** as the package-management standard. Do not introduce a competing `package-lock.json`. | **Adopted in `PF-01`** |
-| **`OD-08`** | **Session Cookie & Embedded Preview Mode** | `HttpOnly` secure cookie sessions (`SameSite=Lax`) in standalone production; explicit opt-in embedded preview mode requires strict `Origin` validation, CSRF protection, and `SameSite=None; Partitioned` cookie behavior. | **Implemented in `PF-01`** |
+| **`OD-01`** | **Identity Provider Strategy** | Self-contained email/password authentication, **Argon2id** password hashing (`@noble/hashes/argon2`), **TOTP MFA**, and **OIDC-ready** identity schema (without pretending an external OIDC provider is configured). | **Implemented in `PF-01`; persisted in PostgreSQL 16 in `PF-02`** |
+| **`OD-02`** | **PostgreSQL Hosting Target** | **PostgreSQL 16+** database target; Cloud SQL preferred for a future managed deployment (**do not provision**). | **Schema, RLS & local PG 16.16 qualification implemented in `PF-02`; Cloud SQL NOT provisioned** |
+| **`OD-03`** | **Object Storage Provider** | **Private Google Cloud Storage** preferred future object-storage target (**do not provision**). | **Recorded (Deferred to `PF-03`; NOT provisioned)** |
+| **`OD-04`** | **Adjudicator Staffing Policy (`PF-ADR-012`)** | **Strict three-person separation of duties** — adjudicator must be distinct from Reviewer A and Reviewer B on every garment. | **Enforced in Express (`PF-01`) + PostgreSQL trigger (`PF-02`)** |
+| **`OD-05`** | **Media Delivery Mechanism** | **Authenticated Express media proxy** as the initial delivery mechanism. | **Enforced in `PF-01` & tenant-scoped in `PF-02`** |
+| **`OD-06`** | **Malware Scanning on Uploads** | Pluggable malware-scan status and policy interface; ClamAV integration deferred. | **Interface active (`PF-01`/`PF-02`); ClamAV deferred to `PF-03+`** |
+| **`OD-07`** | **Lockfile Standardization (`GAP-07`)** | Preserve **`bun.lock`** and formalize **Bun** as the package-management standard. Do not introduce a competing `package-lock.json`. | **Adopted in `PF-01` & maintained in `PF-02`** |
+| **`OD-08`** | **Session Cookie & Embedded Preview Mode** | `HttpOnly` secure cookie sessions (`SameSite=Lax`) in standalone production; explicit opt-in embedded preview mode requires strict `Origin` validation, CSRF protection, and `SameSite=None; Partitioned` cookie behavior. | **Implemented in `PF-01` & maintained in `PF-02`** |

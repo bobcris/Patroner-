@@ -33,6 +33,9 @@ export interface PlatformOverviewAuthSummary {
   readonly roles: readonly string[];
   readonly totpEnabled: boolean;
   readonly identityAdapterMode: string;
+  readonly postgresRlsActive: boolean;
+  readonly activeOrganizationSlug: string | null;
+  readonly activeOrganizationName: string | null;
   readonly hasActiveBreakGlass: boolean;
   readonly canReadAudit: boolean;
 }
@@ -169,24 +172,24 @@ export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
           </div>
 
           <div className="p-4 space-y-1 bg-[var(--patroner-surface)]">
-            <p className="text-[11px] text-[var(--patroner-ink-muted)]">Access Control / RBAC</p>
+            <p className="text-[11px] text-[var(--patroner-ink-muted)]">Access Control / Tenancy</p>
             <p
               data-testid="overview-rbac-status-value"
               className="font-mono text-sm font-semibold text-[var(--patroner-status-ok-ink)]"
             >
-              PF-01 ACTIVE
+              PF-02 ACTIVE
             </p>
             <p
               className="text-[11px] text-[var(--patroner-ink-muted)] truncate"
               title={
                 authSummary
-                  ? `Signed in: ${authSummary.roles.join(', ')} · Multi-tenant isolation deferred to PF-02`
-                  : 'Server sessions & RBAC · Single deployment (PF-02 multi-tenancy deferred)'
+                  ? `Org: ${authSummary.activeOrganizationSlug ?? 'none'} · ${authSummary.postgresRlsActive ? 'PostgreSQL 16 FORCE RLS active' : 'Local dev file store (PostgreSQL 16 RLS schema ready)'}`
+                  : 'Server RBAC & multi-tenant domain active'
               }
             >
               {authSummary
-                ? `${authSummary.roles.join(', ')} · Multi-tenant: PF-02`
-                : 'Single deployment · Multi-tenant: PF-02'}
+                ? `${authSummary.activeOrganizationSlug ?? 'platform-only'} · ${authSummary.postgresRlsActive ? 'PG 16 FORCE RLS' : 'Local dev (PG 16 RLS ready)'}`
+                : 'org_patroner_atelier · PG 16 RLS ready'}
             </p>
           </div>
         </div>
@@ -471,10 +474,18 @@ export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
             variant="empty"
             testId="admin-recent-activity-empty"
             title="Security & Administrative Audit Trail"
-            statusTag={authSummary?.canReadAudit ? 'PF-01 Local Store' : 'Role-Restricted'}
+            statusTag={
+              authSummary?.canReadAudit
+                ? authSummary.postgresRlsActive
+                  ? 'PF-02 PG RLS Ledger'
+                  : 'PF-02 Local Dev Store'
+                : 'Role-Restricted'
+            }
             description={
               authSummary?.canReadAudit
-                ? 'Authentication, role assignment, break-glass, and session events are recorded in the PF-01 security audit trail inside User & Access Management. Durable PostgreSQL multi-tenant audit ledgers are deferred to PF-02.'
+                ? authSummary.postgresRlsActive
+                  ? 'Authentication, organization membership, role assignment, break-glass, and tenant-isolation events are recorded in the append-only PostgreSQL 16 RLS security audit ledger inside User & Access Management.'
+                  : 'Authentication, organization membership, role assignment, break-glass, and tenant-isolation events are recorded in User & Access Management. Connect PATRONER_DATABASE_URL to persist in the PostgreSQL 16 FORCE RLS ledger.'
                 : 'Security audit inspection requires platform_admin, org_admin, or read_only_auditor permission. Synthetic activity feeds and fabricated timestamps are strictly prohibited.'
             }
             secondaryNote="Truthfulness policy: synthetic activity logs, sample user counts, and fabricated timestamps are strictly prohibited."

@@ -554,10 +554,14 @@ export interface DatasetAtelierStoreData {
 
 export interface DatasetAtelierWorkspacePayload {
   readonly ok: true;
-  readonly storageMode: 'local-development-file-store';
+  readonly storageMode: 'local-development-file-store' | 'postgresql-rls';
+  readonly organizationId?: string;
+  readonly organizationSlug?: string;
   readonly securityPosture: {
     readonly authenticationImplemented: boolean;
+    readonly serverEnforcedRbac?: boolean;
     readonly tenantIsolationImplemented: boolean;
+    readonly postgresRlsActive?: boolean;
     readonly secureMultiUserReviewerIsolation: boolean;
     readonly disclosure: string;
   };

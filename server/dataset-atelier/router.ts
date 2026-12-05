@@ -66,6 +66,7 @@ import {
 import {
   createCsrfOriginMiddleware,
   recordSecurityAudit,
+  requireActiveOrganization,
   requireAuth,
   requirePermission,
   type AuthRuntimeConfig
@@ -80,7 +81,8 @@ import {
   LocalFileDatasetStorageAdapter,
   mimeToExtension,
   patternFormatToExtension,
-  type DatasetAtelierStorageAdapter
+  type DatasetAtelierStorageAdapter,
+  type TenantStorageContext
 } from './storage-adapter';
 
 export interface DatasetAtelierRouterOptions {
@@ -91,14 +93,19 @@ export interface DatasetAtelierRouterOptions {
   readonly malwareScanPolicy?: MalwareScanPolicy;
 }
 
-const SECURITY_POSTURE_DISCLOSURE = Object.freeze({
-  authenticationImplemented: true,
-  serverEnforcedRbac: true,
-  tenantIsolationImplemented: false,
-  secureMultiUserReviewerIsolation: true,
-  disclosure:
-    'PF-01 server-enforced authentication, opaque HttpOnly sessions, RBAC, and server-side blind dual-review isolation are active for this single deployment. Multi-tenant isolation (PF-02), PostgreSQL persistence (PF-04), object storage migration (PF-05), and ClamAV malware scanning (OD-06) remain deferred.'
-});
+function buildSecurityPostureDisclosure(storage: DatasetAtelierStorageAdapter) {
+  const isPgRls = storage.storageMode === 'postgresql-rls';
+  return Object.freeze({
+    authenticationImplemented: true,
+    serverEnforcedRbac: true,
+    tenantIsolationImplemented: isPgRls,
+    postgresRlsActive: isPgRls,
+    secureMultiUserReviewerIsolation: true,
+    disclosure: isPgRls
+      ? 'PF-01 authentication/RBAC and PF-02 multi-tenant PostgreSQL 16+ Row-Level Security (FORCE RLS + transaction-local app.current_org_id) are active. Private cloud object storage (PF-03), ClamAV malware scanning (OD-06), production readiness, and qualification remain deferred.'
+      : 'PF-01 server-enforced authentication, RBAC, and PF-02 tenant-context enforcement are active over local-development file storage. Configure PATRONER_DATABASE_URL for PostgreSQL 16+ RLS enforcement. Cloud object storage (PF-03), ClamAV (OD-06), and production readiness remain deferred.'
+  });
+}
 
 const MAX_PATTERN_FILE_BYTES = 15 * 1024 * 1024; // 15 MiB
 
@@ -370,8 +377,15 @@ const createSnapshotSchema = z.object({
 // Helpers
 // ============================================================================
 
-function makeId(prefix: string): string {
-  return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+function makeId(_prefix: string): string {
+  return crypto.randomUUID();
+}
+
+function tenantCtxFromAuth(auth: AuthenticatedContext): TenantStorageContext {
+  return {
+    organizationId: auth.activeOrganization!.id,
+    userId: auth.user.id
+  };
 }
 
 function appendAudit(
@@ -433,7 +447,10 @@ function hasDatasetOverseerRole(auth: AuthenticatedContext, nowMs: number): bool
   ) {
     return true;
   }
-  return roles.includes('platform_admin') && isBreakGlassGrantActive(auth.activeBreakGlass, nowMs);
+  return (
+    roles.includes('platform_admin') &&
+    isBreakGlassGrantActive(auth.activeBreakGlass, nowMs, auth.activeOrganization?.id)
+  );
 }
 
 function isUserAssignedToGarment(
@@ -646,21 +663,24 @@ function ensureReviewAssignment(
   };
 }
 
-function buildWorkspacePayload(
+async function buildWorkspacePayload(
   storage: DatasetAtelierStorageAdapter,
   auth: AuthenticatedContext,
   nowMs: number,
   verifiedFilesOnDisk = false
-): DatasetAtelierWorkspacePayload {
-  const rawStore = storage.readStore();
+): Promise<DatasetAtelierWorkspacePayload> {
+  const ctx = tenantCtxFromAuth(auth);
+  const rawStore = await storage.readStore(ctx);
   const visibleStore = applyAuthorizedStateIsolation(rawStore, auth, nowMs);
-  const graphLayout = storage.readGraphLayout();
+  const graphLayout = await storage.readGraphLayout(ctx);
   const integrity = computeDatasetIntegrityReport(rawStore, { verifiedFilesOnDisk });
 
   return {
     ok: true,
     storageMode: storage.storageMode,
-    securityPosture: SECURITY_POSTURE_DISCLOSURE,
+    organizationId: auth.activeOrganization?.id,
+    organizationSlug: auth.activeOrganization?.slug,
+    securityPosture: buildSecurityPostureDisclosure(storage),
     store: visibleStore,
     graphLayout,
     integrity
@@ -700,22 +720,26 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
     next(err);
   });
 
-  // PF-01 Global Fail-Closed Authentication & CSRF/Origin Protection on all 23 routes
+  // PF-01 / PF-02 Global Fail-Closed Authentication, Tenant Context & CSRF/Origin Protection on all 23 routes
   router.use(requireAuth(auth));
+  router.use(requireActiveOrganization(auth));
   router.use(createCsrfOriginMiddleware(auth, { requireCsrfToken: true }));
 
   // --------------------------------------------------------------------------
   // GET /state — Complete authoritative workspace payload (server-derived isolation)
   // --------------------------------------------------------------------------
-  router.get('/state', requirePermission(auth, 'dataset:read'), (req, res) => {
-    // Client-supplied ?viewerRole= is strictly ignored; visibility comes solely from req.auth
-    res.json(buildWorkspacePayload(storage, req.auth!, auth.now(), false));
+  router.get('/state', requirePermission(auth, 'dataset:read'), async (req, res, next) => {
+    try {
+      res.json(await buildWorkspacePayload(storage, req.auth!, auth.now(), false));
+    } catch (err) {
+      next(err);
+    }
   });
 
   // --------------------------------------------------------------------------
   // Collections CRUD
   // --------------------------------------------------------------------------
-  router.post('/collections', requirePermission(auth, 'dataset:collections:write'), (req, res) => {
+  router.post('/collections', requirePermission(auth, 'dataset:collections:write'), async (req, res) => {
     const parsed = createCollectionSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -727,7 +751,8 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
       return;
     }
 
-    const store = storage.readStore();
+    const ctx = tenantCtxFromAuth(req.auth!);
+    const store = await storage.readStore(ctx);
     const nowIso = new Date().toISOString();
     const actor = req.auth!.user.displayName;
     const collection: CollectionRecord = {
@@ -753,20 +778,21 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
         summary: `Created collection "${collection.name}" (${collection.code}).`
       })
     };
-    storage.writeStore(nextStore);
+    await storage.writeStore(nextStore, ctx);
 
     res.status(201).json({
       ok: true,
       collection,
-      workspace: buildWorkspacePayload(storage, req.auth!, auth.now())
+      workspace: await buildWorkspacePayload(storage, req.auth!, auth.now())
     });
   });
 
   router.delete(
     '/collections/:collectionId',
     requirePermission(auth, 'dataset:collections:write'),
-    (req, res) => {
-      const store = storage.readStore();
+    async (req, res) => {
+      const ctx = tenantCtxFromAuth(req.auth!);
+      const store = await storage.readStore(ctx);
       const { collectionId } = req.params;
       const target = store.collections.find(c => c.id === collectionId);
       if (!target) {
@@ -791,15 +817,15 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
           summary: `Removed collection "${target.name}" and detached member garments.`
         })
       };
-      storage.writeStore(nextStore);
-      res.json({ ok: true, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
+      await storage.writeStore(nextStore, ctx);
+      res.json({ ok: true, workspace: await buildWorkspacePayload(storage, req.auth!, auth.now()) });
     }
   );
 
   // --------------------------------------------------------------------------
   // Garment Registry CRUD
   // --------------------------------------------------------------------------
-  router.post('/garments', requirePermission(auth, 'garment:write'), (req, res) => {
+  router.post('/garments', requirePermission(auth, 'garment:write'), async (req, res) => {
     const parsed = createGarmentSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -811,7 +837,8 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
       return;
     }
 
-    const store = storage.readStore();
+    const ctx = tenantCtxFromAuth(req.auth!);
+    const store = await storage.readStore(ctx);
     if (
       parsed.data.collectionId &&
       !store.collections.some(c => c.id === parsed.data.collectionId)
@@ -887,16 +914,16 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
       })
     };
 
-    storage.writeStore(nextStore);
+    await storage.writeStore(nextStore, ctx);
     res.status(201).json({
       ok: true,
       garment,
       duplicateNameWarning,
-      workspace: buildWorkspacePayload(storage, req.auth!, auth.now())
+      workspace: await buildWorkspacePayload(storage, req.auth!, auth.now())
     });
   });
 
-  router.patch('/garments/:garmentId', requirePermission(auth, 'garment:write'), (req, res) => {
+  router.patch('/garments/:garmentId', requirePermission(auth, 'garment:write'), async (req, res) => {
     const parsed = updateGarmentSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -908,11 +935,24 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
       return;
     }
 
-    const store = storage.readStore();
+    const ctx = tenantCtxFromAuth(req.auth!);
+    const store = await storage.readStore(ctx);
     const { garmentId } = req.params;
     const existing = store.garments.find(g => g.id === garmentId);
     if (!existing) {
       res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
+      return;
+    }
+
+    if (
+      parsed.data.collectionId &&
+      !store.collections.some(c => c.id === parsed.data.collectionId)
+    ) {
+      res.status(400).json({
+        ok: false,
+        errorCode: 'INVALID_COLLECTION',
+        message: 'Referenced collection does not exist in this organization.'
+      });
       return;
     }
 
@@ -985,21 +1025,26 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
         summary
       })
     };
-    storage.writeStore(nextStore);
+    await storage.writeStore(nextStore, ctx);
 
-    res.json({ ok: true, garment: updated, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
+    res.json({
+      ok: true,
+      garment: updated,
+      workspace: await buildWorkspacePayload(storage, req.auth!, auth.now())
+    });
   });
 
   router.post(
     '/garments/:garmentId/lifecycle',
     requirePermission(auth, 'garment:write'),
-    (req, res) => {
+    async (req, res) => {
       const parsed = lifecycleUpdateSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ ok: false, errorCode: 'VALIDATION_ERROR', message: 'Invalid lifecycle request.' });
         return;
       }
-      const store = storage.readStore();
+      const ctx = tenantCtxFromAuth(req.auth!);
+      const store = await storage.readStore(ctx);
       const { garmentId } = req.params;
       const existing = store.garments.find(g => g.id === garmentId);
       if (!existing) {
@@ -1046,17 +1091,22 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
           summary
         })
       };
-      storage.writeStore(nextStore);
+      await storage.writeStore(nextStore, ctx);
 
-      res.json({ ok: true, garment: updated, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
+      res.json({
+        ok: true,
+        garment: updated,
+        workspace: await buildWorkspacePayload(storage, req.auth!, auth.now())
+      });
     }
   );
 
   router.delete(
     '/garments/:garmentId',
     requirePermission(auth, 'garment:delete_empty'),
-    (req, res) => {
-      const store = storage.readStore();
+    async (req, res) => {
+      const ctx = tenantCtxFromAuth(req.auth!);
+      const store = await storage.readStore(ctx);
       const { garmentId } = req.params;
       const existing = store.garments.find(g => g.id === garmentId);
       if (!existing) {
@@ -1107,8 +1157,8 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
           summary: `Removed empty garment record ${garmentId} (0 evidence records attached).`
         })
       };
-      storage.writeStore(nextStore);
-      res.json({ ok: true, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
+      await storage.writeStore(nextStore, ctx);
+      res.json({ ok: true, workspace: await buildWorkspacePayload(storage, req.auth!, auth.now()) });
     }
   );
 
@@ -1119,7 +1169,8 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
     '/garments/:garmentId/evidence',
     requirePermission(auth, 'evidence:e1:upload'),
     async (req, res) => {
-      const store = storage.readStore();
+      const ctx = tenantCtxFromAuth(req.auth!);
+      const store = await storage.readStore(ctx);
       const { garmentId } = req.params;
       const garment = store.garments.find(g => g.id === garmentId);
       if (!garment) {
@@ -1167,7 +1218,6 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
           parsedUpload.fields.captureDate || 'unknown',
           40
         );
-        // Server-derived uploader attribution (never trust client form field)
         const uploadedBy = req.auth!.user.displayName;
 
         const nowIso = new Date().toISOString();
@@ -1212,8 +1262,8 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
           }
 
           const ext = mimeToExtension(validated.detectedFormat);
-          const origStored = storage.putBlob('originals', ext, file.buffer);
-          const previewStored = storage.putBlob('previews', ext, validated.normalizedBuffer);
+          const origStored = await storage.putBlob('originals', ext, file.buffer, ctx);
+          const previewStored = await storage.putBlob('previews', ext, validated.normalizedBuffer, ctx);
 
           const qualityWarnings: string[] = [];
           if (Math.min(validated.width, validated.height) < 640) {
@@ -1284,12 +1334,12 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
             summary: `Ingested ${newRecords.length} E1 garment photograph(s) for ${garmentId} (${newRecords.map(r => r.viewType).join(', ')}).`
           })
         };
-        storage.writeStore(nextStore);
+        await storage.writeStore(nextStore, ctx);
 
         res.status(201).json({
           ok: true,
           evidenceImages: newRecords,
-          workspace: buildWorkspacePayload(storage, req.auth!, auth.now())
+          workspace: await buildWorkspacePayload(storage, req.auth!, auth.now())
         });
       } catch (err) {
         if (err instanceof MultipartParseError) {
@@ -1318,13 +1368,14 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
     }
   );
 
-  router.patch('/evidence/:evidenceId', requirePermission(auth, 'evidence:e1:upload'), (req, res) => {
+  router.patch('/evidence/:evidenceId', requirePermission(auth, 'evidence:e1:upload'), async (req, res) => {
     const parsed = updateEvidenceSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ ok: false, errorCode: 'VALIDATION_ERROR', message: 'Invalid evidence metadata update.' });
       return;
     }
-    const store = storage.readStore();
+    const ctx = tenantCtxFromAuth(req.auth!);
+    const store = await storage.readStore(ctx);
     const { evidenceId } = req.params;
     const existing = store.evidenceImages.find(e => e.id === evidenceId);
     if (!existing) {
@@ -1364,25 +1415,29 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
         summary: `Updated E1 metadata for ${existing.originalFileName} (view: ${updated.viewType}, rights: ${updated.rightsDeclaration}).`
       })
     };
-    storage.writeStore(nextStore);
-    res.json({ ok: true, evidence: updated, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
+    await storage.writeStore(nextStore, ctx);
+    res.json({
+      ok: true,
+      evidence: updated,
+      workspace: await buildWorkspacePayload(storage, req.auth!, auth.now())
+    });
   });
 
-  // Authenticated Media Proxy (OD-05: enforces session, RBAC, reviewer assignment & private no-store on originals)
+  // Authenticated Media Proxy (OD-05: enforces session, active org, RBAC, reviewer assignment & private no-store on originals)
   router.get('/media/:evidenceId/:variant', requirePermission(auth, 'evidence:media:read'), async (req, res) => {
     const { evidenceId, variant } = req.params;
     if (variant !== 'preview' && variant !== 'original') {
       res.status(400).json({ ok: false, errorCode: 'INVALID_VARIANT', message: 'Use preview or original.' });
       return;
     }
-    const store = storage.readStore();
+    const ctx = tenantCtxFromAuth(req.auth!);
+    const store = await storage.readStore(ctx);
     const record = store.evidenceImages.find(e => e.id === evidenceId);
     if (!record) {
       res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Evidence image not found.' });
       return;
     }
 
-    // Pure reviewers may only stream media for garments explicitly assigned to them
     const caller = req.auth!;
     const isOverseerOrAdjudicator =
       hasDatasetOverseerRole(caller, auth.now()) || caller.user.roles.includes('adjudicator');
@@ -1406,7 +1461,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
     const ext = mimeToExtension(record.detectedMimeType);
     const sha = variant === 'original' ? record.originalSha256 : record.previewSha256;
     const bucket = variant === 'original' ? 'originals' : 'previews';
-    const buf = storage.readBlob(bucket, sha, ext);
+    const buf = await storage.readBlob(bucket, sha, ext, ctx);
     if (!buf) {
       res.status(404).json({ ok: false, errorCode: 'BLOB_MISSING', message: 'Evidence binary missing on disk.' });
       return;
@@ -1434,7 +1489,8 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
     '/garments/:garmentId/patterns',
     requirePermission(auth, 'pattern:e3:write'),
     async (req, res) => {
-      const store = storage.readStore();
+      const ctx = tenantCtxFromAuth(req.auth!);
+      const store = await storage.readStore(ctx);
       const { garmentId } = req.params;
       const garment = store.garments.find(g => g.id === garmentId);
       if (!garment) {
@@ -1519,7 +1575,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
               imageIndex: 0
             });
             const ext = patternFormatToExtension(fmt);
-            const stored = storage.putBlob('patterns', ext, validated.normalizedBuffer);
+            const stored = await storage.putBlob('patterns', ext, validated.normalizedBuffer, ctx);
             sha256 = stored.sha256;
             fileSizeBytes = stored.sizeBytes;
           } else {
@@ -1533,7 +1589,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
               return;
             }
             const ext = patternFormatToExtension(fmt);
-            const stored = storage.putBlob('patterns', ext, fileBuffer);
+            const stored = await storage.putBlob('patterns', ext, fileBuffer, ctx);
             sha256 = stored.sha256;
             fileSizeBytes = stored.sizeBytes;
           }
@@ -1587,12 +1643,12 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
             summary: `Registered pattern "${record.originalFileName}" for ${garmentId} [${record.authorityLevel}].`
           })
         };
-        storage.writeStore(nextStore);
+        await storage.writeStore(nextStore, ctx);
 
         res.status(201).json({
           ok: true,
           pattern: record,
-          workspace: buildWorkspacePayload(storage, req.auth!, auth.now())
+          workspace: await buildWorkspacePayload(storage, req.auth!, auth.now())
         });
       } catch (err) {
         if (err instanceof MultipartParseError || err instanceof ImageValidationError) {
@@ -1612,9 +1668,10 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
     }
   );
 
-  // Authenticated Pattern Proxy (OD-05: reviewers denied via pattern:e3:read, Cache-Control private no-store, non-raster forced attachment)
-  router.get('/patterns/:patternId/file', requirePermission(auth, 'pattern:e3:read'), (req, res) => {
-    const store = storage.readStore();
+  // Authenticated Pattern Proxy (OD-05: reviewers denied via pattern:e3:read, Cache-Control private no-store)
+  router.get('/patterns/:patternId/file', requirePermission(auth, 'pattern:e3:read'), async (req, res) => {
+    const ctx = tenantCtxFromAuth(req.auth!);
+    const store = await storage.readStore(ctx);
     const record = store.technicalPatterns.find(p => p.id === req.params.patternId);
     if (!record || !record.sha256) {
       res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Pattern file not found.' });
@@ -1622,7 +1679,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
     }
 
     const ext = patternFormatToExtension(record.sourceFormat);
-    const buf = storage.readBlob('patterns', record.sha256, ext);
+    const buf = await storage.readBlob('patterns', record.sha256, ext, ctx);
     if (!buf) {
       res.status(404).json({ ok: false, errorCode: 'BLOB_MISSING', message: 'Pattern binary missing on disk.' });
       return;
@@ -1665,7 +1722,8 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
         });
         return;
       }
-      const store = storage.readStore();
+      const ctx = tenantCtxFromAuth(req.auth!);
+      const store = await storage.readStore(ctx);
       const { garmentId } = req.params;
       if (!store.garments.some(g => g.id === garmentId)) {
         res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
@@ -1691,21 +1749,43 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
       }
 
       const userA = reviewerAUserId ? await auth.repository.findUserById(reviewerAUserId) : null;
-      if (reviewerAUserId && (!userA || userA.status !== 'active' || !userA.roles.includes('reviewer_a'))) {
+      const membershipA = reviewerAUserId
+        ? await auth.repository.findMembership(ctx.organizationId, reviewerAUserId)
+        : null;
+      if (
+        reviewerAUserId &&
+        (!userA ||
+          userA.status !== 'active' ||
+          !membershipA ||
+          membershipA.status !== 'active' ||
+          !membershipA.roles.includes('reviewer_a'))
+      ) {
         res.status(400).json({
           ok: false,
           errorCode: 'INVALID_REVIEWER_ASSIGNMENT',
-          message: 'Reviewer A must be an active user account with the reviewer_a role.'
+          message:
+            'Reviewer A must be an active member of this organization with the reviewer_a role.'
         });
         return;
       }
 
       const userB = reviewerBUserId ? await auth.repository.findUserById(reviewerBUserId) : null;
-      if (reviewerBUserId && (!userB || userB.status !== 'active' || !userB.roles.includes('reviewer_b'))) {
+      const membershipB = reviewerBUserId
+        ? await auth.repository.findMembership(ctx.organizationId, reviewerBUserId)
+        : null;
+      if (
+        reviewerBUserId &&
+        (!userB ||
+          userB.status !== 'active' ||
+          !membershipB ||
+          membershipB.status !== 'active' ||
+          !membershipB.roles.includes('reviewer_b'))
+      ) {
         res.status(400).json({
           ok: false,
           errorCode: 'INVALID_REVIEWER_ASSIGNMENT',
-          message: 'Reviewer B must be an active user account with the reviewer_b role.'
+          message:
+            'Reviewer B must be an active member of this organization with the reviewer_b role.'
         });
         return;
       }
@@ -1764,7 +1844,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
           summary: `Assigned independent reviewers for ${garmentId} (A: "${nameA || 'Unassigned'}", B: "${nameB || 'Unassigned'}").`
         })
       };
-      storage.writeStore(nextStore);
+      await storage.writeStore(nextStore, ctx);
 
       await recordSecurityAudit(auth, {
         req,
@@ -1778,7 +1858,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
       res.json({
         ok: true,
         assignment: updated,
-        workspace: buildWorkspacePayload(storage, req.auth!, auth.now())
+        workspace: await buildWorkspacePayload(storage, req.auth!, auth.now())
       });
     }
   );
@@ -1809,7 +1889,8 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
         return;
       }
 
-      const store = storage.readStore();
+      const ctx = tenantCtxFromAuth(req.auth!);
+      const store = await storage.readStore(ctx);
       const { garmentId } = req.params;
       if (!store.garments.some(g => g.id === garmentId)) {
         res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
@@ -2000,12 +2081,12 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
           summary: `${reviewerName} (${slot}) ${savedRecord.status === 'submitted' ? 'submitted & locked' : 'saved draft'} E2 annotation v${savedRecord.revision} for ${garmentId}.`
         })
       };
-      storage.writeStore(nextStore);
+      await storage.writeStore(nextStore, ctx);
 
       res.json({
         ok: true,
         annotation: savedRecord,
-        workspace: buildWorkspacePayload(storage, caller, auth.now())
+        workspace: await buildWorkspacePayload(storage, caller, auth.now())
       });
     }
   );
@@ -2028,7 +2109,8 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
         return;
       }
 
-      const store = storage.readStore();
+      const ctx = tenantCtxFromAuth(req.auth!);
+      const store = await storage.readStore(ctx);
       const { garmentId } = req.params;
       const subA = getLatestAnnotationForSlot(store.annotations, garmentId, 'reviewer-a', 'submitted');
       const subB = getLatestAnnotationForSlot(store.annotations, garmentId, 'reviewer-b', 'submitted');
@@ -2138,7 +2220,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
           summary: `Adjudicator "${adjudicatorName}" locked E2 consensus ground truth for ${garmentId} (preserving Reviewer A & B records).`
         })
       };
-      storage.writeStore(nextStore);
+      await storage.writeStore(nextStore, ctx);
 
       await recordSecurityAudit(auth, {
         req,
@@ -2152,7 +2234,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
       res.json({
         ok: true,
         adjudication: resolvedAdj,
-        workspace: buildWorkspacePayload(storage, caller, auth.now())
+        workspace: await buildWorkspacePayload(storage, caller, auth.now())
       });
     }
   );
@@ -2160,14 +2242,15 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
   // --------------------------------------------------------------------------
   // Graph Layout Persistence (STRICTLY SEPARATE from garment/dataset store)
   // --------------------------------------------------------------------------
-  router.put('/graph-layout', requirePermission(auth, 'graph:layout:write_own'), (req, res) => {
+  router.put('/graph-layout', requirePermission(auth, 'graph:layout:write_own'), async (req, res) => {
     const parsed = graphLayoutSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ ok: false, errorCode: 'VALIDATION_ERROR', message: 'Invalid graph layout payload.' });
       return;
     }
 
-    const current = storage.readGraphLayout();
+    const ctx = tenantCtxFromAuth(req.auth!);
+    const current = await storage.readGraphLayout(ctx);
     const nextLayout: GraphLayoutState = {
       datasetId: current.datasetId,
       layoutVersion: current.layoutVersion + 1,
@@ -2176,12 +2259,12 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
       viewport: parsed.data.viewport,
       updatedAt: new Date().toISOString()
     };
-    storage.writeGraphLayout(nextLayout);
+    await storage.writeGraphLayout(nextLayout, ctx);
     res.json({ ok: true, graphLayout: nextLayout });
   });
 
   // Semantic Graph Custom Edges
-  router.post('/graph-edges', requirePermission(auth, 'graph:edges:write'), (req, res) => {
+  router.post('/graph-edges', requirePermission(auth, 'graph:edges:write'), async (req, res) => {
     const parsed = createGraphEdgeSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ ok: false, errorCode: 'VALIDATION_ERROR', message: 'Invalid graph edge request.' });
@@ -2205,7 +2288,8 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
       return;
     }
 
-    const store = storage.readStore();
+    const ctx = tenantCtxFromAuth(req.auth!);
+    const store = await storage.readStore(ctx);
     const duplicate = store.customEdges.find(
       e =>
         e.sourceNodeId === parsed.data.sourceNodeId &&
@@ -2213,7 +2297,11 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
         e.kind === validation.edgeKind
     );
     if (duplicate) {
-      res.json({ ok: true, edge: duplicate, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
+      res.json({
+        ok: true,
+        edge: duplicate,
+        workspace: await buildWorkspacePayload(storage, req.auth!, auth.now())
+      });
       return;
     }
 
@@ -2258,12 +2346,17 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
         summary: `Connected ${edge.sourceNodeId} → ${edge.targetNodeId} (${edge.label}).`
       })
     };
-    storage.writeStore(nextStore);
-    res.status(201).json({ ok: true, edge, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
+    await storage.writeStore(nextStore, ctx);
+    res.status(201).json({
+      ok: true,
+      edge,
+      workspace: await buildWorkspacePayload(storage, req.auth!, auth.now())
+    });
   });
 
-  router.delete('/graph-edges/:edgeId', requirePermission(auth, 'graph:edges:write'), (req, res) => {
-    const store = storage.readStore();
+  router.delete('/graph-edges/:edgeId', requirePermission(auth, 'graph:edges:write'), async (req, res) => {
+    const ctx = tenantCtxFromAuth(req.auth!);
+    const store = await storage.readStore(ctx);
     const { edgeId } = req.params;
     const existing = store.customEdges.find(e => e.id === edgeId);
     if (!existing) {
@@ -2283,8 +2376,8 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
         summary: `Removed semantic edge ${existing.sourceNodeId} → ${existing.targetNodeId}.`
       })
     };
-    storage.writeStore(nextStore);
-    res.json({ ok: true, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
+    await storage.writeStore(nextStore, ctx);
+    res.json({ ok: true, workspace: await buildWorkspacePayload(storage, req.auth!, auth.now()) });
   });
 
   // --------------------------------------------------------------------------
@@ -2293,14 +2386,15 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
   router.put(
     '/benchmark/partitions',
     requirePermission(auth, 'benchmark:partitions:write'),
-    (req, res) => {
+    async (req, res) => {
       const parsed = updatePartitionsSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ ok: false, errorCode: 'VALIDATION_ERROR', message: 'Invalid partition map.' });
         return;
       }
 
-      const store = storage.readStore();
+      const ctx = tenantCtxFromAuth(req.auth!);
+      const store = await storage.readStore(ctx);
       const validation = validateBenchmarkPartitions(
         store,
         parsed.data.partitions as Record<string, BenchmarkSplitName>
@@ -2328,25 +2422,30 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
           summary: `Updated garment-level partitions (dev: ${validation.counts.development}, qual: ${validation.counts.qualification}, holdout: ${validation.counts.holdout}).`
         })
       };
-      storage.writeStore(nextStore);
-      res.json({ ok: true, validation, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
+      await storage.writeStore(nextStore, ctx);
+      res.json({
+        ok: true,
+        validation,
+        workspace: await buildWorkspacePayload(storage, req.auth!, auth.now())
+      });
     }
   );
 
   router.post(
     '/benchmark/snapshots',
     requirePermission(auth, 'benchmark:snapshots:create'),
-    (req, res) => {
+    async (req, res) => {
       const parsed = createSnapshotSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ ok: false, errorCode: 'VALIDATION_ERROR', message: 'Invalid snapshot request.' });
         return;
       }
 
-      const store = storage.readStore();
+      const ctx = tenantCtxFromAuth(req.auth!);
+      const store = await storage.readStore(ctx);
       const integrity = computeDatasetIntegrityReport(store);
       const partCheck = validateBenchmarkPartitions(store, store.benchmarkPartitions);
-      const { manifestSha256 } = storage.buildExportManifest(store);
+      const { manifestSha256 } = storage.buildExportManifest(store, ctx);
       const nowIso = new Date().toISOString();
       const actor = req.auth!.user.displayName;
 
@@ -2378,17 +2477,22 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
           summary: `Captured dataset snapshot "${snapshot.label}" (SHA-256 ${manifestSha256.slice(0, 12)}…, eligible: ${snapshot.eligibleGarments}/${snapshot.totalGarments}).`
         })
       };
-      storage.writeStore(nextStore);
-      res.status(201).json({ ok: true, snapshot, workspace: buildWorkspacePayload(storage, req.auth!, auth.now()) });
+      await storage.writeStore(nextStore, ctx);
+      res.status(201).json({
+        ok: true,
+        snapshot,
+        workspace: await buildWorkspacePayload(storage, req.auth!, auth.now())
+      });
     }
   );
 
   // --------------------------------------------------------------------------
   // Live Disk Integrity Verification & Export Manifest
   // --------------------------------------------------------------------------
-  router.post('/integrity/verify', requirePermission(auth, 'integrity:verify'), (req, res) => {
-    const store = storage.readStore();
-    const { updatedStore, summary } = storage.verifyBlobsOnDisk(store);
+  router.post('/integrity/verify', requirePermission(auth, 'integrity:verify'), async (req, res) => {
+    const ctx = tenantCtxFromAuth(req.auth!);
+    const store = await storage.readStore(ctx);
+    const { updatedStore, summary } = await storage.verifyBlobsOnDisk(store, ctx);
     const nowIso = new Date().toISOString();
     const actor = req.auth!.user.displayName;
 
@@ -2403,17 +2507,18 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
       }),
       dataset: { ...updatedStore.dataset, updatedAt: nowIso }
     };
-    storage.writeStore(nextStore);
+    await storage.writeStore(nextStore, ctx);
 
     res.json({
       ok: true,
       verificationSummary: summary,
-      workspace: buildWorkspacePayload(storage, req.auth!, auth.now(), true)
+      workspace: await buildWorkspacePayload(storage, req.auth!, auth.now(), true)
     });
   });
 
   router.get('/export', requirePermission(auth, 'dataset:export'), async (req, res) => {
-    const store = storage.readStore();
+    const ctx = tenantCtxFromAuth(req.auth!);
+    const store = await storage.readStore(ctx);
     // Security & rights boundary: exclude unsubmitted drafts AND withdrawn/restricted garments from exports
     const allowedGarments = store.garments.filter(
       g =>
@@ -2439,7 +2544,7 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
       reviewAssignments: store.reviewAssignments.filter(ra => allowedGarmentIds.has(ra.garmentId))
     };
 
-    const { manifest, manifestSha256 } = storage.buildExportManifest(exportStore);
+    const { manifest, manifestSha256 } = storage.buildExportManifest(exportStore, ctx);
 
     await recordSecurityAudit(auth, {
       req,
@@ -2466,8 +2571,9 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
   router.post(
     '/garments/:garmentId/ai-suggestions',
     requirePermission(auth, 'ai_suggestion:generate'),
-    (req, res) => {
-      const store = storage.readStore();
+    async (req, res) => {
+      const ctx = tenantCtxFromAuth(req.auth!);
+      const store = await storage.readStore(ctx);
       const { garmentId } = req.params;
       const garment = store.garments.find(g => g.id === garmentId);
       if (!garment) {
@@ -2539,12 +2645,12 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
           summary: `Generated non-authoritative completeness guidance for ${garmentId}.`
         })
       };
-      storage.writeStore(nextStore);
+      await storage.writeStore(nextStore, ctx);
 
       res.status(201).json({
         ok: true,
         suggestion,
-        workspace: buildWorkspacePayload(storage, req.auth!, auth.now())
+        workspace: await buildWorkspacePayload(storage, req.auth!, auth.now())
       });
     }
   );

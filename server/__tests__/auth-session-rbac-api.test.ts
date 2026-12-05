@@ -249,10 +249,14 @@ test('PF-01 Auth API: Bootstrap lock, Argon2id, generic 401, lockout, TOTP MFA +
     assert.equal(badOrigin.res.status, 403);
     assert.equal(badOrigin.json.errorCode, 'ORIGIN_MISMATCH');
 
-    // 4. Platform orgs deferred honestly to PF-02 (501)
+    // 4. Platform orgs active in PF-02 (returns controlled seeded organization org_patroner_atelier)
     const orgsRes = await admin.req('/api/v1/platform/orgs');
-    assert.equal(orgsRes.res.status, 501);
-    assert.equal(orgsRes.json.errorCode, 'DEFERRED_TO_PF02');
+    assert.equal(orgsRes.res.status, 200);
+    assert.equal(orgsRes.json.ok, true);
+    assert.ok(
+      Array.isArray(orgsRes.json.organizations) &&
+        orgsRes.json.organizations.some((o: { slug: string }) => o.slug === 'org_patroner_atelier')
+    );
 
     // 5. HTTPS proxy sets __Host-patroner_sid + Secure cookie
     const httpsClient = new TestHttpClient(handle.port);

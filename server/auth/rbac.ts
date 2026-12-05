@@ -282,10 +282,14 @@ export function isValidCanonicalRole(value: unknown): value is CanonicalRole {
 
 export function isBreakGlassGrantActive(
   grant: BreakGlassGrantRecord | null | undefined,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  targetOrganizationId?: string | null
 ): boolean {
   if (!grant) return false;
   if (grant.revokedAt !== null) return false;
+  if (targetOrganizationId && grant.organizationId !== targetOrganizationId) {
+    return false;
+  }
   return Date.parse(grant.expiresAt) > nowMs;
 }
 
@@ -293,6 +297,7 @@ export interface PermissionEvaluationOptions {
   readonly roles: readonly CanonicalRole[];
   readonly permission: PermissionCode;
   readonly activeBreakGlass?: BreakGlassGrantRecord | null;
+  readonly targetOrganizationId?: string | null;
   readonly actorUserId?: string;
   readonly targetUserId?: string;
   readonly nowMs?: number;
@@ -340,18 +345,24 @@ export function evaluatePermission(
   }
 
   if (sawBgOnly) {
-    if (isBreakGlassGrantActive(options.activeBreakGlass, options.nowMs)) {
+    if (
+      isBreakGlassGrantActive(
+        options.activeBreakGlass,
+        options.nowMs,
+        options.targetOrganizationId
+      )
+    ) {
       return {
         allowed: true,
         viaBreakGlass: true,
-        reason: `Allowed via active audited break-glass grant "${options.activeBreakGlass!.ticketRef}".`
+        reason: `Allowed via active audited break-glass grant "${options.activeBreakGlass!.ticketRef}" for organization ${options.activeBreakGlass!.organizationId}.`
       };
     }
     return {
       allowed: false,
       viaBreakGlass: false,
       reason:
-        'Platform Administrators have no ambient access to tenant datasets without an active audited break-glass grant.'
+        'Platform Administrators have no ambient access to tenant datasets without an active audited break-glass grant scoped to the target organization.'
     };
   }
 
@@ -384,7 +395,8 @@ export function evaluatePermission(
 export function computeEffectivePermissions(
   roles: readonly CanonicalRole[],
   activeBreakGlass?: BreakGlassGrantRecord | null,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  targetOrganizationId?: string | null
 ): readonly PermissionCode[] {
   const granted: PermissionCode[] = [];
   for (const permission of PERMISSION_CODES) {
@@ -392,6 +404,7 @@ export function computeEffectivePermissions(
       roles,
       permission,
       activeBreakGlass,
+      targetOrganizationId,
       nowMs
     });
     if (result.allowed) {

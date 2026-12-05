@@ -72,10 +72,14 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
   const {
     status: authStatus,
     user,
+    activeOrganization,
+    memberships,
+    postgresRlsActive,
     hasPermission,
     hasRole,
     activeBreakGlass,
     identityAdapterMode,
+    switchOrganization,
     logout
   } = useAuthSession();
   const { workspace: datasetWorkspace } = useDatasetAtelier();
@@ -370,6 +374,42 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
           <p className="text-[10px] font-mono text-[var(--patroner-ink-muted)] truncate">
             {user.roles.join(', ')}
           </p>
+          {activeOrganization && (
+            <p
+              data-testid="admin-active-org-slug"
+              className="text-[10px] font-mono text-[var(--patroner-ink)] truncate"
+              title={`${activeOrganization.displayName} (${activeOrganization.slug})`}
+            >
+              Org: {activeOrganization.slug}
+            </p>
+          )}
+          {memberships.filter(m => m.membershipStatus === 'active').length > 1 && (
+            <label className="block pt-1 space-y-0.5">
+              <span className="sr-only">Switch Active Organization</span>
+              <select
+                data-testid="admin-org-switcher"
+                aria-label="Switch Active Organization"
+                value={activeOrganization?.id ?? ''}
+                onChange={e => {
+                  const nextId = e.target.value;
+                  if (nextId && nextId !== activeOrganization?.id) {
+                    void switchOrganization(nextId).then(() => {
+                      onAnnounce?.('Switched active organization.');
+                    });
+                  }
+                }}
+                className="w-full h-7 px-1.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] font-mono text-[10px] text-[var(--patroner-ink)]"
+              >
+                {memberships
+                  .filter(m => m.membershipStatus === 'active')
+                  .map(m => (
+                    <option key={m.organizationId} value={m.organizationId}>
+                      {m.organizationSlug}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )}
           {activeBreakGlass && (
             <p className="text-[10px] font-mono text-[var(--patroner-status-warn-ink)] truncate">
               Break-glass active ({activeBreakGlass.ticketRef})
@@ -567,6 +607,9 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
                     roles: user.roles,
                     totpEnabled: user.totpEnabled,
                     identityAdapterMode,
+                    postgresRlsActive,
+                    activeOrganizationSlug: activeOrganization?.slug ?? null,
+                    activeOrganizationName: activeOrganization?.displayName ?? null,
                     hasActiveBreakGlass: Boolean(activeBreakGlass),
                     canReadAudit:
                       hasPermission('audit:org:read') || hasPermission('audit:platform:read')

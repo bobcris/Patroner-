@@ -5,6 +5,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Building2,
   KeyRound,
   LogOut,
   RefreshCw,
@@ -21,9 +22,11 @@ import {
   changeOwnPassword,
   confirmMfaEnrollment,
   createAdminUser,
+  createPlatformOrganization,
   disableMfa,
   fetchAdminUsers,
   fetchOwnSessions,
+  fetchPlatformOrganizations,
   fetchSecurityAuditEvents,
   linkAdminUserOidcIdentity,
   revokeAdminUserSessions,
@@ -32,8 +35,11 @@ import {
   startMfaEnrollment,
   updateAdminUserRoles,
   updateAdminUserStatus,
+  updatePlatformOrganizationStatus,
   type AuthUserSummary,
   type CanonicalRole,
+  type OrganizationDirectoryItem,
+  type OrganizationLifecycleStatus,
   type SecurityAuditEventItem,
   type SessionListItem
 } from '../../../services/auth/client';
@@ -53,6 +59,9 @@ const ALL_ROLES: readonly CanonicalRole[] = [
 export const UserAccessPage: React.FC = () => {
   const {
     user,
+    activeOrganization,
+    memberships,
+    postgresRlsActive,
     session,
     activeBreakGlass,
     identityAdapterMode,
@@ -67,7 +76,7 @@ export const UserAccessPage: React.FC = () => {
   const canReadAudit = hasPermission('audit:org:read') || hasPermission('audit:platform:read');
   const isPlatformAdmin = hasRole('platform_admin');
 
-  const [activeTab, setActiveTab] = useState<'account' | 'directory'>(
+  const [activeTab, setActiveTab] = useState<'account' | 'directory' | 'organizations'>(
     canManageUsers ? 'directory' : 'account'
   );
   const [notice, setNotice] = useState<{
@@ -90,11 +99,18 @@ export const UserAccessPage: React.FC = () => {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
 
-  // Break-glass state
+  // Break-glass state (explicitly org-scoped in PF-02)
+  const [bgTargetOrgId, setBgTargetOrgId] = useState('');
   const [bgTicket, setBgTicket] = useState('');
   const [bgReason, setBgReason] = useState('');
   const [bgTtl, setBgTtl] = useState(60);
   const [bgTotp, setBgTotp] = useState('');
+
+  // Platform Organizations state (PF-02)
+  const [organizations, setOrganizations] = useState<readonly OrganizationDirectoryItem[]>([]);
+  const [loadingOrgs, setLoadingOrgs] = useState(false);
+  const [newOrgSlug, setNewOrgSlug] = useState('');
+  const [newOrgName, setNewOrgName] = useState('');
 
   // Admin directory & audit state
   const [users, setUsers] = useState<readonly AuthUserSummary[]>([]);
@@ -146,15 +162,37 @@ export const UserAccessPage: React.FC = () => {
     }
   }, [canManageUsers, canReadAudit, hasRole]);
 
+  const loadOrganizations = useCallback(async () => {
+    if (!isPlatformAdmin) return;
+    setLoadingOrgs(true);
+    try {
+      const res = await fetchPlatformOrganizations();
+      setOrganizations(res.organizations);
+      setBgTargetOrgId(prev => prev || activeOrganization?.id || res.organizations[0]?.id || '');
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Unable to load organizations.'
+      });
+    } finally {
+      setLoadingOrgs(false);
+    }
+  }, [isPlatformAdmin, activeOrganization?.id]);
+
   useEffect(() => {
     void loadAccountData();
-  }, [loadAccountData]);
+    if (isPlatformAdmin) {
+      void loadOrganizations();
+    }
+  }, [loadAccountData, loadOrganizations, isPlatformAdmin]);
 
   useEffect(() => {
     if (activeTab === 'directory') {
       void loadDirectoryData();
+    } else if (activeTab === 'organizations' && isPlatformAdmin) {
+      void loadOrganizations();
     }
-  }, [activeTab, loadDirectoryData]);
+  }, [activeTab, loadDirectoryData, loadOrganizations, isPlatformAdmin]);
 
   if (!user) return null;
 
@@ -226,7 +264,9 @@ export const UserAccessPage: React.FC = () => {
     e.preventDefault();
     setNotice(null);
     try {
+      const targetOrgId = bgTargetOrgId || activeOrganization?.id || undefined;
       await activateBreakGlass({
+        ...(targetOrgId ? { organizationId: targetOrgId } : {}),
         ticketRef: bgTicket.trim(),
         reason: bgReason.trim(),
         ttlMinutes: bgTtl,
@@ -238,7 +278,7 @@ export const UserAccessPage: React.FC = () => {
       await refreshSession();
       setNotice({
         tone: 'success',
-        text: 'Time-bounded audited break-glass dataset access activated.'
+        text: 'Time-bounded, organization-scoped break-glass dataset access activated.'
       });
     } catch (err) {
       setNotice({ tone: 'error', text: err instanceof Error ? err.message : 'Break-glass failed.' });
@@ -253,6 +293,52 @@ export const UserAccessPage: React.FC = () => {
       setNotice({ tone: 'info', text: 'Active break-glass dataset grant revoked.' });
     } catch (err) {
       setNotice({ tone: 'error', text: err instanceof Error ? err.message : 'Revocation failed.' });
+    }
+  };
+
+  const handleCreateOrganization = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNotice(null);
+    try {
+      const res = await createPlatformOrganization({
+        slug: newOrgSlug.trim().toLowerCase(),
+        displayName: newOrgName.trim()
+      });
+      setNewOrgSlug('');
+      setNewOrgName('');
+      await loadOrganizations();
+      setNotice({
+        tone: 'success',
+        text: `Provisioned organization "${res.organization.slug}" (${res.organization.id}).`
+      });
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Organization creation failed.'
+      });
+    }
+  };
+
+  const handleUpdateOrganizationStatus = async (
+    org: OrganizationDirectoryItem,
+    nextStatus: OrganizationLifecycleStatus
+  ) => {
+    setNotice(null);
+    try {
+      await updatePlatformOrganizationStatus(org.id, {
+        status: nextStatus,
+        reason: `Platform administrative status transition to ${nextStatus}`
+      });
+      await loadOrganizations();
+      setNotice({
+        tone: 'info',
+        text: `Organization "${org.slug}" status updated to "${nextStatus}".`
+      });
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Organization status update failed.'
+      });
     }
   };
 
@@ -362,15 +448,14 @@ export const UserAccessPage: React.FC = () => {
       <header className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-[var(--patroner-border)]">
         <div className="space-y-1">
           <p className="text-[11px] font-mono uppercase tracking-wider text-[var(--patroner-ink-muted)]">
-            PF-01 Identity, Sessions &amp; Server-Enforced RBAC · Single Controlled Deployment
+            PF-01 / PF-02 Identity, Multi-Tenant Domain &amp; Server-Enforced RBAC
           </p>
           <h1 className="font-serif text-3xl font-semibold text-[var(--patroner-ink)]">
             User &amp; Access Management
           </h1>
           <p className="text-xs text-[var(--patroner-ink-muted)] max-w-2xl">
-            Manage authenticated operator accounts, canonical RBAC roles, TOTP MFA, opaque
-            server-side sessions, and audited security events. Multi-tenant isolation remains
-            deferred to PF-02.
+            Manage authenticated operator accounts, tenant organization memberships, canonical RBAC
+            roles, TOTP MFA, org-scoped break-glass elevation, and audited security events.
           </p>
         </div>
 
@@ -415,6 +500,20 @@ export const UserAccessPage: React.FC = () => {
         >
           Users, Roles &amp; Security Audit
         </button>
+        {isPlatformAdmin && (
+          <button
+            type="button"
+            data-testid="tab-organizations"
+            onClick={() => setActiveTab('organizations')}
+            className={`px-4 py-2 text-xs font-medium border-b-2 cursor-pointer ${
+              activeTab === 'organizations'
+                ? 'border-[var(--patroner-ink)] text-[var(--patroner-ink)]'
+                : 'border-transparent text-[var(--patroner-ink-muted)] hover:text-[var(--patroner-ink)]'
+            }`}
+          >
+            Organizations (PF-02)
+          </button>
+        )}
       </div>
 
       {notice && (
@@ -458,8 +557,29 @@ export const UserAccessPage: React.FC = () => {
                   <dd className="font-mono">{user.roles.join(', ')}</dd>
                 </div>
                 <div className="py-2 flex justify-between gap-4">
-                  <dt className="text-[var(--patroner-ink-muted)]">Identity Store</dt>
-                  <dd className="font-mono">{identityAdapterMode}</dd>
+                  <dt className="text-[var(--patroner-ink-muted)]">Active Organization</dt>
+                  <dd className="font-mono">
+                    {activeOrganization
+                      ? `${activeOrganization.slug} (${activeOrganization.status})`
+                      : 'None (Platform control plane only)'}
+                  </dd>
+                </div>
+                <div className="py-2 flex justify-between gap-4">
+                  <dt className="text-[var(--patroner-ink-muted)]">Tenant Memberships</dt>
+                  <dd className="font-mono">
+                    {memberships.length > 0
+                      ? memberships
+                          .map(m => `${m.organizationSlug} [${m.roles.join(', ')}]`)
+                          .join(' · ')
+                      : 'None'}
+                  </dd>
+                </div>
+                <div className="py-2 flex justify-between gap-4">
+                  <dt className="text-[var(--patroner-ink-muted)]">Identity Store / RLS</dt>
+                  <dd className="font-mono">
+                    {identityAdapterMode}
+                    {postgresRlsActive ? ' (PG 16 FORCE RLS)' : ''}
+                  </dd>
                 </div>
                 <div className="py-2 flex justify-between gap-4">
                   <dt className="text-[var(--patroner-ink-muted)]">Session Expires</dt>
@@ -703,7 +823,10 @@ export const UserAccessPage: React.FC = () => {
                 {activeBreakGlass ? (
                   <div className="p-3 rounded-xs border border-[var(--patroner-status-warn-border)] bg-[var(--patroner-status-warn-bg)] text-[var(--patroner-status-warn-ink)] space-y-2">
                     <p className="font-mono">
-                      Ticket: {activeBreakGlass.ticketRef} · Expires: {activeBreakGlass.expiresAt}
+                      Ticket: {activeBreakGlass.ticketRef} · Target Org:{' '}
+                      {organizations.find(o => o.id === activeBreakGlass.organizationId)?.slug ??
+                        activeBreakGlass.organizationId}{' '}
+                      · Expires: {activeBreakGlass.expiresAt}
                     </p>
                     <p>{activeBreakGlass.reason}</p>
                     <Button
@@ -718,6 +841,29 @@ export const UserAccessPage: React.FC = () => {
                   </div>
                 ) : (
                   <form onSubmit={handleActivateBreakGlass} className="space-y-2.5">
+                    <label className="block space-y-1">
+                      <span>Target Organization (Explicit Scope)</span>
+                      <select
+                        value={bgTargetOrgId || activeOrganization?.id || ''}
+                        onChange={e => setBgTargetOrgId(e.target.value)}
+                        data-testid="break-glass-org-select"
+                        className="w-full h-8 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] font-mono"
+                      >
+                        {organizations.length > 0 ? (
+                          organizations.map(org => (
+                            <option key={org.id} value={org.id}>
+                              {org.slug} — {org.displayName} ({org.status})
+                            </option>
+                          ))
+                        ) : activeOrganization ? (
+                          <option value={activeOrganization.id}>
+                            {activeOrganization.slug} — {activeOrganization.displayName}
+                          </option>
+                        ) : (
+                          <option value="org_patroner_atelier">org_patroner_atelier</option>
+                        )}
+                      </select>
+                    </label>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <label className="block space-y-1">
                         <span>Incident / Ticket Reference</span>
@@ -794,6 +940,133 @@ export const UserAccessPage: React.FC = () => {
                 )}
               </div>
             )}
+          </section>
+        </div>
+      ) : activeTab === 'organizations' && isPlatformAdmin ? (
+        <div data-testid="organizations-management-panel" className="space-y-5">
+          <form
+            onSubmit={handleCreateOrganization}
+            data-testid="create-org-form"
+            className="border border-[var(--patroner-border)] bg-[var(--patroner-surface)] rounded-sm p-5 space-y-3.5 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-serif text-lg font-semibold flex items-center gap-2">
+                <Building2 className="w-4 h-4" aria-hidden="true" />
+                Provision Tenant Organization
+              </h2>
+              <span className="font-mono text-[11px] text-[var(--patroner-ink-muted)]">
+                Platform Control Plane · Strict Row-Level Isolation
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <label className="block space-y-1">
+                <span>Organization Slug (lowercase, immutable convention)</span>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  pattern="[a-z0-9][a-z0-9_-]{2,63}"
+                  value={newOrgSlug}
+                  onChange={e => setNewOrgSlug(e.target.value)}
+                  placeholder="org_maison_atelier"
+                  data-testid="create-org-slug"
+                  className="w-full h-8 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] font-mono"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span>Display Name</span>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  value={newOrgName}
+                  onChange={e => setNewOrgName(e.target.value)}
+                  placeholder="Maison Atelier"
+                  data-testid="create-org-name"
+                  className="w-full h-8 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)]"
+                />
+              </label>
+            </div>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              data-testid="create-org-submit-btn"
+              className="!bg-[var(--patroner-ink)] !text-[var(--patroner-surface)]"
+            >
+              Create Organization
+            </Button>
+          </form>
+
+          <section className="border border-[var(--patroner-border)] bg-[var(--patroner-surface)] rounded-sm overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[var(--patroner-border)] flex items-center justify-between gap-2">
+              <h2 className="font-serif text-lg font-semibold flex items-center gap-2">
+                <Building2 className="w-4 h-4" aria-hidden="true" />
+                Registered Organizations ({organizations.length})
+              </h2>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void loadOrganizations()}
+                disabled={loadingOrgs}
+                icon={<RefreshCw className="w-3.5 h-3.5" />}
+                className="!bg-[var(--patroner-surface)] !text-[var(--patroner-ink)] !border-[var(--patroner-border)]"
+              >
+                Refresh
+              </Button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs border-collapse text-start">
+                <thead>
+                  <tr className="border-b border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] font-mono text-[10px] uppercase text-[var(--patroner-ink-muted)]">
+                    <th className="py-2.5 px-4 text-start">Organization</th>
+                    <th className="py-2.5 px-4 text-start">Status</th>
+                    <th className="py-2.5 px-4 text-start">Members</th>
+                    <th className="py-2.5 px-4 text-start">Quotas / SoD</th>
+                    <th className="py-2.5 px-4 text-end">Lifecycle Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--patroner-border)]">
+                  {organizations.map(org => (
+                    <tr key={org.id} data-testid={`org-row-${org.slug}`}>
+                      <td className="py-2.5 px-4">
+                        <p className="font-medium text-[var(--patroner-ink)]">{org.displayName}</p>
+                        <p className="font-mono text-[11px] text-[var(--patroner-ink-muted)]">
+                          {org.slug} · {org.id}
+                        </p>
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-[11px]">{org.status}</td>
+                      <td className="py-2.5 px-4 font-mono text-[11px]">
+                        {org.activeMemberCount} active / {org.memberCount} total
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-[10px] text-[var(--patroner-ink-muted)]">
+                        Max {org.garmentQuota ?? 5000} garments · Strict 3-person SoD
+                      </td>
+                      <td className="py-2.5 px-4 text-end whitespace-nowrap space-x-1.5">
+                        {org.status === 'active' ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleUpdateOrganizationStatus(org, 'suspended')}
+                            className="px-2 py-1 rounded-xs border border-[var(--patroner-border)] hover:bg-[var(--patroner-surface-muted)] cursor-pointer"
+                          >
+                            Suspend
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleUpdateOrganizationStatus(org, 'active')}
+                            className="px-2 py-1 rounded-xs border border-[var(--patroner-border)] hover:bg-[var(--patroner-surface-muted)] cursor-pointer"
+                          >
+                            Activate
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </section>
         </div>
       ) : !canManageUsers && !canReadAudit ? (

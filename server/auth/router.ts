@@ -6,6 +6,7 @@
 import crypto from 'node:crypto';
 import express, { type Request, type Response, type Router } from 'express';
 import { z } from 'zod';
+import { CONTROLLED_ORG_ID, CONTROLLED_ORG_SLUG, isValidUuid } from '../db/constants';
 import { createRateLimiter, generateRequestId, sanitizeUntrustedText } from '../security';
 import {
   buildOtpAuthUri,
@@ -29,16 +30,25 @@ import {
   recordSecurityAudit,
   requireAuth,
   requirePermission,
+  resolveUserTenantContext,
   type AuthRuntimeConfig
 } from './middleware';
 import { computeEffectivePermissions, validateRoleAssignmentChange } from './rbac';
 import {
   CANONICAL_ROLES,
+  MEMBERSHIP_STATUSES,
+  ORGANIZATION_LIFECYCLE_STATUSES,
+  TENANT_ROLE_CODES,
+  composeEffectiveRoles,
+  extractTenantRoles,
   toPublicUserSummary,
   type BreakGlassGrantRecord,
   type CanonicalRole,
   type OidcIdentityMapping,
+  type OrganizationMembershipRecord,
+  type OrganizationRecord,
   type PublicSessionSummary,
+  type TenantRoleCode,
   type UserAccountRecord
 } from './types';
 
@@ -47,6 +57,9 @@ const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_BREAK_GLASS_TTL_MINUTES = 240; // 4 hours
 
 const roleSchema = z.enum(CANONICAL_ROLES);
+const tenantRoleSchema = z.enum(TENANT_ROLE_CODES);
+const orgStatusSchema = z.enum(ORGANIZATION_LIFECYCLE_STATUSES);
+const membershipStatusSchema = z.enum(MEMBERSHIP_STATUSES);
 
 const bootstrapSchema = z.object({
   email: z.string().trim().email().max(160),
@@ -59,6 +72,10 @@ const loginSchema = z.object({
   password: z.string().min(1).max(128),
   totpCode: z.string().trim().max(16).optional(),
   recoveryCode: z.string().trim().max(32).optional()
+});
+
+const switchOrgSchema = z.object({
+  organizationId: z.string().trim().min(2).max(80)
 });
 
 const totpCodeSchema = z.object({
@@ -77,17 +94,50 @@ const changePasswordSchema = z.object({
 });
 
 const breakGlassSchema = z.object({
+  organizationId: z.string().trim().min(2).max(80).optional(),
   ticketRef: z.string().trim().min(2).max(64),
   reason: z.string().trim().min(8).max(300),
   ttlMinutes: z.number().int().min(5).max(MAX_BREAK_GLASS_TTL_MINUTES).default(60),
   totpCode: z.string().trim().max(16).optional()
 });
 
+const createOrgSchema = z.object({
+  slug: z
+    .string()
+    .trim()
+    .min(3)
+    .max(64)
+    .regex(/^[a-z0-9][a-z0-9_-]{2,63}$/, 'Slug must use lowercase letters, digits, underscores, or hyphens.'),
+  displayName: z.string().trim().min(2).max(120),
+  storageQuotaBytes: z.number().int().min(1048576).max(1099511627776).optional().default(53687091200),
+  garmentQuota: z.number().int().min(10).max(1000000).optional().default(5000),
+  retentionDays: z.number().int().min(30).max(36500).optional().default(2555)
+});
+
+const updateOrgStatusSchema = z.object({
+  status: orgStatusSchema,
+  reason: z.string().trim().min(3).max(240)
+});
+
+const upsertMembershipSchema = z.object({
+  userId: z.string().trim().min(2).max(80),
+  status: membershipStatusSchema.optional().default('active'),
+  roles: z.array(tenantRoleSchema).min(1).max(6),
+  reason: z.string().trim().min(3).max(240).optional().default('Administrative membership update')
+});
+
+const updateMembershipSchema = z.object({
+  status: membershipStatusSchema.optional(),
+  roles: z.array(tenantRoleSchema).min(1).max(6).optional(),
+  reason: z.string().trim().min(3).max(240)
+});
+
 const createUserSchema = z.object({
   email: z.string().trim().email().max(160),
   displayName: z.string().trim().min(2).max(80),
   password: z.string().min(12).max(128),
-  roles: z.array(roleSchema).min(1).max(7)
+  roles: z.array(roleSchema).min(1).max(7),
+  organizationId: z.string().trim().min(2).max(80).optional()
 });
 
 const updateUserRolesSchema = z.object({
@@ -97,6 +147,11 @@ const updateUserRolesSchema = z.object({
 
 const updateUserStatusSchema = z.object({
   status: z.enum(['active', 'disabled']),
+  reason: z.string().trim().min(3).max(240)
+});
+
+const updateMembershipStatusBodySchema = z.object({
+  status: membershipStatusSchema,
   reason: z.string().trim().min(3).max(240)
 });
 
@@ -129,6 +184,17 @@ function clearSessionCookies(req: Request, res: Response, config: AuthRuntimeCon
   res.setHeader('Set-Cookie', [...headers]);
 }
 
+async function resolveOrganizationRef(
+  config: AuthRuntimeConfig,
+  idOrSlug: string
+): Promise<OrganizationRecord | null> {
+  if (isValidUuid(idOrSlug)) {
+    const byId = await config.repository.findOrganizationById(idOrSlug);
+    if (byId) return byId;
+  }
+  return config.repository.findOrganizationBySlug(idOrSlug);
+}
+
 export interface AuthRoutersBundle {
   readonly authRouter: Router;
   readonly adminUsersRouter: Router;
@@ -136,8 +202,6 @@ export interface AuthRoutersBundle {
 }
 
 export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle {
-  // Precompute a dummy Argon2id hash lazily so missing/disabled accounts perform
-  // equivalent Argon2id verification work (anti-enumeration timing defense).
   let dummyHashPromise: Promise<string> | null = null;
   const getDummyPasswordHash = (): Promise<string> => {
     if (!dummyHashPromise) {
@@ -149,10 +213,9 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
     return dummyHashPromise;
   };
 
-  // Dedicated tight brute-force rate limit for login/bootstrap endpoints
   const loginRateLimit = createRateLimiter({
     windowMs: 60_000,
-    maxRequests: config.mode === 'test' ? 200 : 20,
+    maxRequests: config.mode === 'test' ? 300 : 20,
     now: config.now
   });
 
@@ -160,13 +223,14 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
   const originOnlyGate = createCsrfOriginMiddleware(config, { requireCsrfToken: false });
   const csrfAndOriginGate = createCsrfOriginMiddleware(config, { requireCsrfToken: true });
 
+  const isPgRls = config.repository.adapterMode === 'postgres';
+
   // ==========================================================================
   // 1. /api/v1/auth Router
   // ==========================================================================
   const authRouter = express.Router();
   authRouter.use(express.json({ limit: '64kb' }));
 
-  // Handle malformed JSON cleanly
   authRouter.use((err: unknown, _req: Request, res: Response, next: express.NextFunction) => {
     if (err instanceof SyntaxError && 'status' in err) {
       res.status(400).json({
@@ -188,18 +252,20 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       bootstrapRequired: userCount === 0,
       embeddedPreviewMode: config.embeddedPreviewMode,
       identityAdapterMode: config.repository.adapterMode,
+      controlledOrganizationSlug: CONTROLLED_ORG_SLUG,
       oidcProviderConfigured: false,
       securityPosture: {
         authenticationImplemented: true,
         serverEnforcedRbac: true,
-        tenantIsolationImplemented: false,
+        tenantIsolationImplemented: isPgRls,
+        postgresRlsActive: isPgRls,
         productionReady: false,
         certified: false
       }
     });
   });
 
-  // Public one-time atomic first-run Platform Admin bootstrap (locks permanently after 1st user)
+  // Public one-time atomic first-run Platform Admin bootstrap
   authRouter.post('/bootstrap', loginRateLimit.middleware, originOnlyGate, async (req, res) => {
     const parsed = bootstrapSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -208,7 +274,8 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
         apiVersion: 'v1',
         requestId: res.locals.requestId ?? generateRequestId(),
         errorCode: 'VALIDATION_ERROR',
-        message: 'Provide a valid email, display name, and strong password (12+ chars with upper, lower, number).'
+        message:
+          'Provide a valid email, display name, and strong password (12+ chars with upper, lower, number).'
       });
       return;
     }
@@ -236,15 +303,21 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       return;
     }
 
-    const nowIso = new Date(config.now()).toISOString();
+    // Idempotently ensure the single controlled Patroner organization exists
+    const controlledOrg = await config.repository.ensureControlledBootstrapOrganization();
+
+    const nowMs = config.now();
+    const nowIso = new Date(nowMs).toISOString();
     const passwordHash = await hashPasswordArgon2id(parsed.data.password, config.argon2Params);
     const normalized = normalizeEmail(parsed.data.email);
     const adminUser: UserAccountRecord = {
-      id: `usr_${crypto.randomBytes(8).toString('hex')}`,
+      id: crypto.randomUUID(),
       email: normalized,
       normalizedEmail: normalized,
       displayName: sanitizeUntrustedText(parsed.data.displayName, 80),
       status: 'active',
+      isPlatformAdmin: true,
+      // Strict separation: platform_admin holds NO ambient tenant roles
       roles: ['platform_admin'],
       passwordHash,
       totpEnabled: false,
@@ -277,29 +350,41 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       user: claim.user,
       req,
       config,
-      mfaVerifiedAt: null
+      mfaVerifiedAt: null,
+      activeOrganizationId: controlledOrg.id
     });
     await config.repository.createSession(session);
     setSessionCookie(req, res, config, rawToken, maxAgeSeconds);
 
     await recordSecurityAudit(config, {
       req,
+      organizationId: null,
       actorUserId: claim.user.id,
       actorEmail: claim.user.email,
       eventType: 'PLATFORM_BOOTSTRAP_CLAIMED',
       targetType: 'user',
       targetId: claim.user.id,
       outcome: 'allow',
-      summary: `Initial platform_admin account "${claim.user.email}" claimed via one-time bootstrap.`
+      summary: `Initial platform_admin account "${claim.user.email}" claimed via one-time bootstrap (controlled org: ${controlledOrg.slug}).`
+    });
+
+    const resolved = await resolveUserTenantContext({
+      repository: config.repository,
+      user: claim.user,
+      preferredOrganizationId: controlledOrg.id,
+      nowMs
     });
 
     res.status(201).json({
       ok: true,
-      user: toPublicUserSummary(claim.user),
-      permissions: computeEffectivePermissions(claim.user.roles, null, config.now()),
+      user: toPublicUserSummary(claim.user, resolved.effectiveRoles),
+      activeOrganization: resolved.activeOrganization,
+      memberships: resolved.memberships,
+      permissions: resolved.permissions,
       csrfToken: session.csrfToken,
       session: {
         id: session.id,
+        activeOrganizationId: session.activeOrganizationId,
         expiresAt: session.expiresAt,
         idleExpiresAt: session.idleExpiresAt,
         mfaVerified: false
@@ -326,10 +411,10 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
     const normalized = normalizeEmail(parsed.data.email);
     const user = await config.repository.findUserByNormalizedEmail(normalized);
 
-    // Safe generic failure message prevents account enumeration
     const failGeneric = async (auditSummary: string, userId: string | null = null) => {
       await recordSecurityAudit(config, {
         req,
+        organizationId: null,
         actorUserId: userId,
         actorEmail: normalized,
         eventType: 'AUTH_LOGIN_FAILED',
@@ -357,6 +442,7 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       await verifyPasswordArgon2id(parsed.data.password, await getDummyPasswordHash());
       await recordSecurityAudit(config, {
         req,
+        organizationId: null,
         actorUserId: user.id,
         actorEmail: user.email,
         eventType: 'AUTH_LOGIN_BLOCKED_LOCKED',
@@ -389,6 +475,7 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
         if (shouldLock) {
           await recordSecurityAudit(config, {
             req,
+            organizationId: null,
             actorUserId: user.id,
             actorEmail: user.email,
             eventType: 'AUTH_LOCKOUT_TRIGGERED',
@@ -432,6 +519,7 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
         if (!check.valid || check.matchedStep === null) {
           await recordSecurityAudit(config, {
             req,
+            organizationId: null,
             actorUserId: user.id,
             actorEmail: user.email,
             eventType: check.replayed ? 'AUTH_MFA_REPLAY_REJECTED' : 'AUTH_MFA_CHALLENGE_FAILED',
@@ -465,6 +553,7 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
         if (!consumed.matched) {
           await recordSecurityAudit(config, {
             req,
+            organizationId: null,
             actorUserId: user.id,
             actorEmail: user.email,
             eventType: 'AUTH_MFA_CHALLENGE_FAILED',
@@ -492,7 +581,6 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       }
     }
 
-    // Rotate any prior cookie session to prevent session fixation
     if (req.auth) {
       await config.repository.revokeSessionById(req.auth.session.id, nowIso);
     }
@@ -506,38 +594,46 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
         updatedAt: nowIso
       }))) ?? user;
 
+    const resolved = await resolveUserTenantContext({
+      repository: config.repository,
+      user: refreshedUser,
+      preferredOrganizationId: null,
+      nowMs
+    });
+
     const { rawToken, session, maxAgeSeconds } = createSessionRecordForUser({
       user: refreshedUser,
       req,
       config,
-      mfaVerifiedAt
+      mfaVerifiedAt,
+      activeOrganizationId: resolved.activeOrganization?.id ?? null
     });
     await config.repository.createSession(session);
     setSessionCookie(req, res, config, rawToken, maxAgeSeconds);
 
-    const activeBreakGlass = refreshedUser.roles.includes('platform_admin')
-      ? await config.repository.findActiveBreakGlassForUser(refreshedUser.id, nowIso)
-      : null;
-
     await recordSecurityAudit(config, {
       req,
+      organizationId: resolved.activeOrganization?.id ?? null,
       actorUserId: refreshedUser.id,
       actorEmail: refreshedUser.email,
       eventType: 'AUTH_LOGIN_SUCCEEDED',
       targetType: 'session',
       targetId: session.id,
       outcome: 'allow',
-      summary: `Authenticated "${refreshedUser.email}" (MFA verified: ${Boolean(mfaVerifiedAt)}).`
+      summary: `Authenticated "${refreshedUser.email}" (MFA verified: ${Boolean(mfaVerifiedAt)}, org: ${resolved.activeOrganization?.slug ?? 'none'}).`
     });
 
     res.json({
       ok: true,
-      user: toPublicUserSummary(refreshedUser),
-      permissions: computeEffectivePermissions(refreshedUser.roles, activeBreakGlass, nowMs),
+      user: toPublicUserSummary(refreshedUser, resolved.effectiveRoles),
+      activeOrganization: resolved.activeOrganization,
+      memberships: resolved.memberships,
+      permissions: resolved.permissions,
       csrfToken: session.csrfToken,
-      activeBreakGlass,
+      activeBreakGlass: resolved.activeBreakGlass,
       session: {
         id: session.id,
+        activeOrganizationId: session.activeOrganizationId,
         expiresAt: session.expiresAt,
         idleExpiresAt: session.idleExpiresAt,
         mfaVerified: Boolean(session.mfaVerifiedAt)
@@ -545,17 +641,28 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
     });
   });
 
-  // Authenticated: Inspect active session & effective server permissions
+  // Authenticated: Inspect active session, organization context, memberships & effective permissions
   authRouter.get('/me', authenticatedGate, (req, res) => {
     const auth = req.auth!;
     res.json({
       ok: true,
       user: auth.user,
+      activeOrganization: auth.activeOrganization,
+      activeMembership: auth.activeMembership
+        ? {
+            id: auth.activeMembership.id,
+            organizationId: auth.activeMembership.organizationId,
+            status: auth.activeMembership.status,
+            roles: auth.activeMembership.roles
+          }
+        : null,
+      memberships: auth.memberships,
       permissions: auth.permissions,
       csrfToken: auth.session.csrfToken,
       activeBreakGlass: auth.activeBreakGlass,
       session: {
         id: auth.session.id,
+        activeOrganizationId: auth.session.activeOrganizationId,
         createdAt: auth.session.createdAt,
         lastSeenAt: auth.session.lastSeenAt,
         expiresAt: auth.session.expiresAt,
@@ -565,9 +672,117 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       securityPosture: {
         authenticationImplemented: true,
         serverEnforcedRbac: true,
-        tenantIsolationImplemented: false,
+        tenantIsolationImplemented: isPgRls,
+        postgresRlsActive: isPgRls,
         oidcProviderConfigured: false,
         identityAdapterMode: config.repository.adapterMode
+      }
+    });
+  });
+
+  // Authenticated: Switch active organization strictly among server-verified memberships
+  // (or any existing organization for platform_admin control-plane management / break-glass targeting)
+  authRouter.post('/active-organization', authenticatedGate, csrfAndOriginGate, async (req, res) => {
+    const parsed = switchOrgSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        apiVersion: 'v1',
+        errorCode: 'VALIDATION_ERROR',
+        message: 'Provide a valid organizationId or organization slug.'
+      });
+      return;
+    }
+
+    const auth = req.auth!;
+    const targetOrg = await resolveOrganizationRef(config, parsed.data.organizationId);
+    if (!targetOrg) {
+      await recordSecurityAudit(config, {
+        req,
+        eventType: 'CROSS_TENANT_ACCESS_DENIED',
+        targetType: 'organization',
+        targetId: sanitizeUntrustedText(parsed.data.organizationId, 80),
+        outcome: 'deny',
+        summary: `User "${auth.user.email}" attempted to switch to non-existent organization "${sanitizeUntrustedText(parsed.data.organizationId, 80)}".`
+      });
+      res.status(403).json({
+        ok: false,
+        apiVersion: 'v1',
+        errorCode: 'TENANT_ACCESS_DENIED',
+        message: 'You do not have an active membership in the requested organization.'
+      });
+      return;
+    }
+
+    const membership = await config.repository.findMembership(targetOrg.id, auth.user.id);
+    const hasActiveMembership = membership !== null && membership.status === 'active';
+
+    if (!hasActiveMembership && !auth.user.isPlatformAdmin) {
+      await recordSecurityAudit(config, {
+        req,
+        organizationId: auth.activeOrganization?.id ?? null,
+        eventType: 'CROSS_TENANT_ACCESS_DENIED',
+        targetType: 'organization',
+        targetId: targetOrg.id,
+        outcome: 'deny',
+        summary: `User "${auth.user.email}" denied switching active organization to "${targetOrg.slug}" (membership: ${membership?.status ?? 'none'}).`
+      });
+      res.status(403).json({
+        ok: false,
+        apiVersion: 'v1',
+        errorCode: 'TENANT_ACCESS_DENIED',
+        message: 'You do not have an active membership in the requested organization.'
+      });
+      return;
+    }
+
+    if (targetOrg.status !== 'active' && !auth.user.isPlatformAdmin) {
+      res.status(403).json({
+        ok: false,
+        apiVersion: 'v1',
+        errorCode: 'ORGANIZATION_NOT_ACTIVE',
+        message: `Organization "${targetOrg.slug}" is currently ${targetOrg.status}.`
+      });
+      return;
+    }
+
+    const updatedSession = await config.repository.updateSession(auth.session.id, cur => ({
+      ...cur,
+      activeOrganizationId: targetOrg.id
+    }));
+
+    const fullUser = (await config.repository.findUserById(auth.user.id))!;
+    const nowMs = config.now();
+    const resolved = await resolveUserTenantContext({
+      repository: config.repository,
+      user: fullUser,
+      preferredOrganizationId: targetOrg.id,
+      nowMs
+    });
+
+    await recordSecurityAudit(config, {
+      req,
+      organizationId: targetOrg.id,
+      eventType: 'ACTIVE_ORGANIZATION_SWITCHED',
+      targetType: 'organization',
+      targetId: targetOrg.id,
+      outcome: 'allow',
+      summary: `User "${auth.user.email}" switched active organization to "${targetOrg.slug}".`
+    });
+
+    res.json({
+      ok: true,
+      user: toPublicUserSummary(fullUser, resolved.effectiveRoles),
+      activeOrganization: resolved.activeOrganization,
+      memberships: resolved.memberships,
+      permissions: resolved.permissions,
+      activeBreakGlass: resolved.activeBreakGlass,
+      session: {
+        id: updatedSession?.id ?? auth.session.id,
+        activeOrganizationId: targetOrg.id,
+        expiresAt: auth.session.expiresAt,
+        idleExpiresAt: auth.session.idleExpiresAt,
+        mfaVerified: Boolean(auth.session.mfaVerifiedAt)
       }
     });
   });
@@ -617,6 +832,7 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
     const sessions = await config.repository.listActiveSessionsForUser(auth.user.id, nowIso);
     const summaries: PublicSessionSummary[] = sessions.map(s => ({
       id: s.id,
+      activeOrganizationId: s.activeOrganizationId,
       createdAt: s.createdAt,
       lastSeenAt: s.lastSeenAt,
       expiresAt: s.expiresAt,
@@ -658,7 +874,7 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
     res.json({ ok: true, revokedSessionId: target.id });
   });
 
-  // Authenticated: Start TOTP MFA enrollment (stores encrypted pending secret; never logs secret)
+  // Authenticated: Start TOTP MFA enrollment
   authRouter.post('/mfa/enroll', authenticatedGate, csrfAndOriginGate, async (req, res) => {
     const auth = req.auth!;
     const nowIso = new Date(config.now()).toISOString();
@@ -691,7 +907,7 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
     });
   });
 
-  // Authenticated: Confirm TOTP MFA enrollment -> returns 8 one-time recovery codes ONCE & rotates session
+  // Authenticated: Confirm TOTP MFA enrollment
   authRouter.post('/mfa/confirm', authenticatedGate, csrfAndOriginGate, async (req, res) => {
     const parsed = totpCodeSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -752,13 +968,13 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       updatedAt: nowIso
     })))!;
 
-    // Rotate session on security elevation
     await config.repository.revokeSessionById(auth.session.id, nowIso);
     const rotated = createSessionRecordForUser({
       user: updatedUser,
       req,
       config,
-      mfaVerifiedAt: nowIso
+      mfaVerifiedAt: nowIso,
+      activeOrganizationId: auth.session.activeOrganizationId
     });
     await config.repository.createSession(rotated.session);
     setSessionCookie(req, res, config, rotated.rawToken, rotated.maxAgeSeconds);
@@ -774,13 +990,13 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
 
     res.json({
       ok: true,
-      user: toPublicUserSummary(updatedUser),
+      user: toPublicUserSummary(updatedUser, auth.user.roles),
       recoveryCodes: recovery.plaintextCodes,
       csrfToken: rotated.session.csrfToken
     });
   });
 
-  // Authenticated: Disable MFA (requires password + valid TOTP or recovery code)
+  // Authenticated: Disable MFA
   authRouter.post('/mfa/disable', authenticatedGate, csrfAndOriginGate, async (req, res) => {
     const parsed = disableMfaSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -858,10 +1074,10 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       summary: `User "${updatedUser.email}" disabled TOTP MFA.`
     });
 
-    res.json({ ok: true, user: toPublicUserSummary(updatedUser) });
+    res.json({ ok: true, user: toPublicUserSummary(updatedUser, auth.user.roles) });
   });
 
-  // Authenticated: Change own password (rehashes with Argon2id, revokes all other sessions, rotates current)
+  // Authenticated: Change own password
   authRouter.post('/password', authenticatedGate, csrfAndOriginGate, async (req, res) => {
     const parsed = changePasswordSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -911,13 +1127,13 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       updatedAt: nowIso
     })))!;
 
-    // Revoke ALL existing sessions and issue a fresh rotated session
     await config.repository.revokeAllSessionsForUser(fullUser.id, nowIso);
     const rotated = createSessionRecordForUser({
       user: updatedUser,
       req,
       config,
-      mfaVerifiedAt: auth.session.mfaVerifiedAt
+      mfaVerifiedAt: auth.session.mfaVerifiedAt,
+      activeOrganizationId: auth.session.activeOrganizationId
     });
     await config.repository.createSession(rotated.session);
     setSessionCookie(req, res, config, rotated.rawToken, rotated.maxAgeSeconds);
@@ -935,12 +1151,13 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
   });
 
   // ==========================================================================
-  // 2. /api/v1/platform Router (Break-Glass & Deferred PF-02 Multi-Tenant Orgs)
+  // 2. /api/v1/platform Router (Org-Scoped Break-Glass & Multi-Tenant Orgs)
   // ==========================================================================
   const platformRouter = express.Router();
   platformRouter.use(express.json({ limit: '64kb' }));
   platformRouter.use(authenticatedGate);
 
+  // Activate time-bounded, ticketed, MFA-stepped-up break-glass scoped to ONE explicit organization
   platformRouter.post(
     '/break-glass',
     csrfAndOriginGate,
@@ -952,7 +1169,7 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
           ok: false,
           apiVersion: 'v1',
           errorCode: 'VALIDATION_ERROR',
-          message: 'Provide ticketRef, reason (8+ chars), and ttlMinutes (5-240).'
+          message: 'Provide ticketRef, reason (8+ chars), ttlMinutes (5-240), and optional organizationId.'
         });
         return;
       }
@@ -962,7 +1179,28 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       const nowMs = config.now();
       const nowIso = new Date(nowMs).toISOString();
 
-      // Platform Admin break-glass strictly requires TOTP MFA enrollment + fresh step-up verification
+      const targetOrgRef =
+        parsed.data.organizationId ?? auth.activeOrganization?.id ?? CONTROLLED_ORG_ID;
+      const targetOrg = await resolveOrganizationRef(config, targetOrgRef);
+      if (!targetOrg) {
+        res.status(404).json({
+          ok: false,
+          apiVersion: 'v1',
+          errorCode: 'ORGANIZATION_NOT_FOUND',
+          message: 'Target organization for break-glass elevation was not found.'
+        });
+        return;
+      }
+      if (targetOrg.status !== 'active') {
+        res.status(409).json({
+          ok: false,
+          apiVersion: 'v1',
+          errorCode: 'ORGANIZATION_NOT_ACTIVE',
+          message: `Cannot grant break-glass access for "${targetOrg.slug}" while status is "${targetOrg.status}".`
+        });
+        return;
+      }
+
       if (!fullUser?.totpEnabled || !fullUser.totpSecretEncrypted) {
         res.status(403).json({
           ok: false,
@@ -1005,8 +1243,9 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       }));
 
       const grant: BreakGlassGrantRecord = {
-        id: `bg_${crypto.randomBytes(6).toString('hex')}`,
+        id: crypto.randomUUID(),
         userId: auth.user.id,
+        organizationId: targetOrg.id,
         ticketRef: sanitizeUntrustedText(parsed.data.ticketRef, 64),
         reason: sanitizeUntrustedText(parsed.data.reason, 300),
         grantedAt: nowIso,
@@ -1015,19 +1254,27 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       };
       await config.repository.createBreakGlassGrant(grant);
 
+      // Align current session's active org target to the explicitly granted organization
+      await config.repository.updateSession(auth.session.id, cur => ({
+        ...cur,
+        activeOrganizationId: targetOrg.id
+      }));
+
       await recordSecurityAudit(config, {
         req,
+        organizationId: targetOrg.id,
         eventType: 'PLATFORM_BREAK_GLASS_GRANTED',
         targetType: 'break-glass',
         targetId: grant.id,
         outcome: 'allow',
-        summary: `Platform Admin "${auth.user.email}" activated break-glass (${parsed.data.ttlMinutes}m, ticket ${grant.ticketRef}): ${grant.reason}`
+        summary: `Platform Admin "${auth.user.email}" activated org-scoped break-glass for "${targetOrg.slug}" (${parsed.data.ttlMinutes}m, ticket ${grant.ticketRef}): ${grant.reason}`
       });
 
       res.status(201).json({
         ok: true,
         grant,
-        permissions: computeEffectivePermissions(auth.user.roles, grant, nowMs)
+        organization: targetOrg,
+        permissions: computeEffectivePermissions(auth.user.roles, grant, nowMs, targetOrg.id)
       });
     }
   );
@@ -1039,9 +1286,18 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
     async (req, res) => {
       const auth = req.auth!;
       const nowIso = new Date(config.now()).toISOString();
-      const revoked = await config.repository.revokeBreakGlassForUser(auth.user.id, nowIso);
+      const orgFilter =
+        typeof req.query.organizationId === 'string' && isValidUuid(req.query.organizationId)
+          ? req.query.organizationId
+          : undefined;
+      const revoked = await config.repository.revokeBreakGlassForUser(
+        auth.user.id,
+        nowIso,
+        orgFilter
+      );
       await recordSecurityAudit(config, {
         req,
+        organizationId: orgFilter ?? auth.activeOrganization?.id ?? null,
         eventType: 'PLATFORM_BREAK_GLASS_REVOKED',
         targetType: 'user',
         targetId: auth.user.id,
@@ -1052,39 +1308,258 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
     }
   );
 
-  // PF-02 Multi-tenant organization management boundary: fail-closed with explicit PF-02 notice
-  const sendDeferredOrgs = (_req: Request, res: Response) => {
-    res.status(501).json({
-      ok: false,
-      apiVersion: 'v1',
-      errorCode: 'DEFERRED_TO_PF02',
-      message:
-        'Multi-tenant organization provisioning requires PF-02 tenant isolation and PF-04 PostgreSQL persistence. Single controlled deployment active in PF-01.'
-    });
-  };
-  platformRouter.get('/orgs', requirePermission(config, 'platform:orgs:manage'), sendDeferredOrgs);
+  // PF-02 Platform Organization Management (platform_admin only)
+  platformRouter.get('/orgs', requirePermission(config, 'platform:orgs:manage'), async (_req, res) => {
+    const orgs = await config.repository.listOrganizations();
+    const enriched = await Promise.all(
+      orgs.map(async org => {
+        const memberships = await config.repository.listMembershipsForOrganization(org.id);
+        return {
+          ...org,
+          memberCount: memberships.length,
+          activeMemberCount: memberships.filter(m => m.status === 'active').length
+        };
+      })
+    );
+    res.json({ ok: true, organizations: enriched });
+  });
+
   platformRouter.post(
     '/orgs',
     csrfAndOriginGate,
     requirePermission(config, 'platform:orgs:manage'),
-    sendDeferredOrgs
+    async (req, res) => {
+      const parsed = createOrgSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          apiVersion: 'v1',
+          errorCode: 'VALIDATION_ERROR',
+          message: 'Provide a valid lowercase slug (3-64 chars) and displayName.'
+        });
+        return;
+      }
+
+      const existing = await config.repository.findOrganizationBySlug(parsed.data.slug);
+      if (existing) {
+        res.status(409).json({
+          ok: false,
+          apiVersion: 'v1',
+          errorCode: 'ORGANIZATION_SLUG_EXISTS',
+          message: `An organization with slug "${parsed.data.slug}" already exists.`
+        });
+        return;
+      }
+
+      const nowIso = new Date(config.now()).toISOString();
+      const org: OrganizationRecord = {
+        id: crypto.randomUUID(),
+        slug: parsed.data.slug.toLowerCase(),
+        displayName: sanitizeUntrustedText(parsed.data.displayName, 120),
+        status: 'active',
+        strictAdjudicatorSod: true,
+        storageQuotaBytes: parsed.data.storageQuotaBytes,
+        garmentQuota: parsed.data.garmentQuota,
+        retentionDays: parsed.data.retentionDays,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      const created = await config.repository.createOrganization(org);
+
+      await recordSecurityAudit(config, {
+        req,
+        organizationId: created.id,
+        eventType: 'ORGANIZATION_CREATED',
+        targetType: 'organization',
+        targetId: created.id,
+        outcome: 'allow',
+        summary: `Platform Admin "${req.auth!.user.email}" created organization "${created.slug}" (${created.id}).`
+      });
+
+      res.status(201).json({ ok: true, organization: created });
+    }
+  );
+
+  platformRouter.patch(
+    '/orgs/:orgId/status',
+    csrfAndOriginGate,
+    requirePermission(config, 'platform:orgs:manage'),
+    async (req, res) => {
+      const parsed = updateOrgStatusSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          apiVersion: 'v1',
+          errorCode: 'VALIDATION_ERROR',
+          message: 'Provide a valid lifecycle status and reason.'
+        });
+        return;
+      }
+
+      const targetOrg = await resolveOrganizationRef(config, req.params.orgId);
+      if (!targetOrg) {
+        res.status(404).json({
+          ok: false,
+          apiVersion: 'v1',
+          errorCode: 'ORGANIZATION_NOT_FOUND',
+          message: 'Organization not found.'
+        });
+        return;
+      }
+
+      const nowIso = new Date(config.now()).toISOString();
+      const updated = await config.repository.updateOrganizationStatus(
+        targetOrg.id,
+        parsed.data.status,
+        nowIso
+      );
+
+      if (parsed.data.status !== 'active') {
+        // Revoke active break-glass grants targeting this non-active org
+        await config.repository.revokeBreakGlassForUser(req.auth!.user.id, nowIso, targetOrg.id);
+      }
+
+      await recordSecurityAudit(config, {
+        req,
+        organizationId: targetOrg.id,
+        eventType: 'ORGANIZATION_STATUS_CHANGED',
+        targetType: 'organization',
+        targetId: targetOrg.id,
+        outcome: 'allow',
+        summary: `Platform Admin "${req.auth!.user.email}" transitioned "${targetOrg.slug}" from "${targetOrg.status}" to "${parsed.data.status}". Reason: ${sanitizeUntrustedText(parsed.data.reason, 240)}`
+      });
+
+      res.json({ ok: true, organization: updated });
+    }
+  );
+
+  platformRouter.post(
+    '/orgs/:orgId/memberships',
+    csrfAndOriginGate,
+    requirePermission(config, 'platform:orgs:manage'),
+    async (req, res) => {
+      const parsed = upsertMembershipSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          apiVersion: 'v1',
+          errorCode: 'VALIDATION_ERROR',
+          message: 'Provide userId and at least one canonical tenant role.'
+        });
+        return;
+      }
+
+      const targetOrg = await resolveOrganizationRef(config, req.params.orgId);
+      if (!targetOrg) {
+        res.status(404).json({ ok: false, errorCode: 'ORGANIZATION_NOT_FOUND', message: 'Organization not found.' });
+        return;
+      }
+
+      const targetUser = await config.repository.findUserById(parsed.data.userId);
+      if (!targetUser) {
+        res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'User account not found.' });
+        return;
+      }
+
+      const existing = await config.repository.findMembership(targetOrg.id, targetUser.id);
+      const nowIso = new Date(config.now()).toISOString();
+      const uniqueRoles = Array.from(new Set(parsed.data.roles)) as TenantRoleCode[];
+
+      const membership: OrganizationMembershipRecord = {
+        id: existing?.id ?? crypto.randomUUID(),
+        organizationId: targetOrg.id,
+        userId: targetUser.id,
+        status: parsed.data.status,
+        roles: uniqueRoles,
+        invitedByUserId: existing?.invitedByUserId ?? req.auth!.user.id,
+        createdAt: existing?.createdAt ?? nowIso,
+        updatedAt: nowIso
+      };
+      const saved = await config.repository.upsertMembership(membership);
+      await config.repository.revokeAllSessionsForUser(targetUser.id, nowIso);
+
+      await recordSecurityAudit(config, {
+        req,
+        organizationId: targetOrg.id,
+        eventType: 'MEMBERSHIP_UPSERTED',
+        targetType: 'membership',
+        targetId: saved.id,
+        outcome: 'allow',
+        summary: `Platform Admin "${req.auth!.user.email}" bound "${targetUser.email}" to "${targetOrg.slug}" (${saved.status}) with roles [${saved.roles.join(', ')}].`
+      });
+
+      res.status(existing ? 200 : 201).json({ ok: true, membership: saved });
+    }
+  );
+
+  platformRouter.patch(
+    '/orgs/:orgId/memberships/:userId',
+    csrfAndOriginGate,
+    requirePermission(config, 'platform:orgs:manage'),
+    async (req, res) => {
+      const parsed = updateMembershipSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          apiVersion: 'v1',
+          errorCode: 'VALIDATION_ERROR',
+          message: 'Provide status and/or roles along with a reason.'
+        });
+        return;
+      }
+
+      const targetOrg = await resolveOrganizationRef(config, req.params.orgId);
+      if (!targetOrg) {
+        res.status(404).json({ ok: false, errorCode: 'ORGANIZATION_NOT_FOUND', message: 'Organization not found.' });
+        return;
+      }
+
+      const existing = await config.repository.findMembership(targetOrg.id, req.params.userId);
+      if (!existing) {
+        res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Membership not found.' });
+        return;
+      }
+
+      const nowIso = new Date(config.now()).toISOString();
+      const next: OrganizationMembershipRecord = {
+        ...existing,
+        status: parsed.data.status ?? existing.status,
+        roles: parsed.data.roles
+          ? (Array.from(new Set(parsed.data.roles)) as TenantRoleCode[])
+          : existing.roles,
+        updatedAt: nowIso
+      };
+      const saved = await config.repository.upsertMembership(next);
+      await config.repository.revokeAllSessionsForUser(req.params.userId, nowIso);
+
+      await recordSecurityAudit(config, {
+        req,
+        organizationId: targetOrg.id,
+        eventType: 'MEMBERSHIP_UPDATED',
+        targetType: 'membership',
+        targetId: saved.id,
+        outcome: 'allow',
+        summary: `Updated membership for user ${req.params.userId} in "${targetOrg.slug}": status=${saved.status}, roles=[${saved.roles.join(', ')}]. Reason: ${sanitizeUntrustedText(parsed.data.reason, 240)}`
+      });
+
+      res.json({ ok: true, membership: saved });
+    }
   );
 
   // ==========================================================================
-  // 3. /api/v1/admin Router (User, Role, Session & Security Audit Management)
+  // 3. /api/v1/admin Router (Org-Scoped User, Membership, Role & Audit Admin)
   // ==========================================================================
   const adminUsersRouter = express.Router();
   adminUsersRouter.use(express.json({ limit: '64kb' }));
   adminUsersRouter.use(authenticatedGate);
 
-  // List users:
-  // - Full user directory for platform_admin, org_admin, read_only_auditor
-  // - Reviewer directory (`?scope=reviewers`) also readable by dataset_admin for authenticated review assignment
+  // List users strictly scoped to the caller's active organization
   adminUsersRouter.get('/users', async (req, res) => {
     const auth = req.auth!;
     const roles = auth.user.roles;
+    const isPlatformAdmin = auth.user.isPlatformAdmin;
     const canManage =
-      roles.includes('platform_admin') ||
+      isPlatformAdmin ||
       roles.includes('org_admin') ||
       roles.includes('read_only_auditor');
     const isDatasetAdmin = roles.includes('dataset_admin');
@@ -1107,23 +1582,65 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       return;
     }
 
+    const activeOrgId = auth.activeOrganization?.id ?? null;
     const allUsers = await config.repository.listUsers();
-    const visible = canManage
-      ? allUsers.map(toPublicUserSummary)
-      : allUsers
-          .filter(
-            u =>
-              u.status === 'active' &&
-              (u.roles.includes('reviewer_a') ||
-                u.roles.includes('reviewer_b') ||
-                u.roles.includes('adjudicator'))
-          )
-          .map(toPublicUserSummary);
 
-    res.json({ ok: true, users: visible });
+    // Platform Admin inspecting platform-wide directory explicitly
+    if (isPlatformAdmin && req.query.scope === 'platform') {
+      res.json({
+        ok: true,
+        organizationId: activeOrgId,
+        users: allUsers.map(u => toPublicUserSummary(u))
+      });
+      return;
+    }
+
+    if (!activeOrgId) {
+      res.json({ ok: true, organizationId: null, users: [] });
+      return;
+    }
+
+    const orgMemberships = await config.repository.listMembershipsForOrganization(activeOrgId);
+    const membershipByUserId = new Map(orgMemberships.map(m => [m.userId, m]));
+
+    const orgUsers = allUsers
+      .map(u => {
+        const membership = membershipByUserId.get(u.id) ?? null;
+        // Tenant roles ALWAYS come from this org's membership; platform_admins are shown only to platform_admins
+        if (!membership) {
+          if (isPlatformAdmin && u.isPlatformAdmin) {
+            return {
+              ...toPublicUserSummary(u, ['platform_admin']),
+              membershipStatus: null as string | null,
+              organizationId: activeOrgId
+            };
+          }
+          return null;
+        }
+        const effective = composeEffectiveRoles(u.isPlatformAdmin, membership.roles);
+        return {
+          ...toPublicUserSummary(u, effective),
+          membershipStatus: membership.status,
+          organizationId: activeOrgId
+        };
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+    const visible = canManage
+      ? orgUsers
+      : orgUsers.filter(
+          u =>
+            u.status === 'active' &&
+            u.membershipStatus === 'active' &&
+            (u.roles.includes('reviewer_a') ||
+              u.roles.includes('reviewer_b') ||
+              u.roles.includes('adjudicator'))
+        );
+
+    res.json({ ok: true, organizationId: activeOrgId, users: visible });
   });
 
-  // Create user account (authorized administrative process only)
+  // Create user account + explicit tenant membership in target organization
   adminUsersRouter.post(
     '/users',
     csrfAndOriginGate,
@@ -1135,7 +1652,8 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
           ok: false,
           apiVersion: 'v1',
           errorCode: 'VALIDATION_ERROR',
-          message: 'Provide email, displayName, strong password (12+ chars), and at least one canonical role.'
+          message:
+            'Provide email, displayName, strong password (12+ chars), and at least one canonical role.'
         });
         return;
       }
@@ -1152,7 +1670,56 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       }
 
       const auth = req.auth!;
+      // Determine target organization strictly without allowing org_admin cross-tenant spoofing
+      let targetOrg: OrganizationRecord | null = auth.activeOrganization;
+      if (parsed.data.organizationId) {
+        const requestedOrg = await resolveOrganizationRef(config, parsed.data.organizationId);
+        if (!auth.user.isPlatformAdmin) {
+          if (!requestedOrg || requestedOrg.id !== auth.activeOrganization?.id) {
+            await recordSecurityAudit(config, {
+              req,
+              eventType: 'CROSS_TENANT_ACCESS_DENIED',
+              targetType: 'organization',
+              targetId: sanitizeUntrustedText(parsed.data.organizationId, 80),
+              outcome: 'deny',
+              summary: `Org Admin "${auth.user.email}" attempted to create a member in another organization.`
+            });
+            res.status(403).json({
+              ok: false,
+              apiVersion: 'v1',
+              errorCode: 'TENANT_CONTEXT_DENIED',
+              message: 'Organization Administrators may only create members inside their active organization.'
+            });
+            return;
+          }
+        } else {
+          if (!requestedOrg) {
+            res.status(404).json({
+              ok: false,
+              apiVersion: 'v1',
+              errorCode: 'ORGANIZATION_NOT_FOUND',
+              message: 'Target organization not found.'
+            });
+            return;
+          }
+          targetOrg = requestedOrg;
+        }
+      }
+
       const uniqueRoles = Array.from(new Set(parsed.data.roles)) as CanonicalRole[];
+      const tenantRoles = extractTenantRoles(uniqueRoles);
+      const wantsPlatformAdmin = uniqueRoles.includes('platform_admin');
+
+      if (tenantRoles.length > 0 && !targetOrg) {
+        res.status(400).json({
+          ok: false,
+          apiVersion: 'v1',
+          errorCode: 'NO_ACTIVE_ORGANIZATION',
+          message: 'An active organization is required to assign tenant roles.'
+        });
+        return;
+      }
+
       const allUsers = await config.repository.listUsers();
       const roleCheck = validateRoleAssignmentChange({
         actorUserId: auth.user.id,
@@ -1165,6 +1732,7 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       if (!roleCheck.ok) {
         await recordSecurityAudit(config, {
           req,
+          organizationId: targetOrg?.id ?? null,
           eventType: 'AUTHZ_ROLE_ASSIGNMENT_DENIED',
           targetType: 'user',
           targetId: normalizeEmail(parsed.data.email),
@@ -1194,11 +1762,12 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       const nowIso = new Date(config.now()).toISOString();
       const passwordHash = await hashPasswordArgon2id(parsed.data.password, config.argon2Params);
       const user: UserAccountRecord = {
-        id: `usr_${crypto.randomBytes(8).toString('hex')}`,
+        id: crypto.randomUUID(),
         email: normalized,
         normalizedEmail: normalized,
         displayName: sanitizeUntrustedText(parsed.data.displayName, 80),
         status: 'active',
+        isPlatformAdmin: wantsPlatformAdmin,
         roles: uniqueRoles,
         passwordHash,
         totpEnabled: false,
@@ -1216,20 +1785,44 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       };
 
       const created = await config.repository.createUser(user);
+      let createdMembership: OrganizationMembershipRecord | null = null;
+
+      if (tenantRoles.length > 0 && targetOrg) {
+        createdMembership = await config.repository.upsertMembership({
+          id: crypto.randomUUID(),
+          organizationId: targetOrg.id,
+          userId: created.id,
+          status: 'active',
+          roles: tenantRoles,
+          invitedByUserId: auth.user.id,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        });
+      }
+
       await recordSecurityAudit(config, {
         req,
+        organizationId: targetOrg?.id ?? null,
         eventType: 'MEMBER_CREATED',
         targetType: 'user',
         targetId: created.id,
         outcome: 'allow',
-        summary: `Admin "${auth.user.email}" created account "${created.email}" with roles [${created.roles.join(', ')}].`
+        summary: `Admin "${auth.user.email}" created account "${created.email}" in "${targetOrg?.slug ?? 'platform'}" with roles [${uniqueRoles.join(', ')}].`
       });
 
-      res.status(201).json({ ok: true, user: toPublicUserSummary(created) });
+      res.status(201).json({
+        ok: true,
+        user: {
+          ...toPublicUserSummary(created, uniqueRoles),
+          membershipStatus: createdMembership?.status ?? null,
+          organizationId: targetOrg?.id ?? null
+        },
+        membership: createdMembership
+      });
     }
   );
 
-  // Update roles (enforces role assignment authority, anti-self-escalation, session invalidation)
+  // Update roles (org-scoped for org_admin; platform_admin may also adjust platform_admin flag)
   adminUsersRouter.patch(
     '/users/:userId/roles',
     csrfAndOriginGate,
@@ -1247,20 +1840,48 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       }
 
       const auth = req.auth!;
+      const activeOrgId = auth.activeOrganization?.id ?? null;
       const targetUser = await config.repository.findUserById(req.params.userId);
       if (!targetUser) {
         res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'User account not found.' });
         return;
       }
 
+      // Org boundary check: org_admin may ONLY modify members of their active organization
+      const targetMembership = activeOrgId
+        ? await config.repository.findMembership(activeOrgId, targetUser.id)
+        : null;
+      if (!auth.user.isPlatformAdmin && !targetMembership) {
+        res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'User account not found.' });
+        return;
+      }
+
+      const currentEffectiveRoles = composeEffectiveRoles(
+        targetUser.isPlatformAdmin,
+        targetMembership?.roles ?? []
+      );
+      const targetWithOrgRoles: UserAccountRecord = {
+        ...targetUser,
+        roles: currentEffectiveRoles
+      };
+
       const uniqueRoles = Array.from(new Set(parsed.data.roles)) as CanonicalRole[];
       const allUsers = await config.repository.listUsers();
+      const orgMemberships = activeOrgId
+        ? await config.repository.listMembershipsForOrganization(activeOrgId)
+        : [];
+      const membershipMap = new Map(orgMemberships.map(m => [m.userId, m]));
+      const scopedAllUsers = allUsers.map(u => ({
+        ...u,
+        roles: composeEffectiveRoles(u.isPlatformAdmin, membershipMap.get(u.id)?.roles ?? [])
+      }));
+
       const roleCheck = validateRoleAssignmentChange({
         actorUserId: auth.user.id,
         actorRoles: auth.user.roles,
-        targetUser,
+        targetUser: targetWithOrgRoles,
         desiredRoles: uniqueRoles,
-        allUsers
+        allUsers: scopedAllUsers
       });
 
       if (!roleCheck.ok) {
@@ -1282,21 +1903,38 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       }
 
       const nowIso = new Date(config.now()).toISOString();
-      const previousRoles = [...targetUser.roles];
+      const previousRoles = [...currentEffectiveRoles];
+      const nextPlatformAdmin = uniqueRoles.includes('platform_admin');
+      const nextTenantRoles = extractTenantRoles(uniqueRoles);
+
       const updated = (await config.repository.updateUser(targetUser.id, cur => ({
         ...cur,
+        isPlatformAdmin: auth.user.isPlatformAdmin ? nextPlatformAdmin : cur.isPlatformAdmin,
         roles: uniqueRoles,
         updatedAt: nowIso
       })))!;
 
-      // Rotate/invalidate target user's sessions on privilege change
+      if (activeOrgId && nextTenantRoles.length > 0) {
+        await config.repository.upsertMembership({
+          id: targetMembership?.id ?? crypto.randomUUID(),
+          organizationId: activeOrgId,
+          userId: targetUser.id,
+          status: targetMembership?.status ?? 'active',
+          roles: nextTenantRoles,
+          invitedByUserId: targetMembership?.invitedByUserId ?? auth.user.id,
+          createdAt: targetMembership?.createdAt ?? nowIso,
+          updatedAt: nowIso
+        });
+      }
+
       const revokedCount = await config.repository.revokeAllSessionsForUser(targetUser.id, nowIso);
       if (targetUser.id === auth.user.id) {
         const rotated = createSessionRecordForUser({
           user: updated,
           req,
           config,
-          mfaVerifiedAt: auth.session.mfaVerifiedAt
+          mfaVerifiedAt: auth.session.mfaVerifiedAt,
+          activeOrganizationId: auth.session.activeOrganizationId
         });
         await config.repository.createSession(rotated.session);
         setSessionCookie(req, res, config, rotated.rawToken, rotated.maxAgeSeconds);
@@ -1311,11 +1949,82 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
         summary: `Admin "${auth.user.email}" updated roles for "${targetUser.email}" from [${previousRoles.join(', ')}] to [${uniqueRoles.join(', ')}] (revoked ${revokedCount} session(s)). Reason: ${sanitizeUntrustedText(parsed.data.reason, 240)}`
       });
 
-      res.json({ ok: true, user: toPublicUserSummary(updated), revokedSessions: revokedCount });
+      res.json({
+        ok: true,
+        user: toPublicUserSummary(updated, uniqueRoles),
+        revokedSessions: revokedCount
+      });
     }
   );
 
-  // Enable or disable user account (immediately invalidates all active sessions on disable)
+  // Update membership status within active organization (suspend/activate/remove membership)
+  adminUsersRouter.patch(
+    '/users/:userId/membership-status',
+    csrfAndOriginGate,
+    requirePermission(config, 'org:members:manage'),
+    async (req, res) => {
+      const parsed = updateMembershipStatusBodySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          apiVersion: 'v1',
+          errorCode: 'VALIDATION_ERROR',
+          message: 'Provide a valid membership status and reason.'
+        });
+        return;
+      }
+
+      const auth = req.auth!;
+      const activeOrgId = auth.activeOrganization?.id;
+      if (!activeOrgId) {
+        res.status(403).json({ ok: false, errorCode: 'NO_ACTIVE_ORGANIZATION', message: 'Active organization required.' });
+        return;
+      }
+
+      const existing = await config.repository.findMembership(activeOrgId, req.params.userId);
+      if (!existing) {
+        res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Organization membership not found.' });
+        return;
+      }
+
+      if (req.params.userId === auth.user.id && parsed.data.status !== 'active') {
+        res.status(409).json({
+          ok: false,
+          apiVersion: 'v1',
+          errorCode: 'SELF_DISABLE_BLOCKED',
+          message: 'You cannot suspend or remove your own active membership.'
+        });
+        return;
+      }
+
+      const nowIso = new Date(config.now()).toISOString();
+      const updated = await config.repository.updateMembershipStatus(
+        activeOrgId,
+        req.params.userId,
+        parsed.data.status,
+        nowIso
+      );
+
+      let revokedSessions = 0;
+      if (parsed.data.status !== 'active') {
+        revokedSessions = await config.repository.revokeAllSessionsForUser(req.params.userId, nowIso);
+      }
+
+      await recordSecurityAudit(config, {
+        req,
+        organizationId: activeOrgId,
+        eventType: 'MEMBERSHIP_STATUS_CHANGED',
+        targetType: 'membership',
+        targetId: existing.id,
+        outcome: 'allow',
+        summary: `Admin "${auth.user.email}" set membership status of user ${req.params.userId} to "${parsed.data.status}" (revoked ${revokedSessions} session(s)). Reason: ${sanitizeUntrustedText(parsed.data.reason, 240)}`
+      });
+
+      res.json({ ok: true, membership: updated, revokedSessions });
+    }
+  );
+
+  // Enable or disable user account (org-scoped check for org_admin)
   adminUsersRouter.patch(
     '/users/:userId/status',
     csrfAndOriginGate,
@@ -1333,8 +2042,17 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       }
 
       const auth = req.auth!;
+      const activeOrgId = auth.activeOrganization?.id ?? null;
       const targetUser = await config.repository.findUserById(req.params.userId);
       if (!targetUser) {
+        res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'User account not found.' });
+        return;
+      }
+
+      const targetMembership = activeOrgId
+        ? await config.repository.findMembership(activeOrgId, targetUser.id)
+        : null;
+      if (!auth.user.isPlatformAdmin && !targetMembership) {
         res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'User account not found.' });
         return;
       }
@@ -1349,10 +2067,7 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
         return;
       }
 
-      if (
-        !auth.user.roles.includes('platform_admin') &&
-        targetUser.roles.includes('platform_admin')
-      ) {
+      if (!auth.user.isPlatformAdmin && targetUser.isPlatformAdmin) {
         res.status(403).json({
           ok: false,
           apiVersion: 'v1',
@@ -1365,8 +2080,8 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       if (parsed.data.status === 'disabled' && targetUser.status === 'active') {
         const allUsers = await config.repository.listUsers();
         if (
-          targetUser.roles.includes('platform_admin') &&
-          allUsers.filter(u => u.status === 'active' && u.roles.includes('platform_admin')).length <= 1
+          targetUser.isPlatformAdmin &&
+          allUsers.filter(u => u.status === 'active' && u.isPlatformAdmin).length <= 1
         ) {
           res.status(409).json({
             ok: false,
@@ -1376,17 +2091,21 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
           });
           return;
         }
-        if (
-          targetUser.roles.includes('org_admin') &&
-          allUsers.filter(u => u.status === 'active' && u.roles.includes('org_admin')).length <= 1
-        ) {
-          res.status(409).json({
-            ok: false,
-            apiVersion: 'v1',
-            errorCode: 'LAST_ADMIN_PROTECTED',
-            message: 'Cannot disable the sole active Organization Administrator.'
-          });
-          return;
+        if (activeOrgId && targetMembership?.roles.includes('org_admin')) {
+          const orgMemberships = await config.repository.listMembershipsForOrganization(activeOrgId);
+          const activeUserIds = new Set(allUsers.filter(u => u.status === 'active').map(u => u.id));
+          const activeOrgAdmins = orgMemberships.filter(
+            m => m.status === 'active' && m.roles.includes('org_admin') && activeUserIds.has(m.userId)
+          );
+          if (activeOrgAdmins.length <= 1) {
+            res.status(409).json({
+              ok: false,
+              apiVersion: 'v1',
+              errorCode: 'LAST_ADMIN_PROTECTED',
+              message: 'Cannot disable the sole active Organization Administrator.'
+            });
+            return;
+          }
         }
       }
 
@@ -1427,24 +2146,32 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
     }),
     async (req, res) => {
       const auth = req.auth!;
+      const activeOrgId = auth.activeOrganization?.id ?? null;
       const targetUser = await config.repository.findUserById(req.params.userId);
       if (!targetUser) {
         res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'User account not found.' });
         return;
       }
-      if (
-        !auth.user.roles.includes('platform_admin') &&
-        targetUser.roles.includes('platform_admin') &&
-        targetUser.id !== auth.user.id
-      ) {
-        res.status(403).json({
-          ok: false,
-          apiVersion: 'v1',
-          errorCode: 'FORBIDDEN',
-          message: 'Cannot revoke sessions of a Platform Administrator.'
-        });
-        return;
+
+      if (targetUser.id !== auth.user.id && !auth.user.isPlatformAdmin) {
+        const targetMembership = activeOrgId
+          ? await config.repository.findMembership(activeOrgId, targetUser.id)
+          : null;
+        if (!targetMembership) {
+          res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'User account not found.' });
+          return;
+        }
+        if (targetUser.isPlatformAdmin) {
+          res.status(403).json({
+            ok: false,
+            apiVersion: 'v1',
+            errorCode: 'FORBIDDEN',
+            message: 'Cannot revoke sessions of a Platform Administrator.'
+          });
+          return;
+        }
       }
+
       const nowIso = new Date(config.now()).toISOString();
       const revokedCount = await config.repository.revokeAllSessionsForUser(targetUser.id, nowIso);
       if (targetUser.id === auth.user.id) {
@@ -1462,7 +2189,7 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
     }
   );
 
-  // OIDC-ready external identity mapping (schema-ready; never pretends an external IdP is configured)
+  // OIDC-ready external identity mapping
   adminUsersRouter.post(
     '/users/:userId/oidc-identities',
     csrfAndOriginGate,
@@ -1480,10 +2207,21 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
       }
 
       const auth = req.auth!;
+      const activeOrgId = auth.activeOrganization?.id ?? null;
       const targetUser = await config.repository.findUserById(req.params.userId);
       if (!targetUser) {
         res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'User account not found.' });
         return;
+      }
+
+      if (!auth.user.isPlatformAdmin) {
+        const targetMembership = activeOrgId
+          ? await config.repository.findMembership(activeOrgId, targetUser.id)
+          : null;
+        if (!targetMembership) {
+          res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'User account not found.' });
+          return;
+        }
       }
 
       const provider = sanitizeUntrustedText(parsed.data.provider, 64).toLowerCase();
@@ -1500,7 +2238,7 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
 
       const nowIso = new Date(config.now()).toISOString();
       const mapping: OidcIdentityMapping = {
-        id: `oidc_${crypto.randomBytes(6).toString('hex')}`,
+        id: crypto.randomUUID(),
         provider,
         subject,
         emailVerified: parsed.data.emailVerified,
@@ -1534,15 +2272,24 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
     }
   );
 
-  // Read-only security audit events
+  // Read-only security audit events (strictly org-scoped for non-platform users)
   adminUsersRouter.get(
     '/audit-events',
     requirePermission(config, 'audit:org:read'),
     async (req, res) => {
+      const auth = req.auth!;
       const limitRaw = Number(req.query.limit ?? 100);
       const limit = Number.isInteger(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 500) : 100;
-      const events = await config.repository.listAuditEvents(limit);
-      res.json({ ok: true, events });
+
+      const includePlatform =
+        auth.user.isPlatformAdmin && req.query.scope === 'platform';
+
+      const events = await config.repository.listAuditEvents({
+        organizationId: includePlatform ? null : (auth.activeOrganization?.id ?? null),
+        includePlatform: auth.user.isPlatformAdmin,
+        limit
+      });
+      res.json({ ok: true, organizationId: auth.activeOrganization?.id ?? null, events });
     }
   );
 

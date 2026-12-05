@@ -42,7 +42,13 @@ const DatasetAtelierContext = createContext<DatasetAtelierContextValue | null>(n
 export const DatasetAtelierProvider: React.FC<{
   readonly children: React.ReactNode;
 }> = ({ children }) => {
-  const { status: authStatus, user, hasPermission, activeBreakGlass } = useAuthSession();
+  const {
+    status: authStatus,
+    user,
+    activeOrganization,
+    hasPermission,
+    activeBreakGlass
+  } = useAuthSession();
   const canReadDataset = authStatus === 'authenticated' && hasPermission('dataset:read');
 
   const [workspace, setWorkspace] = useState<DatasetAtelierWorkspacePayload | null>(null);
@@ -123,7 +129,7 @@ export const DatasetAtelierProvider: React.FC<{
       });
 
     return () => controller.abort();
-  }, [canReadDataset, user?.id, activeBreakGlass?.id]);
+  }, [canReadDataset, user?.id, activeOrganization?.id, activeBreakGlass?.id]);
 
   const applyWorkspace = useCallback((next: DatasetAtelierWorkspacePayload) => {
     setWorkspace(next);

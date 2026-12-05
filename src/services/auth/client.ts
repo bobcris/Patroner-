@@ -33,12 +33,46 @@ export interface OidcIdentitySummary {
   readonly linkedByUserId: string;
 }
 
+export type TenantRoleCode = Exclude<CanonicalRole, 'platform_admin'>;
+export type OrganizationLifecycleStatus = 'provisioning' | 'active' | 'suspended' | 'archived';
+export type MembershipStatus = 'invited' | 'active' | 'suspended' | 'removed';
+
+export interface OrganizationSummary {
+  readonly id: string;
+  readonly slug: string;
+  readonly displayName: string;
+  readonly status: OrganizationLifecycleStatus;
+  readonly strictAdjudicatorSod?: boolean;
+  readonly storageQuotaBytes?: number;
+  readonly garmentQuota?: number;
+  readonly retentionDays?: number;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
+export interface OrganizationDirectoryItem extends OrganizationSummary {
+  readonly memberCount: number;
+  readonly activeMemberCount: number;
+}
+
+export interface PublicMembershipSummary {
+  readonly membershipId: string;
+  readonly organizationId: string;
+  readonly organizationSlug: string;
+  readonly organizationName: string;
+  readonly organizationStatus: OrganizationLifecycleStatus;
+  readonly membershipStatus: MembershipStatus;
+  readonly roles: readonly TenantRoleCode[];
+}
+
 export interface AuthUserSummary {
   readonly id: string;
   readonly email: string;
   readonly displayName: string;
   readonly status: 'active' | 'disabled';
+  readonly isPlatformAdmin?: boolean;
   readonly roles: readonly CanonicalRole[];
+  readonly membershipStatus?: MembershipStatus | null;
   readonly totpEnabled: boolean;
   readonly recoveryCodesRemaining: number;
   readonly oidcIdentities: readonly OidcIdentitySummary[];
@@ -49,6 +83,7 @@ export interface AuthUserSummary {
 
 export interface ActiveSessionInfo {
   readonly id: string;
+  readonly activeOrganizationId?: string | null;
   readonly createdAt?: string;
   readonly lastSeenAt?: string;
   readonly expiresAt: string;
@@ -58,6 +93,7 @@ export interface ActiveSessionInfo {
 
 export interface SessionListItem {
   readonly id: string;
+  readonly activeOrganizationId?: string | null;
   readonly createdAt: string;
   readonly lastSeenAt: string;
   readonly expiresAt: string;
@@ -70,6 +106,7 @@ export interface SessionListItem {
 export interface BreakGlassGrantInfo {
   readonly id: string;
   readonly userId: string;
+  readonly organizationId: string;
   readonly ticketRef: string;
   readonly reason: string;
   readonly grantedAt: string;
@@ -80,6 +117,7 @@ export interface BreakGlassGrantInfo {
 export interface SecurityAuditEventItem {
   readonly id: string;
   readonly timestamp: string;
+  readonly organizationId?: string | null;
   readonly actorUserId: string | null;
   readonly actorEmail: string | null;
   readonly eventType: string;
@@ -96,11 +134,13 @@ export interface BootstrapStatusPayload {
   readonly bootstrapRequired: boolean;
   readonly embeddedPreviewMode: boolean;
   readonly identityAdapterMode: string;
+  readonly controlledOrganizationSlug?: string;
   readonly oidcProviderConfigured: false;
   readonly securityPosture: {
     readonly authenticationImplemented: boolean;
     readonly serverEnforcedRbac: boolean;
     readonly tenantIsolationImplemented: boolean;
+    readonly postgresRlsActive?: boolean;
     readonly productionReady: boolean;
     readonly certified: boolean;
   };
@@ -109,14 +149,17 @@ export interface BootstrapStatusPayload {
 export interface AuthSessionPayload {
   readonly ok: true;
   readonly user: AuthUserSummary;
+  readonly activeOrganization?: OrganizationSummary | null;
+  readonly memberships?: readonly PublicMembershipSummary[];
   readonly permissions: readonly string[];
-  readonly csrfToken: string;
+  readonly csrfToken?: string;
   readonly activeBreakGlass?: BreakGlassGrantInfo | null;
   readonly session: ActiveSessionInfo;
   readonly securityPosture?: {
     readonly authenticationImplemented: boolean;
     readonly serverEnforcedRbac: boolean;
     readonly tenantIsolationImplemented: boolean;
+    readonly postgresRlsActive?: boolean;
     readonly oidcProviderConfigured: boolean;
     readonly identityAdapterMode: string;
   };
@@ -336,7 +379,15 @@ export function changeOwnPassword(input: {
   });
 }
 
+export function switchActiveOrganization(organizationId: string): Promise<AuthSessionPayload> {
+  return authRequest<AuthSessionPayload>('/api/v1/auth/active-organization', {
+    method: 'POST',
+    body: JSON.stringify({ organizationId })
+  });
+}
+
 export function activateBreakGlass(input: {
+  readonly organizationId?: string;
   readonly ticketRef: string;
   readonly reason: string;
   readonly ttlMinutes: number;
@@ -344,6 +395,7 @@ export function activateBreakGlass(input: {
 }): Promise<{
   readonly ok: true;
   readonly grant: BreakGlassGrantInfo;
+  readonly organization?: OrganizationSummary;
   readonly permissions: readonly string[];
 }> {
   return authRequest('/api/v1/platform/break-glass', {
@@ -352,12 +404,61 @@ export function activateBreakGlass(input: {
   });
 }
 
-export function revokeBreakGlass(): Promise<{ readonly ok: true; readonly revokedCount: number }> {
-  return authRequest('/api/v1/platform/break-glass', { method: 'DELETE' });
+export function revokeBreakGlass(
+  organizationId?: string
+): Promise<{ readonly ok: true; readonly revokedCount: number }> {
+  const qs = organizationId ? `?organizationId=${encodeURIComponent(organizationId)}` : '';
+  return authRequest(`/api/v1/platform/break-glass${qs}`, { method: 'DELETE' });
+}
+
+export function fetchPlatformOrganizations(): Promise<{
+  readonly ok: true;
+  readonly organizations: readonly OrganizationDirectoryItem[];
+}> {
+  return authRequest('/api/v1/platform/orgs', { method: 'GET' });
+}
+
+export function createPlatformOrganization(input: {
+  readonly slug: string;
+  readonly displayName: string;
+  readonly storageQuotaBytes?: number;
+  readonly garmentQuota?: number;
+  readonly retentionDays?: number;
+}): Promise<{ readonly ok: true; readonly organization: OrganizationSummary }> {
+  return authRequest('/api/v1/platform/orgs', {
+    method: 'POST',
+    body: JSON.stringify(input)
+  });
+}
+
+export function updatePlatformOrganizationStatus(
+  orgId: string,
+  input: { readonly status: OrganizationLifecycleStatus; readonly reason: string }
+): Promise<{ readonly ok: true; readonly organization: OrganizationSummary }> {
+  return authRequest(`/api/v1/platform/orgs/${encodeURIComponent(orgId)}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify(input)
+  });
+}
+
+export function upsertPlatformOrgMembership(
+  orgId: string,
+  input: {
+    readonly userId: string;
+    readonly roles: readonly TenantRoleCode[];
+    readonly status?: MembershipStatus;
+    readonly reason?: string;
+  }
+): Promise<{ readonly ok: true; readonly membership: unknown }> {
+  return authRequest(`/api/v1/platform/orgs/${encodeURIComponent(orgId)}/memberships`, {
+    method: 'POST',
+    body: JSON.stringify(input)
+  });
 }
 
 export function fetchAdminUsers(): Promise<{
   readonly ok: true;
+  readonly organizationId?: string | null;
   readonly users: readonly AuthUserSummary[];
 }> {
   return authRequest('/api/v1/admin/users', { method: 'GET' });
@@ -368,9 +469,20 @@ export function createAdminUser(input: {
   readonly displayName: string;
   readonly password: string;
   readonly roles: readonly CanonicalRole[];
+  readonly organizationId?: string;
 }): Promise<{ readonly ok: true; readonly user: AuthUserSummary }> {
   return authRequest('/api/v1/admin/users', {
     method: 'POST',
+    body: JSON.stringify(input)
+  });
+}
+
+export function updateAdminMembershipStatus(
+  userId: string,
+  input: { readonly status: MembershipStatus; readonly reason: string }
+): Promise<{ readonly ok: true; readonly revokedSessions: number }> {
+  return authRequest(`/api/v1/admin/users/${encodeURIComponent(userId)}/membership-status`, {
+    method: 'PATCH',
     body: JSON.stringify(input)
   });
 }
