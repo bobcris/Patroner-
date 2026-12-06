@@ -59,6 +59,7 @@ export interface CreateServerAppOptions {
 export interface PatronerServerHandle {
   readonly app: Express;
   readonly authRepository: IdentityRepository;
+  readonly warmupVite?: () => void;
   readonly close: () => Promise<void>;
 }
 
@@ -154,6 +155,11 @@ export async function createServerApp(
   app.set('trust proxy', 1);
   app.use(applySecurityHeaders);
 
+  // Instant non-blocking health probe (never waits on Vite middleware warmup)
+  app.get('/healthz', (_req, res) => {
+    res.status(200).json({ ok: true, service: 'patroner-server', mode });
+  });
+
   // Resolve opaque session cookies & active organization context on all /api requests
   app.use('/api', createSessionResolverMiddleware(authConfig));
 
@@ -186,6 +192,7 @@ export async function createServerApp(
 
   let viteClose: (() => Promise<void>) | null = null;
   let viteReadyPromise: Promise<import('vite').ViteDevServer> | null = null;
+  let warmupVite: (() => void) | undefined;
 
   if (mode === 'development') {
     const initVite = async (): Promise<import('vite').ViteDevServer> => {
@@ -222,8 +229,10 @@ export async function createServerApp(
         }
         return viteReadyPromise;
       };
-      // Kick off Vite initialization in the background right after Express mounts so port binding is immediate
-      ensureViteReady().catch(() => {});
+      // Trigger Vite warmup only after the HTTP server has bound its listening port
+      warmupVite = () => {
+        ensureViteReady().catch(() => {});
+      };
       app.use((req, res, next) => {
         ensureViteReady()
           .then(vite => vite.middlewares(req, res, next))
@@ -263,6 +272,7 @@ export async function createServerApp(
   return {
     app,
     authRepository: identityRepository,
+    warmupVite,
     close: async () => {
       try {
         if (viteReadyPromise && !viteClose) {
@@ -307,6 +317,10 @@ export async function startServer(
       resolve();
     });
   });
+
+  if (handle.warmupVite) {
+    setImmediate(() => handle.warmupVite?.());
+  }
 
   const addr = server.address();
   const actualPort = typeof addr === 'object' && addr ? addr.port : port;
