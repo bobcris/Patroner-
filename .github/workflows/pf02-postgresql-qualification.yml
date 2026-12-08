@@ -1,0 +1,449 @@
+name: PF-02 PostgreSQL 16.16 Qualification & Full Regression
+
+on:
+  pull_request:
+    branches:
+      - "main"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pf02-postgresql-qualification-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pf02-postgresql-16-qualification:
+    name: "PF-02 PostgreSQL 16.16 Qualification (Ubuntu 24.04 + Node 22.23.5 + Bun 1.4.5)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CI_EVIDENCE_DIR: ${{ runner.temp }}/pf02-pg16-ci-evidence
+      EXPECTED_NODE_VERSION: "v22.23.5"
+      EXPECTED_BUN_VERSION: "1.4.5"
+      EXPECTED_PG_MAJOR_MINOR: "16.16"
+      EXPECTED_PG_PKG_VERSION: "16.16-1.pgdg24.04+1"
+      PG_BIN_DIR: "/usr/lib/postgresql/16/bin"
+      PGDG_KEY_FINGERPRINT: "B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8"
+      TZ: "UTC"
+    steps:
+      - name: Checkout repository
+        id: checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Record runner platform and image metadata (Linux x86_64 required)
+        id: runner_metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$CI_EVIDENCE_DIR"
+          OS_NAME="$(uname -s)"
+          ARCH_NAME="$(uname -m)"
+          {
+            echo "workflow=${GITHUB_WORKFLOW}"
+            echo "job=pf02-postgresql-16-qualification"
+            echo "event_name=${GITHUB_EVENT_NAME}"
+            echo "repository=${GITHUB_REPOSITORY}"
+            echo "ref=${GITHUB_REF}"
+            echo "head_ref=${GITHUB_HEAD_REF:-}"
+            echo "base_ref=${GITHUB_BASE_REF:-}"
+            echo "sha=${GITHUB_SHA}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "run_attempt=${GITHUB_RUN_ATTEMPT}"
+            echo "run_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "runner_os=${RUNNER_OS:-unknown}"
+            echo "runner_arch=${RUNNER_ARCH:-unknown}"
+            echo "image_os=${ImageOS:-unknown}"
+            echo "image_version=${ImageVersion:-unknown}"
+            echo "whoami=$(whoami)"
+            echo "uid=$(id -u)"
+            echo "uname=$(uname -a)"
+            echo "--- /etc/os-release ---"
+            cat /etc/os-release
+          } > "$CI_EVIDENCE_DIR/runner-metadata.txt"
+          cat "$CI_EVIDENCE_DIR/runner-metadata.txt"
+          if [ "$OS_NAME" != "Linux" ] || [ "$ARCH_NAME" != "x86_64" ]; then
+            echo "FAIL [RUNNER_PLATFORM]: Expected Linux x86_64, got ${OS_NAME} ${ARCH_NAME}." >&2
+            exit 1
+          fi
+
+      - name: Setup Node.js 22.23.5
+        id: setup_node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.23.5"
+
+      - name: Verify exact Node.js 22.23.5 runtime
+        id: verify_node
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTUAL_NODE="$(node -v)"
+          echo "node_version=${ACTUAL_NODE}" | tee -a "$CI_EVIDENCE_DIR/runtime-versions.txt"
+          if [ "$ACTUAL_NODE" != "$EXPECTED_NODE_VERSION" ]; then
+            echo "FAIL [RUNTIME_PROVISIONING]: Expected Node.js ${EXPECTED_NODE_VERSION}, got ${ACTUAL_NODE}." >&2
+            exit 1
+          fi
+
+      - name: Setup Bun 1.4.5 (OD-07 lockfile standard)
+        id: setup_bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
+      - name: Verify exact Bun 1.4.5 runtime and OD-07 lockfile integrity
+        id: verify_bun
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTUAL_BUN="$(bun --version)"
+          echo "bun_version=${ACTUAL_BUN}" | tee -a "$CI_EVIDENCE_DIR/runtime-versions.txt"
+          if [ "$ACTUAL_BUN" != "$EXPECTED_BUN_VERSION" ]; then
+            echo "FAIL [RUNTIME_PROVISIONING]: Expected Bun ${EXPECTED_BUN_VERSION}, got ${ACTUAL_BUN}." >&2
+            exit 1
+          fi
+          if [ ! -f bun.lock ]; then
+            echo "FAIL [OD-07]: Required root bun.lock is missing." >&2
+            exit 1
+          fi
+          if [ -f package-lock.json ]; then
+            echo "FAIL [OD-07]: Competing root package-lock.json detected." >&2
+            exit 1
+          fi
+
+      - name: Install PostgreSQL 16.16 from official signed PGDG APT repository (no system cluster)
+        id: install_postgresql_16_16
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Stop any pre-existing runner PostgreSQL service and prevent Debian/Ubuntu
+          # from auto-creating a competing system cluster on port 5432.
+          # Ephemeral cluster lifecycle is owned solely by server/__tests__/helpers/pg-test-cluster.ts.
+          sudo systemctl stop postgresql 2>/dev/null || true
+          sudo systemctl disable postgresql 2>/dev/null || true
+          sudo mkdir -p /etc/postgresql-common/createcluster.d
+          printf 'create_main_cluster = false\n' | sudo tee /etc/postgresql-common/createcluster.d/no-main-cluster.conf >/dev/null
+
+          # Install prerequisites for HTTPS APT and GPG signature verification.
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl gnupg lsb-release
+
+          # Fetch and verify the official PostgreSQL PGDG repository signing key (ACCC4CF8).
+          sudo install -d -m 0755 /usr/share/postgresql-common/pgdg
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo tee /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc >/dev/null
+          sudo chmod 0644 /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+
+          KEY_FPR="$(gpg --show-keys --with-fingerprint --with-colons /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            | awk -F: '$1 == "fpr" { print $10; exit }')"
+          echo "pgdg_key_fingerprint=${KEY_FPR}" | tee -a "$CI_EVIDENCE_DIR/postgresql-provenance.txt"
+          if [ "$KEY_FPR" != "$PGDG_KEY_FINGERPRINT" ]; then
+            echo "FAIL [PGDG_PROVENANCE]: Unexpected PGDG GPG fingerprint '${KEY_FPR}' (expected '${PGDG_KEY_FINGERPRINT}')." >&2
+            exit 1
+          fi
+
+          UBUNTU_CODENAME="$(lsb_release -cs)"
+          if [ "$UBUNTU_CODENAME" != "noble" ]; then
+            echo "FAIL [PGDG_PROVENANCE]: Expected Ubuntu 24.04 (noble), got '${UBUNTU_CODENAME}'." >&2
+            exit 1
+          fi
+
+          # Configure signed DEB822 APT source strictly pinned to official apt.postgresql.org.
+          cat <<'EOF' | sudo tee /etc/apt/sources.list.d/pgdg.sources >/dev/null
+          Types: deb
+          URIs: https://apt.postgresql.org/pub/repos/apt
+          Suites: noble-pgdg
+          Components: main
+          Architectures: amd64
+          Signed-By: /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          EOF
+
+          sudo apt-get update -qq
+
+          # Record APT candidate provenance before installing exact pinned version.
+          {
+            echo "=== PGDG GPG KEY ==="
+            gpg --show-keys --with-fingerprint /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+            echo "=== /etc/apt/sources.list.d/pgdg.sources ==="
+            cat /etc/apt/sources.list.d/pgdg.sources
+            echo "=== apt-cache policy (pre-install) ==="
+            apt-cache policy postgresql-16 postgresql-client-16
+          } >> "$CI_EVIDENCE_DIR/postgresql-provenance.txt"
+
+          # Install exact pinned PostgreSQL 16.16 server and client packages.
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            "postgresql-client-16=${EXPECTED_PG_PKG_VERSION}" \
+            "postgresql-16=${EXPECTED_PG_PKG_VERSION}" \
+            2>&1 | tee "$CI_EVIDENCE_DIR/postgresql-apt-install.log"
+
+          # Record installed package metadata.
+          {
+            echo "=== dpkg-query (post-install) ==="
+            dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\t${Status}\n' \
+              postgresql-16 postgresql-client-16
+          } >> "$CI_EVIDENCE_DIR/postgresql-provenance.txt"
+
+      - name: Verify exact PostgreSQL 16.16 binaries and zero competing clusters
+        id: verify_postgresql_16_16
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Confirm exact dpkg package versions match pinned 16.16-1.pgdg24.04+1.
+          for pkg in postgresql-16 postgresql-client-16; do
+            INSTALLED_VER="$(dpkg-query -W -f='${Version}' "$pkg")"
+            echo "${pkg}_dpkg_version=${INSTALLED_VER}" | tee -a "$CI_EVIDENCE_DIR/runtime-versions.txt"
+            if [ "$INSTALLED_VER" != "$EXPECTED_PG_PKG_VERSION" ]; then
+              echo "FAIL [PG_VERSION]: Package ${pkg} version '${INSTALLED_VER}' != expected '${EXPECTED_PG_PKG_VERSION}'." >&2
+              exit 1
+            fi
+          done
+
+          # Confirm all required binaries exist at /usr/lib/postgresql/16/bin and report exact 16.16.
+          VERSION_REGEX="\(PostgreSQL\) ${EXPECTED_PG_MAJOR_MINOR//./\\.}([[:space:]]|\$)"
+          for bin in postgres initdb pg_ctl psql; do
+            BIN_PATH="${PG_BIN_DIR}/${bin}"
+            if [ ! -x "$BIN_PATH" ]; then
+              echo "FAIL [PG_BINARY_MISSING]: Expected executable binary not found at ${BIN_PATH}." >&2
+              exit 1
+            fi
+            BIN_VER="$("$BIN_PATH" --version)"
+            echo "${bin}_version=${BIN_VER}" | tee -a "$CI_EVIDENCE_DIR/runtime-versions.txt"
+            if ! [[ "$BIN_VER" =~ $VERSION_REGEX ]]; then
+              echo "FAIL [PG_VERSION_MISMATCH]: ${BIN_PATH} reported '${BIN_VER}', expected PostgreSQL ${EXPECTED_PG_MAJOR_MINOR}." >&2
+              exit 1
+            fi
+          done
+
+          # Verify no competing system PostgreSQL cluster is running.
+          if command -v pg_lsclusters >/dev/null 2>&1; then
+            pg_lsclusters | tee "$CI_EVIDENCE_DIR/pg-clusters-pre.txt"
+          fi
+          if pgrep -a postgres >/dev/null 2>&1; then
+            echo "FAIL [PG_ISOLATION]: Unexpected pre-existing postgres process detected before test execution:" >&2
+            pgrep -a postgres >&2
+            exit 1
+          fi
+
+      - name: Install dependencies from committed bun.lock
+        id: install_dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile 2>&1 | tee "$CI_EVIDENCE_DIR/bun-install.log"
+
+      - name: Run dedicated PostgreSQL 16.16 RLS isolation suite (9 tests)
+        id: pg_rls_isolation_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Guarantee zero external DB env vars can leak into ephemeral harness execution.
+          unset DATABASE_URL PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE \
+                PATRONER_DATABASE_URL PATRONER_MIGRATOR_DATABASE_URL
+
+          ./node_modules/.bin/tsx --test --test-reporter=spec \
+            server/__tests__/postgres-rls-isolation.test.ts \
+            2>&1 | tee "$CI_EVIDENCE_DIR/pg-rls-isolation.test.log"
+
+          # Verify all 9 tests executed and passed with 0 failures, 0 cancellations, 0 skips.
+          node -e '
+            const fs = require("node:fs");
+            const raw = fs.readFileSync(process.argv[1], "utf8").replace(/\x1b\[[0-9;]*m/g, "");
+            const get = (k) => {
+              const matches = [...raw.matchAll(new RegExp("^ℹ\\s+" + k + "\\s+(\\d+)\\s*$", "gm"))];
+              return matches.length ? Number(matches[matches.length - 1][1]) : null;
+            };
+            const summary = {
+              tests: get("tests"),
+              pass: get("pass"),
+              fail: get("fail"),
+              cancelled: get("cancelled"),
+              skipped: get("skipped")
+            };
+            console.log("PG RLS Suite Summary:", JSON.stringify(summary));
+            if (summary.tests !== 9 || summary.pass !== 9 || summary.fail !== 0 || summary.cancelled !== 0 || summary.skipped !== 0) {
+              console.error("FAIL [PG_RLS_GATE]: Expected 9/9 passed with 0 fail/cancelled/skipped.");
+              process.exit(1);
+            }
+          ' "$CI_EVIDENCE_DIR/pg-rls-isolation.test.log"
+
+          # Confirm ephemeral cluster tore down cleanly before the next suite starts.
+          if pgrep -fa patroner-pg16 >/dev/null 2>&1; then
+            echo "FAIL [PG_TEARDOWN]: Leftover patroner-pg16 process detected after postgres-rls-isolation.test.ts." >&2
+            pgrep -fa patroner-pg16 >&2
+            exit 1
+          fi
+
+      - name: Run dedicated PostgreSQL 16.16 multi-tenant API suite (7 tests)
+        id: pg_multi_tenant_api_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset DATABASE_URL PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE \
+                PATRONER_DATABASE_URL PATRONER_MIGRATOR_DATABASE_URL
+
+          ./node_modules/.bin/tsx --test --test-reporter=spec \
+            server/__tests__/multi-tenant-api.test.ts \
+            2>&1 | tee "$CI_EVIDENCE_DIR/pg-multi-tenant-api.test.log"
+
+          # Verify all 7 tests executed and passed with 0 failures, 0 cancellations, 0 skips.
+          node -e '
+            const fs = require("node:fs");
+            const raw = fs.readFileSync(process.argv[1], "utf8").replace(/\x1b\[[0-9;]*m/g, "");
+            const get = (k) => {
+              const matches = [...raw.matchAll(new RegExp("^ℹ\\s+" + k + "\\s+(\\d+)\\s*$", "gm"))];
+              return matches.length ? Number(matches[matches.length - 1][1]) : null;
+            };
+            const summary = {
+              tests: get("tests"),
+              pass: get("pass"),
+              fail: get("fail"),
+              cancelled: get("cancelled"),
+              skipped: get("skipped")
+            };
+            console.log("PG Multi-Tenant API Suite Summary:", JSON.stringify(summary));
+            if (summary.tests !== 7 || summary.pass !== 7 || summary.fail !== 0 || summary.cancelled !== 0 || summary.skipped !== 0) {
+              console.error("FAIL [PG_API_GATE]: Expected 7/7 passed with 0 fail/cancelled/skipped.");
+              process.exit(1);
+            }
+          ' "$CI_EVIDENCE_DIR/pg-multi-tenant-api.test.log"
+
+          if pgrep -fa patroner-pg16 >/dev/null 2>&1; then
+            echo "FAIL [PG_TEARDOWN]: Leftover patroner-pg16 process detected after multi-tenant-api.test.ts." >&2
+            pgrep -fa patroner-pg16 >&2
+            exit 1
+          fi
+
+      - name: Run full regression test suite (bun run test — includes PostgreSQL 16.16 suites)
+        id: full_regression_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset DATABASE_URL PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE \
+                PATRONER_DATABASE_URL PATRONER_MIGRATOR_DATABASE_URL
+
+          bun run test 2>&1 | tee "$CI_EVIDENCE_DIR/full-regression-test.log"
+
+          # Fail closed if PostgreSQL integration suites were silently excluded or any test failed/cancelled/skipped.
+          node -e '
+            const fs = require("node:fs");
+            const raw = fs.readFileSync(process.argv[1], "utf8").replace(/\x1b\[[0-9;]*m/g, "");
+            const requiredFiles = [
+              "server/__tests__/postgres-rls-isolation.test.ts",
+              "server/__tests__/multi-tenant-api.test.ts"
+            ];
+            for (const f of requiredFiles) {
+              if (!raw.includes(f)) {
+                console.error("FAIL [PG_SILENT_SKIP]: Required PostgreSQL test file not discovered by bun run test:", f);
+                process.exit(1);
+              }
+            }
+            const getLast = (k) => {
+              const matches = [...raw.matchAll(new RegExp("^ℹ\\s+" + k + "\\s+(\\d+)\\s*$", "gm"))];
+              return matches.length ? Number(matches[matches.length - 1][1]) : null;
+            };
+            const summary = {
+              tests: getLast("tests"),
+              pass: getLast("pass"),
+              fail: getLast("fail"),
+              cancelled: getLast("cancelled"),
+              skipped: getLast("skipped")
+            };
+            console.log("Full Regression Summary:", JSON.stringify(summary));
+            fs.writeFileSync(process.argv[2], JSON.stringify(summary, null, 2) + "\n");
+            if (
+              summary.tests === null ||
+              summary.pass === null ||
+              summary.tests < 1172 ||
+              summary.pass !== summary.tests ||
+              summary.fail !== 0 ||
+              summary.cancelled !== 0 ||
+              summary.skipped !== 0
+            ) {
+              console.error("FAIL [FULL_REGRESSION_GATE]: Expected >=1172 tests with 100% pass and 0 fail/cancelled/skipped.");
+              process.exit(1);
+            }
+          ' "$CI_EVIDENCE_DIR/full-regression-test.log" "$CI_EVIDENCE_DIR/full-regression-summary.json"
+
+      - name: Run TypeScript typecheck (bun run lint)
+        id: lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun run lint 2>&1 | tee "$CI_EVIDENCE_DIR/bun-lint.log"
+
+      - name: Run production Vite build (bun run build)
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun run build 2>&1 | tee "$CI_EVIDENCE_DIR/bun-build.log"
+
+      - name: Verify TR-01 protected paths integrity
+        id: verify_tr01
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/verify-tr01-protected-paths.mjs 2>&1 | tee "$CI_EVIDENCE_DIR/tr01-protected-paths.json"
+
+      - name: Capture failure diagnostics and ensure ephemeral PostgreSQL cleanup
+        id: cleanup_and_diagnostics
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$CI_EVIDENCE_DIR/diagnostics"
+
+          # Collect any surviving ephemeral cluster logs if a test failed before teardown.
+          for base_tmp in /tmp "${TMPDIR:-/tmp}" "${RUNNER_TEMP:-/tmp}"; do
+            for d in "${base_tmp%/}"/patroner-pg16-*; do
+              if [ -d "$d" ] && [ -f "$d/postgres.log" ]; then
+                cp "$d/postgres.log" "$CI_EVIDENCE_DIR/diagnostics/$(basename "$d")-postgres.log" || true
+              fi
+            done
+          done
+
+          # Stop and remove any leftover ephemeral test clusters (never leaves stray processes).
+          if pgrep -fa patroner-pg16 >/dev/null 2>&1; then
+            pgrep -fa patroner-pg16 > "$CI_EVIDENCE_DIR/diagnostics/leftover-processes.txt" || true
+            pkill -TERM -f patroner-pg16 || true
+            sleep 2
+            pkill -KILL -f patroner-pg16 || true
+          fi
+          rm -rf /tmp/patroner-pg16-* "${TMPDIR:-/tmp}"/patroner-pg16-* "${RUNNER_TEMP:-/tmp}"/patroner-pg16-* || true
+
+          # Write human-readable run summary to GitHub Step Summary.
+          {
+            echo "## PF-02 PostgreSQL 16.16 Qualification Summary"
+            echo ""
+            echo "### Verified Runtime & PostgreSQL Versions"
+            echo '```text'
+            if [ -f "$CI_EVIDENCE_DIR/runtime-versions.txt" ]; then
+              cat "$CI_EVIDENCE_DIR/runtime-versions.txt"
+            else
+              echo "(runtime-versions.txt not generated)"
+            fi
+            echo '```'
+            echo ""
+            echo "### Full Regression Summary"
+            echo '```json'
+            if [ -f "$CI_EVIDENCE_DIR/full-regression-summary.json" ]; then
+              cat "$CI_EVIDENCE_DIR/full-regression-summary.json"
+            else
+              echo '{"status":"did_not_complete"}'
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload PF-02 CI qualification evidence (always attempted; never masks earlier failures)
+        id: upload_evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pf02-postgresql-16-qualification-evidence-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pf02-pg16-ci-evidence
+          if-no-files-found: warn
+          retention-days: 30
