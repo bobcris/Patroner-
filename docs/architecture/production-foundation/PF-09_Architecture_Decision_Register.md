@@ -62,3 +62,14 @@
 | **`OD-06`** | **Malware Scanning on Uploads** | Pluggable malware-scan status and policy interface; ClamAV integration deferred. | **Interface active (`PF-01`/`PF-02`); ClamAV deferred to `PF-03+`** |
 | **`OD-07`** | **Lockfile Standardization (`GAP-07`)** | Preserve **`bun.lock`** and formalize **Bun** as the package-management standard. Do not introduce a competing `package-lock.json`. | **Adopted in `PF-01` & maintained in `PF-02`** |
 | **`OD-08`** | **Session Cookie & Embedded Preview Mode** | `HttpOnly` secure cookie sessions (`SameSite=Lax`) in standalone production; explicit opt-in embedded preview mode requires strict `Origin` validation, CSRF protection, and `SameSite=None; Partitioned` cookie behavior. | **Implemented in `PF-01` & maintained in `PF-02`** |
+
+---
+
+## 4. Supplemental Project Owner Decisions (`OD-09`+)
+
+> **Non-Replacement & Non-Provisioning Rule:** `OD-09` supplements `OD-01` through `OD-08` without replacing or weakening them. Recording `OD-09` does **NOT** authorize application implementation, cloud resource provisioning, billing activation, data migration, or `PF-03`.
+
+| Decision ID | Decision Topic | Approved Project Owner Decision | Implementation / Provisioning Status | Canonical ADR & Supporting Evidence |
+| :--- | :--- | :--- | :--- | :--- |
+| **`OD-09`** | **Google Cloud Target Architecture (Alternative C)** | Adopt **Google Cloud** as Patroner's preferred long-term deployment platform (`Cloud SQL for PostgreSQL 16+`, `Cloud Run`, Private `Google Cloud Storage` subject to `PF-03`, `Secret Manager`, `Google AI Studio` dev environment) while **retaining** the existing Express `/api/v1` API, authoritative Python services/geometry engine, `PF-01` custom identity/authorization, and `PF-02` PostgreSQL 16+ architecture. **Reject** Firebase Firestore as primary database and **reject** Firebase SQL Connect as primary data-access layer; prohibit duplicate backend or database layers without a demonstrated requirement. | **Approved Architecture Direction Only (08 Dec 2026); NOT provisioned; Implementation & `PF-03` NOT authorized** | [`docs/architecture/decisions/OD-09_Google_Cloud_Target_Architecture.md`](../decisions/OD-09_Google_Cloud_Target_Architecture.md); [`GE-01`–`GE-06`](../google-ecosystem/GE-06_Infrastructure_Readiness_Register.md) |
+
