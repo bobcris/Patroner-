@@ -453,7 +453,7 @@ export type GlobalShortcutIntent =
   | { type: 'ESCAPE_CANCEL' };
 
 export interface MinimalKeyEvent {
-  readonly key: string;
+  readonly key?: string;
   readonly metaKey: boolean;
   readonly ctrlKey: boolean;
   readonly shiftKey: boolean;
@@ -468,6 +468,9 @@ export function resolveGlobalShortcut(
   event: MinimalKeyEvent,
   options: { readonly isTextInputFocused: boolean }
 ): GlobalShortcutIntent | null {
+  if (typeof event?.key !== 'string' || event.key.length === 0) {
+    return null;
+  }
   const mod = event.metaKey || event.ctrlKey;
   const keyLower = event.key.toLowerCase();
 

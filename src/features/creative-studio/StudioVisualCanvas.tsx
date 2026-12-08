@@ -759,6 +759,7 @@ export const StudioVisualCanvas: React.FC<StudioVisualCanvasProps> = ({
   // Keyboard shortcuts scoped to Creative Studio
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (typeof e.key !== 'string') return;
       const target = e.target as HTMLElement | null;
       const isEditingText =
         target &&

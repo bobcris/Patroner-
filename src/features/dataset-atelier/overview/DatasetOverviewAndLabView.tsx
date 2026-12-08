@@ -20,6 +20,13 @@ import {
   summarizeGarmentEvidence,
   validateBenchmarkPartitions
 } from '../domain/rules';
+import { computeDatasetIntelligence } from '../domain/intelligence';
+import {
+  compareDatasetSnapshots,
+  computeCategorySplitMatrix,
+  proposeStratifiedPartitions,
+  type StratifiedPartitionProposal
+} from '../domain/benchmark-ops';
 import {
   createDatasetSnapshot,
   getExportManifestUrl,
@@ -43,6 +50,7 @@ export const DatasetOverviewAndIntegrityView: React.FC<{
   if (!workspace) return null;
 
   const { store, integrity, securityPosture } = workspace;
+  const intelligence = computeDatasetIntelligence(store);
 
   const handleVerifyDisk = async () => {
     setVerifying(true);
@@ -249,6 +257,90 @@ export const DatasetOverviewAndIntegrityView: React.FC<{
         </section>
       </div>
 
+      {/* Dataset Intelligence Analytics (Strictly Computed From Real Records) */}
+      <section
+        data-testid="dataset-intelligence-panel"
+        className="rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] p-5 space-y-4 text-xs"
+      >
+        <div className="flex flex-wrap items-baseline justify-between gap-2 pb-2 border-b border-[var(--patroner-border)]">
+          <div>
+            <h2 className="font-serif text-lg font-semibold">Dataset Intelligence &amp; Readiness Funnel</h2>
+            <p className="text-[11px] text-[var(--patroner-ink-muted)]">
+              Live E1/E2/E3 pipeline progression, rights clearance, inter-reviewer agreement, and split balance computed directly from persisted records
+            </p>
+          </div>
+          <span className="font-mono tabular-nums text-[11px] text-[var(--patroner-ink-muted)]">
+            {intelligence.activeGarmentCount} active garment{intelligence.activeGarmentCount === 1 ? '' : 's'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+          {/* E1 -> E2 -> E3 Readiness Funnel */}
+          <div className="xl:col-span-6 space-y-2.5">
+            <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--patroner-ink-muted)]">
+              Evidence Progression Funnel
+            </p>
+            {intelligence.funnel.map(stage => (
+              <div key={stage.id} className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-[var(--patroner-ink)]">{stage.label}</span>
+                  <span className="font-mono tabular-nums text-[var(--patroner-ink-muted)]">
+                    {stage.count} ({stage.pctOfActive}%)
+                  </span>
+                </div>
+                <div className="h-1.5 w-full bg-[var(--patroner-surface-muted)] border border-[var(--patroner-border)] rounded-xs overflow-hidden">
+                  <div
+                    className="h-full bg-[var(--patroner-ink)] transition-all"
+                    style={{ width: `${stage.pctOfActive}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Rights Clearance + Inter-Reviewer Agreement + Split Balance */}
+          <div className="xl:col-span-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="p-3.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] space-y-2">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--patroner-ink-muted)]">
+                Rights Clearance Breakdown
+              </p>
+              <dl className="divide-y divide-[var(--patroner-border)] text-[11px]">
+                {intelligence.rightsBreakdown.map(item => (
+                  <div key={item.state} className="py-1 flex items-center justify-between gap-2">
+                    <dt className="text-[var(--patroner-ink-muted)] truncate">{item.label}</dt>
+                    <dd className="font-mono tabular-nums font-semibold text-[var(--patroner-ink)]">
+                      {item.count}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+
+            <div className="p-3.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] space-y-2">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--patroner-ink-muted)]">
+                Inter-Reviewer Agreement (E2)
+              </p>
+              <p className="font-mono tabular-nums text-lg font-semibold text-[var(--patroner-ink)]">
+                {intelligence.reviewerAgreement.agreementRatePct !== null
+                  ? `${intelligence.reviewerAgreement.agreementRatePct}%`
+                  : 'N/A'}
+              </p>
+              <p className="text-[11px] text-[var(--patroner-ink-muted)] leading-relaxed">
+                {intelligence.reviewerAgreement.dualReviewedGarments === 0
+                  ? '0 garments have dual submitted reviews yet.'
+                  : `${intelligence.reviewerAgreement.dualReviewedGarments} dual-reviewed · ${intelligence.reviewerAgreement.agreedFields} agreed · ${intelligence.reviewerAgreement.conflictFields} conflicts`}
+              </p>
+              <div className="pt-2 border-t border-[var(--patroner-border)] font-mono text-[10px] text-[var(--patroner-ink-muted)] flex flex-wrap gap-x-3 gap-y-1">
+                <span>Dev: {intelligence.splitDistribution.development}</span>
+                <span>Qual: {intelligence.splitDistribution.qualification}</span>
+                <span>Holdout: {intelligence.splitDistribution.holdout}</span>
+                <span>Unassigned: {intelligence.splitDistribution.unassigned}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Audit Trail & Persistence Security Disclosure */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start text-xs">
         <section className="xl:col-span-7 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] p-5 space-y-3">
@@ -292,11 +384,19 @@ export const DatasetOverviewAndIntegrityView: React.FC<{
             </div>
             <div className="py-1.5 flex justify-between">
               <dt className="text-[var(--patroner-ink-muted)]">authenticationImplemented</dt>
-              <dd>false</dd>
+              <dd>{String(securityPosture.authenticationImplemented)}</dd>
+            </div>
+            <div className="py-1.5 flex justify-between">
+              <dt className="text-[var(--patroner-ink-muted)]">serverEnforcedRbac</dt>
+              <dd>{String(securityPosture.serverEnforcedRbac)}</dd>
+            </div>
+            <div className="py-1.5 flex justify-between">
+              <dt className="text-[var(--patroner-ink-muted)]">postgresRlsActive</dt>
+              <dd>{String(Boolean(securityPosture.postgresRlsActive))}</dd>
             </div>
             <div className="py-1.5 flex justify-between">
               <dt className="text-[var(--patroner-ink-muted)]">secureMultiUserReviewerIsolation</dt>
-              <dd>false</dd>
+              <dd>{String(securityPosture.secureMultiUserReviewerIsolation)}</dd>
             </div>
           </dl>
         </section>
@@ -310,16 +410,61 @@ export const DatasetOverviewAndIntegrityView: React.FC<{
 // ============================================================================
 
 export const BenchmarkLaboratoryView: React.FC = () => {
-  const { workspace, applyWorkspace, showNotice } = useDatasetAtelier();
+  const { workspace, applyWorkspace, openGarmentDossier, showNotice } = useDatasetAtelier();
   const [snapshotLabel, setSnapshotLabel] = useState('PGQ-001 Checkpoint');
   const [snapshotNotes, setSnapshotNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [proposal, setProposal] = useState<StratifiedPartitionProposal | null>(null);
+  const [applyingProposal, setApplyingProposal] = useState(false);
+  const [compareOlderId, setCompareOlderId] = useState('');
+  const [compareNewerId, setCompareNewerId] = useState('');
 
   if (!workspace) return null;
 
   const { store, integrity } = workspace;
   const activeGarments = store.garments.filter(g => g.lifecycleState === 'active');
   const partValidation = validateBenchmarkPartitions(store, store.benchmarkPartitions);
+  const categoryMatrix = computeCategorySplitMatrix(store);
+
+  const olderSnap =
+    store.snapshots.find(s => s.id === compareOlderId) ??
+    store.snapshots[store.snapshots.length - 1] ??
+    null;
+  const newerSnap =
+    store.snapshots.find(s => s.id === compareNewerId) ?? store.snapshots[0] ?? null;
+  const snapshotDiff =
+    store.snapshots.length >= 2 && olderSnap && newerSnap && olderSnap.id !== newerSnap.id
+      ? compareDatasetSnapshots(olderSnap, newerSnap)
+      : null;
+
+  const handlePreviewStratified = () => {
+    const nextProposal = proposeStratifiedPartitions(store);
+    setProposal(nextProposal);
+    if (nextProposal.proposedChanges.length === 0) {
+      showNotice(
+        'info',
+        `No unassigned benchmark-eligible garments to stratify (${nextProposal.skippedIneligibleCount} ineligible, ${nextProposal.preservedExistingCount} already assigned).`
+      );
+    }
+  };
+
+  const handleApplyProposal = async () => {
+    if (!proposal || proposal.proposedChanges.length === 0) return;
+    setApplyingProposal(true);
+    try {
+      const res = await updateBenchmarkPartitions(proposal.proposedAssignments);
+      applyWorkspace(res.workspace);
+      setProposal(null);
+      showNotice(
+        'success',
+        `Applied stratified 60/20/20 split to ${proposal.proposedChanges.length} eligible garment(s).`
+      );
+    } catch (err) {
+      showNotice('error', err instanceof Error ? err.message : 'Stratified split apply failed.');
+    } finally {
+      setApplyingProposal(false);
+    }
+  };
 
   const handlePartitionChange = async (garmentId: string, split: BenchmarkSplitName) => {
     try {
@@ -404,6 +549,99 @@ export const BenchmarkLaboratoryView: React.FC = () => {
         ))}
       </div>
 
+      {/* Category x Split Balance Matrix */}
+      <section
+        data-testid="benchmark-category-split-matrix"
+        className="rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] overflow-hidden text-xs"
+      >
+        <div className="px-4 py-3 border-b border-[var(--patroner-border)] flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-serif text-lg font-semibold">Category × Split Balance Matrix</h2>
+            <p className="text-[11px] text-[var(--patroner-ink-muted)]">
+              Garment-level distribution across PGQ-001 categories · 0 cross-split leakage by design
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="preview-stratified-split-btn"
+            onClick={handlePreviewStratified}
+            className="h-8 px-3 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] hover:bg-[var(--patroner-surface-muted)] font-medium cursor-pointer"
+          >
+            Preview Stratified 60/20/20 Split
+          </button>
+        </div>
+
+        {proposal && proposal.proposedChanges.length > 0 && (
+          <div
+            data-testid="stratified-proposal-banner"
+            className="px-4 py-3 bg-[var(--patroner-status-warn-bg)] border-b border-[var(--patroner-status-warn-border)] text-[var(--patroner-status-warn-ink)] flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="space-y-0.5">
+              <p className="font-semibold">
+                Stratified Proposal Ready: {proposal.proposedChanges.length} eligible garment(s)
+              </p>
+              <p className="text-[11px]">
+                Preserves {proposal.preservedExistingCount} existing assignment(s) · Skips{' '}
+                {proposal.skippedIneligibleCount} ineligible garment(s).
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={applyingProposal}
+                data-testid="apply-stratified-split-btn"
+                onClick={() => void handleApplyProposal()}
+                className="h-8 px-3 rounded-xs bg-[var(--patroner-ink)] text-[var(--patroner-surface)] font-medium cursor-pointer"
+              >
+                {applyingProposal ? 'Applying…' : 'Apply Proposal'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setProposal(null)}
+                className="h-8 px-2.5 rounded-xs border border-[var(--patroner-status-warn-border)] cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-start">
+            <thead>
+              <tr className="border-b border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] font-mono text-[10px] uppercase text-[var(--patroner-ink-muted)]">
+                <th className="py-2 px-4 text-start">Category</th>
+                <th className="py-2 px-3 text-end">Active / Target</th>
+                <th className="py-2 px-3 text-end">Eligible</th>
+                <th className="py-2 px-3 text-end">Dev</th>
+                <th className="py-2 px-3 text-end">Qual</th>
+                <th className="py-2 px-3 text-end">Holdout</th>
+                <th className="py-2 px-4 text-end">Unassigned</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--patroner-border)] font-mono tabular-nums text-[11px]">
+              {categoryMatrix.map(row => (
+                <tr key={row.category} className="hover:bg-[var(--patroner-surface-muted)]">
+                  <td className="py-2 px-4 font-sans font-medium text-[var(--patroner-ink)]">
+                    {row.label}
+                  </td>
+                  <td className="py-2 px-3 text-end text-[var(--patroner-ink-muted)]">
+                    {row.totalActive} / {row.target}
+                  </td>
+                  <td className="py-2 px-3 text-end">{row.eligibleActive}</td>
+                  <td className="py-2 px-3 text-end">{row.development}</td>
+                  <td className="py-2 px-3 text-end">{row.qualification}</td>
+                  <td className="py-2 px-3 text-end">{row.holdout}</td>
+                  <td className="py-2 px-4 text-end text-[var(--patroner-ink-muted)]">
+                    {row.unassigned}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         {/* Garment Partition Assignment Table */}
         <section className="xl:col-span-7 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] overflow-hidden text-xs">
@@ -441,7 +679,13 @@ export const BenchmarkLaboratoryView: React.FC = () => {
                           <p className="font-mono text-[10px] text-[var(--patroner-ink-muted)]">
                             {g.id}
                           </p>
-                          <p className="font-medium">{g.displayName}</p>
+                          <button
+                            type="button"
+                            onClick={() => openGarmentDossier(g.id)}
+                            className="font-medium hover:underline underline-offset-2 cursor-pointer text-start"
+                          >
+                            {g.displayName}
+                          </button>
                         </td>
                         <td className="py-2.5 px-3">
                           {summary.benchmarkEligible ? (
@@ -528,7 +772,7 @@ export const BenchmarkLaboratoryView: React.FC = () => {
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold">{snap.label}</span>
                     <span className="font-mono text-[10px] text-[var(--patroner-ink-muted)]">
-                      {snap.eligibleGarments}/{snap.totalGarments} eligible
+                      {snap.eligibleGarments}/{snap.totalGarments} eligible · E1:{snap.totalEvidenceImages}
                     </span>
                   </div>
                   <p className="font-mono text-[10px] text-[var(--patroner-ink-muted)] break-all">
@@ -537,6 +781,67 @@ export const BenchmarkLaboratoryView: React.FC = () => {
                 </li>
               ))}
             </ul>
+          )}
+
+          {store.snapshots.length >= 2 && (
+            <div
+              data-testid="snapshot-diff-panel"
+              className="pt-3 border-t border-[var(--patroner-border)] space-y-2.5"
+            >
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--patroner-ink-muted)]">
+                Compare Two Snapshots
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  aria-label="Baseline older snapshot"
+                  value={olderSnap?.id ?? ''}
+                  onChange={e => setCompareOlderId(e.target.value)}
+                  className="h-8 px-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] text-[11px]"
+                >
+                  {store.snapshots.map(s => (
+                    <option key={s.id} value={s.id}>
+                      Base: {s.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Target newer snapshot"
+                  value={newerSnap?.id ?? ''}
+                  onChange={e => setCompareNewerId(e.target.value)}
+                  className="h-8 px-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] text-[11px]"
+                >
+                  {store.snapshots.map(s => (
+                    <option key={s.id} value={s.id}>
+                      Target: {s.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {snapshotDiff ? (
+                <dl className="p-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] divide-y divide-[var(--patroner-border)] font-mono text-[11px]">
+                  <div className="py-1 flex justify-between">
+                    <dt className="text-[var(--patroner-ink-muted)]">Manifest SHA-256</dt>
+                    <dd>{snapshotDiff.manifestChanged ? 'Changed' : 'Identical'}</dd>
+                  </div>
+                  <div className="py-1 flex justify-between">
+                    <dt className="text-[var(--patroner-ink-muted)]">Garments Delta</dt>
+                    <dd>{snapshotDiff.totalGarmentsDelta >= 0 ? `+${snapshotDiff.totalGarmentsDelta}` : snapshotDiff.totalGarmentsDelta}</dd>
+                  </div>
+                  <div className="py-1 flex justify-between">
+                    <dt className="text-[var(--patroner-ink-muted)]">Eligible Delta</dt>
+                    <dd>{snapshotDiff.eligibleGarmentsDelta >= 0 ? `+${snapshotDiff.eligibleGarmentsDelta}` : snapshotDiff.eligibleGarmentsDelta}</dd>
+                  </div>
+                  <div className="py-1 flex justify-between">
+                    <dt className="text-[var(--patroner-ink-muted)]">E1 Photos Delta</dt>
+                    <dd>{snapshotDiff.evidenceImagesDelta >= 0 ? `+${snapshotDiff.evidenceImagesDelta}` : snapshotDiff.evidenceImagesDelta}</dd>
+                  </div>
+                </dl>
+              ) : (
+                <p className="text-[11px] text-[var(--patroner-ink-muted)]">
+                  Select two distinct snapshots to compute manifest deltas.
+                </p>
+              )}
+            </div>
           )}
         </section>
       </div>

@@ -58,6 +58,7 @@ export interface AuthRuntimeConfig {
   readonly repository: IdentityRepository;
   readonly encryptionKey: string;
   readonly embeddedPreviewMode: boolean;
+  readonly devAuthBypass: boolean;
   readonly trustedOrigins: ReadonlySet<string>;
   readonly argon2Params: Argon2idParams;
   readonly idleTimeoutMs: number;
@@ -65,6 +66,9 @@ export interface AuthRuntimeConfig {
   readonly platformAdminLifetimeMs: number;
   readonly now: () => number;
 }
+
+const DEV_BYPASS_SESSION_ID = '00000000-0000-4000-8000-0000000000de';
+const DEV_BYPASS_EMAIL = 'dev-admin@patroner.local';
 
 export function parseTrustedOrigins(raw: string | undefined): ReadonlySet<string> {
   if (!raw || raw.trim().length === 0) return new Set();
@@ -447,6 +451,90 @@ export async function resolveUserTenantContext(params: {
  * Does NOT reject unauthenticated requests on its own (see `requireAuth`).
  */
 export function createSessionResolverMiddleware(config: AuthRuntimeConfig) {
+  const devBypassCsrfToken = crypto.randomBytes(24).toString('hex');
+  let devBypassUserPromise: Promise<UserAccountRecord> | null = null;
+
+  const ensureDevBypassUser = async (): Promise<UserAccountRecord> => {
+    if (!devBypassUserPromise) {
+      devBypassUserPromise = (async () => {
+        const nowIso = new Date(config.now()).toISOString();
+        const existingDev = await config.repository.findUserByNormalizedEmail(DEV_BYPASS_EMAIL);
+        let user: UserAccountRecord | null =
+          existingDev && existingDev.status === 'active' ? existingDev : null;
+
+        if (!user) {
+          const existingUsers = await config.repository.listUsers();
+          user =
+            existingUsers.find(u => u.status === 'active' && u.isPlatformAdmin) ??
+            existingUsers.find(u => u.status === 'active') ??
+            null;
+        }
+
+        if (!user) {
+          const devPasswordHash = await (await import('./crypto')).hashPasswordArgon2id(
+            `DevOnly-${crypto.randomBytes(16).toString('hex')}!A1`,
+            config.argon2Params
+          );
+          user = await config.repository.createUser({
+            id: crypto.randomUUID(),
+            email: DEV_BYPASS_EMAIL,
+            normalizedEmail: DEV_BYPASS_EMAIL,
+            displayName: 'Development Admin',
+            status: 'active',
+            isPlatformAdmin: true,
+            roles: ['platform_admin', 'org_admin', 'dataset_admin', 'reviewer_a', 'adjudicator'],
+            passwordHash: devPasswordHash,
+            totpEnabled: false,
+            totpSecretEncrypted: null,
+            totpPendingSecretEncrypted: null,
+            totpLastVerifiedStep: null,
+            recoveryCodes: [],
+            oidcIdentities: [],
+            failedLoginCount: 0,
+            lockedUntil: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            createdByUserId: null,
+            lastLoginAt: nowIso
+          });
+        }
+
+        // Ensure active organization membership so Dataset Atelier & RLS queries work out of the box
+        const orgs = await config.repository.listOrganizations();
+        const targetOrg =
+          orgs.find(o => o.id === CONTROLLED_ORG_ID && o.status === 'active') ??
+          orgs.find(o => o.slug === CONTROLLED_ORG_SLUG && o.status === 'active') ??
+          orgs.find(o => o.status === 'active') ??
+          null;
+
+        if (targetOrg) {
+          const memberships = await config.repository.listMembershipsForUser(user.id);
+          const hasActiveInTarget = memberships.some(
+            m => m.organizationId === targetOrg.id && m.status === 'active'
+          );
+          if (!hasActiveInTarget) {
+            await config.repository.upsertMembership({
+              id: crypto.randomUUID(),
+              organizationId: targetOrg.id,
+              userId: user.id,
+              status: 'active',
+              roles: ['org_admin', 'dataset_admin', 'reviewer_a', 'adjudicator'],
+              invitedByUserId: user.id,
+              createdAt: nowIso,
+              updatedAt: nowIso
+            });
+          }
+        }
+
+        return user;
+      })().catch(err => {
+        devBypassUserPromise = null;
+        throw err;
+      });
+    }
+    return devBypassUserPromise;
+  };
+
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const requestId =
       (typeof res.locals.requestId === 'string' && res.locals.requestId) || generateRequestId();
@@ -455,6 +543,50 @@ export function createSessionResolverMiddleware(config: AuthRuntimeConfig) {
 
     const rawToken = extractSessionTokenFromRequest(req);
     if (!rawToken) {
+      if (config.mode === 'development' && config.devAuthBypass) {
+        try {
+          const nowMs = config.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const devUser = await ensureDevBypassUser();
+          const resolved = await resolveUserTenantContext({
+            repository: config.repository,
+            user: devUser,
+            preferredOrganizationId: CONTROLLED_ORG_ID,
+            nowMs
+          });
+          const syntheticSession: SessionRecord = {
+            id: DEV_BYPASS_SESSION_ID,
+            tokenHash: 'dev-bypass-no-cookie',
+            csrfToken: devBypassCsrfToken,
+            userId: devUser.id,
+            activeOrganizationId: resolved.activeOrganization?.id ?? null,
+            createdAt: nowIso,
+            lastSeenAt: nowIso,
+            expiresAt: new Date(nowMs + config.absoluteLifetimeMs).toISOString(),
+            idleExpiresAt: new Date(nowMs + config.idleTimeoutMs).toISOString(),
+            mfaVerifiedAt: nowIso,
+            revokedAt: null,
+            userAgent: sanitizeUntrustedText(req.header('user-agent') ?? 'dev-bypass', 160),
+            ipAddress: sanitizeUntrustedText(req.ip ?? '127.0.0.1', 64)
+          };
+          req.auth = {
+            user: toPublicUserSummary(devUser, resolved.effectiveRoles),
+            session: syntheticSession,
+            activeOrganization: resolved.activeOrganization,
+            activeMembership: resolved.activeMembership,
+            memberships: resolved.memberships,
+            permissions: resolved.permissions,
+            activeBreakGlass: resolved.activeBreakGlass,
+            requestId
+          };
+          req.authFailureReason = undefined;
+          next();
+          return;
+        } catch (err) {
+          next(err);
+          return;
+        }
+      }
       req.authFailureReason = 'missing';
       next();
       return;
@@ -563,7 +695,12 @@ export function createCsrfOriginMiddleware(
       return;
     }
 
-    if (requireCsrf && req.auth) {
+    const isDevBypassSession =
+      config.mode === 'development' &&
+      config.devAuthBypass &&
+      req.auth?.session.id === DEV_BYPASS_SESSION_ID;
+
+    if (requireCsrf && req.auth && !isDevBypassSession) {
       const providedCsrf = req.header(CSRF_HEADER_NAME);
       if (
         typeof providedCsrf !== 'string' ||
@@ -853,6 +990,7 @@ export function createDefaultAuthRuntimeConfig(overrides: {
   readonly repository: IdentityRepository;
   readonly encryptionKey?: string;
   readonly embeddedPreviewMode?: boolean;
+  readonly devAuthBypass?: boolean;
   readonly trustedOrigins?: readonly string[];
   readonly argon2Params?: Argon2idParams;
   readonly idleTimeoutMs?: number;
@@ -890,11 +1028,18 @@ export function createDefaultAuthRuntimeConfig(overrides: {
     overrides.embeddedPreviewMode ??
     process.env.PATRONER_EMBEDDED_PREVIEW_MODE === 'true';
 
+  // Strictly forbidden outside development mode (never active in production or automated test suites)
+  const devAuthBypass =
+    overrides.mode === 'development' &&
+    overrides.devAuthBypass !== false &&
+    process.env.PATRONER_DEV_DISABLE_AUTH !== 'false';
+
   return {
     mode: overrides.mode,
     repository: overrides.repository,
     encryptionKey,
     embeddedPreviewMode,
+    devAuthBypass,
     trustedOrigins,
     argon2Params: overrides.argon2Params ?? DEFAULT_ARGON2ID_PARAMS,
     idleTimeoutMs: overrides.idleTimeoutMs ?? SESSION_IDLE_TIMEOUT_MS,

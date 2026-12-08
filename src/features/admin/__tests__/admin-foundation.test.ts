@@ -32,7 +32,7 @@ function readSrc(relPath: string): string {
   return fs.readFileSync(path.join(ROOT, relPath), 'utf8');
 }
 
-test('AD-01 / PF-01: Extensible administrative module registry separates active vs planned modules honestly', () => {
+test('AD-01 / PF-02 / Expansion: Extensible administrative module registry activates all 6 operational consoles', () => {
   assert.equal(ADMIN_MODULE_REGISTRY.length, 6);
 
   const active = getActiveAdminModules();
@@ -40,19 +40,16 @@ test('AD-01 / PF-01: Extensible administrative module registry separates active 
 
   assert.deepEqual(
     active.map(m => m.id),
-    ['platform-overview', 'dataset-atelier', 'user-access']
+    [
+      'platform-overview',
+      'dataset-atelier',
+      'user-access',
+      'ai-system-ops',
+      'governance-audit',
+      'platform-config'
+    ]
   );
-  assert.deepEqual(
-    planned.map(m => m.id),
-    ['ai-system-ops', 'governance-audit', 'platform-config']
-  );
-
-  for (const mod of planned) {
-    assert.ok(
-      mod.unavailableReason && mod.unavailableReason.trim().length > 0,
-      `Planned module ${mod.id} must declare an explicit unavailableReason`
-    );
-  }
+  assert.deepEqual(planned, []);
 
   const userAccess = ADMIN_MODULE_REGISTRY.find(m => m.id === 'user-access');
   assert.equal(userAccess?.status, 'active');

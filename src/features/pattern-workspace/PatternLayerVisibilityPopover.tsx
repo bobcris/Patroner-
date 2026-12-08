@@ -55,6 +55,7 @@ export const PatternLayerVisibilityPopover: React.FC<PatternLayerVisibilityPopov
       // Shift+L toggles popover cleanly (when not typing in an input)
       useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
+          if (typeof e.key !== 'string') return;
           const target = e.target as HTMLElement | null;
           const isInput =
             target instanceof HTMLInputElement ||

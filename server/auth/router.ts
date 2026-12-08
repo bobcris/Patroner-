@@ -246,10 +246,12 @@ export function createAuthRouters(config: AuthRuntimeConfig): AuthRoutersBundle 
 
   // Public: check whether one-time first-run platform_admin claim is needed
   authRouter.get('/bootstrap-status', async (_req, res) => {
-    const userCount = await config.repository.countUsers();
+    const devAuthBypassActive = config.mode === 'development' && config.devAuthBypass;
+    const userCount = devAuthBypassActive ? 1 : await config.repository.countUsers();
     res.json({
       ok: true,
-      bootstrapRequired: userCount === 0,
+      bootstrapRequired: !devAuthBypassActive && userCount === 0,
+      devAuthBypassActive,
       embeddedPreviewMode: config.embeddedPreviewMode,
       identityAdapterMode: config.repository.adapterMode,
       controlledOrganizationSlug: CONTROLLED_ORG_SLUG,

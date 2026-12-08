@@ -28,6 +28,7 @@ export type AuthSessionStatus = 'loading' | 'unauthenticated' | 'expired' | 'aut
 export interface AuthSessionContextValue {
   readonly status: AuthSessionStatus;
   readonly bootstrapRequired: boolean;
+  readonly devAuthBypassActive: boolean;
   readonly identityAdapterMode: string;
   readonly postgresRlsActive: boolean;
   readonly controlledOrganizationSlug: string;
@@ -64,6 +65,7 @@ export const AuthSessionProvider: React.FC<{ readonly children: React.ReactNode 
 }) => {
   const [status, setStatus] = useState<AuthSessionStatus>('loading');
   const [bootstrapRequired, setBootstrapRequired] = useState(false);
+  const [devAuthBypassActive, setDevAuthBypassActive] = useState(false);
   const [identityAdapterMode, setIdentityAdapterMode] = useState('development-local-file');
   const [postgresRlsActive, setPostgresRlsActive] = useState(false);
   const [controlledOrganizationSlug, setControlledOrganizationSlug] =
@@ -90,6 +92,7 @@ export const AuthSessionProvider: React.FC<{ readonly children: React.ReactNode 
       const boot = await fetchBootstrapStatus(signal);
       if (signal?.aborted) return;
       setBootstrapRequired(boot.bootstrapRequired);
+      setDevAuthBypassActive(Boolean(boot.devAuthBypassActive));
       setIdentityAdapterMode(boot.identityAdapterMode);
       setPostgresRlsActive(Boolean(boot.securityPosture?.postgresRlsActive));
       if (boot.controlledOrganizationSlug) {
@@ -97,7 +100,7 @@ export const AuthSessionProvider: React.FC<{ readonly children: React.ReactNode 
       }
       setEmbeddedPreviewMode(boot.embeddedPreviewMode);
 
-      if (boot.bootstrapRequired) {
+      if (boot.bootstrapRequired && !boot.devAuthBypassActive) {
         clearAuthenticatedState();
         setCsrfToken(null);
         setStatus('unauthenticated');
@@ -230,6 +233,7 @@ export const AuthSessionProvider: React.FC<{ readonly children: React.ReactNode 
     () => ({
       status,
       bootstrapRequired,
+      devAuthBypassActive,
       identityAdapterMode,
       postgresRlsActive,
       controlledOrganizationSlug,
@@ -252,6 +256,7 @@ export const AuthSessionProvider: React.FC<{ readonly children: React.ReactNode 
     [
       status,
       bootstrapRequired,
+      devAuthBypassActive,
       identityAdapterMode,
       postgresRlsActive,
       controlledOrganizationSlug,

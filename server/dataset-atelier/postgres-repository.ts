@@ -723,15 +723,16 @@ export class PostgresDatasetAtelierRepository implements DatasetAtelierStorageAd
         }
 
         // Remove empty garments explicitly deleted via DELETE /garments/:id
+        // Never cascade-delete rows with append-only garment_history_entries (PF-02 immutability guard).
         if (garmentUuids.length === 0) {
-          // Delete partitions & empty garments
           await client.query(`DELETE FROM benchmark_partitions WHERE dataset_id = $1`, [datasetUuid]);
           await client.query(
             `DELETE FROM garments g
              WHERE g.dataset_id = $1
                AND NOT EXISTS (SELECT 1 FROM evidence_images e WHERE e.garment_id = g.id)
                AND NOT EXISTS (SELECT 1 FROM technical_patterns p WHERE p.garment_id = g.id)
-               AND NOT EXISTS (SELECT 1 FROM annotations a WHERE a.garment_id = g.id)`,
+               AND NOT EXISTS (SELECT 1 FROM annotations a WHERE a.garment_id = g.id)
+               AND NOT EXISTS (SELECT 1 FROM garment_history_entries h WHERE h.garment_id = g.id)`,
             [datasetUuid]
           );
         } else {
@@ -741,7 +742,8 @@ export class PostgresDatasetAtelierRepository implements DatasetAtelierStorageAd
                AND NOT (g.id = ANY($2::uuid[]))
                AND NOT EXISTS (SELECT 1 FROM evidence_images e WHERE e.garment_id = g.id)
                AND NOT EXISTS (SELECT 1 FROM technical_patterns p WHERE p.garment_id = g.id)
-               AND NOT EXISTS (SELECT 1 FROM annotations a WHERE a.garment_id = g.id)`,
+               AND NOT EXISTS (SELECT 1 FROM annotations a WHERE a.garment_id = g.id)
+               AND NOT EXISTS (SELECT 1 FROM garment_history_entries h WHERE h.garment_id = g.id)`,
             [datasetUuid, garmentUuids]
           );
         }

@@ -28,8 +28,14 @@ import {
   createDatasetAtelierRouter,
   type DatasetAtelierRouterOptions
 } from './server/dataset-atelier/router';
-import { assertAppRoleLeastPrivilege, createPostgresPool } from './server/db/pool';
+import {
+  UnsafeDatabaseRoleError,
+  assertAppRoleLeastPrivilege,
+  createPostgresPool,
+  resolvePostgresPoolConfigFromEnv
+} from './server/db/pool';
 import { applySecurityHeaders } from './server/security';
+import { createAdminOpsRouter } from './server/admin/ops-router';
 
 export interface ServerAuthOptions {
   readonly repository?: IdentityRepository;
@@ -54,6 +60,7 @@ export interface CreateServerAppOptions {
   readonly datasetAtelier?: Omit<DatasetAtelierRouterOptions, 'auth'>;
   readonly httpServer?: Server;
   readonly deferViteStartup?: boolean;
+  readonly deferDatabasePrivilegeCheck?: boolean;
 }
 
 export interface PatronerServerHandle {
@@ -110,15 +117,19 @@ export async function createServerApp(
 
   let ownedPool: Pool | null = null;
   let activePool: Pool | null = options.postgresPool ?? null;
-  const resolvedDbUrl =
-    options.databaseUrl ?? (mode === 'test' ? undefined : process.env.PATRONER_DATABASE_URL);
+  const resolvedPoolConfig = !activePool
+    ? resolvePostgresPoolConfigFromEnv(process.env, {
+        databaseUrl: options.databaseUrl,
+        mode
+      })
+    : null;
 
-  if (!activePool && resolvedDbUrl && resolvedDbUrl.trim().length > 0) {
-    ownedPool = createPostgresPool({ connectionString: resolvedDbUrl.trim() });
+  if (!activePool && resolvedPoolConfig) {
+    ownedPool = createPostgresPool(resolvedPoolConfig);
     activePool = ownedPool;
   }
 
-  if (activePool) {
+  if (activePool && !options.deferDatabasePrivilegeCheck) {
     await assertAppRoleLeastPrivilege(activePool);
   }
 
@@ -155,18 +166,61 @@ export async function createServerApp(
   app.set('trust proxy', 1);
   app.use(applySecurityHeaders);
 
-  // Instant non-blocking health probe (never waits on Vite middleware warmup)
+  // Instant non-blocking health probe (never waits on Vite middleware warmup or cold Cloud SQL wake-up)
   app.get('/healthz', (_req, res) => {
     res.status(200).json({ ok: true, service: 'patroner-server', mode });
   });
 
+  // Fail-closed lazy PostgreSQL least-privilege guard when startup check is deferred
+  // (prevents Cloud SQL scale-to-zero / Auth Proxy cold boot from delaying port 3000 binding)
+  if (activePool && options.deferDatabasePrivilegeCheck) {
+    const poolToVerify = activePool;
+    let verifiedPrivilegePromise: Promise<void> | null = null;
+    const ensureAppRoleVerified = (): Promise<void> => {
+      if (!verifiedPrivilegePromise) {
+        verifiedPrivilegePromise = assertAppRoleLeastPrivilege(poolToVerify)
+          .then(() => undefined)
+          .catch(err => {
+            verifiedPrivilegePromise = null;
+            throw err;
+          });
+      }
+      return verifiedPrivilegePromise;
+    };
+    app.use('/api', (_req, res, next) => {
+      ensureAppRoleVerified()
+        .then(() => next())
+        .catch(err => {
+          const isUnsafeRole = err instanceof UnsafeDatabaseRoleError;
+          process.stderr.write(
+            `PostgreSQL least-privilege verification failed: ${err instanceof Error ? err.message : String(err)}\n`
+          );
+          res.status(503).json({
+            ok: false,
+            errorCode: isUnsafeRole ? 'UNSAFE_DATABASE_ROLE' : 'DATABASE_UNAVAILABLE',
+            message: isUnsafeRole
+              ? 'Database runtime role failed least-privilege verification.'
+              : 'Database is waking up or temporarily unavailable. Please retry.'
+          });
+        });
+    });
+  }
+
   // Resolve opaque session cookies & active organization context on all /api requests
   app.use('/api', createSessionResolverMiddleware(authConfig));
 
-  // Mount PF-01 / PF-02 Identity, Platform Orgs/Break-Glass & Org-Scoped Admin routers
+  // Mount PF-01 / PF-02 Identity, Platform Orgs/Break-Glass, System Ops & Org-Scoped Admin routers
   const { authRouter, adminUsersRouter, platformRouter } = createAuthRouters(authConfig);
   app.use('/api/v1/auth', authRouter);
   app.use('/api/v1/platform', platformRouter);
+  app.use(
+    '/api/v1/admin/system-ops',
+    createAdminOpsRouter({
+      authConfig,
+      hasPostgresPool: Boolean(activePool),
+      aiGatewayMaxRequestBytes: options.gateway?.maxRequestBytes
+    })
+  );
   app.use('/api/v1/admin', adminUsersRouter);
 
   const datasetStorage =
@@ -372,7 +426,7 @@ if (isEntrypoint) {
   const cli = parseCliServerArgs(process.argv.slice(2));
   const port = resolveEntrypointPort(cli.port, process.env);
   const host = cli.host ?? '0.0.0.0';
-  startServer(port, { host, deferViteStartup: true })
+  startServer(port, { host, deferViteStartup: true, deferDatabasePrivilegeCheck: true })
     .then(handle => {
       const mode = process.env.NODE_ENV === 'production' ? 'production' : 'development';
       process.stdout.write(

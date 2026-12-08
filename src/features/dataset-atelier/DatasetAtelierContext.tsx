@@ -35,6 +35,9 @@ export interface DatasetAtelierContextValue {
   readonly setCreateGarmentModalOpen: (open: boolean) => void;
   readonly createCollectionModalOpen: boolean;
   readonly setCreateCollectionModalOpen: (open: boolean) => void;
+  readonly dossierGarmentId: string | null;
+  readonly openGarmentDossier: (garmentId: string) => void;
+  readonly closeGarmentDossier: () => void;
 }
 
 const DatasetAtelierContext = createContext<DatasetAtelierContextValue | null>(null);
@@ -60,6 +63,16 @@ export const DatasetAtelierProvider: React.FC<{
   const [notice, setNotice] = useState<DatasetAtelierContextValue['notice']>(null);
   const [createGarmentModalOpen, setCreateGarmentModalOpen] = useState(false);
   const [createCollectionModalOpen, setCreateCollectionModalOpen] = useState(false);
+  const [dossierGarmentId, setDossierGarmentId] = useState<string | null>(null);
+
+  const openGarmentDossier = useCallback((garmentId: string) => {
+    setSelectedGarmentId(garmentId);
+    setDossierGarmentId(garmentId);
+  }, []);
+
+  const closeGarmentDossier = useCallback(() => {
+    setDossierGarmentId(null);
+  }, []);
 
   const showNotice = useCallback(
     (tone: 'info' | 'success' | 'warning' | 'error', text: string) => {
@@ -180,7 +193,10 @@ export const DatasetAtelierProvider: React.FC<{
       createGarmentModalOpen,
       setCreateGarmentModalOpen,
       createCollectionModalOpen,
-      setCreateCollectionModalOpen
+      setCreateCollectionModalOpen,
+      dossierGarmentId,
+      openGarmentDossier,
+      closeGarmentDossier
     }),
     [
       workspace,
@@ -198,7 +214,10 @@ export const DatasetAtelierProvider: React.FC<{
       refresh,
       applyWorkspace,
       createGarmentModalOpen,
-      createCollectionModalOpen
+      createCollectionModalOpen,
+      dossierGarmentId,
+      openGarmentDossier,
+      closeGarmentDossier
     ]
   );
 

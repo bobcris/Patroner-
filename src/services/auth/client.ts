@@ -132,6 +132,7 @@ export interface SecurityAuditEventItem {
 export interface BootstrapStatusPayload {
   readonly ok: true;
   readonly bootstrapRequired: boolean;
+  readonly devAuthBypassActive?: boolean;
   readonly embeddedPreviewMode: boolean;
   readonly identityAdapterMode: string;
   readonly controlledOrganizationSlug?: string;

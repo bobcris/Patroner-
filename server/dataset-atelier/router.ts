@@ -1105,60 +1105,75 @@ export function createDatasetAtelierRouter(options: DatasetAtelierRouterOptions)
     '/garments/:garmentId',
     requirePermission(auth, 'garment:delete_empty'),
     async (req, res) => {
-      const ctx = tenantCtxFromAuth(req.auth!);
-      const store = await storage.readStore(ctx);
-      const { garmentId } = req.params;
-      const existing = store.garments.find(g => g.id === garmentId);
-      if (!existing) {
-        res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
-        return;
+      try {
+        const ctx = tenantCtxFromAuth(req.auth!);
+        const store = await storage.readStore(ctx);
+        const { garmentId } = req.params;
+        const existing = store.garments.find(g => g.id === garmentId);
+        if (!existing) {
+          res.status(404).json({ ok: false, errorCode: 'NOT_FOUND', message: 'Garment not found.' });
+          return;
+        }
+
+        if (req.query.confirm !== 'true') {
+          res.status(400).json({
+            ok: false,
+            errorCode: 'CONFIRMATION_REQUIRED',
+            message: 'Explicit deletion confirmation (?confirm=true) is required.'
+          });
+          return;
+        }
+
+        const hasEvidence = store.evidenceImages.some(e => e.garmentId === garmentId);
+        const hasPatterns = store.technicalPatterns.some(p => p.garmentId === garmentId);
+        const hasAnnotations = store.annotations.some(a => a.garmentId === garmentId);
+        if (hasEvidence || hasPatterns || hasAnnotations) {
+          res.status(409).json({
+            ok: false,
+            errorCode: 'EVIDENCE_PROTECTED',
+            message:
+              'Garment has attached E1/E2/E3 evidence records and cannot be hard-deleted. Use archive or withdraw instead to preserve provenance.'
+          });
+          return;
+        }
+
+        if (storage.storageMode === 'postgresql-rls' && existing.history.length > 0) {
+          res.status(409).json({
+            ok: false,
+            errorCode: 'HISTORY_IMMUTABLE',
+            message:
+              'Garment has immutable PostgreSQL revision history and cannot be hard-deleted. Use Archive or Withdraw instead to preserve provenance.'
+          });
+          return;
+        }
+
+        const nowIso = new Date().toISOString();
+        const actor = req.auth!.user.displayName;
+        const nextPartitions = { ...store.benchmarkPartitions };
+        delete nextPartitions[garmentId];
+
+        const nextStore: DatasetAtelierStoreData = {
+          ...store,
+          dataset: { ...store.dataset, updatedAt: nowIso },
+          garments: store.garments.filter(g => g.id !== garmentId),
+          benchmarkPartitions: nextPartitions,
+          customEdges: store.customEdges.filter(
+            e => e.sourceNodeId !== `garment:${garmentId}` && e.targetNodeId !== `garment:${garmentId}`
+          ),
+          auditEvents: appendAudit(store, {
+            actor,
+            eventType: 'GARMENT_DELETED_EMPTY',
+            entityType: 'garment',
+            entityId: garmentId,
+            summary: `Removed empty garment record ${garmentId} (0 evidence records attached).`
+          })
+        };
+        await storage.writeStore(nextStore, ctx);
+        res.json({ ok: true, workspace: await buildWorkspacePayload(storage, req.auth!, auth.now()) });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to remove garment.';
+        res.status(500).json({ ok: false, errorCode: 'DELETE_FAILED', message });
       }
-
-      if (req.query.confirm !== 'true') {
-        res.status(400).json({
-          ok: false,
-          errorCode: 'CONFIRMATION_REQUIRED',
-          message: 'Explicit deletion confirmation (?confirm=true) is required.'
-        });
-        return;
-      }
-
-      const hasEvidence = store.evidenceImages.some(e => e.garmentId === garmentId);
-      const hasPatterns = store.technicalPatterns.some(p => p.garmentId === garmentId);
-      const hasAnnotations = store.annotations.some(a => a.garmentId === garmentId);
-      if (hasEvidence || hasPatterns || hasAnnotations) {
-        res.status(409).json({
-          ok: false,
-          errorCode: 'EVIDENCE_PROTECTED',
-          message:
-            'Garment has attached E1/E2/E3 evidence records and cannot be hard-deleted. Use archive or withdraw instead to preserve provenance.'
-        });
-        return;
-      }
-
-      const nowIso = new Date().toISOString();
-      const actor = req.auth!.user.displayName;
-      const nextPartitions = { ...store.benchmarkPartitions };
-      delete nextPartitions[garmentId];
-
-      const nextStore: DatasetAtelierStoreData = {
-        ...store,
-        dataset: { ...store.dataset, updatedAt: nowIso },
-        garments: store.garments.filter(g => g.id !== garmentId),
-        benchmarkPartitions: nextPartitions,
-        customEdges: store.customEdges.filter(
-          e => e.sourceNodeId !== `garment:${garmentId}` && e.targetNodeId !== `garment:${garmentId}`
-        ),
-        auditEvents: appendAudit(store, {
-          actor,
-          eventType: 'GARMENT_DELETED_EMPTY',
-          entityType: 'garment',
-          entityId: garmentId,
-          summary: `Removed empty garment record ${garmentId} (0 evidence records attached).`
-        })
-      };
-      await storage.writeStore(nextStore, ctx);
-      res.json({ ok: true, workspace: await buildWorkspacePayload(storage, req.auth!, auth.now()) });
     }
   );
 

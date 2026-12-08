@@ -266,6 +266,7 @@ export const PatternWorkspace: React.FC<PatternWorkspaceProps> = ({
       (target instanceof HTMLElement && target.isContentEditable);
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (typeof e.key !== 'string') return;
       if (isTypingTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       const key = e.key.toLowerCase();
       if (key === 'g') {

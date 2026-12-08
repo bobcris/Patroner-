@@ -73,7 +73,7 @@ export const ENVIRONMENT_AUTHORITY_DISCLOSURES: Readonly<
  */
 export function shouldActivateClothPinShortcut(
   event: {
-    readonly key: string;
+    readonly key?: string;
     readonly metaKey: boolean;
     readonly ctrlKey: boolean;
     readonly shiftKey: boolean;
@@ -88,7 +88,7 @@ export function shouldActivateClothPinShortcut(
 ): boolean {
   if (context.isTextInputFocused || context.commandPaletteOpen) return false;
   if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
-  if (event.key.toLowerCase() !== 'p') return false;
+  if (typeof event?.key !== 'string' || event.key.toLowerCase() !== 'p') return false;
   return context.canonicalEnvironment === 'simulation-3d' || context.splitView2d3d;
 }
 

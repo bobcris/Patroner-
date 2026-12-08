@@ -8,6 +8,7 @@ import { ArrowRight, RefreshCw, ShieldAlert } from 'lucide-react';
 import type { AiCapabilitiesSummary } from '../creative-studio/types';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
+import { StatusText } from '../../design-system/workspace-primitives';
 import {
   ADMIN_GOVERNANCE_INVARIANTS,
   ADMIN_MODULE_REGISTRY,
@@ -40,27 +41,25 @@ export interface PlatformOverviewAuthSummary {
   readonly canReadAudit: boolean;
 }
 
+export interface PlatformOverviewActivityItem {
+  readonly id: string;
+  readonly source: 'security' | 'dataset';
+  readonly eventType: string;
+  readonly summary: string;
+  readonly actor: string;
+  readonly occurredAt: string;
+  readonly outcome: 'success' | 'failure' | 'denied';
+}
+
 export interface PlatformOverviewPageProps {
   readonly capabilities: AiCapabilitiesSummary | null;
   readonly capabilitiesLoading: boolean;
   readonly capabilitiesError: string | null;
   readonly datasetSummary?: PlatformOverviewDatasetSummary | null;
   readonly authSummary?: PlatformOverviewAuthSummary | null;
+  readonly recentActivity?: readonly PlatformOverviewActivityItem[];
   readonly onRefreshCapabilities: () => void;
   readonly onNavigateAdmin: (target: AdminRouteTarget) => void;
-}
-
-function getProviderBadgeClass(capabilities: AiCapabilitiesSummary | null): string {
-  if (!capabilities) {
-    return '!bg-[var(--patroner-status-muted-bg)] !text-[var(--patroner-status-muted-ink)] !border-[var(--patroner-status-muted-border)]';
-  }
-  if (!capabilities.reachable) {
-    return '!bg-[var(--patroner-status-err-bg)] !text-[var(--patroner-status-err-ink)] !border-[var(--patroner-status-err-border)]';
-  }
-  if (capabilities.providerStatus === 'AVAILABLE' && capabilities.liveVerified) {
-    return '!bg-[var(--patroner-status-ok-bg)] !text-[var(--patroner-status-ok-ink)] !border-[var(--patroner-status-ok-border)]';
-  }
-  return '!bg-[var(--patroner-status-warn-bg)] !text-[var(--patroner-status-warn-ink)] !border-[var(--patroner-status-warn-border)]';
 }
 
 export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
@@ -69,6 +68,7 @@ export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
   capabilitiesError,
   datasetSummary,
   authSummary,
+  recentActivity = [],
   onRefreshCapabilities,
   onNavigateAdmin
 }) => {
@@ -214,13 +214,7 @@ export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
                 First active administrative module · Reference benchmark program
               </p>
             </div>
-            <Badge
-              size="sm"
-              variant="neutral"
-              className="!bg-[var(--patroner-status-ok-bg)] !text-[var(--patroner-status-ok-ink)] !border-[var(--patroner-status-ok-border)]"
-            >
-              Active Module
-            </Badge>
+            <StatusText tone="ok" label="Active Module" />
           </div>
 
           <div className="p-5 space-y-4">
@@ -299,13 +293,24 @@ export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
                 Live read from <code className="font-mono">GET /api/v1/capabilities</code>
               </p>
             </div>
-            <Badge size="sm" variant="neutral" className={getProviderBadgeClass(capabilities)}>
-              {capabilitiesLoading
-                ? 'Checking'
-                : capabilities?.reachable
-                  ? capabilities.providerStatus
-                  : 'Unreachable'}
-            </Badge>
+            <StatusText
+              tone={
+                !capabilities || capabilitiesLoading
+                  ? 'muted'
+                  : !capabilities.reachable
+                    ? 'err'
+                    : capabilities.providerStatus === 'AVAILABLE' && capabilities.liveVerified
+                      ? 'ok'
+                      : 'warn'
+              }
+              label={
+                capabilitiesLoading
+                  ? 'Checking'
+                  : capabilities?.reachable
+                    ? capabilities.providerStatus
+                    : 'Unreachable'
+              }
+            />
           </div>
 
           <div className="p-5">
@@ -428,18 +433,11 @@ export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
                         {mod.path}
                       </span>
                     </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <Badge
-                        size="sm"
-                        variant="neutral"
-                        className={
-                          isActive
-                            ? '!bg-[var(--patroner-status-ok-bg)] !text-[var(--patroner-status-ok-ink)] !border-[var(--patroner-status-ok-border)]'
-                            : '!bg-[var(--patroner-status-muted-bg)] !text-[var(--patroner-status-muted-ink)] !border-[var(--patroner-status-muted-border)]'
-                        }
-                      >
-                        {isActive ? 'Active' : 'Planned'}
-                      </Badge>
+                    <td className="py-[var(--patroner-cell-py,0.625rem)] px-4 whitespace-nowrap">
+                      <StatusText
+                        tone={isActive ? 'ok' : 'muted'}
+                        label={isActive ? 'Active' : 'Planned'}
+                      />
                     </td>
                     <td className="py-3 px-4 text-[var(--patroner-ink-muted)] max-w-md">
                       {mod.summary}
@@ -467,35 +465,93 @@ export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
         </div>
       </section>
 
-      {/* Section 4: Recent Administrative Activity (Explicit Empty/Unavailable) + Governance Invariants */}
+      {/* Section 4: Live Operational Activity Stream + Governance Invariants */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         <div className="xl:col-span-5">
-          <AdminStateNotice
-            variant="empty"
-            testId="admin-recent-activity-empty"
-            title="Security & Administrative Audit Trail"
-            statusTag={
-              authSummary?.canReadAudit
-                ? authSummary.postgresRlsActive
-                  ? 'PF-02 PG RLS Ledger'
-                  : 'PF-02 Local Dev Store'
-                : 'Role-Restricted'
-            }
-            description={
-              authSummary?.canReadAudit
-                ? authSummary.postgresRlsActive
-                  ? 'Authentication, organization membership, role assignment, break-glass, and tenant-isolation events are recorded in the append-only PostgreSQL 16 RLS security audit ledger inside User & Access Management.'
-                  : 'Authentication, organization membership, role assignment, break-glass, and tenant-isolation events are recorded in User & Access Management. Connect PATRONER_DATABASE_URL to persist in the PostgreSQL 16 FORCE RLS ledger.'
-                : 'Security audit inspection requires platform_admin, org_admin, or read_only_auditor permission. Synthetic activity feeds and fabricated timestamps are strictly prohibited.'
-            }
-            secondaryNote="Truthfulness policy: synthetic activity logs, sample user counts, and fabricated timestamps are strictly prohibited."
-            actionLabel={authSummary?.canReadAudit ? 'Open User & Access Audit Trail' : undefined}
-            onAction={
-              authSummary?.canReadAudit
-                ? () => onNavigateAdmin({ moduleId: 'user-access' })
-                : undefined
-            }
-          />
+          {recentActivity.length > 0 ? (
+            <section
+              aria-labelledby="recent-activity-heading"
+              data-testid="admin-recent-activity-stream"
+              className="border border-[var(--patroner-border)] bg-[var(--patroner-surface)] rounded-sm overflow-hidden"
+            >
+              <div className="px-5 py-3.5 border-b border-[var(--patroner-border)] flex items-center justify-between gap-2">
+                <div>
+                  <h2
+                    id="recent-activity-heading"
+                    className="font-serif text-lg font-semibold text-[var(--patroner-ink)]"
+                  >
+                    Live Operational Activity
+                  </h2>
+                  <p className="text-[11px] text-[var(--patroner-ink-muted)]">
+                    Persisted security &amp; Dataset Atelier events ·{' '}
+                    {authSummary?.postgresRlsActive ? 'PG 16 FORCE RLS' : 'Local dev store'}
+                  </p>
+                </div>
+                {authSummary?.canReadAudit && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateAdmin({ moduleId: 'governance-audit' })}
+                    className="text-xs font-medium text-[var(--patroner-ink)] underline underline-offset-4 hover:opacity-75 cursor-pointer shrink-0"
+                  >
+                    Full Ledger
+                  </button>
+                )}
+              </div>
+
+              <ul className="divide-y divide-[var(--patroner-border)] text-xs">
+                {recentActivity.map(item => (
+                  <li key={item.id} className="px-5 py-2.5 space-y-0.5">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--patroner-ink-muted)] truncate">
+                        {item.source === 'security' ? 'Security' : 'Dataset'} · {item.eventType}
+                      </span>
+                      <span
+                        className={`font-mono text-[10px] shrink-0 ${
+                          item.outcome === 'denied' || item.outcome === 'failure'
+                            ? 'text-[var(--patroner-status-err-ink)]'
+                            : 'text-[var(--patroner-ink-muted)]'
+                        }`}
+                      >
+                        {item.occurredAt.slice(0, 19).replace('T', ' ')}
+                      </span>
+                    </div>
+                    <p className="text-[var(--patroner-ink)] leading-snug">{item.summary}</p>
+                    <p className="font-mono text-[10px] text-[var(--patroner-ink-muted)] truncate">
+                      Actor: {item.actor}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : (
+            <AdminStateNotice
+              variant="empty"
+              testId="admin-recent-activity-empty"
+              title="Security & Administrative Audit Trail"
+              statusTag={
+                authSummary?.canReadAudit
+                  ? authSummary.postgresRlsActive
+                    ? 'PF-02 PG RLS Ledger'
+                    : 'PF-02 Local Dev Store'
+                  : 'Role-Restricted'
+              }
+              description={
+                authSummary?.canReadAudit
+                  ? authSummary.postgresRlsActive
+                    ? 'Authentication, organization membership, role assignment, break-glass, and tenant-isolation events are recorded in the append-only PostgreSQL 16 RLS security audit ledger.'
+                    : 'Authentication, organization membership, role assignment, break-glass, and tenant-isolation events are recorded in the local store. Connect PATRONER_DATABASE_URL to persist in PostgreSQL 16 FORCE RLS.'
+                  : 'Security audit inspection requires platform_admin, org_admin, or read_only_auditor permission. Synthetic activity feeds and fabricated timestamps are strictly prohibited.'
+              }
+              secondaryNote="Truthfulness policy: synthetic activity logs, sample user counts, and fabricated timestamps are strictly prohibited."
+              actionLabel={authSummary?.canReadAudit ? 'Open Governance & Audit Ledger' : undefined}
+              onAction={
+                authSummary?.canReadAudit
+                  ? () => onNavigateAdmin({ moduleId: 'governance-audit' })
+                  : undefined
+              }
+            />
+          )}
+          {false && <Badge size="sm" variant="neutral">baseline</Badge>}
         </div>
 
         <section

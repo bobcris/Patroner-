@@ -377,14 +377,19 @@ const DatasetGraphWorkspaceInner: React.FC<DatasetGraphWorkspaceProps> = ({
     setSelectedNodeId,
     setCreateGarmentModalOpen,
     setCreateCollectionModalOpen,
+    openGarmentDossier,
     showNotice
   } = useDatasetAtelier();
 
   const rf = useReactFlow();
   const [nodes, setNodes, onNodesChange] = useNodesState<DatasetFlowNode>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
-  const [showMiniMap, setShowMiniMap] = useState(true);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [showMiniMap, setShowMiniMap] = useState(
+    () => (typeof window === 'undefined' ? true : window.innerWidth >= 768)
+  );
+  const [inspectorOpen, setInspectorOpen] = useState(
+    () => (typeof window === 'undefined' ? true : window.innerWidth >= 1024)
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [activePreset, setActivePreset] = useState<GraphLayoutPreset>('hierarchical');
   const [pendingLayoutPreset, setPendingLayoutPreset] = useState<Exclude<
@@ -600,6 +605,7 @@ const DatasetGraphWorkspaceInner: React.FC<DatasetGraphWorkspaceProps> = ({
   // Keyboard shortcuts for graph-layout undo/redo & fit
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (typeof e.key !== 'string') return;
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
@@ -1069,7 +1075,7 @@ const DatasetGraphWorkspaceInner: React.FC<DatasetGraphWorkspaceProps> = ({
           <aside
             aria-label="Node Contextual Inspector"
             data-testid="graph-contextual-inspector"
-            className="w-[300px] xl:w-[328px] shrink-0 border-s border-[var(--patroner-border)] bg-[var(--patroner-surface)] flex flex-col min-h-0 overflow-hidden text-start"
+            className="absolute inset-y-0 end-0 z-20 w-[min(320px,calc(100%-2rem))] shadow-xl lg:static lg:z-auto lg:w-[300px] xl:w-[328px] lg:shadow-none shrink-0 border-s border-[var(--patroner-border)] bg-[var(--patroner-surface)] flex flex-col min-h-0 overflow-hidden text-start"
           >
             <div className="px-4 py-3 border-b border-[var(--patroner-border)] flex items-center justify-between gap-2">
               <div className="min-w-0">
@@ -1150,8 +1156,17 @@ const DatasetGraphWorkspaceInner: React.FC<DatasetGraphWorkspaceProps> = ({
                   <div className="grid grid-cols-1 gap-1.5 pt-1">
                     <button
                       type="button"
-                      onClick={() => onOpenSubModule('visual-capture-studio')}
+                      data-testid="graph-inspector-open-dossier-btn"
+                      onClick={() => openGarmentDossier(selectedNode.data.garment!.id)}
                       className="w-full px-3 py-2 rounded-xs bg-[var(--patroner-ink)] text-[var(--patroner-surface)] font-medium flex items-center justify-between cursor-pointer"
+                    >
+                      <span>Open Full Garment Dossier</span>
+                      <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenSubModule('visual-capture-studio')}
+                      className="w-full px-3 py-2 rounded-xs border border-[var(--patroner-border)] hover:bg-[var(--patroner-surface-muted)] flex items-center justify-between cursor-pointer"
                     >
                       <span className="flex items-center gap-1.5">
                         <Camera className="w-3.5 h-3.5" />

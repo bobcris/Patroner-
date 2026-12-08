@@ -53,7 +53,7 @@ export const AnnotationWorkspaceView: React.FC = () => {
     applyWorkspace,
     showNotice
   } = useDatasetAtelier();
-  const { user, hasRole } = useAuthSession();
+  const { user, hasRole, postgresRlsActive } = useAuthSession();
 
   const activeSlot: ReviewerSlot | null = hasRole('reviewer_a')
     ? 'reviewer-a'
@@ -69,6 +69,7 @@ export const AnnotationWorkspaceView: React.FC = () => {
   const [activeGroup, setActiveGroup] = useState<
     'identity' | 'form' | 'components' | 'construction' | 'material'
   >('identity');
+  const [requiredOnly, setRequiredOnly] = useState(false);
   const [selectedEvidenceId, setSelectedEvidenceId] = useState<string | null>(null);
   const [zoomPct, setZoomPct] = useState(100);
   const [pinPlacementMode, setPinPlacementMode] = useState(false);
@@ -176,7 +177,9 @@ export const AnnotationWorkspaceView: React.FC = () => {
     }
   };
 
-  const visibleFields = ANNOTATION_TAXONOMY.filter(f => f.group === activeGroup);
+  const visibleFields = ANNOTATION_TAXONOMY.filter(
+    f => f.group === activeGroup && (!requiredOnly || f.required)
+  );
   const completedCount = Object.values(observations).filter(
     o => o.status !== 'unknown' || Boolean(o.value)
   ).length;
@@ -226,14 +229,18 @@ export const AnnotationWorkspaceView: React.FC = () => {
         </div>
       </header>
 
-      {/* PF-01 Server-Enforced Blind Dual-Review Isolation Banner */}
+      {/* PF-02 Server-Enforced Blind Dual-Review Isolation Banner */}
       <div className="px-3.5 py-2.5 rounded-xs border border-[var(--patroner-status-ok-border)] bg-[var(--patroner-status-ok-bg)] text-[var(--patroner-status-ok-ink)] text-[11px] flex items-start gap-2">
         <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
         <span>
-          <strong>PF-01 Server-Enforced Blind Dual-Review Isolation:</strong> Reviewer slot and
+          <strong>Server-Enforced Blind Dual-Review Isolation:</strong> Reviewer slot and
           attribution are derived exclusively from your authenticated session. Peer drafts,
           unsubmitted peer reviews, E3 original patterns, AI suggestions, and audit logs are hidden
-          server-side. (Single-deployment mode; multi-tenant isolation deferred to PF-02.)
+          server-side. (
+          {postgresRlsActive
+            ? 'PF-02 PostgreSQL FORCE RLS multi-tenant isolation active.'
+            : 'Local development file mode; PostgreSQL FORCE RLS enforced when database URL is configured.'}
+          )
         </span>
       </div>
 
@@ -421,30 +428,49 @@ export const AnnotationWorkspaceView: React.FC = () => {
               )}
             </div>
 
-            {/* Taxonomy Group Tabs */}
-            <div className="px-3 pt-2.5 border-b border-[var(--patroner-border)] flex items-center gap-1 overflow-x-auto bg-[var(--patroner-surface-muted)]">
-              {(
-                [
-                  ['identity', 'Identity'],
-                  ['form', 'Form'],
-                  ['components', 'Components'],
-                  ['construction', 'Construction'],
-                  ['material', 'Material & Detail']
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setActiveGroup(key)}
-                  className={`px-3 py-1.5 text-[11px] font-medium border-b-2 whitespace-nowrap cursor-pointer ${
-                    activeGroup === key
-                      ? 'border-[var(--patroner-ink)] text-[var(--patroner-ink)]'
-                      : 'border-transparent text-[var(--patroner-ink-muted)] hover:text-[var(--patroner-ink)]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+            {/* Taxonomy Group Tabs + Required-Only Filter */}
+            <div className="px-3 pt-2.5 border-b border-[var(--patroner-border)] flex flex-wrap items-center justify-between gap-2 bg-[var(--patroner-surface-muted)]">
+              <div className="flex items-center gap-1 overflow-x-auto">
+                {(
+                  [
+                    ['identity', 'Identity'],
+                    ['form', 'Form'],
+                    ['components', 'Components'],
+                    ['construction', 'Construction'],
+                    ['material', 'Material & Detail']
+                  ] as const
+                ).map(([key, label]) => {
+                  const groupFields = ANNOTATION_TAXONOMY.filter(f => f.group === key);
+                  const groupDone = groupFields.filter(
+                    f => observations[f.key]?.status !== 'unknown' || Boolean(observations[f.key]?.value)
+                  ).length;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setActiveGroup(key)}
+                      className={`px-2.5 py-1.5 text-[11px] font-medium border-b-2 whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5 ${
+                        activeGroup === key
+                          ? 'border-[var(--patroner-ink)] text-[var(--patroner-ink)]'
+                          : 'border-transparent text-[var(--patroner-ink-muted)] hover:text-[var(--patroner-ink)]'
+                      }`}
+                    >
+                      <span>{label}</span>
+                      <span className="font-mono tabular-nums text-[10px] opacity-75">
+                        {groupDone}/{groupFields.length}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <label className="pb-1.5 inline-flex items-center gap-1.5 text-[10px] font-mono text-[var(--patroner-ink-muted)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={requiredOnly}
+                  onChange={e => setRequiredOnly(e.target.checked)}
+                />
+                <span>Required only</span>
+              </label>
             </div>
 
             {/* Active Group Fields */}
@@ -530,6 +556,33 @@ export const AnnotationWorkspaceView: React.FC = () => {
                       }
                       className="w-full h-8 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-xs"
                     />
+
+                    {field.suggestedValues && field.suggestedValues.length > 0 && canEditAnnotation && (
+                      <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                        {field.suggestedValues.slice(0, 6).map(val => {
+                          const isSelected = (obs.value ?? '').toLowerCase() === val.toLowerCase();
+                          return (
+                            <button
+                              key={val}
+                              type="button"
+                              onClick={() =>
+                                updateField(field.key, {
+                                  value: val,
+                                  status: obs.status === 'unknown' ? 'observed' : obs.status
+                                })
+                              }
+                              className={`px-2 py-0.5 rounded-xs border text-[10px] cursor-pointer transition-colors ${
+                                isSelected
+                                  ? 'bg-[var(--patroner-ink)] text-[var(--patroner-surface)] border-[var(--patroner-ink)]'
+                                  : 'bg-[var(--patroner-surface)] text-[var(--patroner-ink-muted)] border-[var(--patroner-border)] hover:text-[var(--patroner-ink)]'
+                              }`}
+                            >
+                              {val}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
               })}

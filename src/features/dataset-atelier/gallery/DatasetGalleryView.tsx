@@ -32,6 +32,7 @@ export const DatasetGalleryView: React.FC<{
     setSelectedGarmentId,
     setSelectedNodeId,
     setCreateGarmentModalOpen,
+    openGarmentDossier,
     comparisonGarmentIds,
     toggleComparisonGarment,
     clearComparison
@@ -39,6 +40,8 @@ export const DatasetGalleryView: React.FC<{
 
   const [query, setQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [collectionFilter, setCollectionFilter] = useState('all');
+  const [rightsFilter, setRightsFilter] = useState('all');
   const [readinessFilter, setReadinessFilter] = useState<'all' | 'eligible' | 'needs-work'>('all');
   const [sortBy, setSortBy] = useState<'newest' | 'id' | 'photos'>('newest');
   const [quickPreviewGarment, setQuickPreviewGarment] = useState<GarmentRecord | null>(null);
@@ -49,6 +52,11 @@ export const DatasetGalleryView: React.FC<{
     const active = workspace.store.garments.filter(g => g.lifecycleState === 'active');
     const filtered = active.filter(g => {
       if (categoryFilter !== 'all' && g.category !== categoryFilter) return false;
+      if (collectionFilter !== 'all') {
+        if (collectionFilter === '__none__' && g.collectionId !== null) return false;
+        if (collectionFilter !== '__none__' && g.collectionId !== collectionFilter) return false;
+      }
+      if (rightsFilter !== 'all' && g.rightsClearanceState !== rightsFilter) return false;
       const summary = summarizeGarmentEvidence(g, workspace.store);
       if (readinessFilter === 'eligible' && !summary.benchmarkEligible) return false;
       if (readinessFilter === 'needs-work' && summary.benchmarkEligible) return false;
@@ -66,7 +74,7 @@ export const DatasetGalleryView: React.FC<{
       }
       return b.createdAt.localeCompare(a.createdAt);
     });
-  }, [workspace, categoryFilter, readinessFilter, query, sortBy]);
+  }, [workspace, categoryFilter, collectionFilter, rightsFilter, readinessFilter, query, sortBy]);
 
   if (!workspace) return null;
 
@@ -134,6 +142,34 @@ export const DatasetGalleryView: React.FC<{
         </select>
 
         <select
+          aria-label="Filter gallery by collection"
+          value={collectionFilter}
+          onChange={e => setCollectionFilter(e.target.value)}
+          className="h-9 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-xs"
+        >
+          <option value="all">All Collections</option>
+          <option value="__none__">Unassigned Collection</option>
+          {workspace.store.collections.map(col => (
+            <option key={col.id} value={col.id}>
+              {col.name} ({col.code})
+            </option>
+          ))}
+        </select>
+
+        <select
+          aria-label="Filter gallery by rights clearance"
+          value={rightsFilter}
+          onChange={e => setRightsFilter(e.target.value)}
+          className="h-9 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-xs"
+        >
+          <option value="all">All Rights States</option>
+          <option value="cleared-owned">Cleared — Owned</option>
+          <option value="pending-verification">Pending Verification</option>
+          <option value="restricted">Restricted</option>
+          <option value="unknown">Unknown</option>
+        </select>
+
+        <select
           aria-label="Filter gallery by readiness"
           value={readinessFilter}
           onChange={e =>
@@ -156,6 +192,10 @@ export const DatasetGalleryView: React.FC<{
           <option value="id">Sort: Garment ID</option>
           <option value="photos">Sort: Most E1 Photos</option>
         </select>
+
+        <span className="font-mono tabular-nums text-[11px] text-[var(--patroner-ink-muted)] ms-auto">
+          {items.length} shown
+        </span>
       </div>
 
       {/* Visual Gallery Grid */}
@@ -217,8 +257,9 @@ export const DatasetGalleryView: React.FC<{
                   <div className="absolute top-2 end-2 flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => setQuickPreviewGarment(garment)}
-                      aria-label={`Quick preview ${garment.displayName}`}
+                      onClick={() => openGarmentDossier(garment.id)}
+                      aria-label={`Open full dossier for ${garment.displayName}`}
+                      title="Open Garment Detail Dossier"
                       className="h-7 w-7 rounded-xs bg-[var(--patroner-surface)]/90 border border-[var(--patroner-border)] flex items-center justify-center text-[var(--patroner-ink)] cursor-pointer"
                     >
                       <Eye className="w-3.5 h-3.5" />
@@ -253,41 +294,53 @@ export const DatasetGalleryView: React.FC<{
                         />
                       )}
                     </div>
-                    <h2 className="text-xs font-semibold truncate">{garment.displayName}</h2>
+                    <button
+                      type="button"
+                      onClick={() => openGarmentDossier(garment.id)}
+                      className="text-start block w-full hover:underline underline-offset-2 cursor-pointer"
+                    >
+                      <h2 className="text-xs font-semibold truncate">{garment.displayName}</h2>
+                    </button>
                     <p className="text-[11px] text-[var(--patroner-ink-muted)] truncate">
                       {garment.subtype}
                     </p>
                   </div>
 
-                  {/* Compact E1/E2/E3 Pips */}
+                  {/* Unboxed Typographic E1/E2/E3 Summary */}
                   <div className="flex items-center justify-between pt-2 border-t border-[var(--patroner-border)]">
-                    <div className="flex items-center gap-1 font-mono text-[10px]">
+                    <div className="flex items-center gap-1.5 font-mono text-[10px] tabular-nums">
                       <span
-                        className={`px-1.5 py-0.5 rounded-xs border ${
+                        className={
                           summary.hasE1Verified
-                            ? 'bg-[var(--patroner-status-ok-bg)] text-[var(--patroner-status-ok-ink)] border-[var(--patroner-status-ok-border)]'
-                            : 'bg-[var(--patroner-status-muted-bg)] text-[var(--patroner-status-muted-ink)] border-[var(--patroner-status-muted-border)]'
-                        }`}
+                            ? 'text-[var(--patroner-status-ok-ink)] font-semibold'
+                            : 'text-[var(--patroner-ink-muted)]'
+                        }
                       >
-                        E1:{summary.evidenceCount}
+                        E1 {summary.evidenceCount}
+                      </span>
+                      <span aria-hidden="true" className="text-[var(--patroner-border)]">
+                        ·
                       </span>
                       <span
-                        className={`px-1.5 py-0.5 rounded-xs border ${
+                        className={
                           summary.hasE2HumanGroundTruth
-                            ? 'bg-[var(--patroner-status-ok-bg)] text-[var(--patroner-status-ok-ink)] border-[var(--patroner-status-ok-border)]'
-                            : 'bg-[var(--patroner-status-muted-bg)] text-[var(--patroner-status-muted-ink)] border-[var(--patroner-status-muted-border)]'
-                        }`}
+                            ? 'text-[var(--patroner-status-ok-ink)] font-semibold'
+                            : 'text-[var(--patroner-ink-muted)]'
+                        }
                       >
-                        E2
+                        E2 {summary.hasE2HumanGroundTruth ? 'OK' : '—'}
+                      </span>
+                      <span aria-hidden="true" className="text-[var(--patroner-border)]">
+                        ·
                       </span>
                       <span
-                        className={`px-1.5 py-0.5 rounded-xs border ${
+                        className={
                           summary.hasE3OriginalApprovedPattern
-                            ? 'bg-[var(--patroner-status-ok-bg)] text-[var(--patroner-status-ok-ink)] border-[var(--patroner-status-ok-border)]'
-                            : 'bg-[var(--patroner-status-muted-bg)] text-[var(--patroner-status-muted-ink)] border-[var(--patroner-status-muted-border)]'
-                        }`}
+                            ? 'text-[var(--patroner-status-ok-ink)] font-semibold'
+                            : 'text-[var(--patroner-ink-muted)]'
+                        }
                       >
-                        E3
+                        E3 {summary.hasE3OriginalApprovedPattern ? 'OK' : '—'}
                       </span>
                     </div>
 

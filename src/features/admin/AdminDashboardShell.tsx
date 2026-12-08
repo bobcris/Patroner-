@@ -12,10 +12,13 @@ import {
   Lock,
   LogOut,
   Menu,
+  Moon,
+  Search,
   Server,
   Settings,
   Shield,
   ShieldCheck,
+  Sun,
   Users,
   X
 } from 'lucide-react';
@@ -23,6 +26,11 @@ import { fetchAiCapabilities } from '../../services/ai/fashion-service';
 import type { AiCapabilitiesSummary } from '../creative-studio/types';
 import { useViewportInteraction } from '../../state/ViewportInteractionContext';
 import { AuthSessionProvider, useAuthSession } from '../../state/AuthSessionContext';
+import {
+  fetchSecurityAuditEvents,
+  type SecurityAuditEventItem
+} from '../../services/auth/client';
+import { useWorkspacePreferences } from '../../design-system/workspace-preferences';
 import {
   ADMIN_MODULE_REGISTRY,
   DATASET_ATELIER_SUBMODULES,
@@ -32,7 +40,14 @@ import {
   getDatasetAtelierSubModuleById
 } from './admin-registry';
 import type { AdminModuleId, AdminRouteTarget } from './types';
-import { PlatformOverviewPage } from './PlatformOverviewPage';
+import {
+  PlatformOverviewPage,
+  type PlatformOverviewActivityItem
+} from './PlatformOverviewPage';
+import { AiSystemOpsPage } from './AiSystemOpsPage';
+import { GovernanceAuditPage } from './GovernanceAuditPage';
+import { PlatformConfigPage } from './PlatformConfigPage';
+import { AdminCommandBar } from './AdminCommandBar';
 import { AdminStateNotice } from './AdminStateNotice';
 import { AuthScreen } from './auth/AuthScreen';
 import { UserAccessPage } from './auth/UserAccessPage';
@@ -71,6 +86,7 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
   const { adminRoute, setAdminRoute, closeAdminDashboard } = useViewportInteraction();
   const {
     status: authStatus,
+    devAuthBypassActive,
     user,
     activeOrganization,
     memberships,
@@ -82,19 +98,26 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
     switchOrganization,
     logout
   } = useAuthSession();
-  const { workspace: datasetWorkspace } = useDatasetAtelier();
+  const { workspace: datasetWorkspace, setSelectedGarmentId } = useDatasetAtelier();
+  const { theme, toggleTheme } = useWorkspacePreferences();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [commandBarOpen, setCommandBarOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
 
   const [capabilities, setCapabilities] = useState<AiCapabilitiesSummary | null>(null);
   const [capabilitiesLoading, setCapabilitiesLoading] = useState(true);
   const [capabilitiesError, setCapabilitiesError] = useState<string | null>(null);
+  const [securityActivity, setSecurityActivity] = useState<readonly SecurityAuditEventItem[]>([]);
 
-  const loadCapabilities = useCallback(async (signal?: AbortSignal) => {
+  const canReadAudit =
+    authStatus === 'authenticated' &&
+    (hasPermission('audit:org:read') || hasPermission('audit:platform:read'));
+
+  const loadCapabilities = useCallback(async (signal?: AbortSignal, probe = false) => {
     setCapabilitiesLoading(true);
     setCapabilitiesError(null);
     try {
-      const summary = await fetchAiCapabilities({ signal });
+      const summary = await fetchAiCapabilities({ signal, probe });
       if (signal?.aborted) return;
       setCapabilities(summary);
       if (!summary.reachable && summary.errorMessage) {
@@ -114,15 +137,64 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
 
   useEffect(() => {
     const controller = new AbortController();
-    void loadCapabilities(controller.signal);
+    void loadCapabilities(controller.signal, false);
     return () => controller.abort();
   }, [loadCapabilities]);
 
-  // Close narrow-viewport sidebar on Escape
   useEffect(() => {
-    if (!mobileNavOpen) return;
+    if (!canReadAudit) {
+      setSecurityActivity([]);
+      return;
+    }
+    let active = true;
+    fetchSecurityAuditEvents(12)
+      .then(res => {
+        if (active) setSecurityActivity(res.events);
+      })
+      .catch(() => {
+        // Non-fatal on overview; Governance & Audit ledger surfaces full error recovery
+      });
+    return () => {
+      active = false;
+    };
+  }, [canReadAudit, activeOrganization?.id, adminRoute.moduleId]);
+
+  const recentActivity = React.useMemo<readonly PlatformOverviewActivityItem[]>(() => {
+    const secItems: PlatformOverviewActivityItem[] = securityActivity.map(ev => ({
+      id: `sec:${ev.id}`,
+      source: 'security',
+      eventType: ev.eventType,
+      summary: ev.summary,
+      actor: ev.actorEmail ?? ev.actorUserId ?? 'system',
+      occurredAt: ev.timestamp,
+      outcome: ev.outcome === 'deny' ? 'denied' : 'success'
+    }));
+    const dsItems: PlatformOverviewActivityItem[] = (datasetWorkspace?.store.auditEvents ?? []).map(
+      ev => ({
+        id: `ds:${ev.id}`,
+        source: 'dataset',
+        eventType: ev.eventType,
+        summary: ev.summary,
+        actor: ev.actor,
+        occurredAt: ev.timestamp,
+        outcome: 'success'
+      })
+    );
+    return [...secItems, ...dsItems]
+      .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))
+      .slice(0, 8);
+  }, [securityActivity, datasetWorkspace]);
+
+  // Global Cmd/Ctrl+K shortcut for cross-module Administration Command Bar & Escape for mobile drawer
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (typeof e.key !== 'string') return;
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandBarOpen(prev => !prev);
+        return;
+      }
+      if (e.key === 'Escape' && mobileNavOpen) {
         setMobileNavOpen(false);
       }
     };
@@ -322,14 +394,15 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
           </ul>
         </div>
 
-        {/* Planned Platform Modules */}
+        {/* Operations & Governance Modules */}
         <div className="space-y-1">
           <p className="px-2 text-[10px] font-mono uppercase tracking-wider text-[var(--patroner-ink-muted)]">
-            Planned Modules
+            Operations &amp; Governance
           </p>
           <ul className="space-y-0.5">
             {ADMIN_MODULE_REGISTRY.filter(m => m.category === 'operations').map(mod => {
               const isCurrentModule = adminRoute.moduleId === mod.id && !adminRoute.unknownPath;
+              const isPlanned = mod.status === 'planned';
               return (
                 <li key={mod.id}>
                   <button
@@ -337,20 +410,24 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
                     data-testid={`admin-nav-${mod.id}`}
                     aria-current={isCurrentModule ? 'page' : undefined}
                     onClick={() => handleNavigate({ moduleId: mod.id })}
-                    className={`w-full px-2.5 py-2 rounded-xs text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)] ${
+                    className={`w-full px-2.5 py-2 rounded-xs text-xs font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)] ${
                       isCurrentModule
-                        ? 'bg-[var(--patroner-surface-muted)] text-[var(--patroner-ink)] font-medium border border-[var(--patroner-border)]'
-                        : 'text-[var(--patroner-ink-muted)] hover:bg-[var(--patroner-surface-muted)] hover:text-[var(--patroner-ink)]'
+                        ? 'bg-[var(--patroner-ink)] text-[var(--patroner-surface)]'
+                        : isPlanned
+                          ? 'text-[var(--patroner-ink-muted)] hover:bg-[var(--patroner-surface-muted)] hover:text-[var(--patroner-ink)]'
+                          : 'text-[var(--patroner-ink)] hover:bg-[var(--patroner-surface-muted)]'
                     }`}
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       {renderModuleIcon(mod.id)}
                       <span className="truncate">{mod.label}</span>
                     </span>
-                    <Lock
-                      className="w-3 h-3 shrink-0 opacity-65"
-                      aria-label="Planned — not yet implemented"
-                    />
+                    {isPlanned && (
+                      <Lock
+                        className="w-3 h-3 shrink-0 opacity-65"
+                        aria-label="Planned — not yet implemented"
+                      />
+                    )}
                   </button>
                 </li>
               );
@@ -410,6 +487,14 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
               </select>
             </label>
           )}
+          {devAuthBypassActive && (
+            <p
+              data-testid="admin-dev-auth-bypass-note"
+              className="text-[10px] font-mono text-[var(--patroner-status-warn-ink)] truncate"
+            >
+              Dev mode · Auth disabled
+            </p>
+          )}
           {activeBreakGlass && (
             <p className="text-[10px] font-mono text-[var(--patroner-status-warn-ink)] truncate">
               Break-glass active ({activeBreakGlass.ticketRef})
@@ -427,16 +512,18 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
             <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" aria-hidden="true" />
             <span>Workspaces</span>
           </button>
-          <button
-            type="button"
-            disabled={signingOut}
-            onClick={() => void handleSignOut()}
-            data-testid="admin-sign-out-btn"
-            className="px-2.5 py-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-[11px] font-medium text-[var(--patroner-ink)] hover:bg-[var(--patroner-surface-muted)] flex items-center justify-center gap-1 cursor-pointer transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)]"
-          >
-            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{signingOut ? '…' : 'Sign Out'}</span>
-          </button>
+          {!devAuthBypassActive && (
+            <button
+              type="button"
+              disabled={signingOut}
+              onClick={() => void handleSignOut()}
+              data-testid="admin-sign-out-btn"
+              className="px-2.5 py-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-[11px] font-medium text-[var(--patroner-ink)] hover:bg-[var(--patroner-surface-muted)] flex items-center justify-center gap-1 cursor-pointer transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)]"
+            >
+              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{signingOut ? '…' : 'Sign Out'}</span>
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -523,13 +610,48 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
             </nav>
           </div>
 
-          <span
-            dir="ltr"
-            data-testid="admin-current-route-path"
-            className="hidden sm:inline font-mono text-[11px] text-[var(--patroner-ink-muted)] whitespace-nowrap shrink-0"
-          >
-            {adminRoute.unknownPath ?? canonicalRoutePath}
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setCommandBarOpen(true)}
+              data-testid="admin-command-bar-trigger"
+              aria-label="Open quick search (Command+K)"
+              className="h-7 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] text-[11px] text-[var(--patroner-ink-muted)] hover:text-[var(--patroner-ink)] hover:bg-[var(--patroner-canvas)] flex items-center gap-2 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)]"
+            >
+              <Search className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden md:inline">Quick Jump</span>
+              <span className="hidden sm:inline font-mono text-[10px] opacity-75">⌘K</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              data-testid="admin-theme-toggle-btn"
+              aria-label={
+                theme === 'atelier-light'
+                  ? 'Switch to Studio Dark theme'
+                  : 'Switch to Atelier Light theme'
+              }
+              title={
+                theme === 'atelier-light' ? 'Switch to Studio Dark' : 'Switch to Atelier Light'
+              }
+              className="h-7 w-7 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] text-[var(--patroner-ink-muted)] hover:text-[var(--patroner-ink)] hover:bg-[var(--patroner-canvas)] flex items-center justify-center cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)]"
+            >
+              {theme === 'atelier-light' ? (
+                <Moon className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <Sun className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+            </button>
+
+            <span
+              dir="ltr"
+              data-testid="admin-current-route-path"
+              className="hidden xl:inline font-mono text-[11px] text-[var(--patroner-ink-muted)] whitespace-nowrap shrink-0"
+            >
+              {adminRoute.unknownPath ?? canonicalRoutePath}
+            </span>
+          </div>
         </div>
 
         {/* Active Viewport: Full-bleed Dataset Atelier Workspace or Scrolled Admin Page */}
@@ -611,14 +733,25 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
                     activeOrganizationSlug: activeOrganization?.slug ?? null,
                     activeOrganizationName: activeOrganization?.displayName ?? null,
                     hasActiveBreakGlass: Boolean(activeBreakGlass),
-                    canReadAudit:
-                      hasPermission('audit:org:read') || hasPermission('audit:platform:read')
+                    canReadAudit
                   }}
+                  recentActivity={recentActivity}
                   onRefreshCapabilities={() => void loadCapabilities()}
                   onNavigateAdmin={handleNavigate}
                 />
               ) : adminRoute.moduleId === 'user-access' ? (
                 <UserAccessPage />
+              ) : adminRoute.moduleId === 'ai-system-ops' ? (
+                <AiSystemOpsPage
+                  capabilities={capabilities}
+                  capabilitiesLoading={capabilitiesLoading}
+                  capabilitiesError={capabilitiesError}
+                  onRefreshCapabilities={probe => void loadCapabilities(undefined, Boolean(probe))}
+                />
+              ) : adminRoute.moduleId === 'governance-audit' ? (
+                <GovernanceAuditPage />
+              ) : adminRoute.moduleId === 'platform-config' ? (
+                <PlatformConfigPage />
               ) : (
                 <div className="space-y-5">
                   <header className="pb-4 border-b border-[var(--patroner-border)] space-y-1">
@@ -653,6 +786,14 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
           </div>
         )}
       </div>
+
+      <AdminCommandBar
+        open={commandBarOpen}
+        onClose={() => setCommandBarOpen(false)}
+        onNavigate={handleNavigate}
+        onSelectGarment={garmentId => setSelectedGarmentId(garmentId)}
+        datasetWorkspace={datasetWorkspace}
+      />
     </div>
   );
 };

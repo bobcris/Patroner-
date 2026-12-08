@@ -10,7 +10,9 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Edit3,
+  Eye,
   FileCode2,
+  FolderPlus,
   History,
   Plus,
   Search,
@@ -18,6 +20,7 @@ import {
   X
 } from 'lucide-react';
 import type {
+  BenchmarkSplitName,
   FieldKnowledgeState,
   GarmentDatasetCategory,
   GarmentRecord,
@@ -34,6 +37,7 @@ import {
   createCollection,
   createGarment,
   deleteEmptyGarment,
+  updateBenchmarkPartitions,
   updateGarment
 } from '../../../services/dataset-atelier/client';
 import { useDatasetAtelier } from '../DatasetAtelierContext';
@@ -452,12 +456,19 @@ export const GarmentRegistryView: React.FC<{
     applyWorkspace,
     setSelectedGarmentId,
     setCreateGarmentModalOpen,
+    setCreateCollectionModalOpen,
+    openGarmentDossier,
     showNotice
   } = useDatasetAtelier();
 
   const [query, setQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [collectionFilter, setCollectionFilter] = useState<string>('all');
+  const [rightsFilter, setRightsFilter] = useState<string>('all');
   const [lifecycleFilter, setLifecycleFilter] = useState<string>('active');
+  const [selectedIds, setSelectedIds] = useState<readonly string[]>([]);
+  const [batchSplitTarget, setBatchSplitTarget] = useState<BenchmarkSplitName>('development');
+  const [applyingBatch, setApplyingBatch] = useState(false);
   const [editingGarment, setEditingGarment] = useState<GarmentRecord | null>(null);
   const [editDraft, setEditDraft] = useState({
     displayName: '',
@@ -476,10 +487,104 @@ export const GarmentRegistryView: React.FC<{
   const filtered = workspace.store.garments.filter(g => {
     if (lifecycleFilter !== 'all' && g.lifecycleState !== lifecycleFilter) return false;
     if (categoryFilter !== 'all' && g.category !== categoryFilter) return false;
+    if (collectionFilter !== 'all') {
+      if (collectionFilter === '__none__' && g.collectionId !== null) return false;
+      if (collectionFilter !== '__none__' && g.collectionId !== collectionFilter) return false;
+    }
+    if (rightsFilter !== 'all' && g.rightsClearanceState !== rightsFilter) return false;
     const q = query.trim().toLowerCase();
     if (!q) return true;
     return `${g.id} ${g.displayName} ${g.subtype} ${g.ownerReference}`.toLowerCase().includes(q);
   });
+
+  const activeSelectedIds = selectedIds.filter(id => filtered.some(g => g.id === id));
+  const allFilteredSelected =
+    filtered.length > 0 && activeSelectedIds.length === filtered.length;
+
+  const toggleRowSelection = (garmentId: string) => {
+    setSelectedIds(prev =>
+      prev.includes(garmentId) ? prev.filter(id => id !== garmentId) : [...prev, garmentId]
+    );
+  };
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(filtered.map(g => g.id));
+    }
+  };
+
+  const handleBatchAssignSplit = async () => {
+    if (activeSelectedIds.length === 0) return;
+    setApplyingBatch(true);
+    try {
+      const nextMap: Record<string, BenchmarkSplitName> = {
+        ...workspace.store.benchmarkPartitions
+      };
+      for (const id of activeSelectedIds) {
+        nextMap[id] = batchSplitTarget;
+      }
+      const res = await updateBenchmarkPartitions(nextMap);
+      applyWorkspace(res.workspace);
+      showNotice(
+        'success',
+        `Assigned ${activeSelectedIds.length} garment(s) to benchmark split "${batchSplitTarget}".`
+      );
+      setSelectedIds([]);
+    } catch (err) {
+      showNotice('error', err instanceof Error ? err.message : 'Batch partition update failed.');
+    } finally {
+      setApplyingBatch(false);
+    }
+  };
+
+  const handleExportCsv = (subset?: readonly GarmentRecord[]) => {
+    const targetRows = subset && subset.length > 0 ? subset : filtered;
+    const headers = [
+      'id',
+      'displayName',
+      'category',
+      'subtype',
+      'lifecycleState',
+      'rightsClearanceState',
+      'physicalSizeLabel',
+      'recordVersion',
+      'e1Photos',
+      'e3ApprovedPatterns',
+      'benchmarkEligible'
+    ];
+    const escapeCell = (val: string | number | boolean) =>
+      `"${String(val).replace(/"/g, '""')}"`;
+    const rows = targetRows.map(g => {
+      const summary = summarizeGarmentEvidence(g, workspace.store);
+      return [
+        g.id,
+        g.displayName,
+        g.category,
+        g.subtype,
+        g.lifecycleState,
+        g.rightsClearanceState,
+        g.physicalSizeLabel,
+        g.recordVersion,
+        summary.evidenceCount,
+        workspace.store.technicalPatterns.filter(
+          p => p.garmentId === g.id && p.authorityLevel === 'E3_ORIGINAL_APPROVED'
+        ).length,
+        summary.benchmarkEligible
+      ]
+        .map(escapeCell)
+        .join(',');
+    });
+    const csv = [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `pgq-001-garment-registry-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const openEditor = (g: GarmentRecord) => {
     setEditingGarment(g);
@@ -541,16 +646,80 @@ export const GarmentRegistryView: React.FC<{
           </p>
           <h1 className="font-serif text-2xl sm:text-3xl font-semibold">Garment Registry</h1>
         </div>
-        <button
-          type="button"
-          onClick={() => setCreateGarmentModalOpen(true)}
-          data-testid="registry-new-garment-btn"
-          className="h-9 px-3.5 rounded-xs bg-[var(--patroner-ink)] text-[var(--patroner-surface)] text-xs font-medium inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          Register Garment
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setCreateCollectionModalOpen(true)}
+            data-testid="registry-new-collection-btn"
+            className="h-9 px-3 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-xs font-medium inline-flex items-center gap-1.5 hover:bg-[var(--patroner-surface-muted)] cursor-pointer"
+          >
+            <FolderPlus className="w-3.5 h-3.5" />
+            New Collection
+          </button>
+          <button
+            type="button"
+            onClick={() => handleExportCsv()}
+            disabled={filtered.length === 0}
+            data-testid="registry-export-csv-btn"
+            className="h-9 px-3 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-xs font-medium inline-flex items-center gap-1.5 hover:bg-[var(--patroner-surface-muted)] disabled:opacity-45 cursor-pointer"
+          >
+            Export CSV ({filtered.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setCreateGarmentModalOpen(true)}
+            data-testid="registry-new-garment-btn"
+            className="h-9 px-3.5 rounded-xs bg-[var(--patroner-ink)] text-[var(--patroner-surface)] text-xs font-medium inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Register Garment
+          </button>
+        </div>
       </header>
+
+      {/* Collections Quick Strip */}
+      {workspace.store.collections.length > 0 && (
+        <section
+          aria-label="Dataset Collections"
+          data-testid="registry-collections-strip"
+          className="flex items-center gap-2 overflow-x-auto pb-1"
+        >
+          <button
+            type="button"
+            onClick={() => setCollectionFilter('all')}
+            className={`px-3 py-1.5 rounded-xs border text-xs whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              collectionFilter === 'all'
+                ? 'bg-[var(--patroner-ink)] text-[var(--patroner-surface)] border-[var(--patroner-ink)] font-medium'
+                : 'bg-[var(--patroner-surface)] text-[var(--patroner-ink-muted)] border-[var(--patroner-border)] hover:text-[var(--patroner-ink)]'
+            }`}
+          >
+            All Collections ({workspace.store.garments.filter(g => g.lifecycleState === 'active').length})
+          </button>
+          {workspace.store.collections.map(col => {
+            const count = workspace.store.garments.filter(
+              g => g.lifecycleState === 'active' && g.collectionId === col.id
+            ).length;
+            const active = collectionFilter === col.id;
+            return (
+              <button
+                key={col.id}
+                type="button"
+                onClick={() => setCollectionFilter(active ? 'all' : col.id)}
+                className={`px-3 py-1.5 rounded-xs border text-xs whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-[var(--patroner-ink)] text-[var(--patroner-surface)] border-[var(--patroner-ink)] font-medium'
+                    : 'bg-[var(--patroner-surface)] text-[var(--patroner-ink)] border-[var(--patroner-border)] hover:bg-[var(--patroner-surface-muted)]'
+                }`}
+              >
+                <span>{col.name}</span>
+                <span className="font-mono text-[10px] opacity-75 ms-1.5">
+                  {col.code} · {count}
+                </span>
+              </button>
+            );
+          })}
+        </section>
+      )}
 
       {/* Filter Bar */}
       <div className="flex flex-wrap items-center gap-2">
@@ -577,6 +746,34 @@ export const GarmentRegistryView: React.FC<{
               {c.label}
             </option>
           ))}
+        </select>
+
+        <select
+          aria-label="Filter by collection"
+          value={collectionFilter}
+          onChange={e => setCollectionFilter(e.target.value)}
+          className="h-9 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-xs"
+        >
+          <option value="all">All Collections</option>
+          <option value="__none__">Unassigned Collection</option>
+          {workspace.store.collections.map(col => (
+            <option key={col.id} value={col.id}>
+              {col.name} ({col.code})
+            </option>
+          ))}
+        </select>
+
+        <select
+          aria-label="Filter by rights clearance"
+          value={rightsFilter}
+          onChange={e => setRightsFilter(e.target.value)}
+          className="h-9 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-xs"
+        >
+          <option value="all">All Rights States</option>
+          <option value="cleared-owned">Cleared — Owned</option>
+          <option value="pending-verification">Pending Verification</option>
+          <option value="restricted">Restricted</option>
+          <option value="unknown">Unknown</option>
         </select>
 
         <select
@@ -619,6 +816,56 @@ export const GarmentRegistryView: React.FC<{
         </div>
       )}
 
+      {/* Multi-Select Batch Action Bar */}
+      {activeSelectedIds.length > 0 && (
+        <div
+          data-testid="registry-batch-action-bar"
+          className="px-4 py-2.5 rounded-xs border border-[var(--patroner-ink)] bg-[var(--patroner-surface)] flex flex-wrap items-center justify-between gap-3 text-xs"
+        >
+          <span className="font-mono font-medium tabular-nums">
+            {activeSelectedIds.length} garment{activeSelectedIds.length === 1 ? '' : 's'} selected
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Target benchmark split for selected garments"
+              value={batchSplitTarget}
+              onChange={e => setBatchSplitTarget(e.target.value as BenchmarkSplitName)}
+              className="h-8 px-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] font-mono text-xs"
+            >
+              <option value="development">development</option>
+              <option value="qualification">qualification</option>
+              <option value="holdout">holdout</option>
+              <option value="unassigned">unassigned</option>
+            </select>
+            <button
+              type="button"
+              disabled={applyingBatch}
+              data-testid="registry-batch-assign-split-btn"
+              onClick={() => void handleBatchAssignSplit()}
+              className="h-8 px-3 rounded-xs bg-[var(--patroner-ink)] text-[var(--patroner-surface)] font-medium cursor-pointer disabled:opacity-50"
+            >
+              {applyingBatch ? 'Assigning…' : 'Assign Split'}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                handleExportCsv(filtered.filter(g => activeSelectedIds.includes(g.id)))
+              }
+              className="h-8 px-3 rounded-xs border border-[var(--patroner-border)] hover:bg-[var(--patroner-surface-muted)] cursor-pointer"
+            >
+              Export Selected CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="h-8 px-2.5 rounded-xs text-[var(--patroner-ink-muted)] hover:text-[var(--patroner-ink)] cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Registry Table */}
       {filtered.length === 0 ? (
         <div className="p-10 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-center space-y-2">
@@ -640,7 +887,16 @@ export const GarmentRegistryView: React.FC<{
           <table className="w-full text-xs border-collapse text-start">
             <thead>
               <tr className="border-b border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] text-[10px] font-mono uppercase tracking-wider text-[var(--patroner-ink-muted)]">
-                <th className="py-2.5 px-4 text-start">Garment</th>
+                <th className="py-2.5 ps-4 pe-2 w-8">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all visible garments"
+                    checked={allFilteredSelected}
+                    onChange={toggleSelectAllFiltered}
+                    className="cursor-pointer"
+                  />
+                </th>
+                <th className="py-2.5 px-3 text-start">Garment</th>
                 <th className="py-2.5 px-3 text-start">Category</th>
                 <th className="py-2.5 px-3 text-start">Rights</th>
                 <th className="py-2.5 px-3 text-start">E1 / E2 / E3</th>
@@ -653,12 +909,26 @@ export const GarmentRegistryView: React.FC<{
                 const summary = summarizeGarmentEvidence(g, workspace.store);
                 const cat = getCategoryTarget(g.category);
                 const thumb = workspace.store.evidenceImages.find(i => i.garmentId === g.id);
+                const isSelected = activeSelectedIds.includes(g.id);
                 return (
                   <tr
                     key={g.id}
-                    className="hover:bg-[var(--patroner-surface-muted)] transition-colors"
+                    className={`transition-colors ${
+                      isSelected
+                        ? 'bg-[var(--patroner-surface-muted)]'
+                        : 'hover:bg-[var(--patroner-surface-muted)]'
+                    }`}
                   >
-                    <td className="py-2.5 px-4">
+                    <td className="py-2.5 ps-4 pe-2">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${g.id}`}
+                        checked={isSelected}
+                        onChange={() => toggleRowSelection(g.id)}
+                        className="cursor-pointer"
+                      />
+                    </td>
+                    <td className="py-2.5 px-3">
                       <div className="flex items-center gap-2.5">
                         <div className="w-10 h-10 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] overflow-hidden shrink-0 flex items-center justify-center">
                           {thumb ? (
@@ -675,7 +945,14 @@ export const GarmentRegistryView: React.FC<{
                           <p className="font-mono text-[10px] text-[var(--patroner-ink-muted)]">
                             {g.id}
                           </p>
-                          <p className="font-medium truncate max-w-[220px]">{g.displayName}</p>
+                          <button
+                            type="button"
+                            data-testid={`registry-open-dossier-${g.id}`}
+                            onClick={() => openGarmentDossier(g.id)}
+                            className="font-medium truncate max-w-[220px] block text-start hover:underline underline-offset-2 cursor-pointer"
+                          >
+                            {g.displayName}
+                          </button>
                           <p className="text-[11px] text-[var(--patroner-ink-muted)] truncate max-w-[220px]">
                             {g.subtype}
                           </p>
@@ -699,6 +976,15 @@ export const GarmentRegistryView: React.FC<{
                     <td className="py-2.5 px-3 font-mono whitespace-nowrap">v{g.recordVersion}</td>
                     <td className="py-2.5 px-4 text-end whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => openGarmentDossier(g.id)}
+                          title="Open Garment Detail Dossier"
+                          className="h-7 px-2 rounded-xs border border-[var(--patroner-border)] hover:bg-[var(--patroner-canvas)] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3" />
+                          Dossier
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -751,16 +1037,18 @@ export const GarmentRegistryView: React.FC<{
                         >
                           <Archive className="w-3.5 h-3.5" />
                         </button>
-                        {summary.evidenceCount === 0 && summary.patternCount === 0 && (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmAction({ garmentId: g.id, mode: 'delete' })}
-                            title="Delete empty record"
-                            className="h-7 w-7 rounded-xs border border-[var(--patroner-status-err-border)] text-[var(--patroner-status-err-ink)] inline-flex items-center justify-center hover:bg-[var(--patroner-status-err-bg)] cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        {summary.evidenceCount === 0 &&
+                          summary.patternCount === 0 &&
+                          !(workspace.storageMode === 'postgresql-rls' && g.history.length > 0) && (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmAction({ garmentId: g.id, mode: 'delete' })}
+                              title="Delete empty record"
+                              className="h-7 w-7 rounded-xs border border-[var(--patroner-status-err-border)] text-[var(--patroner-status-err-ink)] inline-flex items-center justify-center hover:bg-[var(--patroner-status-err-bg)] cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                       </div>
                     </td>
                   </tr>

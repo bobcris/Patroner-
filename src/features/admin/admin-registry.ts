@@ -146,60 +146,42 @@ export const ADMIN_MODULE_REGISTRY: readonly AdminModuleDefinition[] = Object.fr
     path: '/admin/user-access',
     status: 'active',
     category: 'core',
-    badgeText: 'PF-01 Active',
+    badgeText: 'PF-02 Active',
     summary:
-      'PF-01 single-deployment operator authentication (Argon2id + TOTP MFA), server-side sessions, canonical RBAC roles, platform break-glass controls, and security audit trail. Multi-tenant isolation deferred to PF-02.'
+      'PF-02 multi-tenant organization directory, PostgreSQL FORCE RLS tenant isolation, Argon2id + TOTP MFA authentication, server-side sessions, canonical RBAC roles, break-glass controls, and security audit trail.'
   },
   {
     id: 'ai-system-ops',
     label: 'AI & System Operations',
     shortLabel: 'AI & System Ops',
     path: '/admin/ai-system-ops',
-    status: 'planned',
+    status: 'active',
     category: 'operations',
+    badgeText: 'Live Diagnostics',
     summary:
-      'Provider gateway administration, rate-limit inspection, runtime diagnostics, and capability verification controls.',
-    unavailableReason:
-      'Centralized AI operational controls, model switching, and runtime management consoles are not implemented in AD-01. Live read-only gateway status is visible on Platform Overview.',
-    plannedCapabilities: [
-      'Authorized server-side model routing and provider quota monitoring',
-      'Gateway latency, timeout, and structured-output validation health inspection',
-      'Controlled maintenance and circuit-breaker policies'
-    ]
+      'Live server-side Gemini gateway & M04a vision capability diagnostics, upload/rate-limit guardrails, PostgreSQL RLS runtime posture, and on-demand provider probes.'
   },
   {
     id: 'governance-audit',
     label: 'Governance & Audit',
     shortLabel: 'Governance & Audit',
     path: '/admin/governance-audit',
-    status: 'planned',
+    status: 'active',
     category: 'operations',
+    badgeText: 'Live Ledger',
     summary:
-      'Approval gate ledger, immutable audit trail inspection, evidence provenance verification, and release readiness sign-off.',
-    unavailableReason:
-      'Persistent administrative audit logging and interactive gate-management workflows are not implemented in AD-01.',
-    plannedCapabilities: [
-      'Append-only administrative event log with operator attribution',
-      'Gate Auth-2 / Auth-3 / Auth-4 and AC-09 physical validation evidence ledger',
-      'Cryptographic provenance verification for datasets and approved pattern baselines'
-    ]
+      'Immutable approval gate ledger, E1/E2/E3 evidence integrity boundaries, searchable security & Dataset Atelier audit stream, and JSON audit bundle export.'
   },
   {
     id: 'platform-config',
     label: 'Platform Configuration',
     shortLabel: 'Configuration',
     path: '/admin/platform-config',
-    status: 'planned',
+    status: 'active',
     category: 'operations',
+    badgeText: 'Live Policy',
     summary:
-      'Environment policies, storage integration settings, security posture headers, and workspace defaults.',
-    unavailableReason:
-      'Runtime platform configuration editing and persistent environment settings are not implemented in AD-01.',
-    plannedCapabilities: [
-      'Environment-scoped storage and retention policy management',
-      'Security header and upload-limit policy inspection',
-      'Default workspace and localization preferences'
-    ]
+      'Active organization quotas and retention policies, server session/CSRF/MFA policy inspection, OD-04 SoD status, and Patroner workspace theme & density controls.'
   }
 ]);
 

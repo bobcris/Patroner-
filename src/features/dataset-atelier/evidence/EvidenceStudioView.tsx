@@ -3,18 +3,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Download,
   FileCode2,
   GitBranch,
+  Maximize2,
   Plus,
   ShieldCheck,
   Sparkles,
   Upload,
+  X,
   ZoomIn,
   ZoomOut
 } from 'lucide-react';
@@ -63,6 +67,7 @@ export const VisualCaptureAndEvidenceView: React.FC = () => {
   const [uploading, setUploading] = useState(false);
   const [selectedEvidenceId, setSelectedEvidenceId] = useState<string | null>(null);
   const [zoomPct, setZoomPct] = useState(100);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
   const [checkingHealth, setCheckingHealth] = useState(false);
 
   const garmentImages = useMemo(() => {
@@ -72,6 +77,29 @@ export const VisualCaptureAndEvidenceView: React.FC = () => {
 
   const activeEvidence =
     garmentImages.find(i => i.id === selectedEvidenceId) ?? garmentImages[0] ?? null;
+  const activeEvidenceIdx = activeEvidence
+    ? garmentImages.findIndex(i => i.id === activeEvidence.id)
+    : -1;
+
+  useEffect(() => {
+    if (!lightboxOpen || garmentImages.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (typeof e.key !== 'string') return;
+      if (e.key === 'Escape') {
+        setLightboxOpen(false);
+      } else if (e.key === 'ArrowRight' && garmentImages.length > 1) {
+        const nextIdx = (activeEvidenceIdx + 1) % garmentImages.length;
+        setSelectedEvidenceId(garmentImages[nextIdx].id);
+        setZoomPct(100);
+      } else if (e.key === 'ArrowLeft' && garmentImages.length > 1) {
+        const prevIdx = (activeEvidenceIdx - 1 + garmentImages.length) % garmentImages.length;
+        setSelectedEvidenceId(garmentImages[prevIdx].id);
+        setZoomPct(100);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxOpen, garmentImages, activeEvidenceIdx]);
 
   if (!workspace) return null;
 
@@ -219,19 +247,33 @@ export const VisualCaptureAndEvidenceView: React.FC = () => {
               </div>
               <div className="grid grid-cols-3 gap-2 text-xs">
                 {REQUIRED_EVIDENCE_VIEWS.map(view => {
-                  const present = summary.presentViews.includes(view);
+                  const matchedImg = garmentImages.find(i => i.viewType === view) ?? null;
+                  const present = Boolean(matchedImg);
                   return (
-                    <div
+                    <button
                       key={view}
-                      className={`p-2 rounded-xs border font-mono text-[11px] flex items-center justify-between ${
+                      type="button"
+                      disabled={!matchedImg}
+                      onClick={() => {
+                        if (matchedImg) {
+                          setSelectedEvidenceId(matchedImg.id);
+                          setZoomPct(100);
+                        }
+                      }}
+                      title={
+                        matchedImg
+                          ? `Inspect captured ${view} view`
+                          : `Upload a ${view} photograph to satisfy PGQ-001`
+                      }
+                      className={`p-2 rounded-xs border font-mono text-[11px] flex items-center justify-between transition-colors ${
                         present
-                          ? 'bg-[var(--patroner-status-ok-bg)] text-[var(--patroner-status-ok-ink)] border-[var(--patroner-status-ok-border)]'
-                          : 'bg-[var(--patroner-surface-muted)] text-[var(--patroner-ink-muted)] border-[var(--patroner-border)]'
+                          ? 'bg-[var(--patroner-status-ok-bg)] text-[var(--patroner-status-ok-ink)] border-[var(--patroner-status-ok-border)] cursor-pointer hover:opacity-90'
+                          : 'bg-[var(--patroner-surface-muted)] text-[var(--patroner-ink-muted)] border-[var(--patroner-border)] cursor-default'
                       }`}
                     >
                       <span className="uppercase">{view}</span>
                       {present ? <CheckCircle2 className="w-3.5 h-3.5" /> : <span>—</span>}
-                    </div>
+                    </button>
                   );
                 })}
               </div>
@@ -418,6 +460,16 @@ export const VisualCaptureAndEvidenceView: React.FC = () => {
                     >
                       <ZoomIn className="w-3.5 h-3.5" />
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setLightboxOpen(true)}
+                      data-testid="evidence-open-lightbox-btn"
+                      aria-label="Open full-screen inspection lightbox"
+                      title="Open full-screen lightbox"
+                      className="h-7 w-7 rounded-xs border border-[var(--patroner-border)] flex items-center justify-center hover:bg-[var(--patroner-surface-muted)] cursor-pointer"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5" />
+                    </button>
                     <a
                       href={activeEvidence.originalUrl}
                       className="h-7 px-2 rounded-xs border border-[var(--patroner-border)] inline-flex items-center gap-1 text-[11px] hover:bg-[var(--patroner-surface-muted)]"
@@ -428,6 +480,91 @@ export const VisualCaptureAndEvidenceView: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {/* Full-Screen Keyboard-Navigable Inspection Lightbox */}
+              {lightboxOpen && activeEvidence && (
+                <div
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="E1 Photograph Full-Resolution Lightbox"
+                  data-testid="evidence-lightbox-modal"
+                  className="fixed inset-0 z-50 bg-black/85 text-white flex flex-col"
+                  onClick={e => {
+                    if (e.target === e.currentTarget) setLightboxOpen(false);
+                  }}
+                >
+                  <div className="px-5 py-3 border-b border-white/15 flex items-center justify-between gap-4 text-xs">
+                    <div className="font-mono flex flex-wrap items-center gap-3">
+                      <span className="uppercase font-semibold">{activeEvidence.viewType}</span>
+                      <span className="opacity-70">{activeEvidence.originalFileName}</span>
+                      <span className="opacity-70">
+                        {activeEvidence.width}×{activeEvidence.height}px
+                      </span>
+                      <span className="opacity-60 hidden sm:inline">
+                        SHA-256: {activeEvidence.originalSha256.slice(0, 16)}…
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setZoomPct(z => (z === 100 ? 175 : 100))}
+                        className="h-8 px-2.5 rounded-xs border border-white/25 hover:bg-white/10 font-mono text-[11px] cursor-pointer"
+                      >
+                        {zoomPct}%
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLightboxOpen(false)}
+                        aria-label="Close lightbox"
+                        className="h-8 w-8 rounded-xs border border-white/25 hover:bg-white/10 flex items-center justify-center cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex-1 min-h-0 relative flex items-center justify-center overflow-auto p-6">
+                    {garmentImages.length > 1 && (
+                      <button
+                        type="button"
+                        aria-label="Previous E1 photograph"
+                        onClick={() => {
+                          const prevIdx =
+                            (activeEvidenceIdx - 1 + garmentImages.length) % garmentImages.length;
+                          setSelectedEvidenceId(garmentImages[prevIdx].id);
+                          setZoomPct(100);
+                        }}
+                        className="fixed start-4 top-1/2 -translate-y-1/2 h-10 w-10 rounded-xs bg-black/60 border border-white/25 flex items-center justify-center hover:bg-black/80 cursor-pointer"
+                      >
+                        <ChevronLeft className="w-5 h-5" />
+                      </button>
+                    )}
+                    <img
+                      src={activeEvidence.previewUrl}
+                      alt={activeEvidence.originalFileName}
+                      style={{
+                        width: zoomPct === 100 ? 'auto' : `${zoomPct}%`,
+                        maxHeight: zoomPct === 100 ? '100%' : 'none',
+                        maxWidth: zoomPct === 100 ? '100%' : 'none'
+                      }}
+                      className="object-contain"
+                    />
+                    {garmentImages.length > 1 && (
+                      <button
+                        type="button"
+                        aria-label="Next E1 photograph"
+                        onClick={() => {
+                          const nextIdx = (activeEvidenceIdx + 1) % garmentImages.length;
+                          setSelectedEvidenceId(garmentImages[nextIdx].id);
+                          setZoomPct(100);
+                        }}
+                        className="fixed end-4 top-1/2 -translate-y-1/2 h-10 w-10 rounded-xs bg-black/60 border border-white/25 flex items-center justify-center hover:bg-black/80 cursor-pointer"
+                      >
+                        <ChevronRight className="w-5 h-5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {activeEvidence ? (
                 <div className="p-4 space-y-4">
@@ -605,6 +742,9 @@ export const TechnicalPatternVaultView: React.FC = () => {
   const [seamAllowanceMetadata, setSeamAllowanceMetadata] = useState('1.0 cm standard, 3.0 cm hem');
   const [grainlineNotchMetadata, setGrainlineNotchMetadata] = useState('CF straight grain, balance notches marked');
   const [technicalDocumentation, setTechnicalDocumentation] = useState('');
+  const [authorityFilter, setAuthorityFilter] = useState<
+    'all' | 'e3-ground-truth' | 'ai-reconstruction' | 'other-derived'
+  >('all');
   const [submitting, setSubmitting] = useState(false);
 
   if (!workspace) return null;
@@ -613,6 +753,16 @@ export const TechnicalPatternVaultView: React.FC = () => {
   const patterns = selectedGarment
     ? workspace.store.technicalPatterns.filter(p => p.garmentId === selectedGarment.id)
     : [];
+  const filteredPatterns = patterns.filter(pat => {
+    if (authorityFilter === 'e3-ground-truth') return pat.isE3GroundTruth;
+    if (authorityFilter === 'ai-reconstruction') {
+      return pat.classification === 'ai-generated-reconstruction';
+    }
+    if (authorityFilter === 'other-derived') {
+      return !pat.isE3GroundTruth && pat.classification !== 'ai-generated-reconstruction';
+    }
+    return true;
+  });
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -902,16 +1052,55 @@ export const TechnicalPatternVaultView: React.FC = () => {
 
           {/* Vault Records List */}
           <section className="xl:col-span-7 space-y-3">
-            {patterns.length === 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                {(
+                  [
+                    ['all', `All (${patterns.length})`],
+                    ['e3-ground-truth', `E3 Ground Truth (${patterns.filter(p => p.isE3GroundTruth).length})`],
+                    [
+                      'ai-reconstruction',
+                      `AI Reconstructions (${patterns.filter(p => p.classification === 'ai-generated-reconstruction').length})`
+                    ],
+                    [
+                      'other-derived',
+                      `Other / Unverified (${patterns.filter(p => !p.isE3GroundTruth && p.classification !== 'ai-generated-reconstruction').length})`
+                    ]
+                  ] as const
+                ).map(([tabId, label]) => (
+                  <button
+                    key={tabId}
+                    type="button"
+                    onClick={() => setAuthorityFilter(tabId)}
+                    className={`px-2.5 py-1 rounded-xs border cursor-pointer transition-colors ${
+                      authorityFilter === tabId
+                        ? 'bg-[var(--patroner-ink)] text-[var(--patroner-surface)] border-[var(--patroner-ink)]'
+                        : 'bg-[var(--patroner-surface)] text-[var(--patroner-ink-muted)] border-[var(--patroner-border)] hover:text-[var(--patroner-ink)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <span className="font-mono text-[10px] text-[var(--patroner-ink-muted)]">
+                externalCadInteroperabilityVerified: false · isCertified: false
+              </span>
+            </div>
+
+            {filteredPatterns.length === 0 ? (
               <div className="p-10 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-center space-y-1.5 text-xs">
                 <FileCode2 className="w-7 h-7 mx-auto opacity-45" />
-                <p className="font-serif text-lg font-semibold">No Patterns Archived Yet</p>
+                <p className="font-serif text-lg font-semibold">
+                  {patterns.length === 0 ? 'No Patterns Archived Yet' : 'No Patterns Match Filter'}
+                </p>
                 <p className="text-[var(--patroner-ink-muted)]">
-                  0 technical pattern records are linked to {selectedGarment.id}.
+                  {patterns.length === 0
+                    ? `0 technical pattern records are linked to ${selectedGarment.id}.`
+                    : 'Switch authority tabs above to inspect other pattern records.'}
                 </p>
               </div>
             ) : (
-              patterns.map(pat => {
+              filteredPatterns.map(pat => {
                 const isAi = pat.classification === 'ai-generated-reconstruction';
                 return (
                   <article

@@ -26,6 +26,7 @@ import {
   CreateGarmentModal,
   GarmentRegistryView
 } from './registry/GarmentModalsAndRegistry';
+import { GarmentDossierDrawer } from './registry/GarmentDossierDrawer';
 import {
   TechnicalPatternVaultView,
   VisualCaptureAndEvidenceView
@@ -202,9 +203,10 @@ export const DatasetAtelierWorkspace: React.FC<DatasetAtelierWorkspaceProps> = (
         </div>
       )}
 
-      {/* Global Dataset Atelier Creation Modals */}
+      {/* Global Dataset Atelier Creation Modals & Garment Dossier Drawer */}
       <CreateGarmentModal />
       <CreateCollectionModal />
+      <GarmentDossierDrawer onOpenSubModule={onSelectSubModule} />
     </div>
   );
 };

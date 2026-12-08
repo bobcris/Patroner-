@@ -513,6 +513,7 @@ export const PatternCadCanvas: React.FC<PatternCadCanvasProps> = ({
         return;
       }
 
+      if (typeof e.key !== 'string') return;
       if (effectiveViewMode !== 'pieces') return;
 
       // Strict UX-2.3.3.1 interaction isolation: inspection mode never mutates board layout
