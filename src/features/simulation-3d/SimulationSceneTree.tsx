@@ -67,6 +67,8 @@ export const SimulationSceneTree: React.FC = React.memo(() => {
               [
                 ['showAvatar', 'Tailoring Dress Form', User],
                 ['showGarment', 'Cloth Garment Mesh', Box],
+                ['showSeamLines', '3D Sewing Seam Lines', Grid3X3],
+                ['showArrangementPoints', 'Arrangement Points', Grid3X3],
                 ['showPins', `Cloth Pins (${sim.pins.length})`, Pin],
                 ['showStudioGrid', 'Studio Floor Grid', Grid3X3]
               ] as const

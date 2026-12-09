@@ -33,6 +33,11 @@ export const FitBenchmarksDrawer: React.FC = React.memo(() => {
   const proposalSummary = useOptionalPatternProposalSummary();
   const sim = useSimulationRuntime();
 
+  const canonicalPoseId: 'CANONICAL_A_POSE' | 'ARM_FORWARD_45' | 'SEATED_90' =
+    sim.poseId === 'ARM_FORWARD_45' || sim.poseId === 'SEATED_90'
+      ? sim.poseId
+      : 'CANONICAL_A_POSE';
+
   const defaultBlock: Ac09ToileBlockKey =
     currentSpec.garmentCategory === 'bodice' ? 'bodice-sleeve-v1' : 'skirt-block-v1';
   const [activeBlock, setActiveBlock] = useState<Ac09ToileBlockKey>(defaultBlock);
@@ -44,7 +49,7 @@ export const FitBenchmarksDrawer: React.FC = React.memo(() => {
         measurements,
         patternPieces: currentSpec.garmentCategory === 'skirt' ? [...workspaceBundle.pieces] : undefined,
         approvedPatternRevisionId: workspaceBundle.liveSnapshot?.revisionId,
-        poseId: sim.poseId
+        poseId: canonicalPoseId
       }),
       'bodice-sleeve-v1': createPendingAc09ToileRecord({
         toileBlockKey: 'bodice-sleeve-v1',
@@ -56,7 +61,7 @@ export const FitBenchmarksDrawer: React.FC = React.memo(() => {
             : undefined,
         patternPieces: currentSpec.garmentCategory === 'bodice' ? [...workspaceBundle.pieces] : undefined,
         approvedPatternRevisionId: workspaceBundle.liveSnapshot?.revisionId,
-        poseId: sim.poseId
+        poseId: canonicalPoseId
       })
     })
   );
@@ -156,7 +161,7 @@ export const FitBenchmarksDrawer: React.FC = React.memo(() => {
                   measurements,
                   patternPieces: [...workspaceBundle.pieces],
                   approvedPatternRevisionId: workspaceBundle.liveSnapshot?.revisionId,
-                  poseId: sim.poseId
+                  poseId: canonicalPoseId
                 })
               }))
             }

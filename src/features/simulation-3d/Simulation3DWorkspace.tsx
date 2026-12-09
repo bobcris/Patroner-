@@ -11,6 +11,8 @@ import { ThreeRendererAdapter } from './runtime/ThreeRendererAdapter';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
 import { SimulationSceneTree } from './SimulationSceneTree';
 import { SimulationTransportHud } from './SimulationTransportHud';
+import { CloStudioToolRail } from './CloStudioToolRail';
+import { CloFitMapLegend, CloStudioBottomDock } from './CloStudioBottomDock';
 import { FitBenchmarksDrawer } from './FitBenchmarksDrawer';
 
 export interface Simulation3DWorkspaceProps {
@@ -18,12 +20,12 @@ export interface Simulation3DWorkspaceProps {
 }
 
 /**
- * NP2-W3 Dedicated 3D Simulation Environment.
+ * Patroner 3D Couture Drape Studio (CLO3D-Grade Interactive Workspace).
  *
- * Mounts an isolated Three.js WebGPU-probing / WebGL2-fallback canvas container
- * connected to the asynchronous Web Worker cloth solver via strict ports.
- * Keeps the 3D viewport dominant above the fold while hosting B1-B4 benchmarks
- * and AC-09 physical validation in a dedicated slide-over drawer.
+ * Mounts an isolated Three.js + three-mesh-bvh WebGL2 viewport connected to the
+ * asynchronous anisotropic XPBD Web Worker solver. Supports interactive Grab/Pull,
+ * Pin, Tack/Baste, Steam/Iron brush, Strengthen, Freeze, 4 CLO3D Fit Maps,
+ * Wind Compass, Parametric Avatar Poses/Morphs, Studio Lighting, and GLB/OBJ Export.
  */
 export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React.memo(
   ({ compactSplitMode = false }) => {
@@ -39,9 +41,15 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
     const canvasHostRef = useRef<HTMLDivElement | null>(null);
     const adapterRef = useRef<ThreeRendererAdapter | null>(null);
     const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
+    const grabAnchorRef = useRef<{
+      vertexIndex: number;
+      worldPoint: readonly [number, number, number];
+    } | null>(null);
+    const steamingActiveRef = useRef(false);
     const [mountError, setMountError] = useState<string | null>(null);
 
     const isCadSupported = workspaceBundle.isCadSupported && workspaceBundle.pieces.length > 0;
+    const effectiveTool = activeTool === 'cloth-pin' ? 'pin' : sim.studioTool;
 
     // Mount Three.js renderer inside isolated container ref with clean teardown
     useEffect(() => {
@@ -91,22 +99,149 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
       adapterRef.current?.setSelectedPieceId(selectedPieceId);
     }, [selectedPieceId]);
 
+    // Keyboard shortcuts for CLO3D studio tools (ignored when typing in inputs)
+    useEffect(() => {
+      if (compactSplitMode) return;
+      const onKeyDown = (e: KeyboardEvent) => {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        const k = e.key.toLowerCase();
+        if (k === ' ') {
+          e.preventDefault();
+          sim.togglePlayPause();
+        } else if (k === 'r') {
+          sim.resetSimulation();
+        } else if (k === 'v') {
+          sim.setStudioTool('select');
+        } else if (k === 'g') {
+          sim.setStudioTool('grab');
+        } else if (k === 'p') {
+          sim.setStudioTool('pin');
+        } else if (k === 't') {
+          sim.setStudioTool('tack');
+        } else if (k === 's') {
+          sim.setStudioTool('steam');
+        } else if (k === 'k') {
+          sim.toggleStrengthen();
+        } else if (k === 'f') {
+          sim.toggleFrozen();
+        }
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+    }, [compactSplitMode, sim]);
+
     const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
+
+      // 1. Live CLO3D Grab & Pull Cloth tool
+      if (effectiveTool === 'grab' && e.button === 0) {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        if (hit && hit.hitType === 'garment-panel' && hit.vertexIndex !== undefined) {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          adapterRef.current?.setOrbitEnabled(false);
+          grabAnchorRef.current = {
+            vertexIndex: hit.vertexIndex,
+            worldPoint: hit.worldPoint
+          };
+          sim.setGrabHandle({
+            vertexIndex: hit.vertexIndex,
+            targetPos: hit.worldPoint,
+            radiusM: 0.14
+          });
+        }
+        return;
+      }
+
+      // 2. Live CLO3D Steam / Iron Brush tool
+      if (effectiveTool === 'steam' && e.button === 0) {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        if (hit && hit.hitType === 'garment-panel') {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          adapterRef.current?.setOrbitEnabled(false);
+          steamingActiveRef.current = true;
+          sim.applySteamStroke({
+            center: hit.worldPoint,
+            radiusM: 0.12,
+            shrinkageDelta: sim.steamShrinkPct * 0.004,
+            smoothStrength: 0.32
+          });
+        }
+      }
+    };
+
+    const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (grabAnchorRef.current) {
+        const projected = adapterRef.current?.projectClientToDragPlane(
+          e.clientX,
+          e.clientY,
+          grabAnchorRef.current.worldPoint
+        );
+        if (projected) {
+          sim.setGrabHandle({
+            vertexIndex: grabAnchorRef.current.vertexIndex,
+            targetPos: projected,
+            radiusM: 0.14
+          });
+        }
+        return;
+      }
+
+      if (steamingActiveRef.current) {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        if (hit && hit.hitType === 'garment-panel') {
+          sim.applySteamStroke({
+            center: hit.worldPoint,
+            radiusM: 0.12,
+            shrinkageDelta: sim.steamShrinkPct * 0.003,
+            smoothStrength: 0.25
+          });
+        }
+      }
     };
 
     const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (grabAnchorRef.current) {
+        grabAnchorRef.current = null;
+        sim.setGrabHandle(null);
+        adapterRef.current?.setOrbitEnabled(true);
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        pointerDownPosRef.current = null;
+        return;
+      }
+
+      if (steamingActiveRef.current) {
+        steamingActiveRef.current = false;
+        adapterRef.current?.setOrbitEnabled(true);
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        pointerDownPosRef.current = null;
+        return;
+      }
+
       const down = pointerDownPosRef.current;
       pointerDownPosRef.current = null;
       if (!down) return;
       const dist = Math.hypot(e.clientX - down.x, e.clientY - down.y);
-      // Ignore orbit drag gestures; treat crisp clicks (< 5px travel) as picks or pin drops
       if (dist > 5) return;
 
       const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
       if (!hit) return;
 
-      if (activeTool === 'cloth-pin' && hit.hitType === 'garment-panel' && hit.vertexIndex !== undefined) {
+      // Pin Tool
+      if (effectiveTool === 'pin' && hit.hitType === 'garment-panel' && hit.vertexIndex !== undefined) {
         const label = `Pin #${sim.pins.length + 1} (${hit.pieceCode ?? 'P1'})`;
         sim.addPin({
           vertexIndex: hit.vertexIndex,
@@ -125,6 +260,13 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
         return;
       }
 
+      // CLO3D Tack / Baste Tool (2 clicks)
+      if (effectiveTool === 'tack' && hit.hitType === 'garment-panel' && hit.vertexIndex !== undefined) {
+        sim.handleTackVertexClick(hit.vertexIndex, hit.pieceCode);
+        return;
+      }
+
+      // Default Selection
       if (hit.hitType === 'garment-panel' && hit.pieceId) {
         selectEntity({
           kind: 'simulation-panel',
@@ -158,7 +300,7 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
               <span>3D Drape Unavailable ({currentSpec.garmentCategory})</span>
             </div>
             <p className="text-xs text-neutral-600 leading-relaxed">
-              This garment category is currently in Specs-Only mode without an active 2D CAD pattern block. Switch to a skirt or bodice specification in Pattern Atelier to inspect 3D prototype drape.
+              This garment category is currently in Specs-Only mode without an active 2D CAD pattern block.
             </p>
             <button
               type="button"
@@ -173,48 +315,53 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
       );
     }
 
+    const cursorClass =
+      effectiveTool === 'pin' || effectiveTool === 'tack' || effectiveTool === 'steam'
+        ? 'cursor-crosshair'
+        : effectiveTool === 'grab'
+          ? 'cursor-grab active:cursor-grabbing'
+          : 'cursor-grab active:cursor-grabbing';
+
     return (
       <div
         data-testid="simulation-3d-workspace"
         className="flex-1 min-w-0 min-h-0 flex relative overflow-hidden bg-[#EAE6DE]"
       >
-        {/* Left Scene Tree Organizer (hidden in compact 2D/3D split view) */}
+        {/* Optional Left Scene Tree Organizer (hidden in compact 2D/3D split view) */}
         {!compactSplitMode && <SimulationSceneTree />}
 
-        {/* Dominant 3D Viewport Stage */}
+        {/* Dominant Unobstructed 3D Viewport Stage */}
         <div className="flex-1 min-w-0 min-h-0 relative overflow-hidden">
           {/* Isolated WebGL Canvas Host — zero React children inside ref node */}
           <div
             ref={canvasHostRef}
             data-testid="sim3d-canvas-host"
             onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
-            className={`w-full h-full ${
-              activeTool === 'cloth-pin' ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
-            }`}
+            className={`w-full h-full ${cursorClass}`}
           />
 
-          {/* Floating Solid-Surface Transport & Display HUD */}
+          {/* Top Compact Transport, Surface Modes & Fit Maps Bar */}
           <SimulationTransportHud />
 
-          {/* Bottom-Left Compact Provenance & Tool Hint Badge (Solid surface, no backdrop-blur) */}
+          {/* Left Floating CLO3D Icon Tool Rail */}
+          {!compactSplitMode && <CloStudioToolRail />}
+
+          {/* Right Vertical 8-Color Fit Map Legend (only when a Fit Map is active) */}
+          <CloFitMapLegend />
+
+          {/* Bottom Unified Collapsible Visual Studio Dock */}
+          {!compactSplitMode && <CloStudioBottomDock />}
+
+          {/* Subtle Bottom-Left Governance Tag (Ultra-compact, zero clutter) */}
           <div
             data-testid="sim3d-viewport-provenance"
-            className="pointer-events-none absolute bottom-2.5 left-3 z-10 flex flex-wrap items-center gap-1.5"
+            className="pointer-events-none absolute bottom-2.5 left-3 z-10 hidden xl:flex items-center gap-1"
           >
-            <span className="px-2 py-0.5 rounded-xs bg-white border border-neutral-300 text-[10px] font-mono text-neutral-700 shadow-2xs">
-              {sim.meshSource === 'proposal-preview'
-                ? 'PROPOSAL PREVIEW (UNVERIFIED · NON-CANONICAL)'
-                : 'C0-LEGACY BASELINE · ADVISORY DRAPE'}
+            <span className="px-1.5 py-0.5 rounded-xs bg-white/95 border border-neutral-300 text-[9px] font-mono text-neutral-600 shadow-2xs">
+              {sim.meshSource === 'proposal-preview' ? 'PROPOSAL' : 'C0'} · {sim.particleDistanceMm}mm
             </span>
-            <span className="px-2 py-0.5 rounded-xs bg-amber-50 border border-amber-300 text-[10px] font-mono font-semibold text-amber-950 shadow-2xs">
-              AC-09: PENDING
-            </span>
-            {activeTool === 'cloth-pin' && (
-              <span className="px-2 py-0.5 rounded-xs bg-neutral-900 text-white text-[10px] font-mono shadow-2xs">
-                Click garment to place Cloth Pin
-              </span>
-            )}
           </div>
 
           {/* Honest Fallback Notice if WebGL2 context failed */}

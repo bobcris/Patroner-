@@ -14,32 +14,59 @@ import React, {
 } from 'react';
 import { ENHANCED_PRESET_FABRICS } from '../../../engine/fabric/fabric-presets';
 import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types';
-import type { AvatarPoseId } from '../../../engine/simulation';
 import { useProjectWorkspace } from '../../../state/ProjectWorkspaceContext';
 import { useOptionalPatternProposalSummary } from '../../pattern-workspace/PatternProposalSummaryContext';
-import type {
-  ClothPin,
-  GarmentPanelDescriptor,
-  ProposalMeshProvenance,
-  RendererCapabilityReport,
-  RendererPort,
-  SceneVisibilityFlags,
-  SimulationCameraPreset,
-  SimulationConfig,
-  SimulationFrameOutput,
-  SimulationMetrics,
-  SimulationVisualizationMode
+import {
+  DEFAULT_AVATAR_MORPH_OVERRIDE,
+  DEFAULT_FABRIC_PHYSICS_OVERRIDE,
+  DEFAULT_WIND_CONFIG,
+  type AvatarDisplayStyle,
+  type AvatarMorphOverride,
+  type ClothPin,
+  type ClothTack,
+  type ExtendedAvatarPoseId,
+  type FabricPhysicsOverride,
+  type GarmentAppearanceOptions,
+  type GarmentPanelDescriptor,
+  type ParticleDistanceMm,
+  type ProposalMeshProvenance,
+  type RendererCapabilityReport,
+  type RendererPort,
+  type SceneVisibilityFlags,
+  type SimulationCameraPreset,
+  type SimulationConfig,
+  type SimulationFrameOutput,
+  type SimulationGrabHandle,
+  type SimulationLightingPreset,
+  type SimulationMetrics,
+  type SimulationStudioTool,
+  type SimulationVisualizationMode,
+  type SteamBrushStroke,
+  type WindVectorConfig
 } from '../ports/simulation-ports';
 import { WorkerClothSolverAdapter } from './WorkerClothSolverAdapter';
 
 export interface SimulationRuntimeContextValue {
   readonly isRunning: boolean;
+  readonly studioTool: SimulationStudioTool;
   readonly visualizationMode: SimulationVisualizationMode;
+  readonly lightingPreset: SimulationLightingPreset;
+  readonly avatarStyle: AvatarDisplayStyle;
+  readonly turntableEnabled: boolean;
   readonly selectedFabricId: string;
   readonly selectedFabric: EnhancedFabricProperty;
   readonly fabricCatalog: readonly EnhancedFabricProperty[];
-  readonly poseId: AvatarPoseId;
+  readonly physicsOverride: FabricPhysicsOverride;
+  readonly wind: WindVectorConfig;
+  readonly strengthenActive: boolean;
+  readonly frozenActive: boolean;
+  readonly particleDistanceMm: ParticleDistanceMm;
+  readonly steamShrinkPct: number;
+  readonly avatarMorph: AvatarMorphOverride;
+  readonly poseId: ExtendedAvatarPoseId;
   readonly pins: readonly ClothPin[];
+  readonly tacks: readonly ClothTack[];
+  readonly pendingTackVertex: number | null;
   readonly panels: readonly GarmentPanelDescriptor[];
   readonly sceneVisibility: SceneVisibilityFlags;
   readonly meshSource: 'baseline' | 'proposal-preview';
@@ -55,24 +82,54 @@ export interface SimulationRuntimeContextValue {
   readonly togglePlayPause: () => void;
   readonly setIsRunning: (running: boolean) => void;
   readonly resetSimulation: () => void;
+  readonly setStudioTool: (tool: SimulationStudioTool) => void;
   readonly setVisualizationMode: (mode: SimulationVisualizationMode) => void;
+  readonly setLightingPreset: (preset: SimulationLightingPreset) => void;
+  readonly setAvatarStyle: (style: AvatarDisplayStyle) => void;
+  readonly toggleTurntable: () => void;
   readonly setSelectedFabricId: (fabricId: string) => void;
-  readonly setPoseId: (poseId: AvatarPoseId) => void;
+  readonly updatePhysicsOverride: (patch: Partial<FabricPhysicsOverride>) => void;
+  readonly resetPhysicsOverride: () => void;
+  readonly updateWind: (patch: Partial<WindVectorConfig>) => void;
+  readonly toggleStrengthen: () => void;
+  readonly toggleFrozen: () => void;
+  readonly setParticleDistanceMm: (pd: ParticleDistanceMm) => void;
+  readonly setSteamShrinkPct: (pct: number) => void;
+  readonly updateAvatarMorph: (patch: Partial<AvatarMorphOverride>) => void;
+  readonly resetAvatarMorph: () => void;
+  readonly setPoseId: (poseId: ExtendedAvatarPoseId) => void;
   readonly addPin: (pin: Omit<ClothPin, 'id'>) => void;
   readonly removePin: (pinId: string) => void;
   readonly clearPins: () => void;
-  readonly toggleSceneFlag: (key: 'showAvatar' | 'showGarment' | 'showPins' | 'showStudioGrid') => void;
+  readonly handleTackVertexClick: (vertexIndex: number, pieceCode?: string) => void;
+  readonly removeTack: (tackId: string) => void;
+  readonly clearTacks: () => void;
+  readonly setGrabHandle: (handle: SimulationGrabHandle | null) => void;
+  readonly applySteamStroke: (stroke: SteamBrushStroke) => void;
+  readonly toggleSceneFlag: (
+    key:
+      | 'showAvatar'
+      | 'showGarment'
+      | 'showPins'
+      | 'showStudioGrid'
+      | 'showSeamLines'
+      | 'showArrangementPoints'
+  ) => void;
   readonly togglePieceVisibility: (pieceId: string) => void;
   readonly enterProposalPreview: () => void;
   readonly returnToBaseline: () => void;
   readonly setBenchmarksDrawerOpen: (open: boolean) => void;
   readonly toggleBenchmarksDrawer: () => void;
   readonly setCameraPreset: (preset: SimulationCameraPreset) => void;
+  readonly captureSnapshot: () => string | null;
+  readonly exportOBJ: () => string | null;
+  readonly exportGLB: () => Promise<Blob | null>;
   readonly attachRenderer: (renderer: RendererPort | null) => void;
   readonly setRendererCapabilities: (report: RendererCapabilityReport) => void;
 }
 
 const DEFAULT_METRICS: SimulationMetrics = {
+  maxStressKpa: 0,
   maxStrainPct: 0,
   avgPressureKpa: 0,
   minEaseCm: 0,
@@ -81,7 +138,9 @@ const DEFAULT_METRICS: SimulationMetrics = {
   iterationCount: 0,
   vertexCount: 0,
   triangleCount: 0,
-  activePinCount: 0
+  activePinCount: 0,
+  activeTackCount: 0,
+  particleDistanceMm: 20
 };
 
 const DEFAULT_CAPABILITIES: RendererCapabilityReport = {
@@ -114,24 +173,45 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const frameSamplesRef = useRef<number[]>([]);
 
   const [isRunning, setIsRunningState] = useState(false);
+  const [studioTool, setStudioToolState] = useState<SimulationStudioTool>('select');
   const [visualizationMode, setVisualizationModeState] =
     useState<SimulationVisualizationMode>('pbr-fabric');
+  const [lightingPreset, setLightingPresetState] =
+    useState<SimulationLightingPreset>('atelier-daylight');
+  const [avatarStyle, setAvatarStyleState] = useState<AvatarDisplayStyle>('linen-form');
+  const [turntableEnabled, setTurntableEnabled] = useState(false);
+
   const [selectedFabricId, setSelectedFabricIdState] = useState<string>(() => {
     const matched = ENHANCED_PRESET_FABRICS.find(f => f.id === currentSpec.fabric.id);
     return matched ? matched.id : ENHANCED_PRESET_FABRICS[0].id;
   });
-  const [poseId, setPoseIdState] = useState<AvatarPoseId>('CANONICAL_A_POSE');
+  const [physicsOverride, setPhysicsOverride] = useState<FabricPhysicsOverride>({
+    ...DEFAULT_FABRIC_PHYSICS_OVERRIDE
+  });
+  const [wind, setWind] = useState<WindVectorConfig>({ ...DEFAULT_WIND_CONFIG });
+  const [strengthenActive, setStrengthenActive] = useState(false);
+  const [frozenActive, setFrozenActive] = useState(false);
+  const [particleDistanceMm, setParticleDistanceMm] = useState<ParticleDistanceMm>(12);
+  const [steamShrinkPct, setSteamShrinkPct] = useState<number>(2);
+  const [avatarMorph, setAvatarMorph] = useState<AvatarMorphOverride>({
+    ...DEFAULT_AVATAR_MORPH_OVERRIDE
+  });
+
+  const [poseId, setPoseIdState] = useState<ExtendedAvatarPoseId>('CANONICAL_A_POSE');
   const [pins, setPins] = useState<readonly ClothPin[]>([]);
+  const [tacks, setTacks] = useState<readonly ClothTack[]>([]);
+  const [pendingTackVertex, setPendingTackVertex] = useState<number | null>(null);
   const [panels, setPanels] = useState<readonly GarmentPanelDescriptor[]>([]);
   const [sceneVisibility, setSceneVisibility] = useState<SceneVisibilityFlags>({
     showAvatar: true,
     showGarment: true,
     showPins: true,
     showStudioGrid: true,
+    showSeamLines: true,
+    showArrangementPoints: false,
     hiddenPieceIds: new Set()
   });
 
-  // Explicit opt-in proposal preview state (NEVER auto-enabled)
   const [meshSource, setMeshSource] = useState<'baseline' | 'proposal-preview'>('baseline');
   const [previewSnapshotOrigin, setPreviewSnapshotOrigin] = useState<{
     specRev: string;
@@ -151,8 +231,30 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     );
   }, [selectedFabricId]);
 
+  const effectiveMeasurements = useMemo(
+    () => ({
+      ...measurements,
+      bust: Math.max(76, (measurements.bust || 90) + avatarMorph.bustDeltaCm),
+      waist: Math.max(58, (measurements.waist || 72) + avatarMorph.waistDeltaCm),
+      lowHip: Math.max(82, (measurements.lowHip || 98) + avatarMorph.hipDeltaCm)
+    }),
+    [measurements, avatarMorph]
+  );
+
+  const appearance = useMemo<GarmentAppearanceOptions>(
+    () => ({
+      colorwayHex: physicsOverride.colorwayHex,
+      strengthenActive,
+      frozenActive,
+      thicknessMm: physicsOverride.thicknessMm
+    }),
+    [physicsOverride.colorwayHex, physicsOverride.thicknessMm, strengthenActive, frozenActive]
+  );
+  const appearanceRef = useRef(appearance);
+  appearanceRef.current = appearance;
+
   const currentSpecRev = currentSpec.specificationRevisionId ?? `v${currentSpec.version}`;
-  const currentMeasSig = `${measurements.bust ?? 90}-${measurements.waist}-${measurements.lowHip}-${measurements.skirtLength}`;
+  const currentMeasSig = `${effectiveMeasurements.bust}-${effectiveMeasurements.waist}-${effectiveMeasurements.lowHip}-${effectiveMeasurements.skirtLength}`;
   const currentProposalKey = proposalSummary?.summary
     ? `${proposalSummary.summary.totalActiveOps}:${proposalSummary.summary.editedPieceCodes.join(',')}`
     : 'none';
@@ -192,7 +294,6 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     proposalSummary?.summary.editedPieceCodes.length
   ]);
 
-  // Keep spec fabric synced when user updates spec fabric externally
   useEffect(() => {
     const matched = ENHANCED_PRESET_FABRICS.find(f => f.id === currentSpec.fabric.id);
     if (matched) {
@@ -200,14 +301,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     }
   }, [currentSpec.fabric.id]);
 
-  // Dispose solver on unmount
   useEffect(() => {
     return () => {
       solverRef.current?.dispose();
     };
   }, []);
 
-  // Re-initialize worker solver when baseline garment geometry, measurements, or explicit meshSource changes
   const initializeSolverForCurrentState = useCallback(async () => {
     const solver = solverRef.current;
     if (!solver) return;
@@ -219,22 +318,28 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       revisionId: revId,
       garmentCategory: currentSpec.garmentCategory,
       silhouette: currentSpec.silhouette,
-      measurements,
+      measurements: effectiveMeasurements,
       poseId,
       fabric: selectedFabric,
       pieces: workspaceBundle.pieces,
       gravityY: -9.81,
-      substeps: 4,
+      substeps: particleDistanceMm === 8 ? 6 : 4,
       meshSource,
       proposalScaleDelta:
         meshSource === 'proposal-preview'
           ? 0.032 + Math.min(0.03, (proposalSummary?.summary.totalActiveOps ?? 1) * 0.006)
-          : 0
+          : 0,
+      particleDistanceMm,
+      physicsOverride,
+      wind,
+      strengthenActive,
+      frozenActive
     };
 
     const initialFrame = await solver.initialize(config, pins);
     if (activeRevisionRef.current !== revId) return;
 
+    solver.setTacks(tacks);
     setLatestFrame(initialFrame);
     setMetrics(initialFrame.metrics);
     if (initialFrame.panels) {
@@ -242,23 +347,30 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     }
 
     if (rendererRef.current) {
-      rendererRef.current.updateAvatarMeasurements(measurements, poseId);
-      rendererRef.current.updateGarmentMesh(initialFrame, selectedFabric);
+      rendererRef.current.updateAvatarMeasurements(effectiveMeasurements, poseId, avatarStyle);
+      rendererRef.current.updateGarmentMesh(initialFrame, selectedFabric, appearanceRef.current);
       rendererRef.current.setPins(pins);
+      rendererRef.current.setTacks(tacks, initialFrame.positions);
     }
   }, [
     currentSpec.garmentCategory,
     currentSpec.silhouette,
-    measurements,
+    effectiveMeasurements,
     poseId,
     selectedFabric,
     workspaceBundle.pieces,
     meshSource,
     proposalSummary?.summary.totalActiveOps,
-    pins
+    particleDistanceMm,
+    physicsOverride,
+    wind,
+    strengthenActive,
+    frozenActive,
+    pins,
+    tacks,
+    avatarStyle
   ]);
 
-  // Trigger init when core geometry config changes
   useEffect(() => {
     void initializeSolverForCurrentState();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -268,24 +380,60 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     currentMeasSig,
     poseId,
     meshSource,
+    particleDistanceMm,
     workspaceBundle.pieces.length
   ]);
 
-  // Push fabric updates immediately to solver + renderer without losing cloth pose
   const setSelectedFabricId = useCallback(
     (fabricId: string) => {
       const next = ENHANCED_PRESET_FABRICS.find(f => f.id === fabricId);
       if (!next) return;
       setSelectedFabricIdState(next.id);
-      solverRef.current?.updateFabric(next);
+      // Reset colorway tint when switching physical textile swatch so native weave shows
+      const nextOv: FabricPhysicsOverride = { ...physicsOverride, colorwayHex: null };
+      setPhysicsOverride(nextOv);
+      solverRef.current?.updateFabric(next, nextOv);
       if (rendererRef.current && latestFrame) {
-        rendererRef.current.updateGarmentMesh(latestFrame, next);
+        rendererRef.current.updateGarmentMesh(latestFrame, next, {
+          ...appearanceRef.current,
+          colorwayHex: null
+        });
       }
     },
-    [latestFrame]
+    [latestFrame, physicsOverride]
   );
 
-  // Paced simulation loop driven via renderer.afterDraw (safe under SwiftShader & hardware GPUs)
+  const updatePhysicsOverride = useCallback(
+    (patch: Partial<FabricPhysicsOverride>) => {
+      setPhysicsOverride(prev => {
+        const next = { ...prev, ...patch };
+        solverRef.current?.updateFabric(selectedFabric, next);
+        if (rendererRef.current && latestFrame) {
+          rendererRef.current.updateGarmentMesh(latestFrame, selectedFabric, {
+            ...appearanceRef.current,
+            colorwayHex: next.colorwayHex,
+            thicknessMm: next.thicknessMm
+          });
+        }
+        return next;
+      });
+    },
+    [selectedFabric, latestFrame]
+  );
+
+  const resetPhysicsOverride = useCallback(() => {
+    const fresh = { ...DEFAULT_FABRIC_PHYSICS_OVERRIDE };
+    setPhysicsOverride(fresh);
+    solverRef.current?.updateFabric(selectedFabric, fresh);
+    if (rendererRef.current && latestFrame) {
+      rendererRef.current.updateGarmentMesh(latestFrame, selectedFabric, {
+        ...appearanceRef.current,
+        colorwayHex: null,
+        thicknessMm: fresh.thicknessMm
+      });
+    }
+  }, [selectedFabric, latestFrame]);
+
   const scheduleNextStep = useCallback(() => {
     if (!isRunningRef.current || stepInFlightRef.current) return;
     const solver = solverRef.current;
@@ -315,7 +463,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
       const renderer = rendererRef.current;
       if (renderer) {
-        renderer.updateGarmentMesh(frame, selectedFabric);
+        renderer.updateGarmentMesh(frame, selectedFabric, appearanceRef.current);
         if (isRunningRef.current) {
           renderer.afterDraw(() => {
             scheduleNextStep();
@@ -347,20 +495,97 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
   const resetSimulation = useCallback(() => {
     setIsRunning(false);
+    setPendingTackVertex(null);
     void solverRef.current?.reset().then(frame => {
       if (!frame) return;
       setLatestFrame(frame);
       setMetrics(frame.metrics);
-      rendererRef.current?.updateGarmentMesh(frame, selectedFabric);
+      rendererRef.current?.updateGarmentMesh(frame, selectedFabric, appearanceRef.current);
     });
   }, [selectedFabric, setIsRunning]);
+
+  const setStudioTool = useCallback((tool: SimulationStudioTool) => {
+    setStudioToolState(tool);
+    if (tool !== 'tack') {
+      setPendingTackVertex(null);
+    }
+    if (tool !== 'grab') {
+      solverRef.current?.setGrabHandle(null);
+      rendererRef.current?.setOrbitEnabled(true);
+    }
+  }, []);
 
   const setVisualizationMode = useCallback((mode: SimulationVisualizationMode) => {
     setVisualizationModeState(mode);
     rendererRef.current?.setVisualizationMode(mode);
   }, []);
 
-  const setPoseId = useCallback((nextPose: AvatarPoseId) => {
+  const setLightingPreset = useCallback((preset: SimulationLightingPreset) => {
+    setLightingPresetState(preset);
+    rendererRef.current?.setLightingPreset(preset);
+  }, []);
+
+  const setAvatarStyle = useCallback(
+    (style: AvatarDisplayStyle) => {
+      setAvatarStyleState(style);
+      rendererRef.current?.updateAvatarMeasurements(effectiveMeasurements, poseId, style);
+    },
+    [effectiveMeasurements, poseId]
+  );
+
+  const toggleTurntable = useCallback(() => {
+    setTurntableEnabled(prev => {
+      const next = !prev;
+      rendererRef.current?.setTurntableEnabled(next);
+      return next;
+    });
+  }, []);
+
+  const updateWind = useCallback((patch: Partial<WindVectorConfig>) => {
+    setWind(prev => {
+      const next = { ...prev, ...patch };
+      solverRef.current?.setWind(next);
+      return next;
+    });
+  }, []);
+
+  const toggleStrengthen = useCallback(() => {
+    setStrengthenActive(prev => {
+      const next = !prev;
+      solverRef.current?.setStrengthen(next);
+      if (rendererRef.current && latestFrame) {
+        rendererRef.current.updateGarmentMesh(latestFrame, selectedFabric, {
+          ...appearanceRef.current,
+          strengthenActive: next
+        });
+      }
+      return next;
+    });
+  }, [latestFrame, selectedFabric]);
+
+  const toggleFrozen = useCallback(() => {
+    setFrozenActive(prev => {
+      const next = !prev;
+      solverRef.current?.setFrozen(next);
+      if (rendererRef.current && latestFrame) {
+        rendererRef.current.updateGarmentMesh(latestFrame, selectedFabric, {
+          ...appearanceRef.current,
+          frozenActive: next
+        });
+      }
+      return next;
+    });
+  }, [latestFrame, selectedFabric]);
+
+  const updateAvatarMorph = useCallback((patch: Partial<AvatarMorphOverride>) => {
+    setAvatarMorph(prev => ({ ...prev, ...patch }));
+  }, []);
+
+  const resetAvatarMorph = useCallback(() => {
+    setAvatarMorph({ ...DEFAULT_AVATAR_MORPH_OVERRIDE });
+  }, []);
+
+  const setPoseId = useCallback((nextPose: ExtendedAvatarPoseId) => {
     setPoseIdState(nextPose);
   }, []);
 
@@ -395,8 +620,94 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     setMetrics(m => ({ ...m, activePinCount: 0 }));
   }, []);
 
+  const handleTackVertexClick = useCallback(
+    (vertexIndex: number, pieceCode?: string) => {
+      if (pendingTackVertex === null) {
+        setPendingTackVertex(vertexIndex);
+        return;
+      }
+      if (pendingTackVertex === vertexIndex) {
+        setPendingTackVertex(null);
+        return;
+      }
+      const vertexA = pendingTackVertex;
+      setPendingTackVertex(null);
+      setTacks(prev => {
+        const nextTack: ClothTack = {
+          id: `tack-${Date.now().toString(36)}-${prev.length + 1}`,
+          vertexA,
+          vertexB: vertexIndex,
+          restLength: 0.008,
+          label: `Tack #${prev.length + 1} (${pieceCode ?? 'G'})`
+        };
+        const next = [...prev, nextTack];
+        solverRef.current?.setTacks(next);
+        rendererRef.current?.setTacks(next, latestFrame?.positions);
+        setMetrics(m => ({ ...m, activeTackCount: next.length }));
+        return next;
+      });
+      // Auto-start simulation so the user sees the tack stitch draw the fabric together live!
+      if (!isRunningRef.current) {
+        setIsRunning(true);
+      }
+    },
+    [pendingTackVertex, latestFrame?.positions, setIsRunning]
+  );
+
+  const removeTack = useCallback(
+    (tackId: string) => {
+      setTacks(prev => {
+        const next = prev.filter(t => t.id !== tackId);
+        solverRef.current?.setTacks(next);
+        rendererRef.current?.setTacks(next, latestFrame?.positions);
+        setMetrics(m => ({ ...m, activeTackCount: next.length }));
+        return next;
+      });
+    },
+    [latestFrame?.positions]
+  );
+
+  const clearTacks = useCallback(() => {
+    setPendingTackVertex(null);
+    setTacks([]);
+    solverRef.current?.setTacks([]);
+    rendererRef.current?.setTacks([]);
+    setMetrics(m => ({ ...m, activeTackCount: 0 }));
+  }, []);
+
+  const setGrabHandle = useCallback((handle: SimulationGrabHandle | null) => {
+    solverRef.current?.setGrabHandle(handle);
+    if (handle && !isRunningRef.current) {
+      setIsRunning(true);
+    }
+  }, [setIsRunning]);
+
+  const applySteamStroke = useCallback(
+    (stroke: SteamBrushStroke) => {
+      solverRef.current?.applySteamStroke(stroke);
+      if (!isRunningRef.current) {
+        // Trigger a single step so the steamed/ironed mesh updates immediately even when paused
+        void solverRef.current?.step(activeRevisionRef.current, 1 / 60).then(frame => {
+          if (!frame) return;
+          setLatestFrame(frame);
+          setMetrics(frame.metrics);
+          rendererRef.current?.updateGarmentMesh(frame, selectedFabric, appearanceRef.current);
+        });
+      }
+    },
+    [selectedFabric]
+  );
+
   const toggleSceneFlag = useCallback(
-    (key: 'showAvatar' | 'showGarment' | 'showPins' | 'showStudioGrid') => {
+    (
+      key:
+        | 'showAvatar'
+        | 'showGarment'
+        | 'showPins'
+        | 'showStudioGrid'
+        | 'showSeamLines'
+        | 'showArrangementPoints'
+    ) => {
       setSceneVisibility(prev => {
         const next: SceneVisibilityFlags = {
           ...prev,
@@ -448,27 +759,46 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     rendererRef.current?.setCameraPreset(preset);
   }, []);
 
+  const captureSnapshot = useCallback(() => {
+    return rendererRef.current?.captureSnapshotDataUrl() ?? null;
+  }, []);
+
+  const exportOBJ = useCallback(() => {
+    return rendererRef.current?.exportGarmentOBJ() ?? null;
+  }, []);
+
+  const exportGLB = useCallback(() => {
+    return rendererRef.current?.exportGarmentGLB() ?? Promise.resolve(null);
+  }, []);
+
   const attachRenderer = useCallback(
     (renderer: RendererPort | null) => {
       rendererRef.current = renderer;
       if (renderer) {
-        renderer.updateAvatarMeasurements(measurements, poseId);
+        renderer.updateAvatarMeasurements(effectiveMeasurements, poseId, avatarStyle);
         renderer.setSceneVisibility(sceneVisibility);
         renderer.setVisualizationMode(visualizationMode);
+        renderer.setLightingPreset(lightingPreset);
+        renderer.setTurntableEnabled(turntableEnabled);
         renderer.setPins(pins);
+        renderer.setTacks(tacks, latestFrame?.positions);
         if (latestFrame) {
-          renderer.updateGarmentMesh(latestFrame, selectedFabric);
+          renderer.updateGarmentMesh(latestFrame, selectedFabric, appearanceRef.current);
         } else {
           void initializeSolverForCurrentState();
         }
       }
     },
     [
-      measurements,
+      effectiveMeasurements,
       poseId,
+      avatarStyle,
       sceneVisibility,
       visualizationMode,
+      lightingPreset,
+      turntableEnabled,
       pins,
+      tacks,
       latestFrame,
       selectedFabric,
       initializeSolverForCurrentState
@@ -478,12 +808,25 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const value = useMemo<SimulationRuntimeContextValue>(
     () => ({
       isRunning,
+      studioTool,
       visualizationMode,
+      lightingPreset,
+      avatarStyle,
+      turntableEnabled,
       selectedFabricId,
       selectedFabric,
       fabricCatalog: ENHANCED_PRESET_FABRICS,
+      physicsOverride,
+      wind,
+      strengthenActive,
+      frozenActive,
+      particleDistanceMm,
+      steamShrinkPct,
+      avatarMorph,
       poseId,
       pins,
+      tacks,
+      pendingTackVertex,
       panels,
       sceneVisibility,
       meshSource,
@@ -498,12 +841,30 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       togglePlayPause,
       setIsRunning,
       resetSimulation,
+      setStudioTool,
       setVisualizationMode,
+      setLightingPreset,
+      setAvatarStyle,
+      toggleTurntable,
       setSelectedFabricId,
+      updatePhysicsOverride,
+      resetPhysicsOverride,
+      updateWind,
+      toggleStrengthen,
+      toggleFrozen,
+      setParticleDistanceMm,
+      setSteamShrinkPct,
+      updateAvatarMorph,
+      resetAvatarMorph,
       setPoseId,
       addPin,
       removePin,
       clearPins,
+      handleTackVertexClick,
+      removeTack,
+      clearTacks,
+      setGrabHandle,
+      applySteamStroke,
       toggleSceneFlag,
       togglePieceVisibility,
       enterProposalPreview,
@@ -511,16 +872,32 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setBenchmarksDrawerOpen,
       toggleBenchmarksDrawer,
       setCameraPreset,
+      captureSnapshot,
+      exportOBJ,
+      exportGLB,
       attachRenderer,
       setRendererCapabilities: setCapabilities
     }),
     [
       isRunning,
+      studioTool,
       visualizationMode,
+      lightingPreset,
+      avatarStyle,
+      turntableEnabled,
       selectedFabricId,
       selectedFabric,
+      physicsOverride,
+      wind,
+      strengthenActive,
+      frozenActive,
+      particleDistanceMm,
+      steamShrinkPct,
+      avatarMorph,
       poseId,
       pins,
+      tacks,
+      pendingTackVertex,
       panels,
       sceneVisibility,
       meshSource,
@@ -534,18 +911,37 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       togglePlayPause,
       setIsRunning,
       resetSimulation,
+      setStudioTool,
       setVisualizationMode,
+      setLightingPreset,
+      setAvatarStyle,
+      toggleTurntable,
       setSelectedFabricId,
+      updatePhysicsOverride,
+      resetPhysicsOverride,
+      updateWind,
+      toggleStrengthen,
+      toggleFrozen,
+      updateAvatarMorph,
+      resetAvatarMorph,
       setPoseId,
       addPin,
       removePin,
       clearPins,
+      handleTackVertexClick,
+      removeTack,
+      clearTacks,
+      setGrabHandle,
+      applySteamStroke,
       toggleSceneFlag,
       togglePieceVisibility,
       enterProposalPreview,
       returnToBaseline,
       toggleBenchmarksDrawer,
       setCameraPreset,
+      captureSnapshot,
+      exportOBJ,
+      exportGLB,
       attachRenderer
     ]
   );

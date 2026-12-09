@@ -7,16 +7,21 @@ import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types
 import type {
   ClothPin,
   ClothSolverPort,
+  ClothTack,
+  FabricPhysicsOverride,
   SimulationConfig,
-  SimulationFrameOutput
+  SimulationFrameOutput,
+  SimulationGrabHandle,
+  SteamBrushStroke,
+  WindVectorConfig
 } from '../ports/simulation-ports';
 import { ClothSimKernel } from '../worker/cloth-sim-kernel';
 import type { ClothWorkerRequest, ClothWorkerResponse } from '../worker/cloth-sim.worker';
 
 /**
- * NP2-W3 — Asynchronous ClothSolverPort Adapter.
+ * Asynchronous ClothSolverPort Adapter.
  *
- * Uses a real dedicated Web Worker with transferable ArrayBuffers in browsers,
+ * Uses a dedicated Web Worker with transferable ArrayBuffers in browsers,
  * and falls back cleanly to async microtask scheduling of `ClothSimKernel` in
  * non-Worker environments (such as Node unit tests) while preserving revision-based
  * stale-result rejection.
@@ -54,7 +59,6 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
           resolver(frame);
         };
         this.worker.onerror = () => {
-          // Graceful fallback if worker fails to load in a restricted environment
           this.failoverToAsyncKernel();
         };
         this.solverBackend = 'web-worker-xpbd';
@@ -104,7 +108,6 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
       if (result) return result;
     }
 
-    // Async fallback kernel (never runs synchronously inside React render)
     if (!this.fallbackKernel) this.fallbackKernel = new ClothSimKernel();
     await Promise.resolve();
     return this.fallbackKernel.initialize(config, pins);
@@ -134,12 +137,16 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
     return this.fallbackKernel.step(revisionId, dtSec);
   }
 
-  public updateFabric(fabric: EnhancedFabricProperty): void {
+  public updateFabric(fabric: EnhancedFabricProperty, override?: FabricPhysicsOverride): void {
     if (this.disposed) return;
     if (this.worker) {
-      this.worker.postMessage({ type: 'UPDATE_FABRIC', fabric } satisfies ClothWorkerRequest);
+      this.worker.postMessage({
+        type: 'UPDATE_FABRIC',
+        fabric,
+        override
+      } satisfies ClothWorkerRequest);
     } else {
-      this.fallbackKernel?.updateFabric(fabric);
+      this.fallbackKernel?.updateFabric(fabric, override);
     }
   }
 
@@ -149,6 +156,60 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
       this.worker.postMessage({ type: 'SET_PINS', pins } satisfies ClothWorkerRequest);
     } else {
       this.fallbackKernel?.setPins(pins);
+    }
+  }
+
+  public setTacks(tacks: readonly ClothTack[]): void {
+    if (this.disposed) return;
+    if (this.worker) {
+      this.worker.postMessage({ type: 'SET_TACKS', tacks } satisfies ClothWorkerRequest);
+    } else {
+      this.fallbackKernel?.setTacks(tacks);
+    }
+  }
+
+  public setGrabHandle(handle: SimulationGrabHandle | null): void {
+    if (this.disposed) return;
+    if (this.worker) {
+      this.worker.postMessage({ type: 'SET_GRAB', handle } satisfies ClothWorkerRequest);
+    } else {
+      this.fallbackKernel?.setGrabHandle(handle);
+    }
+  }
+
+  public applySteamStroke(stroke: SteamBrushStroke): void {
+    if (this.disposed) return;
+    if (this.worker) {
+      this.worker.postMessage({ type: 'STEAM_STROKE', stroke } satisfies ClothWorkerRequest);
+    } else {
+      this.fallbackKernel?.applySteamStroke(stroke);
+    }
+  }
+
+  public setStrengthen(active: boolean): void {
+    if (this.disposed) return;
+    if (this.worker) {
+      this.worker.postMessage({ type: 'SET_STRENGTHEN', active } satisfies ClothWorkerRequest);
+    } else {
+      this.fallbackKernel?.setStrengthen(active);
+    }
+  }
+
+  public setFrozen(active: boolean): void {
+    if (this.disposed) return;
+    if (this.worker) {
+      this.worker.postMessage({ type: 'SET_FROZEN', active } satisfies ClothWorkerRequest);
+    } else {
+      this.fallbackKernel?.setFrozen(active);
+    }
+  }
+
+  public setWind(wind: WindVectorConfig): void {
+    if (this.disposed) return;
+    if (this.worker) {
+      this.worker.postMessage({ type: 'SET_WIND', wind } satisfies ClothWorkerRequest);
+    } else {
+      this.fallbackKernel?.setWind(wind);
     }
   }
 

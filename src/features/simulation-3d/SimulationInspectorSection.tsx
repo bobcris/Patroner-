@@ -14,12 +14,14 @@ import {
   Trash2,
   Cpu
 } from 'lucide-react';
-import type { AvatarPoseId } from '../../engine/simulation';
+import type { ExtendedAvatarPoseId } from './ports/simulation-ports';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
 
-const POSE_OPTIONS: ReadonlyArray<{ id: AvatarPoseId; label: string }> = [
+const POSE_OPTIONS: ReadonlyArray<{ id: ExtendedAvatarPoseId; label: string }> = [
   { id: 'CANONICAL_A_POSE', label: 'Canonical A-Pose' },
+  { id: 'TAILORED_STAND', label: 'Tailored Stand' },
   { id: 'ARM_FORWARD_45', label: 'Arm Forward 45°' },
+  { id: 'RUNWAY_STRIDE', label: 'Runway Stride' },
   { id: 'SEATED_90', label: 'Seated 90°' }
 ];
 
@@ -162,7 +164,7 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
             aria-label="Avatar pose"
             data-testid="sim3d-pose-select"
             value={sim.poseId}
-            onChange={e => sim.setPoseId(e.target.value as AvatarPoseId)}
+            onChange={e => sim.setPoseId(e.target.value as ExtendedAvatarPoseId)}
             className="w-full px-2 py-1.5 text-xs bg-neutral-50 border border-neutral-300 rounded-xs text-neutral-900 focus:outline-none focus:border-neutral-900"
           >
             {POSE_OPTIONS.map(opt => (
