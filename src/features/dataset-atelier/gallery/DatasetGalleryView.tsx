@@ -23,6 +23,12 @@ import {
 } from '../domain/rules';
 import { useDatasetAtelier } from '../DatasetAtelierContext';
 import type { DatasetAtelierSubModuleId } from '../../admin/types';
+import { ATELIER_MEDIA } from '../../../design-system/atelier-media';
+import {
+  EvidenceTriadRing,
+  GarmentSilhouetteArt,
+  StudioVisualBanner
+} from '../../../design-system/atelier-visuals';
 
 export const DatasetGalleryView: React.FC<{
   readonly onOpenSubModule: (sub: DatasetAtelierSubModuleId) => void;
@@ -200,21 +206,14 @@ export const DatasetGalleryView: React.FC<{
 
       {/* Visual Gallery Grid */}
       {items.length === 0 ? (
-        <div className="p-12 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-center space-y-2.5">
-          <Camera className="w-8 h-8 mx-auto text-[var(--patroner-ink-muted)] opacity-45" />
-          <h2 className="font-serif text-xl font-semibold">No Matching Owned Garments</h2>
-          <p className="text-xs text-[var(--patroner-ink-muted)] max-w-md mx-auto">
-            Register real physical workshop garments and capture Front, Back, and Detail photos to
-            build PGQ-001 visually.
-          </p>
-          <button
-            type="button"
-            onClick={() => setCreateGarmentModalOpen(true)}
-            className="mt-1 px-4 py-2 rounded-xs bg-[var(--patroner-ink)] text-[var(--patroner-surface)] text-xs font-medium cursor-pointer"
-          >
-            + Register Garment
-          </button>
-        </div>
+        <StudioVisualBanner
+          imageSrc={ATELIER_MEDIA.captureStudio.src}
+          imageAlt={ATELIER_MEDIA.captureStudio.alt}
+          kicker="PGQ-001 · Lookbook Index"
+          title="Capture Your First Garment"
+          actionLabel="+ Register Garment"
+          onAction={() => setCreateGarmentModalOpen(true)}
+        />
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {items.map(garment => {
@@ -235,7 +234,7 @@ export const DatasetGalleryView: React.FC<{
                 }`}
               >
                 {/* Dominant Visual Frame */}
-                <div className="relative aspect-[4/3] bg-[var(--patroner-surface-muted)] border-b border-[var(--patroner-border)] overflow-hidden group">
+                <div className="relative aspect-[4/3] bg-[var(--patroner-surface-muted)] border-b border-[var(--patroner-border)] overflow-hidden group flex items-center justify-center">
                   {primary ? (
                     <img
                       src={primary.previewUrl}
@@ -244,10 +243,11 @@ export const DatasetGalleryView: React.FC<{
                       loading="lazy"
                     />
                   ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 text-[var(--patroner-ink-muted)]">
-                      <Camera className="w-7 h-7 opacity-40" />
-                      <span className="text-[10px] font-mono uppercase">No E1 Photo</span>
-                    </div>
+                    <GarmentSilhouetteArt
+                      category={garment.category}
+                      className="w-28 h-28 text-[var(--patroner-ink-muted)]"
+                      showGrid
+                    />
                   )}
 
                   <span className="absolute top-2 start-2 px-2 py-0.5 text-[10px] font-mono font-semibold bg-[var(--patroner-chrome-bg)]/85 text-[var(--patroner-chrome-ink)] rounded-xs">
@@ -306,41 +306,19 @@ export const DatasetGalleryView: React.FC<{
                     </p>
                   </div>
 
-                  {/* Unboxed Typographic E1/E2/E3 Summary */}
+                  {/* Visual Evidence Triad Ring + Unboxed Summary */}
                   <div className="flex items-center justify-between pt-2 border-t border-[var(--patroner-border)]">
-                    <div className="flex items-center gap-1.5 font-mono text-[10px] tabular-nums">
-                      <span
-                        className={
-                          summary.hasE1Verified
-                            ? 'text-[var(--patroner-status-ok-ink)] font-semibold'
-                            : 'text-[var(--patroner-ink-muted)]'
-                        }
-                      >
-                        E1 {summary.evidenceCount}
-                      </span>
-                      <span aria-hidden="true" className="text-[var(--patroner-border)]">
-                        ·
-                      </span>
-                      <span
-                        className={
-                          summary.hasE2HumanGroundTruth
-                            ? 'text-[var(--patroner-status-ok-ink)] font-semibold'
-                            : 'text-[var(--patroner-ink-muted)]'
-                        }
-                      >
-                        E2 {summary.hasE2HumanGroundTruth ? 'OK' : '—'}
-                      </span>
-                      <span aria-hidden="true" className="text-[var(--patroner-border)]">
-                        ·
-                      </span>
-                      <span
-                        className={
-                          summary.hasE3OriginalApprovedPattern
-                            ? 'text-[var(--patroner-status-ok-ink)] font-semibold'
-                            : 'text-[var(--patroner-ink-muted)]'
-                        }
-                      >
-                        E3 {summary.hasE3OriginalApprovedPattern ? 'OK' : '—'}
+                    <div className="flex items-center gap-2">
+                      <EvidenceTriadRing
+                        e1={summary.hasE1Verified}
+                        e2={summary.hasE2HumanGroundTruth}
+                        e3={summary.hasE3OriginalApprovedPattern}
+                        e2Pending={summary.adjudicationStatus === 'open'}
+                        size={26}
+                      />
+                      <span className="font-mono text-[10px] tabular-nums text-[var(--patroner-ink-muted)]">
+                        E1 {summary.evidenceCount} · E2 {summary.hasE2HumanGroundTruth ? 'OK' : '—'} · E3{' '}
+                        {summary.hasE3OriginalApprovedPattern ? 'OK' : '—'}
                       </span>
                     </div>
 

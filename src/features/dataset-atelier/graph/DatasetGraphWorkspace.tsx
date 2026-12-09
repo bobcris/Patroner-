@@ -36,6 +36,7 @@ import {
   Undo2,
   AlertCircle,
   CheckCircle2,
+  Layers,
   Scale,
   ArrowRight
 } from 'lucide-react';
@@ -51,6 +52,12 @@ import {
   validateBenchmarkPartitions,
   validateGraphConnection
 } from '../domain/rules';
+import {
+  computeGraphVisibilityFilter,
+  DEFAULT_GRAPH_LAYER_FILTERS,
+  type GraphLayerFilterKey,
+  type GraphLayerFilterState
+} from '../domain/workflow-ops';
 import {
   createGraphEdge,
   deleteGraphEdge,
@@ -82,7 +89,7 @@ function buildNodesAndEdges(
   });
   const resolvePos = (id: string) => savedPositions[id] ?? autoPos[id] ?? { x: 80, y: 80 };
 
-  const activeGarments = store.garments.filter(g => g.lifecycleState !== 'withdrawn');
+  const activeGarments = store.garments.filter(g => g.lifecycleState === 'active');
   const partCheck = validateBenchmarkPartitions(store, store.benchmarkPartitions);
   const eligibleCount = activeGarments.filter(
     g => summarizeGarmentEvidence(g, store).benchmarkEligible
@@ -390,6 +397,9 @@ const DatasetGraphWorkspaceInner: React.FC<DatasetGraphWorkspaceProps> = ({
   const [inspectorOpen, setInspectorOpen] = useState(
     () => (typeof window === 'undefined' ? true : window.innerWidth >= 1024)
   );
+  const [layerFilters, setLayerFilters] = useState<GraphLayerFilterState>(
+    DEFAULT_GRAPH_LAYER_FILTERS
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [activePreset, setActivePreset] = useState<GraphLayoutPreset>('hierarchical');
   const [pendingLayoutPreset, setPendingLayoutPreset] = useState<Exclude<
@@ -602,23 +612,40 @@ const DatasetGraphWorkspaceInner: React.FC<DatasetGraphWorkspaceProps> = ({
     [applyWorkspace, showNotice]
   );
 
-  // Keyboard shortcuts for graph-layout undo/redo & fit
+  // Keyboard shortcuts for graph-layout undo/redo, fit view (F), inspector toggle (I) & Escape
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (typeof e.key !== 'string') return;
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+      const lower = e.key.toLowerCase();
+      if ((e.metaKey || e.ctrlKey) && lower === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && lower === 'f') {
+        e.preventDefault();
+        void rf.fitView({ padding: 0.16, duration: 240 });
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && lower === 'i') {
+        e.preventDefault();
+        setInspectorOpen(v => !v);
       } else if (e.key === 'Escape') {
         setContextMenu(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo]);
+  }, [handleUndo, handleRedo, rf]);
+
+  const { visibleNodes, visibleEdges } = useMemo(
+    () => computeGraphVisibilityFilter(nodes, edges, layerFilters),
+    [nodes, edges, layerFilters]
+  );
+
+  const hasHiddenLayer = Object.values(layerFilters).some(v => !v);
+  const toggleLayerFilter = useCallback((key: GraphLayerFilterKey) => {
+    setLayerFilters(prev => ({ ...prev, [key]: !prev[key] }));
+  }, []);
 
   const matchingSearchNodes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -868,6 +895,62 @@ const DatasetGraphWorkspaceInner: React.FC<DatasetGraphWorkspaceProps> = ({
         </div>
       </div>
 
+      {/* Semantic Graph Layer Visibility Strip */}
+      <div
+        data-testid="graph-layer-filter-bar"
+        className="px-3 py-1.5 border-b border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--patroner-ink-muted)] inline-flex items-center gap-1 me-1">
+            <Layers className="w-3 h-3" aria-hidden="true" />
+            Layers
+          </span>
+          {(
+            [
+              ['collections', 'Collections'],
+              ['e1-evidence', 'E1 Photos'],
+              ['e2-reviews', 'E2 Reviews'],
+              ['e3-patterns', 'E3 Patterns'],
+              ['adjudication', 'Adjudication'],
+              ['governance', 'Governance']
+            ] as const
+          ).map(([key, label]) => {
+            const active = layerFilters[key];
+            return (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={active}
+                data-testid={`graph-layer-toggle-${key}`}
+                onClick={() => toggleLayerFilter(key)}
+                className={`px-2 py-0.5 rounded-xs border font-mono text-[10px] cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-[var(--patroner-surface)] text-[var(--patroner-ink)] border-[var(--patroner-ink)] font-medium'
+                    : 'bg-transparent text-[var(--patroner-ink-muted)] border-[var(--patroner-border)] line-through opacity-70 hover:opacity-100'
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+          {hasHiddenLayer && (
+            <button
+              type="button"
+              onClick={() => setLayerFilters(DEFAULT_GRAPH_LAYER_FILTERS)}
+              className="ms-1 text-[10px] font-mono underline underline-offset-2 text-[var(--patroner-ink-muted)] hover:text-[var(--patroner-ink)] cursor-pointer"
+            >
+              Show All
+            </button>
+          )}
+        </div>
+        <div className="font-mono text-[10px] tabular-nums text-[var(--patroner-ink-muted)] flex items-center gap-3">
+          <span>
+            {visibleNodes.length}/{nodes.length} nodes · {visibleEdges.length} edges
+          </span>
+          <span className="hidden md:inline">F: Fit · I: Inspector · Double-click garment: Dossier</span>
+        </div>
+      </div>
+
       {/* Confirmation Banner before overwriting manual graph layout */}
       {pendingLayoutPreset && (
         <div
@@ -905,8 +988,8 @@ const DatasetGraphWorkspaceInner: React.FC<DatasetGraphWorkspaceProps> = ({
           onClick={() => setContextMenu(null)}
         >
           <ReactFlow
-            nodes={nodes}
-            edges={edges}
+            nodes={[...visibleNodes]}
+            edges={[...visibleEdges]}
             nodeTypes={DATASET_GRAPH_NODE_TYPES}
             onNodesChange={onNodesChange}
             onNodeDragStart={onNodeDragStart}
@@ -920,6 +1003,11 @@ const DatasetGraphWorkspaceInner: React.FC<DatasetGraphWorkspaceProps> = ({
               else if (node.data.pattern) setSelectedGarmentId(node.data.pattern.garmentId);
               else if (node.data.annotation) setSelectedGarmentId(node.data.annotation.garmentId);
               else if (node.data.adjudication) setSelectedGarmentId(node.data.adjudication.garmentId);
+            }}
+            onNodeDoubleClick={(_e, node) => {
+              if (node.data.garment) {
+                openGarmentDossier(node.data.garment.id);
+              }
             }}
             onNodeContextMenu={(e, node) => {
               e.preventDefault();

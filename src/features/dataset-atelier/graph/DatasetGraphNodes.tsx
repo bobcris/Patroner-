@@ -30,6 +30,12 @@ import type {
   TechnicalPatternRecord
 } from '../domain/types';
 import { getCategoryTarget, type GarmentEvidenceSummary } from '../domain/rules';
+import {
+  EvidenceTriadRing,
+  GarmentSilhouetteArt,
+  RadialArcGauge,
+  SplitDistributionBar
+} from '../../../design-system/atelier-visuals';
 
 export interface DatasetNodeData extends Record<string, unknown> {
   readonly nodeKind: DatasetGraphNodeKind;
@@ -96,7 +102,6 @@ export const DatasetRootNode = memo(function DatasetRootNode({
   const zoom = useZoomLevel();
   const active = data.activeGarments ?? 0;
   const target = data.targetGarments ?? 70;
-  const pct = Math.min(100, Math.round((active / Math.max(1, target)) * 100));
 
   return (
     <div
@@ -114,30 +119,29 @@ export const DatasetRootNode = memo(function DatasetRootNode({
         </span>
         <span className="font-mono text-[10px] opacity-80">v{data.datasetVersion ?? '1.0'}</span>
       </div>
-      <div className="p-3 space-y-2">
-        <p className="font-serif text-sm font-semibold leading-tight text-[var(--patroner-ink)]">
-          {data.datasetName ?? 'PATRONER OWNED GARMENT BENCHMARK'}
-        </p>
-        <div className="space-y-1">
-          <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
-            <span className="text-[var(--patroner-ink-muted)]">Garments</span>
-            <span className="font-semibold">
-              {active} / {target}
-            </span>
-          </div>
-          <div className="h-1.5 w-full bg-[var(--patroner-surface-muted)] border border-[var(--patroner-border)] rounded-xs overflow-hidden">
-            <div
-              className="h-full bg-[var(--patroner-ink)] transition-all"
-              style={{ width: `${pct}%` }}
-            />
+      <div className="p-3 space-y-2.5">
+        <div className="flex items-center gap-3">
+          <RadialArcGauge
+            value={active}
+            max={target}
+            label=""
+            sublabel={`/${target}`}
+            size={56}
+            strokeWidth={4}
+          />
+          <div className="min-w-0 flex-1 space-y-1">
+            <p className="font-serif text-sm font-semibold leading-tight text-[var(--patroner-ink)]">
+              {data.datasetName ?? 'PGQ-001 Atelier'}
+            </p>
+            {zoom >= 0.72 && (
+              <div className="flex items-center gap-2 text-[10px] font-mono tabular-nums text-[var(--patroner-ink-muted)]">
+                <span>E1 {data.totalEvidenceImages ?? 0}</span>
+                <span aria-hidden="true">·</span>
+                <span>OK {data.eligibleGarments ?? 0}</span>
+              </div>
+            )}
           </div>
         </div>
-        {zoom >= 0.72 && (
-          <div className="flex items-center justify-between text-[10px] font-mono text-[var(--patroner-ink-muted)] pt-1 border-t border-[var(--patroner-border)]">
-            <span>E1 Photos: {data.totalEvidenceImages ?? 0}</span>
-            <span>Eligible: {data.eligibleGarments ?? 0}</span>
-          </div>
-        )}
       </div>
       <Handle type="source" position={Position.Right} id="out" />
     </div>
@@ -205,8 +209,8 @@ export const GarmentGraphNode = memo(function GarmentGraphNode({
     >
       <Handle type="target" position={Position.Left} id="in" />
 
-      {/* Visual Thumbnail Area */}
-      <div className="relative h-[112px] bg-[var(--patroner-surface-muted)] border-b border-[var(--patroner-border)] flex items-center justify-center overflow-hidden">
+      {/* Visual Thumbnail / Bespoke Couture Silhouette Area */}
+      <div className="relative h-[116px] bg-[var(--patroner-surface-muted)] border-b border-[var(--patroner-border)] flex items-center justify-center overflow-hidden">
         {data.primaryPhotoUrl ? (
           <img
             src={data.primaryPhotoUrl}
@@ -215,10 +219,11 @@ export const GarmentGraphNode = memo(function GarmentGraphNode({
             loading="lazy"
           />
         ) : (
-          <div className="flex flex-col items-center gap-1 text-[var(--patroner-ink-muted)]">
-            <Camera className="w-6 h-6 opacity-45" aria-hidden="true" />
-            <span className="text-[10px] font-mono uppercase tracking-wider">No E1 Photo</span>
-          </div>
+          <GarmentSilhouetteArt
+            category={garment.category}
+            className="w-24 h-24 text-[var(--patroner-ink-muted)]"
+            showGrid
+          />
         )}
         <span className="absolute top-1.5 start-1.5 px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-[var(--patroner-chrome-bg)]/85 text-[var(--patroner-chrome-ink)] rounded-xs">
           {cat.shortLabel}
@@ -231,34 +236,38 @@ export const GarmentGraphNode = memo(function GarmentGraphNode({
         />
       </div>
 
-      {/* Compact Identity & E1/E2/E3 Indicators */}
+      {/* Compact Identity & Visual Triad Ring */}
       <div className="p-2.5 space-y-2">
-        <div className="min-w-0">
-          <p className="font-mono text-[10px] text-[var(--patroner-ink-muted)] truncate">
-            {garment.id}
-          </p>
-          <p className="text-xs font-semibold text-[var(--patroner-ink)] truncate">
-            {garment.displayName}
-          </p>
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="font-mono text-[10px] text-[var(--patroner-ink-muted)] truncate">
+              {garment.id}
+            </p>
+            <p className="text-xs font-semibold text-[var(--patroner-ink)] truncate">
+              {garment.displayName}
+            </p>
+          </div>
+          <EvidenceTriadRing
+            e1={summary.hasE1Verified}
+            e2={summary.hasE2HumanGroundTruth}
+            e3={summary.hasE3OriginalApprovedPattern}
+            e2Pending={summary.adjudicationStatus === 'open'}
+            size={28}
+          />
         </div>
 
-        <div className="flex items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1">
-            <StatusPip label={`E1:${summary.evidenceCount}`} active={summary.hasE1Verified} />
-            <StatusPip
-              label="E2"
-              active={summary.hasE2HumanGroundTruth}
-              tone={summary.adjudicationStatus === 'open' ? 'warn' : 'ok'}
-            />
-            <StatusPip label="E3" active={summary.hasE3OriginalApprovedPattern} />
-          </div>
+        <div className="flex items-center justify-between gap-1.5 font-mono text-[10px] tabular-nums text-[var(--patroner-ink-muted)]">
+          <span>
+            E1:{summary.evidenceCount} · E2:{summary.hasE2HumanGroundTruth ? 'OK' : '—'} · E3:
+            {summary.hasE3OriginalApprovedPattern ? 'OK' : '—'}
+          </span>
           {summary.benchmarkEligible ? (
             <CheckCircle2
               className="w-3.5 h-3.5 text-[var(--patroner-status-ok-ink)] shrink-0"
               aria-label="Benchmark Eligible"
             />
           ) : (
-            <span className="text-[10px] font-mono text-[var(--patroner-ink-muted)]">
+            <span>
               {data.partition && data.partition !== 'unassigned' ? data.partition : 'draft'}
             </span>
           )}
@@ -532,7 +541,14 @@ export const BenchmarkGraphNode = memo(function BenchmarkGraphNode({
           Not Qualified
         </span>
       </div>
-      <div className="p-2.5 space-y-1.5 text-[10px] font-mono">
+      <div className="p-2.5 space-y-2 text-[10px] font-mono">
+        <SplitDistributionBar
+          development={counts.development ?? 0}
+          qualification={counts.qualification ?? 0}
+          holdout={counts.holdout ?? 0}
+          unassigned={counts.unassigned ?? 0}
+          compact
+        />
         <div className="grid grid-cols-3 gap-1 text-center">
           <div className="p-1 bg-[var(--patroner-surface-muted)] rounded-xs">
             <p className="text-[var(--patroner-ink-muted)]">DEV</p>
@@ -549,7 +565,7 @@ export const BenchmarkGraphNode = memo(function BenchmarkGraphNode({
         </div>
         <p className="text-[var(--patroner-ink-muted)] flex items-center gap-1">
           <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
-          Eligible garments: {data.eligibleGarments ?? 0}
+          Eligible: {data.eligibleGarments ?? 0}
         </p>
       </div>
     </div>
@@ -563,6 +579,7 @@ export const RightsProvenanceGraphNode = memo(function RightsProvenanceGraphNode
 }: NodeProps<DatasetFlowNode>) {
   const cleared = data.rightsClearedCount ?? 0;
   const total = data.totalActiveCount ?? 0;
+  const pct = total > 0 ? Math.min(100, Math.round((cleared / total) * 100)) : 0;
 
   return (
     <div
@@ -574,17 +591,22 @@ export const RightsProvenanceGraphNode = memo(function RightsProvenanceGraphNode
       }`}
     >
       <Handle type="target" position={Position.Left} id="in" />
-      <div className="p-2.5 space-y-1.5">
+      <div className="p-2.5 space-y-2">
         <div className="flex items-center justify-between gap-1 text-[10px] font-mono">
           <span className="inline-flex items-center gap-1 font-semibold">
             <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             Rights &amp; Provenance
           </span>
-          <StatusPip label={`${cleared}/${total}`} active={total > 0 && cleared === total} />
+          <span className="tabular-nums font-semibold">
+            {cleared}/{total}
+          </span>
         </div>
-        <p className="text-[11px] text-[var(--patroner-ink-muted)] leading-snug">
-          Project / workshop-owned physical garments · E1/E2/E3 separation enforced
-        </p>
+        <div className="h-1.5 w-full rounded-xs bg-[var(--patroner-surface-muted)] border border-[var(--patroner-border)] overflow-hidden">
+          <div
+            className="h-full bg-[var(--patroner-status-ok-ink)] transition-all"
+            style={{ width: `${pct}%` }}
+          />
+        </div>
       </div>
       <Handle type="source" position={Position.Right} id="out" />
     </div>

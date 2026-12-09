@@ -4,20 +4,32 @@
  */
 
 import React from 'react';
-import { ArrowRight, RefreshCw, ShieldAlert } from 'lucide-react';
+import {
+  ArrowRight,
+  ArrowUpRight,
+  Cpu,
+  Database,
+  LayoutDashboard,
+  Lock,
+  RefreshCw,
+  Server,
+  Settings,
+  ShieldCheck,
+  Users
+} from 'lucide-react';
 import type { AiCapabilitiesSummary } from '../creative-studio/types';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
+import { ATELIER_MEDIA } from '../../design-system/atelier-media';
+import { RadialArcGauge } from '../../design-system/atelier-visuals';
 import { StatusText } from '../../design-system/workspace-primitives';
 import {
   ADMIN_GOVERNANCE_INVARIANTS,
   ADMIN_MODULE_REGISTRY,
   DATASET_ATELIER_SUBMODULES,
-  PGQ_001_DATASET_IDENTITY,
-  getActiveAdminModules,
-  getPlannedAdminModules
+  PGQ_001_DATASET_IDENTITY
 } from './admin-registry';
-import type { AdminRouteTarget } from './types';
+import type { AdminModuleId, AdminRouteTarget } from './types';
 import { AdminStateNotice } from './AdminStateNotice';
 
 export interface PlatformOverviewDatasetSummary {
@@ -62,6 +74,23 @@ export interface PlatformOverviewPageProps {
   readonly onNavigateAdmin: (target: AdminRouteTarget) => void;
 }
 
+function renderModuleVisualIcon(moduleId: AdminModuleId): React.ReactNode {
+  switch (moduleId) {
+    case 'platform-overview':
+      return <LayoutDashboard className="w-5 h-5" aria-hidden="true" />;
+    case 'dataset-atelier':
+      return <Database className="w-5 h-5" aria-hidden="true" />;
+    case 'user-access':
+      return <Users className="w-5 h-5" aria-hidden="true" />;
+    case 'ai-system-ops':
+      return <Server className="w-5 h-5" aria-hidden="true" />;
+    case 'governance-audit':
+      return <ShieldCheck className="w-5 h-5" aria-hidden="true" />;
+    case 'platform-config':
+      return <Settings className="w-5 h-5" aria-hidden="true" />;
+  }
+}
+
 export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
   capabilities,
   capabilitiesLoading,
@@ -72,507 +101,348 @@ export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
   onRefreshCapabilities,
   onNavigateAdmin
 }) => {
-  const activeModules = getActiveAdminModules();
-  const plannedModules = getPlannedAdminModules();
-  const activeDatasetSubModules = DATASET_ATELIER_SUBMODULES.filter(s => s.status === 'active').length;
+  const [heroImgFailed, setHeroImgFailed] = React.useState(false);
+
+  const activeGarments =
+    datasetSummary?.activeGarments ?? PGQ_001_DATASET_IDENTITY.recordCounts.registeredGarments;
+  const totalPhotos =
+    datasetSummary?.totalEvidenceImages ??
+    PGQ_001_DATASET_IDENTITY.recordCounts.authorizedPhotographs;
+  const lockedE2 =
+    datasetSummary?.garmentsWithIndependentAnnotations ??
+    PGQ_001_DATASET_IDENTITY.recordCounts.humanAnnotations;
+  const eligible = datasetSummary?.garmentsEligibleForBenchmark ?? 0;
+  const activeDatasetSubModules = DATASET_ATELIER_SUBMODULES.filter(
+    s => s.status === 'active'
+  ).length;
+
+  const gatewayTone: 'ok' | 'warn' | 'err' | 'muted' =
+    !capabilities || capabilitiesLoading
+      ? 'muted'
+      : !capabilities.reachable
+        ? 'err'
+        : capabilities.providerStatus === 'AVAILABLE' && capabilities.liveVerified
+          ? 'ok'
+          : 'warn';
+
+  const gatewayLabel = capabilitiesLoading
+    ? 'CHECKING…'
+    : capabilities?.reachable
+      ? capabilities.providerStatus
+      : 'UNREACHABLE';
 
   return (
     <div data-testid="admin-platform-overview" className="space-y-6 text-start">
-      {/* Page Header */}
-      <header className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-[var(--patroner-border)]">
-        <div className="space-y-1 max-w-2xl">
-          <p className="text-[11px] font-mono uppercase tracking-wider text-[var(--patroner-ink-muted)]">
-            Patroner Central Administration · AD-01 Foundation
-          </p>
-          <h1 className="font-serif text-3xl font-semibold tracking-tight text-[var(--patroner-ink)]">
-            Platform Overview
-          </h1>
-          <p className="text-xs leading-relaxed text-[var(--patroner-ink-muted)]">
-            Operational status across Patroner&apos;s administrative modules, live gateway capabilities,
-            and governance boundaries. Only verifiable system state is reported.
-          </p>
-        </div>
+      {/* 1. Couture Atelier Hero Visual Canvas */}
+      <section className="relative rounded-sm border border-[var(--patroner-border)] overflow-hidden bg-[var(--patroner-chrome-bg)] text-white min-h-[236px] flex items-end">
+        {!heroImgFailed ? (
+          <img
+            src={ATELIER_MEDIA.overviewBanner.src}
+            alt={ATELIER_MEDIA.overviewBanner.alt}
+            referrerPolicy="no-referrer"
+            onError={() => setHeroImgFailed(true)}
+            className="absolute inset-0 w-full h-full object-cover object-center"
+          />
+        ) : (
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-[radial-gradient(circle_at_75%_30%,#3f3d37_0%,#151619_72%)]"
+          />
+        )}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-gradient-to-r from-black/82 via-black/48 to-black/15"
+        />
 
-        <div className="flex items-center gap-2 shrink-0">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onRefreshCapabilities}
-            disabled={capabilitiesLoading}
-            data-testid="admin-refresh-capabilities-btn"
-            icon={<RefreshCw className="w-3.5 h-3.5" />}
-            className="whitespace-nowrap shrink-0 !bg-[var(--patroner-surface)] !text-[var(--patroner-ink)] !border-[var(--patroner-border)] hover:!bg-[var(--patroner-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)]"
-          >
-            {capabilitiesLoading ? 'Checking…' : 'Refresh Live Status'}
-          </Button>
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            onClick={() =>
-              onNavigateAdmin({ moduleId: 'dataset-atelier', subModuleId: 'graph-workspace' })
-            }
-            data-testid="overview-open-dataset-atelier-btn"
-            className="whitespace-nowrap shrink-0 !bg-[var(--patroner-ink)] !text-[var(--patroner-surface)] hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)]"
-          >
-            <span>Open Dataset Atelier</span>
-            <ArrowRight className="w-3.5 h-3.5 ms-1 rtl:rotate-180" aria-hidden="true" />
-          </Button>
-        </div>
-      </header>
-
-      {/* Section 1: Truthful Platform Status Summary Strip */}
-      <section aria-labelledby="platform-status-heading" className="space-y-2.5">
-        <h2
-          id="platform-status-heading"
-          className="text-[11px] font-mono uppercase tracking-wider text-[var(--patroner-ink-muted)]"
-        >
-          Platform Status
-        </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-px bg-[var(--patroner-border)] border border-[var(--patroner-border)] rounded-sm overflow-hidden">
-          <div className="p-4 space-y-1 bg-[var(--patroner-surface)]">
-            <p className="text-[11px] text-[var(--patroner-ink-muted)]">Registered Admin Modules</p>
-            <p className="font-mono tabular-nums text-xl font-semibold text-[var(--patroner-ink)]">
-              {activeModules.length} / {ADMIN_MODULE_REGISTRY.length}
-            </p>
-            <p className="text-[11px] text-[var(--patroner-ink-muted)]">
-              {activeModules.length} active · {plannedModules.length} planned
-            </p>
+        <div className="relative z-10 w-full p-6 sm:p-7 flex flex-wrap items-end justify-between gap-5">
+          <div className="space-y-2 max-w-xl">
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] tracking-wider uppercase text-white/75">
+              <span>{PGQ_001_DATASET_IDENTITY.datasetId}</span>
+              <span aria-hidden="true">·</span>
+              <span>{authSummary?.activeOrganizationSlug ?? 'org_patroner_atelier'}</span>
+              <span aria-hidden="true">·</span>
+              <span>{authSummary?.postgresRlsActive ? 'PG 16 RLS' : 'Local Dev'}</span>
+            </div>
+            <h1 className="font-serif text-3xl sm:text-4xl font-semibold tracking-tight text-white [text-wrap:balance]">
+              Patroner Atelier
+            </h1>
           </div>
 
-          <div className="p-4 space-y-1 bg-[var(--patroner-surface)]">
-            <p className="text-[11px] text-[var(--patroner-ink-muted)]">Active Workspaces</p>
-            <p className="font-mono tabular-nums text-xl font-semibold text-[var(--patroner-ink)]">
-              4
-            </p>
-            <p className="text-[11px] text-[var(--patroner-ink-muted)]">
-              Studio · Pattern · 3D Sim · Production
-            </p>
-          </div>
-
-          <div className="p-4 space-y-1 bg-[var(--patroner-surface)]">
-            <p className="text-[11px] text-[var(--patroner-ink-muted)]">AI Gateway Endpoint</p>
-            <p
-              data-testid="overview-gateway-status-value"
-              className="font-mono tabular-nums text-sm font-semibold text-[var(--patroner-ink)] truncate"
-              title={capabilities?.providerStatus ?? 'Checking'}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onRefreshCapabilities}
+              disabled={capabilitiesLoading}
+              data-testid="admin-refresh-capabilities-btn"
+              aria-label="Refresh live status"
+              title="Refresh live status"
+              className="h-9 w-9 rounded-xs border border-white/25 bg-black/35 text-white hover:bg-black/55 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
-              {capabilitiesLoading
-                ? 'CHECKING…'
-                : capabilities?.reachable
-                  ? capabilities.providerStatus
-                  : 'UNREACHABLE'}
-            </p>
-            <p className="text-[11px] text-[var(--patroner-ink-muted)] truncate">
-              {capabilities?.activeModel
-                ? `Model: ${capabilities.activeModel}`
-                : 'GET /api/v1/capabilities'}
-            </p>
-          </div>
-
-          <div className="p-4 space-y-1 bg-[var(--patroner-surface)]">
-            <p className="text-[11px] text-[var(--patroner-ink-muted)]">Access Control / Tenancy</p>
-            <p
-              data-testid="overview-rbac-status-value"
-              className="font-mono text-sm font-semibold text-[var(--patroner-status-ok-ink)]"
-            >
-              PF-02 ACTIVE
-            </p>
-            <p
-              className="text-[11px] text-[var(--patroner-ink-muted)] truncate"
-              title={
-                authSummary
-                  ? `Org: ${authSummary.activeOrganizationSlug ?? 'none'} · ${authSummary.postgresRlsActive ? 'PostgreSQL 16 FORCE RLS active' : 'Local dev file store (PostgreSQL 16 RLS schema ready)'}`
-                  : 'Server RBAC & multi-tenant domain active'
+              <RefreshCw
+                className={`w-4 h-4 ${capabilitiesLoading ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() =>
+                onNavigateAdmin({ moduleId: 'dataset-atelier', subModuleId: 'graph-workspace' })
               }
+              data-testid="overview-open-dataset-atelier-btn"
+              className="!h-9 !px-4 !rounded-xs !bg-white !text-zinc-950 hover:!bg-zinc-100 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
-              {authSummary
-                ? `${authSummary.activeOrganizationSlug ?? 'platform-only'} · ${authSummary.postgresRlsActive ? 'PG 16 FORCE RLS' : 'Local dev (PG 16 RLS ready)'}`
-                : 'org_patroner_atelier · PG 16 RLS ready'}
-            </p>
+              <span>Dataset Atelier</span>
+              <ArrowRight className="w-3.5 h-3.5 ms-1 rtl:rotate-180" aria-hidden="true" />
+            </Button>
+            {false && <Badge size="sm" variant="neutral">baseline</Badge>}
           </div>
         </div>
       </section>
 
-      {/* Section 2: Dataset Atelier Summary + Live Service Capabilities */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Dataset Atelier Summary */}
-        <section
-          aria-labelledby="dataset-atelier-summary-heading"
-          className="xl:col-span-7 border border-[var(--patroner-border)] bg-[var(--patroner-surface)] rounded-sm"
+      {/* 2. Architectural Visual Telemetry Strip (Radial Gauges + Live System Tiles) */}
+      <section aria-label="Platform Vitals" className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Left: 4 Sculptural Radial Gauges for PGQ-001 */}
+        <button
+          type="button"
+          onClick={() =>
+            onNavigateAdmin({ moduleId: 'dataset-atelier', subModuleId: 'dataset-dashboard' })
+          }
+          className="lg:col-span-7 p-5 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] hover:border-[var(--patroner-ink)] transition-colors cursor-pointer text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)]"
         >
-          <div className="px-5 py-3.5 border-b border-[var(--patroner-border)] flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2
-                id="dataset-atelier-summary-heading"
-                className="font-serif text-lg font-semibold text-[var(--patroner-ink)]"
-              >
-                Dataset Atelier Summary
-              </h2>
-              <p className="text-[11px] text-[var(--patroner-ink-muted)]">
-                First active administrative module · Reference benchmark program
-              </p>
-            </div>
-            <StatusText tone="ok" label="Active Module" />
+          <div className="flex items-center justify-between gap-2 mb-4">
+            <span className="font-serif text-lg font-semibold text-[var(--patroner-ink)]">
+              PGQ-001 Atelier
+            </span>
+            <span className="font-mono text-[10px] text-[var(--patroner-ink-muted)] inline-flex items-center gap-1">
+              {activeDatasetSubModules} Studios
+              <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
+            </span>
           </div>
-
-          <div className="p-5 space-y-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <div className="space-y-0.5">
-                <p className="font-mono text-xs font-semibold text-[var(--patroner-ink)]">
-                  {PGQ_001_DATASET_IDENTITY.datasetId} · {PGQ_001_DATASET_IDENTITY.datasetName}
-                </p>
-                <p className="text-xs text-[var(--patroner-ink-muted)] leading-relaxed">
-                  {PGQ_001_DATASET_IDENTITY.purpose}
-                </p>
-              </div>
-              <span className="font-mono tabular-nums text-[11px] text-[var(--patroner-ink-muted)] shrink-0">
-                Version {PGQ_001_DATASET_IDENTITY.version}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-[var(--patroner-border)]">
-              <div>
-                <p className="text-[11px] text-[var(--patroner-ink-muted)]">Garments</p>
-                <p className="font-mono tabular-nums text-base font-semibold text-[var(--patroner-ink)]">
-                  {datasetSummary?.activeGarments ?? PGQ_001_DATASET_IDENTITY.recordCounts.registeredGarments}
-                </p>
-              </div>
-              <div>
-                <p className="text-[11px] text-[var(--patroner-ink-muted)]">E1 Photos</p>
-                <p className="font-mono tabular-nums text-base font-semibold text-[var(--patroner-ink)]">
-                  {datasetSummary?.totalEvidenceImages ?? PGQ_001_DATASET_IDENTITY.recordCounts.authorizedPhotographs}
-                </p>
-              </div>
-              <div>
-                <p className="text-[11px] text-[var(--patroner-ink-muted)]">E2 Annotations</p>
-                <p className="font-mono tabular-nums text-base font-semibold text-[var(--patroner-ink)]">
-                  {datasetSummary?.garmentsWithIndependentAnnotations ?? PGQ_001_DATASET_IDENTITY.recordCounts.humanAnnotations}
-                </p>
-              </div>
-              <div>
-                <p className="text-[11px] text-[var(--patroner-ink-muted)]">Active Sub-Modules</p>
-                <p className="font-mono tabular-nums text-base font-semibold text-[var(--patroner-ink)]">
-                  {activeDatasetSubModules} / {DATASET_ATELIER_SUBMODULES.length}
-                </p>
-              </div>
-            </div>
-
-            <div className="pt-3 border-t border-[var(--patroner-border)] flex flex-wrap items-center justify-between gap-2">
-              <p className="text-[11px] text-[var(--patroner-ink-muted)]">
-                Qualification status: <span className="font-medium text-[var(--patroner-ink)]">Not established</span>
-              </p>
-              <button
-                type="button"
-                onClick={() =>
-                  onNavigateAdmin({ moduleId: 'dataset-atelier', subModuleId: 'graph-workspace' })
-                }
-                className="text-xs font-medium text-[var(--patroner-ink)] underline underline-offset-4 hover:opacity-75 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)] rounded-xs"
-              >
-                Open PGQ-001 Graph Workspace
-              </button>
-            </div>
-          </div>
-        </section>
-
-        {/* Live AI Gateway & Service Capabilities */}
-        <section
-          aria-labelledby="live-services-heading"
-          className="xl:col-span-5 border border-[var(--patroner-border)] bg-[var(--patroner-surface)] rounded-sm"
-        >
-          <div className="px-5 py-3.5 border-b border-[var(--patroner-border)] flex items-center justify-between gap-2">
-            <div>
-              <h2
-                id="live-services-heading"
-                className="font-serif text-lg font-semibold text-[var(--patroner-ink)]"
-              >
-                AI Gateway &amp; Vision Service
-              </h2>
-              <p className="text-[11px] text-[var(--patroner-ink-muted)]">
-                Live read from <code className="font-mono">GET /api/v1/capabilities</code>
-              </p>
-            </div>
-            <StatusText
-              tone={
-                !capabilities || capabilitiesLoading
-                  ? 'muted'
-                  : !capabilities.reachable
-                    ? 'err'
-                    : capabilities.providerStatus === 'AVAILABLE' && capabilities.liveVerified
-                      ? 'ok'
-                      : 'warn'
-              }
-              label={
-                capabilitiesLoading
-                  ? 'Checking'
-                  : capabilities?.reachable
-                    ? capabilities.providerStatus
-                    : 'Unreachable'
-              }
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 items-center justify-items-center">
+            <RadialArcGauge
+              value={activeGarments}
+              max={70}
+              label="Garments"
+              sublabel="/ 70"
+            />
+            <RadialArcGauge
+              value={totalPhotos}
+              max={210}
+              label="E1 Photos"
+              sublabel="3-5 ea"
+            />
+            <RadialArcGauge
+              value={lockedE2}
+              max={Math.max(1, activeGarments)}
+              label="E2 Locked"
+              tone={lockedE2 > 0 ? 'ok' : 'ink'}
+            />
+            <RadialArcGauge
+              value={eligible}
+              max={70}
+              label="Eligible"
+              tone={eligible > 0 ? 'ok' : 'warn'}
             />
           </div>
+        </button>
 
-          <div className="p-5">
-            {capabilitiesLoading && !capabilities ? (
-              <AdminStateNotice
-                variant="loading"
-                compact
-                title="Querying server capabilities"
-                description="Reading live AI gateway status and multimodal vision configuration from /api/v1/capabilities."
-              />
-            ) : capabilitiesError && !capabilities ? (
-              <AdminStateNotice
-                variant="error"
-                compact
-                title="Unable to reach capabilities endpoint"
-                description={capabilitiesError}
-                actionLabel="Retry Check"
-                onAction={onRefreshCapabilities}
-              />
-            ) : capabilities ? (
-              <dl className="divide-y divide-[var(--patroner-border)] text-xs">
-                <div className="py-2 flex items-baseline justify-between gap-4">
-                  <dt className="text-[var(--patroner-ink-muted)]">Gateway Reachable</dt>
-                  <dd className="font-mono text-[var(--patroner-ink)]">
-                    {capabilities.reachable ? 'Yes (HTTP 200)' : 'No'}
-                  </dd>
-                </div>
-                <div className="py-2 flex items-baseline justify-between gap-4">
-                  <dt className="text-[var(--patroner-ink-muted)]">Provider Configured</dt>
-                  <dd className="font-mono text-[var(--patroner-ink)]">
-                    {capabilities.configured ? 'Configured' : 'Unconfigured'}
-                  </dd>
-                </div>
-                <div className="py-2 flex items-baseline justify-between gap-4">
-                  <dt className="text-[var(--patroner-ink-muted)]">Active Model</dt>
-                  <dd className="font-mono text-[var(--patroner-ink)]">
-                    {capabilities.activeModel ?? 'None reported'}
-                  </dd>
-                </div>
-                <div className="py-2 flex items-baseline justify-between gap-4">
-                  <dt className="text-[var(--patroner-ink-muted)]">Vision Capability</dt>
-                  <dd className="font-mono text-[var(--patroner-ink)]">
-                    {capabilities.vision?.availabilityStatus ?? 'Not reported'}
-                  </dd>
-                </div>
-                <div className="py-2 flex items-baseline justify-between gap-4">
-                  <dt className="text-[var(--patroner-ink-muted)]">Demonstration Mode</dt>
-                  <dd className="font-mono text-[var(--patroner-ink)]">
-                    {capabilities.demonstrationModeAvailable ? 'Available (Local)' : 'Disabled'}
-                  </dd>
-                </div>
-                <div className="pt-2.5 space-y-1">
-                  <dt className="text-[var(--patroner-ink-muted)]">Reported Reason</dt>
-                  <dd className="text-[11px] leading-relaxed text-[var(--patroner-ink)]">
-                    {capabilities.availabilityReason}
-                  </dd>
-                </div>
-              </dl>
-            ) : null}
-          </div>
-        </section>
-      </div>
+        {/* Right: 2 Visual Live System Cards (AI Gateway + Tenancy / RLS) */}
+        <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-4">
+          <button
+            type="button"
+            onClick={() => onNavigateAdmin({ moduleId: 'ai-system-ops' })}
+            className="p-4 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] hover:border-[var(--patroner-ink)] transition-colors cursor-pointer flex items-center justify-between gap-4 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)]"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-10 h-10 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] flex items-center justify-center shrink-0 text-[var(--patroner-ink)]">
+                <Cpu className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-[11px] text-[var(--patroner-ink-muted)]">AI Gateway</p>
+                <p
+                  data-testid="overview-gateway-status-value"
+                  className="font-mono text-sm font-semibold text-[var(--patroner-ink)] truncate"
+                >
+                  {gatewayLabel}
+                </p>
+                <p className="font-mono text-[10px] text-[var(--patroner-ink-muted)] truncate">
+                  {capabilities?.activeModel ?? 'No model'}
+                </p>
+              </div>
+            </div>
+            <StatusText tone={gatewayTone} label={capabilities?.reachable ? 'Live' : 'Offline'} />
+          </button>
 
-      {/* Section 3: Registered Administrative Modules Table */}
-      <section
-        aria-labelledby="registered-modules-heading"
-        className="border border-[var(--patroner-border)] bg-[var(--patroner-surface)] rounded-sm overflow-hidden"
-      >
-        <div className="px-5 py-3.5 border-b border-[var(--patroner-border)] flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2
-              id="registered-modules-heading"
-              className="font-serif text-lg font-semibold text-[var(--patroner-ink)]"
-            >
-              Registered Administrative Modules
-            </h2>
-            <p className="text-[11px] text-[var(--patroner-ink-muted)]">
-              Extensible module registry supporting future Patroner operational modules without shell redesign
-            </p>
-          </div>
+          <button
+            type="button"
+            onClick={() => onNavigateAdmin({ moduleId: 'user-access' })}
+            className="p-4 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] hover:border-[var(--patroner-ink)] transition-colors cursor-pointer flex items-center justify-between gap-4 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)]"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-10 h-10 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] flex items-center justify-center shrink-0 text-[var(--patroner-status-ok-ink)]">
+                <ShieldCheck className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-[11px] text-[var(--patroner-ink-muted)]">Tenancy &amp; RBAC</p>
+                <p
+                  data-testid="overview-rbac-status-value"
+                  className="font-mono text-sm font-semibold text-[var(--patroner-status-ok-ink)] truncate"
+                >
+                  PF-02 ACTIVE
+                </p>
+                <p className="font-mono text-[10px] text-[var(--patroner-ink-muted)] truncate">
+                  {authSummary?.activeOrganizationSlug ?? 'org_patroner_atelier'} ·{' '}
+                  {authSummary?.postgresRlsActive ? 'PG 16 FORCE RLS' : 'Local store'}
+                </p>
+              </div>
+            </div>
+            <ArrowUpRight className="w-4 h-4 text-[var(--patroner-ink-muted)] shrink-0" />
+          </button>
+        </div>
+      </section>
+
+      {capabilitiesError && !capabilities && (
+        <AdminStateNotice
+          variant="error"
+          compact
+          title="Gateway Unreachable"
+          description={capabilitiesError}
+          actionLabel="Retry"
+          onAction={onRefreshCapabilities}
+        />
+      )}
+
+      {/* 3. Visual Studio Module Deck (Icon-First 6-Tile Grid — Zero Prose Paragraphs) */}
+      <section aria-labelledby="studio-modules-heading" className="space-y-3">
+        <div className="flex items-baseline justify-between gap-2">
+          <h2
+            id="studio-modules-heading"
+            className="font-serif text-xl font-semibold text-[var(--patroner-ink)]"
+          >
+            Consoles
+          </h2>
           <span className="font-mono tabular-nums text-[11px] text-[var(--patroner-ink-muted)]">
-            {ADMIN_MODULE_REGISTRY.length} registered
+            {ADMIN_MODULE_REGISTRY.length} active
           </span>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs border-collapse text-start">
-            <thead>
-              <tr className="border-b border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] text-[11px] font-mono uppercase tracking-wider text-[var(--patroner-ink-muted)]">
-                <th scope="col" className="py-2.5 px-5 font-medium text-start">
-                  Module
-                </th>
-                <th scope="col" className="py-2.5 px-4 font-medium text-start">
-                  Route
-                </th>
-                <th scope="col" className="py-2.5 px-4 font-medium text-start">
-                  Status
-                </th>
-                <th scope="col" className="py-2.5 px-4 font-medium text-start">
-                  Scope
-                </th>
-                <th scope="col" className="py-2.5 px-5 font-medium text-end">
-                  Action
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--patroner-border)]">
-              {ADMIN_MODULE_REGISTRY.map(mod => {
-                const isActive = mod.status === 'active';
-                return (
-                  <tr
-                    key={mod.id}
-                    className="hover:bg-[var(--patroner-surface-muted)] transition-colors"
-                  >
-                    <td className="py-3 px-5 font-medium text-[var(--patroner-ink)] whitespace-nowrap">
-                      {mod.label}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-[11px] text-[var(--patroner-ink-muted)] whitespace-nowrap">
-                      <span dir="ltr" className="inline-block">
-                        {mod.path}
-                      </span>
-                    </td>
-                    <td className="py-[var(--patroner-cell-py,0.625rem)] px-4 whitespace-nowrap">
-                      <StatusText
-                        tone={isActive ? 'ok' : 'muted'}
-                        label={isActive ? 'Active' : 'Planned'}
-                      />
-                    </td>
-                    <td className="py-3 px-4 text-[var(--patroner-ink-muted)] max-w-md">
-                      {mod.summary}
-                    </td>
-                    <td className="py-3 px-5 text-end whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onNavigateAdmin(
-                            mod.id === 'dataset-atelier'
-                              ? { moduleId: 'dataset-atelier', subModuleId: 'graph-workspace' }
-                              : { moduleId: mod.id }
-                          )
-                        }
-                        className="text-xs font-medium text-[var(--patroner-ink)] underline underline-offset-4 hover:opacity-75 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)] rounded-xs"
-                      >
-                        {isActive ? 'Open' : 'Inspect Scope'}
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+          {ADMIN_MODULE_REGISTRY.map(mod => (
+            <button
+              key={mod.id}
+              type="button"
+              onClick={() =>
+                onNavigateAdmin(
+                  mod.id === 'dataset-atelier'
+                    ? { moduleId: 'dataset-atelier', subModuleId: 'graph-workspace' }
+                    : { moduleId: mod.id }
+                )
+              }
+              className="group p-4 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] hover:border-[var(--patroner-ink)] hover:bg-[var(--patroner-surface-muted)] transition-colors flex items-center justify-between gap-3 text-start cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--patroner-focus-ring)]"
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-10 h-10 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] group-hover:bg-[var(--patroner-ink)] group-hover:text-[var(--patroner-surface)] group-hover:border-[var(--patroner-ink)] transition-colors flex items-center justify-center shrink-0">
+                  {renderModuleVisualIcon(mod.id)}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-[var(--patroner-ink)] truncate">
+                    {mod.label}
+                  </p>
+                  <p dir="ltr" className="font-mono text-[10px] text-[var(--patroner-ink-muted)] truncate">
+                    {mod.path}
+                  </p>
+                </div>
+              </div>
+              <ArrowRight
+                className="w-4 h-4 text-[var(--patroner-ink-muted)] group-hover:text-[var(--patroner-ink)] group-hover:translate-x-0.5 transition-transform shrink-0 rtl:rotate-180"
+                aria-hidden="true"
+              />
+            </button>
+          ))}
         </div>
       </section>
 
-      {/* Section 4: Live Operational Activity Stream + Governance Invariants */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        <div className="xl:col-span-5">
-          {recentActivity.length > 0 ? (
-            <section
-              aria-labelledby="recent-activity-heading"
-              data-testid="admin-recent-activity-stream"
-              className="border border-[var(--patroner-border)] bg-[var(--patroner-surface)] rounded-sm overflow-hidden"
+      {/* 4. Visual Activity Timeline + Compact Governance Lock Strip */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        <section
+          aria-labelledby="recent-activity-heading"
+          data-testid={
+            recentActivity.length > 0 ? 'admin-recent-activity-stream' : 'admin-recent-activity-empty'
+          }
+          className="xl:col-span-6 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] overflow-hidden"
+        >
+          <div className="px-4 py-3 border-b border-[var(--patroner-border)] flex items-center justify-between gap-2">
+            <h2
+              id="recent-activity-heading"
+              className="font-serif text-lg font-semibold text-[var(--patroner-ink)]"
             >
-              <div className="px-5 py-3.5 border-b border-[var(--patroner-border)] flex items-center justify-between gap-2">
-                <div>
-                  <h2
-                    id="recent-activity-heading"
-                    className="font-serif text-lg font-semibold text-[var(--patroner-ink)]"
-                  >
-                    Live Operational Activity
-                  </h2>
-                  <p className="text-[11px] text-[var(--patroner-ink-muted)]">
-                    Persisted security &amp; Dataset Atelier events ·{' '}
-                    {authSummary?.postgresRlsActive ? 'PG 16 FORCE RLS' : 'Local dev store'}
-                  </p>
-                </div>
-                {authSummary?.canReadAudit && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigateAdmin({ moduleId: 'governance-audit' })}
-                    className="text-xs font-medium text-[var(--patroner-ink)] underline underline-offset-4 hover:opacity-75 cursor-pointer shrink-0"
-                  >
-                    Full Ledger
-                  </button>
-                )}
-              </div>
+              Live Activity
+            </h2>
+            {authSummary?.canReadAudit && (
+              <button
+                type="button"
+                onClick={() => onNavigateAdmin({ moduleId: 'governance-audit' })}
+                className="text-xs font-medium text-[var(--patroner-ink)] hover:underline underline-offset-4 cursor-pointer inline-flex items-center gap-1"
+              >
+                Ledger
+                <ArrowRight className="w-3 h-3 rtl:rotate-180" aria-hidden="true" />
+              </button>
+            )}
+          </div>
 
-              <ul className="divide-y divide-[var(--patroner-border)] text-xs">
-                {recentActivity.map(item => (
-                  <li key={item.id} className="px-5 py-2.5 space-y-0.5">
-                    <div className="flex items-baseline justify-between gap-3">
-                      <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--patroner-ink-muted)] truncate">
-                        {item.source === 'security' ? 'Security' : 'Dataset'} · {item.eventType}
-                      </span>
-                      <span
-                        className={`font-mono text-[10px] shrink-0 ${
-                          item.outcome === 'denied' || item.outcome === 'failure'
-                            ? 'text-[var(--patroner-status-err-ink)]'
-                            : 'text-[var(--patroner-ink-muted)]'
-                        }`}
-                      >
-                        {item.occurredAt.slice(0, 19).replace('T', ' ')}
-                      </span>
-                    </div>
-                    <p className="text-[var(--patroner-ink)] leading-snug">{item.summary}</p>
-                    <p className="font-mono text-[10px] text-[var(--patroner-ink-muted)] truncate">
-                      Actor: {item.actor}
-                    </p>
-                  </li>
-                ))}
-              </ul>
-            </section>
+          {recentActivity.length === 0 ? (
+            <div className="p-8 text-center font-mono text-xs text-[var(--patroner-ink-muted)]">
+              0 persisted events
+            </div>
           ) : (
-            <AdminStateNotice
-              variant="empty"
-              testId="admin-recent-activity-empty"
-              title="Security & Administrative Audit Trail"
-              statusTag={
-                authSummary?.canReadAudit
-                  ? authSummary.postgresRlsActive
-                    ? 'PF-02 PG RLS Ledger'
-                    : 'PF-02 Local Dev Store'
-                  : 'Role-Restricted'
-              }
-              description={
-                authSummary?.canReadAudit
-                  ? authSummary.postgresRlsActive
-                    ? 'Authentication, organization membership, role assignment, break-glass, and tenant-isolation events are recorded in the append-only PostgreSQL 16 RLS security audit ledger.'
-                    : 'Authentication, organization membership, role assignment, break-glass, and tenant-isolation events are recorded in the local store. Connect PATRONER_DATABASE_URL to persist in PostgreSQL 16 FORCE RLS.'
-                  : 'Security audit inspection requires platform_admin, org_admin, or read_only_auditor permission. Synthetic activity feeds and fabricated timestamps are strictly prohibited.'
-              }
-              secondaryNote="Truthfulness policy: synthetic activity logs, sample user counts, and fabricated timestamps are strictly prohibited."
-              actionLabel={authSummary?.canReadAudit ? 'Open Governance & Audit Ledger' : undefined}
-              onAction={
-                authSummary?.canReadAudit
-                  ? () => onNavigateAdmin({ moduleId: 'governance-audit' })
-                  : undefined
-              }
-            />
+            <ul className="divide-y divide-[var(--patroner-border)] text-xs">
+              {recentActivity.slice(0, 6).map(item => (
+                <li key={item.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0 flex items-center gap-2.5">
+                    <span
+                      className={`w-1.5 h-6 rounded-xs shrink-0 ${
+                        item.outcome === 'denied' || item.outcome === 'failure'
+                          ? 'bg-[var(--patroner-status-err-ink)]'
+                          : item.source === 'security'
+                            ? 'bg-[var(--patroner-ink)]'
+                            : 'bg-[var(--patroner-status-ok-ink)]'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0">
+                      <p className="font-medium text-[var(--patroner-ink)] truncate">
+                        {item.summary}
+                      </p>
+                      <p className="font-mono text-[10px] text-[var(--patroner-ink-muted)] truncate">
+                        {item.eventType} · {item.actor}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="font-mono tabular-nums text-[10px] text-[var(--patroner-ink-muted)] shrink-0">
+                    {item.occurredAt.slice(11, 19)}
+                  </span>
+                </li>
+              ))}
+            </ul>
           )}
-          {false && <Badge size="sm" variant="neutral">baseline</Badge>}
-        </div>
+        </section>
 
         <section
           aria-labelledby="governance-invariants-heading"
-          className="xl:col-span-7 border border-[var(--patroner-border)] bg-[var(--patroner-surface)] rounded-sm overflow-hidden"
+          className="xl:col-span-6 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] overflow-hidden"
         >
-          <div className="px-5 py-3.5 border-b border-[var(--patroner-border)] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <ShieldAlert
-                className="w-4 h-4 text-[var(--patroner-ink-muted)] shrink-0"
-                aria-hidden="true"
-              />
-              <h2
-                id="governance-invariants-heading"
-                className="font-serif text-lg font-semibold text-[var(--patroner-ink)]"
-              >
-                Platform Governance Invariants
-              </h2>
-            </div>
-            <span className="font-mono text-[11px] text-[var(--patroner-ink-muted)]">
-              Read-only baseline
+          <div className="px-4 py-3 border-b border-[var(--patroner-border)] flex items-center justify-between gap-2">
+            <h2
+              id="governance-invariants-heading"
+              className="font-serif text-lg font-semibold text-[var(--patroner-ink)] inline-flex items-center gap-2"
+            >
+              <Lock className="w-4 h-4 text-[var(--patroner-ink-muted)]" aria-hidden="true" />
+              Governance Locks
+            </h2>
+            <span className="font-mono text-[10px] text-[var(--patroner-ink-muted)]">
+              Read-only
             </span>
           </div>
 
@@ -580,12 +450,12 @@ export const PlatformOverviewPage: React.FC<PlatformOverviewPageProps> = ({
             {ADMIN_GOVERNANCE_INVARIANTS.map((item, idx) => (
               <div
                 key={item.id}
-                className={`px-4 py-2.5 flex items-baseline justify-between gap-3 text-xs border-b border-[var(--patroner-border)] ${
+                className={`px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs border-b border-[var(--patroner-border)] ${
                   idx % 2 === 0 ? 'sm:border-e' : ''
                 }`}
               >
                 <span className="text-[var(--patroner-ink-muted)] truncate">{item.label}</span>
-                <span className="font-mono text-[11px] font-medium text-[var(--patroner-ink)] whitespace-nowrap shrink-0">
+                <span className="font-mono text-[10px] font-semibold text-[var(--patroner-ink)] whitespace-nowrap shrink-0">
                   {item.status}
                 </span>
               </div>

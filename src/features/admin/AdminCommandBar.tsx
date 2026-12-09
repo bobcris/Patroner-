@@ -9,6 +9,8 @@ import {
   Database,
   FolderKanban,
   Moon,
+  Plus,
+  RefreshCw,
   Search,
   Shirt,
   SlidersHorizontal,
@@ -28,12 +30,16 @@ export interface AdminCommandBarProps {
   readonly onClose: () => void;
   readonly onNavigate: (target: AdminRouteTarget) => void;
   readonly onSelectGarment?: (garmentId: string) => void;
+  readonly onOpenGarmentDossier?: (garmentId: string) => void;
+  readonly onCreateGarment?: () => void;
+  readonly onCreateCollection?: () => void;
+  readonly onRefreshCapabilities?: () => void;
   readonly datasetWorkspace: DatasetAtelierWorkspacePayload | null;
 }
 
 interface CommandItem {
   readonly id: string;
-  readonly group: 'Modules' | 'Dataset Atelier' | 'Garments' | 'Collections' | 'Preferences';
+  readonly group: 'Quick Actions' | 'Modules' | 'Dataset Atelier' | 'Garments' | 'Collections' | 'Preferences';
   readonly label: string;
   readonly detail: string;
   readonly keywords: string;
@@ -45,6 +51,10 @@ export const AdminCommandBar: React.FC<AdminCommandBarProps> = ({
   onClose,
   onNavigate,
   onSelectGarment,
+  onOpenGarmentDossier,
+  onCreateGarment,
+  onCreateCollection,
+  onRefreshCapabilities,
   datasetWorkspace
 }) => {
   const [query, setQuery] = useState('');
@@ -62,6 +72,50 @@ export const AdminCommandBar: React.FC<AdminCommandBarProps> = ({
 
   const allItems = useMemo<readonly CommandItem[]>(() => {
     const items: CommandItem[] = [];
+
+    if (onCreateGarment) {
+      items.push({
+        id: 'action:new-garment',
+        group: 'Quick Actions',
+        label: 'Register New Owned Garment',
+        detail: 'PGQ-001 · Opens owned garment registration modal',
+        keywords: 'new register add create garment pgq-001 quick action',
+        onSelect: () => {
+          onNavigate({ moduleId: 'dataset-atelier', subModuleId: 'garment-registry' });
+          onCreateGarment();
+          onClose();
+        }
+      });
+    }
+
+    if (onCreateCollection) {
+      items.push({
+        id: 'action:new-collection',
+        group: 'Quick Actions',
+        label: 'Create New Garment Collection',
+        detail: 'PGQ-001 · Group garments by season or archive rack',
+        keywords: 'new create collection folder group quick action',
+        onSelect: () => {
+          onNavigate({ moduleId: 'dataset-atelier', subModuleId: 'garment-registry' });
+          onCreateCollection();
+          onClose();
+        }
+      });
+    }
+
+    if (onRefreshCapabilities) {
+      items.push({
+        id: 'action:refresh-capabilities',
+        group: 'Quick Actions',
+        label: 'Refresh AI Gateway & System Health',
+        detail: 'Re-query /api/v1/capabilities live server posture',
+        keywords: 'refresh reload capabilities health ai gateway status check',
+        onSelect: () => {
+          onRefreshCapabilities();
+          onClose();
+        }
+      });
+    }
 
     for (const mod of ADMIN_MODULE_REGISTRY) {
       items.push({
@@ -106,6 +160,7 @@ export const AdminCommandBar: React.FC<AdminCommandBarProps> = ({
           onSelect: () => {
             onSelectGarment?.(garment.id);
             onNavigate({ moduleId: 'dataset-atelier', subModuleId: 'garment-registry' });
+            onOpenGarmentDossier?.(garment.id);
             onClose();
           }
         });
@@ -155,7 +210,20 @@ export const AdminCommandBar: React.FC<AdminCommandBarProps> = ({
     );
 
     return items;
-  }, [datasetWorkspace, theme, density, onNavigate, onSelectGarment, onClose, toggleTheme, toggleDensity]);
+  }, [
+    datasetWorkspace,
+    theme,
+    density,
+    onNavigate,
+    onSelectGarment,
+    onOpenGarmentDossier,
+    onCreateGarment,
+    onCreateCollection,
+    onRefreshCapabilities,
+    onClose,
+    toggleTheme,
+    toggleDensity
+  ]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -170,6 +238,7 @@ export const AdminCommandBar: React.FC<AdminCommandBarProps> = ({
   if (!open) return null;
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (typeof e.key !== 'string') return;
     if (e.key === 'Escape') {
       e.preventDefault();
       onClose();
@@ -189,8 +258,13 @@ export const AdminCommandBar: React.FC<AdminCommandBarProps> = ({
     }
   };
 
-  const renderGroupIcon = (group: CommandItem['group']) => {
-    switch (group) {
+  const renderGroupIcon = (item: CommandItem) => {
+    if (item.id === 'action:refresh-capabilities') {
+      return <RefreshCw className="w-3.5 h-3.5 shrink-0 opacity-70" aria-hidden="true" />;
+    }
+    switch (item.group) {
+      case 'Quick Actions':
+        return <Plus className="w-3.5 h-3.5 shrink-0 opacity-70" aria-hidden="true" />;
       case 'Modules':
         return <ArrowRight className="w-3.5 h-3.5 shrink-0 opacity-70" aria-hidden="true" />;
       case 'Dataset Atelier':
@@ -269,7 +343,7 @@ export const AdminCommandBar: React.FC<AdminCommandBarProps> = ({
                     {item.id === 'pref:density' ? (
                       <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 opacity-70" aria-hidden="true" />
                     ) : (
-                      renderGroupIcon(item.group)
+                      renderGroupIcon(item)
                     )}
                     <span className="min-w-0">
                       <span className="block text-xs font-medium truncate">{item.label}</span>

@@ -10,11 +10,14 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
+  Eye,
   FileCode2,
   GitBranch,
   Maximize2,
   Plus,
+  Search,
   ShieldCheck,
   Sparkles,
   Upload,
@@ -34,6 +37,7 @@ import {
   REQUIRED_EVIDENCE_VIEWS,
   summarizeGarmentEvidence
 } from '../domain/rules';
+import { computePatternVaultSummary } from '../domain/workflow-ops';
 import {
   registerTechnicalPattern,
   requestGarmentAiSuggestion,
@@ -41,6 +45,8 @@ import {
   uploadEvidenceImages
 } from '../../../services/dataset-atelier/client';
 import { useDatasetAtelier } from '../DatasetAtelierContext';
+import { ATELIER_MEDIA } from '../../../design-system/atelier-media';
+import { StudioVisualBanner } from '../../../design-system/atelier-visuals';
 
 // ============================================================================
 // Visual Capture Studio + Zoomable E1 Image Inspector + Evidence Lineage
@@ -217,21 +223,14 @@ export const VisualCaptureAndEvidenceView: React.FC = () => {
       </header>
 
       {!selectedGarment || !summary ? (
-        <div className="p-10 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-center space-y-2">
-          <Camera className="w-8 h-8 mx-auto opacity-45" />
-          <p className="font-serif text-lg font-semibold">Select or Register a Garment First</p>
-          <p className="text-xs text-[var(--patroner-ink-muted)]">
-            Every E1 photograph must be linked to an owned garment record with provenance and
-            rights metadata.
-          </p>
-          <button
-            type="button"
-            onClick={() => setCreateGarmentModalOpen(true)}
-            className="mt-2 px-4 py-2 rounded-xs bg-[var(--patroner-ink)] text-[var(--patroner-surface)] text-xs font-medium cursor-pointer"
-          >
-            + Register Garment
-          </button>
-        </div>
+        <StudioVisualBanner
+          imageSrc={ATELIER_MEDIA.captureStudio.src}
+          imageAlt={ATELIER_MEDIA.captureStudio.alt}
+          kicker="E1 Studio · Front · Back · Detail"
+          title="Visual Capture Studio"
+          actionLabel="+ Register Garment"
+          onAction={() => setCreateGarmentModalOpen(true)}
+        />
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
           {/* Left Column: Capture Dropzone & Required-View Progress */}
@@ -723,6 +722,7 @@ export const TechnicalPatternVaultView: React.FC = () => {
     selectedGarment,
     selectedGarmentId,
     setSelectedGarmentId,
+    openGarmentDossier,
     applyWorkspace,
     showNotice
   } = useDatasetAtelier();
@@ -745,6 +745,7 @@ export const TechnicalPatternVaultView: React.FC = () => {
   const [authorityFilter, setAuthorityFilter] = useState<
     'all' | 'e3-ground-truth' | 'ai-reconstruction' | 'other-derived'
   >('all');
+  const [patternQuery, setPatternQuery] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   if (!workspace) return null;
@@ -753,15 +754,26 @@ export const TechnicalPatternVaultView: React.FC = () => {
   const patterns = selectedGarment
     ? workspace.store.technicalPatterns.filter(p => p.garmentId === selectedGarment.id)
     : [];
+  const vaultSummary = computePatternVaultSummary(patterns);
+  const normalizedPatternQuery = patternQuery.trim().toLowerCase();
   const filteredPatterns = patterns.filter(pat => {
-    if (authorityFilter === 'e3-ground-truth') return pat.isE3GroundTruth;
-    if (authorityFilter === 'ai-reconstruction') {
-      return pat.classification === 'ai-generated-reconstruction';
+    if (authorityFilter === 'e3-ground-truth' && !pat.isE3GroundTruth) return false;
+    if (
+      authorityFilter === 'ai-reconstruction' &&
+      pat.classification !== 'ai-generated-reconstruction'
+    ) {
+      return false;
     }
-    if (authorityFilter === 'other-derived') {
-      return !pat.isE3GroundTruth && pat.classification !== 'ai-generated-reconstruction';
+    if (
+      authorityFilter === 'other-derived' &&
+      (pat.isE3GroundTruth || pat.classification === 'ai-generated-reconstruction')
+    ) {
+      return false;
     }
-    return true;
+    if (!normalizedPatternQuery) return true;
+    return `${pat.originalFileName} ${pat.revision} ${pat.sourceFormat} ${pat.sourceAttribution} ${pat.sizeRange}`
+      .toLowerCase()
+      .includes(normalizedPatternQuery);
   });
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -816,40 +828,84 @@ export const TechnicalPatternVaultView: React.FC = () => {
             Technical Pattern Vault
           </h1>
         </div>
-        <select
-          aria-label="Select garment for Pattern Vault"
-          value={selectedGarmentId ?? ''}
-          onChange={e => setSelectedGarmentId(e.target.value || null)}
-          className="h-9 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-xs min-w-[220px]"
-        >
-          {activeGarments.length === 0 ? (
-            <option value="">No garments registered</option>
-          ) : (
-            activeGarments.map(g => (
-              <option key={g.id} value={g.id}>
-                {g.id} — {g.displayName}
-              </option>
-            ))
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Select garment for Pattern Vault"
+            value={selectedGarmentId ?? ''}
+            onChange={e => setSelectedGarmentId(e.target.value || null)}
+            className="h-9 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-xs min-w-[220px]"
+          >
+            {activeGarments.length === 0 ? (
+              <option value="">No garments registered</option>
+            ) : (
+              activeGarments.map(g => (
+                <option key={g.id} value={g.id}>
+                  {g.id} — {g.displayName}
+                </option>
+              ))
+            )}
+          </select>
+          {selectedGarment && (
+            <button
+              type="button"
+              data-testid="pattern-vault-open-dossier-btn"
+              onClick={() => openGarmentDossier(selectedGarment.id)}
+              className="h-9 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] hover:bg-[var(--patroner-surface-muted)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              Dossier
+            </button>
           )}
-        </select>
+        </div>
       </header>
 
-      {/* Authority Separation Banner */}
-      <div className="p-3 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] flex items-start gap-2.5 text-xs">
-        <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[var(--patroner-ink)]" />
-        <p className="text-[var(--patroner-ink-muted)] leading-relaxed">
-          <strong className="text-[var(--patroner-ink)]">Authority Boundary:</strong> Only records
-          classified as <em>Original Approved Production Pattern</em> qualify as{' '}
-          <code className="font-mono">E3_ORIGINAL_APPROVED</code> ground truth. AI-generated
-          reconstructions are permanently isolated as non-ground-truth derived artifacts. Untrusted
-          SVG/CAD files are never executed or rendered inline.
-        </p>
+      {/* Authority & Integrity Summary Strip */}
+      <div
+        data-testid="pattern-vault-summary-strip"
+        className="grid grid-cols-2 lg:grid-cols-4 gap-px bg-[var(--patroner-border)] border border-[var(--patroner-border)] rounded-sm overflow-hidden text-xs"
+      >
+        <div className="p-3 bg-[var(--patroner-surface)]">
+          <p className="text-[10px] font-mono uppercase text-[var(--patroner-ink-muted)]">
+            E3 Original Approved
+          </p>
+          <p className="font-mono text-lg font-semibold tabular-nums text-[var(--patroner-status-ok-ink)]">
+            {vaultSummary.e3OriginalApprovedCount}
+          </p>
+        </div>
+        <div className="p-3 bg-[var(--patroner-surface)]">
+          <p className="text-[10px] font-mono uppercase text-[var(--patroner-ink-muted)]">
+            AI Recon (Isolated)
+          </p>
+          <p className="font-mono text-lg font-semibold tabular-nums text-[var(--patroner-status-warn-ink)]">
+            {vaultSummary.aiReconstructionCount}
+          </p>
+        </div>
+        <div className="p-3 bg-[var(--patroner-surface)]">
+          <p className="text-[10px] font-mono uppercase text-[var(--patroner-ink-muted)]">
+            SHA-256 Verified Files
+          </p>
+          <p className="font-mono text-lg font-semibold tabular-nums">
+            {vaultSummary.shaVerifiedFileCount}
+          </p>
+        </div>
+        <div className="p-3 bg-[var(--patroner-surface)]">
+          <p className="text-[10px] font-mono uppercase text-[var(--patroner-ink-muted)]">
+            Metadata-Only Refs
+          </p>
+          <p className="font-mono text-lg font-semibold tabular-nums text-[var(--patroner-ink-muted)]">
+            {vaultSummary.metadataOnlyCount}
+          </p>
+        </div>
       </div>
 
       {!selectedGarment ? (
-        <div className="p-10 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-center text-xs text-[var(--patroner-ink-muted)]">
-          Register a garment first to attach original production patterns or derived references.
-        </div>
+        <StudioVisualBanner
+          imageSrc={ATELIER_MEDIA.patternTable.src}
+          imageAlt={ATELIER_MEDIA.patternTable.alt}
+          kicker="E3 Original Ground Truth · AI Recon Isolated"
+          title="Technical Pattern Vault"
+          compact
+        />
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
           {/* Registration Form */}
@@ -1057,15 +1113,9 @@ export const TechnicalPatternVaultView: React.FC = () => {
                 {(
                   [
                     ['all', `All (${patterns.length})`],
-                    ['e3-ground-truth', `E3 Ground Truth (${patterns.filter(p => p.isE3GroundTruth).length})`],
-                    [
-                      'ai-reconstruction',
-                      `AI Reconstructions (${patterns.filter(p => p.classification === 'ai-generated-reconstruction').length})`
-                    ],
-                    [
-                      'other-derived',
-                      `Other / Unverified (${patterns.filter(p => !p.isE3GroundTruth && p.classification !== 'ai-generated-reconstruction').length})`
-                    ]
+                    ['e3-ground-truth', `E3 Ground Truth (${vaultSummary.e3OriginalApprovedCount})`],
+                    ['ai-reconstruction', `AI Reconstructions (${vaultSummary.aiReconstructionCount})`],
+                    ['other-derived', `Other / Unverified (${vaultSummary.otherDerivedCount})`]
                   ] as const
                 ).map(([tabId, label]) => (
                   <button
@@ -1082,10 +1132,21 @@ export const TechnicalPatternVaultView: React.FC = () => {
                   </button>
                 ))}
               </div>
-              <span className="font-mono text-[10px] text-[var(--patroner-ink-muted)]">
-                externalCadInteroperabilityVerified: false · isCertified: false
-              </span>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 absolute start-2 top-1/2 -translate-y-1/2 text-[var(--patroner-ink-muted)] pointer-events-none" />
+                <input
+                  type="search"
+                  data-testid="pattern-vault-search-input"
+                  value={patternQuery}
+                  onChange={e => setPatternQuery(e.target.value)}
+                  placeholder="Filter filename, rev, format…"
+                  className="h-8 w-44 ps-7 pe-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-[11px]"
+                />
+              </div>
             </div>
+            <p className="font-mono text-[10px] text-[var(--patroner-ink-muted)]">
+              externalCadInteroperabilityVerified: false · isCertified: false
+            </p>
 
             {filteredPatterns.length === 0 ? (
               <div className="p-10 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-center space-y-1.5 text-xs">
@@ -1136,15 +1197,30 @@ export const TechnicalPatternVaultView: React.FC = () => {
                             {pat.sourceAttribution} · Sizes: {pat.sizeRange} ({pat.units})
                           </p>
                         </div>
-                        {pat.fileUrl && (
-                          <a
-                            href={pat.fileUrl}
-                            className="h-8 px-3 rounded-xs border border-[var(--patroner-border)] inline-flex items-center gap-1.5 hover:bg-[var(--patroner-surface-muted)]"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            Download File
-                          </a>
-                        )}
+                        <div className="flex items-center gap-1.5">
+                          {pat.sha256 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(pat.sha256!);
+                                showNotice('info', `Copied SHA-256 digest for ${pat.originalFileName}.`);
+                              }}
+                              className="h-8 px-2.5 rounded-xs border border-[var(--patroner-border)] inline-flex items-center gap-1 text-[11px] hover:bg-[var(--patroner-surface-muted)] cursor-pointer"
+                            >
+                              <Copy className="w-3 h-3" />
+                              SHA-256
+                            </button>
+                          )}
+                          {pat.fileUrl && (
+                            <a
+                              href={pat.fileUrl}
+                              className="h-8 px-3 rounded-xs border border-[var(--patroner-border)] inline-flex items-center gap-1.5 hover:bg-[var(--patroner-surface-muted)]"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              Download File
+                            </a>
+                          )}
+                        </div>
                       </div>
 
                       {pat.nativePreviewSupported && pat.fileUrl ? (

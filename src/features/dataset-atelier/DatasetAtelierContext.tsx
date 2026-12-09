@@ -96,8 +96,9 @@ export const DatasetAtelierProvider: React.FC<{
       const data = await fetchDatasetWorkspace();
       setWorkspace(data);
       setSelectedGarmentId(prev => {
-        if (prev && data.store.garments.some(g => g.id === prev)) return prev;
-        return data.store.garments[0]?.id ?? null;
+        const activeList = data.store.garments.filter(g => g.lifecycleState === 'active');
+        if (prev && activeList.some(g => g.id === prev)) return prev;
+        return activeList[0]?.id ?? null;
       });
     } catch (err) {
       setError(
@@ -125,8 +126,9 @@ export const DatasetAtelierProvider: React.FC<{
         if (controller.signal.aborted) return;
         setWorkspace(data);
         setSelectedGarmentId(prev => {
-          if (prev && data.store.garments.some(g => g.id === prev)) return prev;
-          return data.store.garments[0]?.id ?? null;
+          const activeList = data.store.garments.filter(g => g.lifecycleState === 'active');
+          if (prev && activeList.some(g => g.id === prev)) return prev;
+          return activeList[0]?.id ?? null;
         });
       })
       .catch(err => {
@@ -148,8 +150,9 @@ export const DatasetAtelierProvider: React.FC<{
     setWorkspace(next);
     setError(null);
     setSelectedGarmentId(prev => {
-      if (prev && next.store.garments.some(g => g.id === prev)) return prev;
-      return next.store.garments[0]?.id ?? null;
+      const activeList = next.store.garments.filter(g => g.lifecycleState === 'active');
+      if (prev && activeList.some(g => g.id === prev)) return prev;
+      return activeList[0]?.id ?? null;
     });
   }, []);
 

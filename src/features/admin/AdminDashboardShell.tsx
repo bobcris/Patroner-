@@ -98,7 +98,13 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
     switchOrganization,
     logout
   } = useAuthSession();
-  const { workspace: datasetWorkspace, setSelectedGarmentId } = useDatasetAtelier();
+  const {
+    workspace: datasetWorkspace,
+    setSelectedGarmentId,
+    openGarmentDossier,
+    setCreateGarmentModalOpen,
+    setCreateCollectionModalOpen
+  } = useDatasetAtelier();
   const { theme, toggleTheme } = useWorkspacePreferences();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [commandBarOpen, setCommandBarOpen] = useState(false);
@@ -792,6 +798,10 @@ const AdminDashboardShellInner: React.FC<AdminDashboardShellProps> = ({ onAnnoun
         onClose={() => setCommandBarOpen(false)}
         onNavigate={handleNavigate}
         onSelectGarment={garmentId => setSelectedGarmentId(garmentId)}
+        onOpenGarmentDossier={garmentId => openGarmentDossier(garmentId)}
+        onCreateGarment={() => setCreateGarmentModalOpen(true)}
+        onCreateCollection={() => setCreateCollectionModalOpen(true)}
+        onRefreshCapabilities={() => void loadCapabilities(undefined, true)}
         datasetWorkspace={datasetWorkspace}
       />
     </div>

@@ -6,13 +6,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Camera,
+  CheckCheck,
   CheckCircle2,
   ClipboardCheck,
+  Eye,
+  Filter,
   Lock,
   MapPin,
   Scale,
   ShieldAlert,
+  Trash2,
   UserCheck,
   ZoomIn,
   ZoomOut
@@ -32,6 +37,11 @@ import {
   createEmptyObservationMap
 } from '../domain/rules';
 import {
+  buildAcceptAllAgreedDecisions,
+  computeReviewQueue,
+  type ReviewQueueStage
+} from '../domain/workflow-ops';
+import {
   saveHumanAnnotation,
   saveReviewAssignment,
   submitAdjudication
@@ -39,6 +49,8 @@ import {
 import { fetchAdminUsers, type AuthUserSummary } from '../../../services/auth/client';
 import { useAuthSession } from '../../../state/AuthSessionContext';
 import { useDatasetAtelier } from '../DatasetAtelierContext';
+import { ATELIER_MEDIA } from '../../../design-system/atelier-media';
+import { StudioVisualBanner } from '../../../design-system/atelier-visuals';
 
 // ============================================================================
 // Human Annotation Workspace (Image-First + Region Markers + 20-Field Taxonomy)
@@ -50,6 +62,7 @@ export const AnnotationWorkspaceView: React.FC = () => {
     selectedGarment,
     selectedGarmentId,
     setSelectedGarmentId,
+    openGarmentDossier,
     applyWorkspace,
     showNotice
   } = useDatasetAtelier();
@@ -74,6 +87,7 @@ export const AnnotationWorkspaceView: React.FC = () => {
   const [zoomPct, setZoomPct] = useState(100);
   const [pinPlacementMode, setPinPlacementMode] = useState(false);
   const [pendingPinLabel, setPendingPinLabel] = useState('Visible seam / closure');
+  const [pendingPinFieldKey, setPendingPinFieldKey] = useState<AnnotationFieldKey | ''>('');
   const [saving, setSaving] = useState(false);
 
   const garmentImages = useMemo(() => {
@@ -145,10 +159,27 @@ export const AnnotationWorkspaceView: React.FC = () => {
       evidenceId: activeEvidence.id,
       xPct: Math.max(0, Math.min(100, xPct)),
       yPct: Math.max(0, Math.min(100, yPct)),
-      label: pendingPinLabel.trim() || 'Observed detail'
+      label: pendingPinLabel.trim() || 'Observed detail',
+      fieldKey: pendingPinFieldKey || undefined
     };
     setRegionMarkers(prev => [...prev, marker]);
     setPinPlacementMode(false);
+  };
+
+  const removeRegionMarker = (markerId: string) => {
+    if (!canEditAnnotation) return;
+    setRegionMarkers(prev => prev.filter(m => m.id !== markerId));
+  };
+
+  const jumpToNextIncompleteGroup = () => {
+    const nextIncomplete = ANNOTATION_TAXONOMY.find(
+      f => observations[f.key]?.status === 'unknown' && !observations[f.key]?.value
+    );
+    if (!nextIncomplete) {
+      showNotice('success', 'All 20 taxonomy fields have recorded observations or explicit statuses.');
+      return;
+    }
+    setActiveGroup(nextIncomplete.group);
   };
 
   const handlePersist = async (action: 'save-draft' | 'submit' | 'create-revision') => {
@@ -214,6 +245,18 @@ export const AnnotationWorkspaceView: React.FC = () => {
             )}
           </select>
 
+          {selectedGarment && (
+            <button
+              type="button"
+              data-testid="annotation-open-dossier-btn"
+              onClick={() => openGarmentDossier(selectedGarment.id)}
+              className="h-9 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] hover:bg-[var(--patroner-surface-muted)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              Dossier
+            </button>
+          )}
+
           {/* Server-Derived Authenticated Reviewer Identity Badge (no client role switching) */}
           <div
             data-testid="annotation-authenticated-slot-badge"
@@ -229,36 +272,36 @@ export const AnnotationWorkspaceView: React.FC = () => {
         </div>
       </header>
 
-      {/* PF-02 Server-Enforced Blind Dual-Review Isolation Banner */}
-      <div className="px-3.5 py-2.5 rounded-xs border border-[var(--patroner-status-ok-border)] bg-[var(--patroner-status-ok-bg)] text-[var(--patroner-status-ok-ink)] text-[11px] flex items-start gap-2">
-        <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-        <span>
-          <strong>Server-Enforced Blind Dual-Review Isolation:</strong> Reviewer slot and
-          attribution are derived exclusively from your authenticated session. Peer drafts,
-          unsubmitted peer reviews, E3 original patterns, AI suggestions, and audit logs are hidden
-          server-side. (
-          {postgresRlsActive
-            ? 'PF-02 PostgreSQL FORCE RLS multi-tenant isolation active.'
-            : 'Local development file mode; PostgreSQL FORCE RLS enforced when database URL is configured.'}
-          )
+      {/* Compact Blind Dual-Review Status Strip */}
+      <div className="px-3.5 py-2 rounded-xs border border-[var(--patroner-status-ok-border)] bg-[var(--patroner-status-ok-bg)] text-[var(--patroner-status-ok-ink)] text-[11px] flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-2 font-medium">
+          <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+          Blind Dual-Review Isolation Active
+        </span>
+        <span className="font-mono text-[10px]">
+          {postgresRlsActive ? 'PG 16 FORCE RLS' : 'Local Dev'}
         </span>
       </div>
 
       {selectedGarment && (!activeSlot || !isAssignedToActiveSlot) && (
         <div
           data-testid="annotation-assignment-warning"
-          className="px-3.5 py-2.5 rounded-xs border border-[var(--patroner-status-warn-border)] bg-[var(--patroner-status-warn-bg)] text-[var(--patroner-status-warn-ink)] text-xs"
+          className="px-3.5 py-2 rounded-xs border border-[var(--patroner-status-warn-border)] bg-[var(--patroner-status-warn-bg)] text-[var(--patroner-status-warn-ink)] text-xs"
         >
           {!activeSlot
-            ? 'Your authenticated account does not hold the reviewer_a or reviewer_b role. Annotation submission is restricted to assigned human reviewers.'
-            : `You are not currently assigned to ${activeSlot} for ${selectedGarment.id}. Ask a Dataset Administrator to assign your account in Review & Adjudication before annotating.`}
+            ? 'Requires reviewer_a or reviewer_b role.'
+            : `Not assigned to ${activeSlot} for ${selectedGarment.id}.`}
         </div>
       )}
 
       {!selectedGarment ? (
-        <div className="p-10 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-center text-xs text-[var(--patroner-ink-muted)]">
-          Register a garment and upload E1 photographs to start human annotation.
-        </div>
+        <StudioVisualBanner
+          imageSrc={ATELIER_MEDIA.drapeReview.src}
+          imageAlt={ATELIER_MEDIA.drapeReview.alt}
+          kicker="E2 Human Ground Truth · 20-Field Couture Taxonomy"
+          title="Annotation Studio"
+          compact
+        />
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
           {/* Left: Image-First Zoomable Evidence & Region Marker Canvas */}
@@ -302,7 +345,7 @@ export const AnnotationWorkspaceView: React.FC = () => {
             </div>
 
             {pinPlacementMode && (
-              <div className="px-4 py-2 bg-[var(--patroner-surface-muted)] border-b border-[var(--patroner-border)] flex items-center gap-2 text-xs">
+              <div className="px-4 py-2 bg-[var(--patroner-surface-muted)] border-b border-[var(--patroner-border)] flex flex-wrap items-center gap-2 text-xs">
                 <span className="text-[11px] text-[var(--patroner-ink-muted)] shrink-0">
                   Pin Label:
                 </span>
@@ -310,8 +353,23 @@ export const AnnotationWorkspaceView: React.FC = () => {
                   type="text"
                   value={pendingPinLabel}
                   onChange={e => setPendingPinLabel(e.target.value)}
-                  className="flex-1 h-7 px-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-xs"
+                  className="flex-1 min-w-[140px] h-7 px-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-xs"
                 />
+                <select
+                  aria-label="Associate pin with taxonomy field"
+                  value={pendingPinFieldKey}
+                  onChange={e =>
+                    setPendingPinFieldKey(e.target.value as AnnotationFieldKey | '')
+                  }
+                  className="h-7 px-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-[11px]"
+                >
+                  <option value="">Any field</option>
+                  {ANNOTATION_TAXONOMY.map(f => (
+                    <option key={f.key} value={f.key}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
               </div>
             )}
 
@@ -367,6 +425,53 @@ export const AnnotationWorkspaceView: React.FC = () => {
                       </button>
                     ))}
                   </div>
+                  {regionMarkers.length > 0 && (
+                    <div
+                      data-testid="annotation-region-pins-list"
+                      className="pt-2 border-t border-[var(--patroner-border)] space-y-1.5 text-xs"
+                    >
+                      <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--patroner-ink-muted)]">
+                        Placed Region Pins ({regionMarkers.length})
+                      </p>
+                      <ul className="space-y-1 max-h-32 overflow-y-auto">
+                        {regionMarkers.map((m, idx) => {
+                          const img = garmentImages.find(i => i.id === m.evidenceId);
+                          return (
+                            <li
+                              key={m.id}
+                              className="px-2 py-1 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] flex items-center justify-between gap-2"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setSelectedEvidenceId(m.evidenceId)}
+                                className="min-w-0 text-start truncate hover:underline cursor-pointer"
+                              >
+                                <span className="font-mono text-[10px] text-[var(--patroner-ink-muted)] me-1.5">
+                                  #{idx + 1} {img?.viewType ?? 'view'} ({m.xPct}%, {m.yPct}%)
+                                </span>
+                                <span className="font-medium">{m.label}</span>
+                                {m.fieldKey && (
+                                  <span className="ms-1.5 font-mono text-[10px] text-[var(--patroner-ink-muted)]">
+                                    · {m.fieldKey}
+                                  </span>
+                                )}
+                              </button>
+                              {canEditAnnotation && (
+                                <button
+                                  type="button"
+                                  aria-label={`Remove pin ${m.label}`}
+                                  onClick={() => removeRegionMarker(m.id)}
+                                  className="h-6 w-6 rounded-xs flex items-center justify-center text-[var(--patroner-ink-muted)] hover:text-[var(--patroner-status-err-ink)] cursor-pointer shrink-0"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
                 </>
               ) : (
                 <div className="h-[260px] flex flex-col items-center justify-center text-xs text-[var(--patroner-ink-muted)] gap-1.5">
@@ -380,13 +485,23 @@ export const AnnotationWorkspaceView: React.FC = () => {
           {/* Right: Structured 20-Field Taxonomy Inspector */}
           <section className="xl:col-span-6 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] overflow-hidden text-xs">
             <div className="px-4 py-3 border-b border-[var(--patroner-border)] flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="h-8 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] font-medium inline-flex items-center">
                   {user?.displayName ?? 'Authenticated Reviewer'}
                 </span>
-                <span className="font-mono text-[11px] text-[var(--patroner-ink-muted)]">
+                <span className="font-mono text-[11px] tabular-nums text-[var(--patroner-ink-muted)]">
                   {completedCount}/{ANNOTATION_TAXONOMY.length} recorded
                 </span>
+                {completedCount < ANNOTATION_TAXONOMY.length && (
+                  <button
+                    type="button"
+                    data-testid="annotation-next-incomplete-btn"
+                    onClick={jumpToNextIncompleteGroup}
+                    className="text-[11px] underline underline-offset-2 text-[var(--patroner-ink-muted)] hover:text-[var(--patroner-ink)] cursor-pointer"
+                  >
+                    Next incomplete
+                  </button>
+                )}
               </div>
 
               {isLocked ? (
@@ -616,6 +731,7 @@ export const ReviewAdjudicationView: React.FC = () => {
     selectedGarment,
     selectedGarmentId,
     setSelectedGarmentId,
+    openGarmentDossier,
     applyWorkspace,
     showNotice
   } = useDatasetAtelier();
@@ -631,6 +747,11 @@ export const ReviewAdjudicationView: React.FC = () => {
   const [decisions, setDecisions] = useState<
     Partial<Record<AnnotationFieldKey, Omit<AdjudicatedFieldDecision, 'fieldKey'>>>
   >({});
+  const [queueFilter, setQueueFilter] = useState<'all' | ReviewQueueStage>('all');
+  const [conflictsOnly, setConflictsOnly] = useState(false);
+  const [synthesizingField, setSynthesizingField] = useState<AnnotationFieldKey | null>(null);
+  const [synthValue, setSynthValue] = useState('');
+  const [synthNote, setSynthNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -763,6 +884,25 @@ export const ReviewAdjudicationView: React.FC = () => {
     }
   };
 
+  const reviewQueue = computeReviewQueue(workspace.store);
+  const filteredQueueItems =
+    queueFilter === 'all'
+      ? reviewQueue.items
+      : reviewQueue.items.filter(item => item.stage === queueFilter);
+
+  const handleAcceptAllAgreed = () => {
+    if (!comparison) return;
+    const { nextDecisions, acceptedCount } = buildAcceptAllAgreedDecisions(
+      comparison.fields,
+      decisions
+    );
+    setDecisions(nextDecisions);
+    showNotice(
+      'info',
+      `Accepted ${acceptedCount} unanimously agreed field(s); conflicts remain untouched for explicit resolution.`
+    );
+  };
+
   return (
     <div data-testid="review-adjudication-view" className="space-y-5 text-start">
       <header className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-[var(--patroner-border)]">
@@ -774,28 +914,131 @@ export const ReviewAdjudicationView: React.FC = () => {
             Review &amp; Adjudication
           </h1>
         </div>
-        <select
-          aria-label="Select garment for adjudication"
-          value={selectedGarmentId ?? ''}
-          onChange={e => setSelectedGarmentId(e.target.value || null)}
-          className="h-9 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-xs min-w-[220px]"
-        >
-          {activeGarments.length === 0 ? (
-            <option value="">No garments registered</option>
-          ) : (
-            activeGarments.map(g => (
-              <option key={g.id} value={g.id}>
-                {g.id} — {g.displayName}
-              </option>
-            ))
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Select garment for adjudication"
+            value={selectedGarmentId ?? ''}
+            onChange={e => setSelectedGarmentId(e.target.value || null)}
+            className="h-9 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-xs min-w-[220px]"
+          >
+            {activeGarments.length === 0 ? (
+              <option value="">No garments registered</option>
+            ) : (
+              activeGarments.map(g => (
+                <option key={g.id} value={g.id}>
+                  {g.id} — {g.displayName}
+                </option>
+              ))
+            )}
+          </select>
+          {selectedGarment && (
+            <button
+              type="button"
+              data-testid="adjudication-open-dossier-btn"
+              onClick={() => openGarmentDossier(selectedGarment.id)}
+              className="h-9 px-2.5 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] hover:bg-[var(--patroner-surface-muted)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              Dossier
+            </button>
           )}
-        </select>
+        </div>
       </header>
 
-      {!selectedGarment ? (
-        <div className="p-10 rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-center text-xs text-[var(--patroner-ink-muted)]">
-          Register a garment and complete independent Reviewer A &amp; B submissions to adjudicate.
+      {/* Interactive E2 Review Queue Triage Panel */}
+      <section
+        data-testid="adjudication-review-queue"
+        className="rounded-sm border border-[var(--patroner-border)] bg-[var(--patroner-surface)] overflow-hidden text-xs"
+      >
+        <div className="px-4 py-2.5 border-b border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold">E2 Review &amp; Adjudication Queue</span>
+          <div className="flex flex-wrap items-center gap-1 font-mono text-[10px]">
+            {(
+              [
+                ['all', `All (${reviewQueue.totalActive})`],
+                ['ready-to-adjudicate', `Ready (${reviewQueue.counts['ready-to-adjudicate']})`],
+                ['awaiting-reviews', `Awaiting (${reviewQueue.counts['awaiting-reviews']})`],
+                ['needs-assignment', `Unassigned (${reviewQueue.counts['needs-assignment']})`],
+                ['adjudicated', `Locked (${reviewQueue.counts.adjudicated})`]
+              ] as const
+            ).map(([stage, label]) => (
+              <button
+                key={stage}
+                type="button"
+                data-testid={`review-queue-filter-${stage}`}
+                onClick={() => setQueueFilter(stage)}
+                className={`px-2 py-0.5 rounded-xs border cursor-pointer transition-colors ${
+                  queueFilter === stage
+                    ? 'bg-[var(--patroner-ink)] text-[var(--patroner-surface)] border-[var(--patroner-ink)]'
+                    : 'bg-[var(--patroner-surface)] text-[var(--patroner-ink-muted)] border-[var(--patroner-border)] hover:text-[var(--patroner-ink)]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
+        {filteredQueueItems.length === 0 ? (
+          <p className="px-4 py-3 text-[11px] text-[var(--patroner-ink-muted)]">
+            {reviewQueue.totalActive === 0
+              ? '0 active garments in PGQ-001. Register a garment to enter the dual-review pipeline.'
+              : 'No garments in this queue stage.'}
+          </p>
+        ) : (
+          <ul className="divide-y divide-[var(--patroner-border)] max-h-44 overflow-y-auto">
+            {filteredQueueItems.map(item => {
+              const isSelected = item.garmentId === selectedGarmentId;
+              return (
+                <li key={item.garmentId}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedGarmentId(item.garmentId)}
+                    className={`w-full px-4 py-2 text-start flex flex-wrap items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'bg-[var(--patroner-surface-muted)] font-medium'
+                        : 'hover:bg-[var(--patroner-surface-muted)]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono text-[10px] text-[var(--patroner-ink-muted)]">
+                        {item.garmentId}
+                      </span>
+                      <span className="truncate">{item.displayName}</span>
+                    </span>
+                    <span className="flex items-center gap-3 font-mono text-[10px] text-[var(--patroner-ink-muted)] shrink-0">
+                      <span>
+                        A:{item.reviewerASubmitted ? 'OK' : item.reviewerAAssigned ? 'ASGN' : '—'} · B:
+                        {item.reviewerBSubmitted ? 'OK' : item.reviewerBAssigned ? 'ASGN' : '—'}
+                      </span>
+                      <span
+                        className={
+                          item.stage === 'ready-to-adjudicate'
+                            ? 'text-[var(--patroner-status-warn-ink)] font-semibold'
+                            : item.stage === 'adjudicated'
+                              ? 'text-[var(--patroner-status-ok-ink)] font-semibold'
+                              : ''
+                        }
+                      >
+                        {item.nextStepLabel}
+                      </span>
+                      <ArrowRight className="w-3 h-3 rtl:rotate-180" />
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      {!selectedGarment ? (
+        <StudioVisualBanner
+          imageSrc={ATELIER_MEDIA.drapeReview.src}
+          imageAlt={ATELIER_MEDIA.drapeReview.alt}
+          kicker="Dual Independent Review · 3-Person Consensus Sign-Off"
+          title="Adjudication Studio"
+          compact
+        />
       ) : (
         <>
           {/* Reviewer Assignment Strip (User-ID Bound, OD-04 Enforced) */}
@@ -904,6 +1147,29 @@ export const ReviewAdjudicationView: React.FC = () => {
                 </div>
               </div>
 
+              {/* Adjudicator Bulk Triage Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <label className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[var(--patroner-ink-muted)] cursor-pointer select-none">
+                  <Filter className="w-3.5 h-3.5" aria-hidden="true" />
+                  <input
+                    type="checkbox"
+                    checked={conflictsOnly}
+                    onChange={e => setConflictsOnly(e.target.checked)}
+                  />
+                  <span>Show disagreements &amp; missing only</span>
+                </label>
+                <button
+                  type="button"
+                  disabled={!canAdjudicate || comparison.agreedCount === 0}
+                  data-testid="adjudication-accept-agreed-btn"
+                  onClick={handleAcceptAllAgreed}
+                  className="h-8 px-3 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] hover:bg-[var(--patroner-surface-muted)] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                >
+                  <CheckCheck className="w-3.5 h-3.5" />
+                  Accept All Agreed ({comparison.agreedCount})
+                </button>
+              </div>
+
               <div className="border border-[var(--patroner-border)] bg-[var(--patroner-surface)] rounded-sm overflow-x-auto">
                 <table className="w-full text-xs border-collapse text-start">
                   <thead>
@@ -916,7 +1182,9 @@ export const ReviewAdjudicationView: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--patroner-border)]">
-                    {comparison.fields.map(row => {
+                    {comparison.fields
+                      .filter(row => !conflictsOnly || row.outcome !== 'agreed')
+                      .map(row => {
                       const decision =
                         decisions[row.fieldKey] ?? existingAdj?.decisions[row.fieldKey];
                       const badgeCls =
@@ -1008,7 +1276,59 @@ export const ReviewAdjudicationView: React.FC = () => {
                               >
                                 Unknown
                               </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSynthesizingField(
+                                    synthesizingField === row.fieldKey ? null : row.fieldKey
+                                  );
+                                  setSynthValue(decision?.finalValue ?? row.reviewerA.value ?? '');
+                                  setSynthNote(decision?.justification ?? '');
+                                }}
+                                className={`px-2 py-0.5 rounded-xs border text-[10px] font-mono cursor-pointer ${
+                                  decision?.resolutionSource === 'synthesized'
+                                    ? 'bg-[var(--patroner-ink)] text-[var(--patroner-surface)] border-[var(--patroner-ink)]'
+                                    : 'border-[var(--patroner-border)]'
+                                }`}
+                              >
+                                Synthesize
+                              </button>
                             </div>
+                            {synthesizingField === row.fieldKey && (
+                              <div className="mt-2 p-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface-muted)] space-y-1.5">
+                                <input
+                                  type="text"
+                                  value={synthValue}
+                                  onChange={e => setSynthValue(e.target.value)}
+                                  placeholder="Synthesized ground-truth value…"
+                                  className="w-full h-7 px-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-[11px]"
+                                />
+                                <input
+                                  type="text"
+                                  value={synthNote}
+                                  onChange={e => setSynthNote(e.target.value)}
+                                  placeholder="Justification citing E1 photos…"
+                                  className="w-full h-7 px-2 rounded-xs border border-[var(--patroner-border)] bg-[var(--patroner-surface)] text-[11px]"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!synthValue.trim()) return;
+                                    setFieldDecision(
+                                      row.fieldKey,
+                                      'synthesized',
+                                      synthValue.trim(),
+                                      'observed',
+                                      synthNote.trim() || 'Synthesized from E1 visual review'
+                                    );
+                                    setSynthesizingField(null);
+                                  }}
+                                  className="h-6 px-2.5 rounded-xs bg-[var(--patroner-ink)] text-[var(--patroner-surface)] text-[10px] font-mono cursor-pointer"
+                                >
+                                  Save Synthesized Value
+                                </button>
+                              </div>
+                            )}
                           </td>
                         </tr>
                       );
