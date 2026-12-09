@@ -87,6 +87,92 @@ export type AvatarDisplayStyle =
   | 'xray-glass'
   | 'wireframe';
 
+export type RiggedAvatarPresetId =
+  | 'rpm-female'
+  | 'rpm-male'
+  | 'ybot'
+  | 'xbot'
+  | 'dress-form'
+  | 'custom-glb';
+
+export type AvatarStudioFinishId = 'alabaster' | 'warm-skin' | 'clay' | 'obsidian';
+
+export type AvatarMotionClipId =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'samba'
+  | 'walk-back'
+  | 'runway-turn'
+  | 'agree'
+  | 'head-shake'
+  | 't-pose';
+
+export interface AvatarRigJointOverrides {
+  /** Head left/right look yaw (-45..+45 deg) */
+  readonly headYawDeg: number;
+  /** Spine arch / posture pitch (-22..+22 deg) */
+  readonly spineArchDeg: number;
+  /** Arms outward spread angle (-18..+48 deg) */
+  readonly armSpreadDeg: number;
+  /** Runway hip sway roll (-20..+20 deg) */
+  readonly hipSwayDeg: number;
+}
+
+export const DEFAULT_AVATAR_RIG_JOINTS: AvatarRigJointOverrides = {
+  headYawDeg: 0,
+  spineArchDeg: 0,
+  armSpreadDeg: 0,
+  hipSwayDeg: 0
+};
+
+export interface SkeletonColliderCapsule {
+  readonly ax: number;
+  readonly ay: number;
+  readonly az: number;
+  readonly bx: number;
+  readonly by: number;
+  readonly bz: number;
+  readonly radius: number;
+  readonly kind?: 'torso' | 'leg' | 'arm';
+}
+
+export interface SkeletonColliderFrame {
+  /** Live delta of avatar pelvis/hips relative to rest pose (meters) */
+  readonly hipsDelta: readonly [number, number, number];
+  /** Live yaw rotation of torso/hips around vertical Y axis (radians) */
+  readonly hipsYawRad: number;
+  /** World-space bone capsules (torso, thighs, shins, upper arms) for real-time cloth collision */
+  readonly capsules: readonly SkeletonColliderCapsule[];
+  /** Vertical alignment offset from nominal garment waist (1.04m) to avatar's live anatomical waist */
+  readonly waistOffsetY?: number;
+  /** Gentle radial fit scale so garment waistband hugs slender or broad avatars without clipping */
+  readonly bodyFitScale?: number;
+  /** Live world-space pelvis center for smooth core body envelope collision */
+  readonly pelvisCenter?: readonly [number, number, number];
+  /** Live world-space upper chest / shoulder anchor center for dresses, corsets, and capes */
+  readonly chestCenter?: readonly [number, number, number];
+  /** Vertical offset from nominal dress/cape neckline (1.38m) to avatar's real collarbone height */
+  readonly chestOffsetY?: number;
+  /** Radial fit scale for upper torso / shoulder garments */
+  readonly chestFitScale?: number;
+  /** Live yaw rotation of upper chest / shoulders around vertical Y axis (radians) */
+  readonly chestYawRad?: number;
+}
+
+export interface RiggedAvatarRuntimeStatus {
+  readonly presetId: RiggedAvatarPresetId;
+  readonly loading: boolean;
+  readonly loadedModelName: string;
+  readonly boneCount: number;
+  readonly availableClips: readonly AvatarMotionClipId[];
+  readonly activeClip: AvatarMotionClipId;
+  readonly motionPlaying: boolean;
+  readonly motionSpeed: number;
+  readonly normalizedTime: number;
+  readonly error: string | null;
+}
+
 export type ParticleDistanceMm = 20 | 12 | 8;
 
 export type ExtendedAvatarPoseId =
@@ -449,6 +535,7 @@ export interface ClothSolverPort {
   setStrengthen(active: boolean): void;
   setFrozen(active: boolean): void;
   setWind(wind: WindVectorConfig): void;
+  setSkeletonColliders(frame: SkeletonColliderFrame | null): void;
   reset(): Promise<SimulationFrameOutput | null>;
   dispose(): void;
 }
@@ -502,6 +589,17 @@ export interface RendererPort {
     avatarStyle?: AvatarDisplayStyle,
     walkPhaseRad?: number
   ): void;
+  setRiggedAvatarPreset(presetId: RiggedAvatarPresetId): Promise<RiggedAvatarRuntimeStatus>;
+  loadCustomRiggedAvatar(blobUrl: string, label: string): Promise<RiggedAvatarRuntimeStatus>;
+  setAvatarMotionClip(clipId: AvatarMotionClipId): void;
+  setAvatarMotionPlaying(playing: boolean): void;
+  setAvatarMotionSpeed(speed: number): void;
+  scrubAvatarMotion(normalizedTime: number): void;
+  setShowSkeleton(show: boolean): void;
+  setAvatarStudioFinish(finish: AvatarStudioFinishId): void;
+  setAvatarJointOverrides(joints: AvatarRigJointOverrides): void;
+  setAvatarMotionTimeCallback(cb: ((normTime: number) => void) | null): void;
+  getSkeletonColliderFrame(): SkeletonColliderFrame | null;
   setVisualizationMode(mode: SimulationVisualizationMode): void;
   setLightingPreset(preset: SimulationLightingPreset): void;
   setTurntableEnabled(enabled: boolean): void;

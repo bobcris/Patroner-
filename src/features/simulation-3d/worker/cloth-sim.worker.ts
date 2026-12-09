@@ -28,6 +28,7 @@ import type {
   SimulationConfig,
   SimulationFrameOutput,
   SimulationGrabHandle,
+  SkeletonColliderFrame,
   SteamBrushStroke,
   WetBrushStroke,
   WindVectorConfig
@@ -61,6 +62,7 @@ export type ClothWorkerRequest =
   | { type: 'SET_STRENGTHEN'; active: boolean }
   | { type: 'SET_FROZEN'; active: boolean }
   | { type: 'SET_WIND'; wind: WindVectorConfig }
+  | { type: 'SET_SKELETON_COLLIDERS'; frame: SkeletonColliderFrame | null }
   | { type: 'RESET'; requestId: number };
 
 export type ClothWorkerResponse = {
@@ -214,6 +216,10 @@ self.onmessage = (event: MessageEvent<ClothWorkerRequest>) => {
     }
     case 'SET_WIND': {
       kernel.setWind(msg.wind);
+      break;
+    }
+    case 'SET_SKELETON_COLLIDERS': {
+      kernel.setSkeletonColliders(msg.frame);
       break;
     }
     case 'RESET': {

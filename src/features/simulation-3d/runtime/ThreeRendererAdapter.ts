@@ -13,6 +13,9 @@ import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types
 import {
   DEFAULT_WIND_CONFIG,
   type AvatarDisplayStyle,
+  type AvatarMotionClipId,
+  type AvatarRigJointOverrides,
+  type AvatarStudioFinishId,
   type Chalk3DStroke,
   type CinchBeltConstraint,
   type ClothPin,
@@ -25,11 +28,14 @@ import {
   type RendererCapabilityReport,
   type RendererPickHit,
   type RendererPort,
+  type RiggedAvatarPresetId,
+  type RiggedAvatarRuntimeStatus,
   type SceneVisibilityFlags,
   type SimulationCameraPreset,
   type SimulationFrameOutput,
   type SimulationLightingPreset,
   type SimulationVisualizationMode,
+  type SkeletonColliderFrame,
   type SurfaceTapeMeasure,
   type WindVectorConfig
 } from '../ports/simulation-ports';
@@ -44,6 +50,7 @@ import {
   createCoutureTextileMaps,
   type ProceduralTextileTextures
 } from './CoutureMaterialsFactory';
+import { RiggedAvatarEngine } from './RiggedAvatarEngine';
 
 type BvhGeometry = THREE.BufferGeometry & { boundsTree?: MeshBVH };
 
@@ -317,6 +324,13 @@ export class ThreeRendererAdapter implements RendererPort {
   private lastMeasurements: BodyMeasurements | null = null;
   private lastPoseId: ExtendedAvatarPoseId = 'CANONICAL_A_POSE';
   private avatarStyle: AvatarDisplayStyle = 'linen-form';
+  private riggedAvatar = new RiggedAvatarEngine();
+  private activeRiggedPreset: RiggedAvatarPresetId = 'rpm-female';
+  private avatarMotionPlaying = true;
+  private avatarMotionTimeCb: ((normalizedTime: number) => void) | null = null;
+  private avatarAnimTimer: number | null = null;
+  private lastAvatarTickMs = 0;
+  private lastAvatarTimeReportMs = 0;
 
   private garmentMesh: THREE.Mesh | null = null;
   private garmentGeo: BvhGeometry | null = null;
@@ -512,11 +526,11 @@ export class ThreeRendererAdapter implements RendererPort {
     this.envRT = envRT;
 
     const camera = new THREE.PerspectiveCamera(36, width / height, 0.05, 30);
-    camera.position.set(1.16, 1.14, 2.38);
+    camera.position.set(1.24, 1.08, 2.98);
     this.camera = camera;
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.target.set(0, 0.94, 0);
+    controls.target.set(0, 0.88, 0);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.08;
     controls.minDistance = 0.65;
@@ -605,6 +619,8 @@ export class ThreeRendererAdapter implements RendererPort {
     };
     this.lastMeasurements = defaultMeas;
     this.buildAvatarGroup(defaultMeas, this.lastPoseId, this.avatarStyle, 0);
+    scene.add(this.riggedAvatar.getGroup());
+    this.syncAvatarVisibility();
 
     // Garment Mesh & CLO3D Surface Materials
     this.garmentGeo = new THREE.BufferGeometry() as BvhGeometry;
@@ -1079,7 +1095,9 @@ export class ThreeRendererAdapter implements RendererPort {
       group.add(leg);
     }
 
-    group.visible = this.visibility.showAvatar;
+    const useRigged =
+      this.activeRiggedPreset !== 'dress-form' && this.riggedAvatar.isActiveRiggedAvatar();
+    group.visible = this.visibility.showAvatar && !useRigged;
     this.avatarGroup = group;
     this.scene.add(group);
 
@@ -1951,9 +1969,18 @@ export class ThreeRendererAdapter implements RendererPort {
     this.requestRender();
   }
 
+  private syncAvatarVisibility(): void {
+    const useRigged =
+      this.activeRiggedPreset !== 'dress-form' && this.riggedAvatar.isActiveRiggedAvatar();
+    if (this.avatarGroup) {
+      this.avatarGroup.visible = this.visibility.showAvatar && !useRigged;
+    }
+    this.riggedAvatar.setVisible(this.visibility.showAvatar && useRigged);
+  }
+
   public setSceneVisibility(flags: SceneVisibilityFlags): void {
     this.visibility = flags;
-    if (this.avatarGroup) this.avatarGroup.visible = flags.showAvatar;
+    this.syncAvatarVisibility();
     if (this.garmentMesh) this.garmentMesh.visible = flags.showGarment;
     if (this.garmentInnerShellMesh) {
       this.garmentInnerShellMesh.visible =
@@ -1966,34 +1993,110 @@ export class ThreeRendererAdapter implements RendererPort {
     this.requestRender();
   }
 
+  public async setRiggedAvatarPreset(
+    presetId: RiggedAvatarPresetId
+  ): Promise<RiggedAvatarRuntimeStatus> {
+    this.activeRiggedPreset = presetId;
+    const status = await this.riggedAvatar.loadPreset(presetId);
+    if (this.disposed) return status;
+    this.syncAvatarVisibility();
+    this.lastAvatarTickMs = performance.now();
+    this.requestRender();
+    return status;
+  }
+
+  public async loadCustomRiggedAvatar(
+    blobUrl: string,
+    label: string
+  ): Promise<RiggedAvatarRuntimeStatus> {
+    this.activeRiggedPreset = 'custom-glb';
+    const status = await this.riggedAvatar.loadCustomUrl(blobUrl, label);
+    if (this.disposed) return status;
+    this.syncAvatarVisibility();
+    this.lastAvatarTickMs = performance.now();
+    this.requestRender();
+    return status;
+  }
+
+  public setAvatarMotionClip(clipId: AvatarMotionClipId): void {
+    this.riggedAvatar.setMotionClip(clipId);
+    this.lastAvatarTickMs = performance.now();
+    this.requestRender();
+  }
+
+  public setAvatarMotionPlaying(playing: boolean): void {
+    this.avatarMotionPlaying = playing;
+    this.riggedAvatar.setMotionPlaying(playing);
+    this.lastAvatarTickMs = performance.now();
+    if (playing) {
+      this.requestRender();
+    } else if (this.avatarAnimTimer !== null) {
+      window.clearTimeout(this.avatarAnimTimer);
+      this.avatarAnimTimer = null;
+    }
+  }
+
+  public setAvatarMotionSpeed(speed: number): void {
+    this.riggedAvatar.setMotionSpeed(speed);
+    this.requestRender();
+  }
+
+  public scrubAvatarMotion(normalizedTime: number): void {
+    this.riggedAvatar.scrubNormalizedTime(normalizedTime);
+    this.requestRender();
+  }
+
+  public setShowSkeleton(show: boolean): void {
+    this.riggedAvatar.setShowSkeleton(show);
+    this.requestRender();
+  }
+
+  public setAvatarStudioFinish(finish: AvatarStudioFinishId): void {
+    this.riggedAvatar.setStudioFinish(finish);
+    this.requestRender();
+  }
+
+  public setAvatarJointOverrides(joints: AvatarRigJointOverrides): void {
+    this.riggedAvatar.setJointOverrides(joints);
+    this.requestRender();
+  }
+
+  public setAvatarMotionTimeCallback(cb: ((normalizedTime: number) => void) | null): void {
+    this.avatarMotionTimeCb = cb;
+  }
+
+  public getSkeletonColliderFrame(): SkeletonColliderFrame | null {
+    return this.riggedAvatar.extractSkeletonColliders();
+  }
+
   public setCameraPreset(preset: SimulationCameraPreset): void {
     if (!this.camera || !this.controls) return;
-    const target = new THREE.Vector3(0, 0.90, 0);
+    const target = new THREE.Vector3(0, 0.88, 0);
     switch (preset) {
       case 'front':
-        this.camera.position.set(0, 1.02, 2.35);
+        this.camera.position.set(0, 1.02, 2.95);
         break;
       case 'back':
-        this.camera.position.set(0, 1.02, -2.35);
+        this.camera.position.set(0, 1.02, -2.95);
         break;
       case 'left':
-        this.camera.position.set(-2.35, 1.02, 0);
+        this.camera.position.set(-2.95, 1.02, 0);
         break;
       case 'right':
-        this.camera.position.set(2.35, 1.02, 0);
+        this.camera.position.set(2.95, 1.02, 0);
         break;
       case 'top':
-        this.camera.position.set(0, 2.75, 0.50);
-        target.set(0, 0.95, 0);
+        this.camera.position.set(0, 2.95, 0.50);
+        target.set(0, 0.92, 0);
         break;
       case 'hem':
-        this.camera.position.set(0.75, 0.62, 1.05);
+        this.camera.position.set(0.75, 0.62, 1.15);
         target.set(0, 0.56, 0);
         break;
       case 'three-quarter':
       default:
-        this.camera.position.set(1.16, 1.14, 2.38);
-        target.set(0, 0.94, 0);
+        this.camera.position.set(1.24, 1.08, 2.98);
+        target.set(0, 0.88, 0);
         break;
     }
     this.controls.target.copy(target);
@@ -2030,6 +2133,28 @@ export class ThreeRendererAdapter implements RendererPort {
           panelName: panel?.name ?? 'Garment Panel',
           vertexIndex,
           uv: hit.uv ? [hit.uv.x, hit.uv.y] : undefined,
+          worldPoint: [hit.point.x, hit.point.y, hit.point.z]
+        };
+      }
+    }
+
+    if (this.riggedAvatar.isActiveRiggedAvatar() && this.visibility.showAvatar) {
+      const hits = this.raycaster.intersectObject(this.riggedAvatar.getGroup(), true);
+      if (hits.length > 0) {
+        const hit = hits[0];
+        const y = hit.point.y;
+        const zone =
+          y >= 1.32
+            ? { id: 'shoulder', label: 'Shoulder & Neckline Zone' }
+            : y >= 1.15
+              ? { id: 'bust', label: 'Bust Circumference Zone' }
+              : y >= 0.96
+                ? { id: 'waist', label: 'Natural Waist Zone' }
+                : { id: 'hip', label: 'Hip & Pelvis Zone' };
+        return {
+          hitType: 'avatar-zone',
+          zoneId: zone.id,
+          zoneLabel: zone.label,
           worldPoint: [hit.point.x, hit.point.y, hit.point.z]
         };
       }
@@ -2145,14 +2270,45 @@ export class ThreeRendererAdapter implements RendererPort {
       this.renderScheduled = false;
       this.rafId = null;
       if (this.disposed || !this.renderer || !this.scene || !this.camera) return;
+
+      const riggedActive = this.riggedAvatar.isActiveRiggedAvatar();
+      if (riggedActive) {
+        const now = performance.now();
+        const dtSec =
+          this.lastAvatarTickMs > 0
+            ? Math.min(0.05, Math.max(0.008, (now - this.lastAvatarTickMs) / 1000))
+            : 1 / 60;
+        this.lastAvatarTickMs = now;
+        const normT = this.riggedAvatar.update(this.avatarMotionPlaying ? dtSec : 0);
+        if (this.avatarMotionTimeCb && now - this.lastAvatarTimeReportMs >= 125) {
+          this.lastAvatarTimeReportMs = now;
+          this.avatarMotionTimeCb(normT);
+        }
+      }
+
       this.controls?.update();
       this.renderer.render(this.scene, this.camera);
       const callbacks = this.afterDrawQueue.splice(0, this.afterDrawQueue.length);
       for (const cb of callbacks) {
         cb();
       }
-      if (this.turntableEnabled && !this.disposed) {
-        this.requestRender();
+
+      const needsContinuousRender =
+        this.turntableEnabled || (riggedActive && this.avatarMotionPlaying);
+      if (needsContinuousRender && !this.disposed) {
+        if (this.capabilities.isSoftwareGl) {
+          if (this.avatarAnimTimer !== null) {
+            window.clearTimeout(this.avatarAnimTimer);
+          }
+          this.avatarAnimTimer = window.setTimeout(() => {
+            this.avatarAnimTimer = null;
+            if (!this.disposed) {
+              this.requestRender();
+            }
+          }, 85);
+        } else {
+          this.requestRender();
+        }
       }
     });
   }
@@ -2176,11 +2332,18 @@ export class ThreeRendererAdapter implements RendererPort {
   public dispose(): void {
     this.disposed = true;
     this.turntableEnabled = false;
+    this.avatarMotionPlaying = false;
+    this.avatarMotionTimeCb = null;
     this.afterDrawQueue.length = 0;
+    if (this.avatarAnimTimer !== null) {
+      window.clearTimeout(this.avatarAnimTimer);
+      this.avatarAnimTimer = null;
+    }
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    this.riggedAvatar.dispose();
     this.controls?.dispose();
     this.controls = null;
 

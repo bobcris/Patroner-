@@ -21,6 +21,7 @@ import type {
   SimulationConfig,
   SimulationFrameOutput,
   SimulationGrabHandle,
+  SkeletonColliderFrame,
   SteamBrushStroke,
   WetBrushStroke,
   WindVectorConfig
@@ -268,6 +269,13 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
 
   public setWind(wind: WindVectorConfig): void {
     this.postOneWay({ type: 'SET_WIND', wind }, k => k.setWind(wind));
+  }
+
+  public setSkeletonColliders(frame: SkeletonColliderFrame | null): void {
+    this.postOneWay(
+      { type: 'SET_SKELETON_COLLIDERS', frame },
+      k => k.setSkeletonColliders(frame)
+    );
   }
 
   public reset(): Promise<SimulationFrameOutput | null> {

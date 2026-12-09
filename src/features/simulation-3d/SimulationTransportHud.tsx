@@ -21,7 +21,8 @@ import {
   Footprints,
   LayoutGrid,
   RefreshCcw,
-  Camera
+  Camera,
+  Bone
 } from 'lucide-react';
 import type { SimulationVisualizationMode } from './ports/simulation-ports';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
@@ -67,16 +68,16 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
   return (
     <div
       data-testid="sim3d-transport-hud"
-      className="pointer-events-none absolute top-2.5 inset-x-3 z-10 flex flex-wrap items-center justify-between gap-1.5"
+      className="pointer-events-none absolute top-2.5 inset-x-3 z-10 flex items-center justify-between gap-1.5"
     >
-      {/* Top-Left Cluster: Drape, Live Sew, Runway Walk, Reset + Surface + 4 Fit Maps */}
-      <div className={`pointer-events-auto flex items-center gap-1 border shadow-sm rounded-sm px-1.5 py-1 ${clusterCls}`}>
+      {/* Top-Left Cluster: Drape, Live Sew, Runway Walk, Rig, Twirl, Reset + Surface + 4 Fit Maps */}
+      <div className={`pointer-events-auto flex items-center gap-0.5 border shadow-sm rounded-sm px-1.5 py-1 ${clusterCls}`}>
         <button
           type="button"
           data-testid="sim3d-play-pause-btn"
           onClick={sim.togglePlayPause}
           title="Play / Pause Cloth Simulation (Space)"
-          className={`h-6 px-2.5 rounded-xs text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+          className={`h-6 px-2 rounded-xs text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
             sim.isRunning
               ? 'bg-[#C2593F] text-white hover:bg-[#AA4A33]'
               : isDarkStage
@@ -94,14 +95,14 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
           data-testid="sim3d-live-sew-btn"
           onClick={sim.triggerLiveSewPanels}
           title="Live 3D Panel Sewing — Stitch arranged pattern panels together"
-          className={`h-6 px-2 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+          className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
             sim.arrangedExploded && sim.metrics.sewingClosurePct < 99
               ? 'bg-sky-600 text-white hover:bg-sky-700'
               : idleBtnCls
           }`}
         >
           <Scissors className="w-3 h-3" />
-          <span className="hidden lg:inline">Sew</span>
+          <span className="hidden 2xl:inline">Sew</span>
         </button>
 
         {/* CLO3D Runway Catwalk Walk Cycle Toggle */}
@@ -111,13 +112,30 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
           aria-pressed={sim.walkCycleActive}
           onClick={sim.toggleWalkCycle}
           title="Runway Catwalk Walk Animation (W)"
-          className={`h-6 px-2 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+          className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
             sim.walkCycleActive ? 'bg-emerald-600 text-white hover:bg-emerald-700' : idleBtnCls
           }`}
         >
           <Footprints className="w-3 h-3" />
-          <span className="hidden lg:inline">Walk</span>
+          <span className="hidden 2xl:inline">Walk</span>
         </button>
+
+        {/* X-Ray Skeleton Rig Overlay Quick Toggle */}
+        {sim.riggedAvatarPreset !== 'dress-form' && (
+          <button
+            type="button"
+            data-testid="sim3d-hud-rig-btn"
+            aria-pressed={sim.showSkeleton}
+            onClick={sim.toggleShowSkeleton}
+            title="Toggle X-Ray Skeleton Rig Overlay"
+            className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+              sim.showSkeleton ? 'bg-sky-600 text-white hover:bg-sky-700' : idleBtnCls
+            }`}
+          >
+            <Bone className="w-3 h-3" />
+            <span className="hidden 2xl:inline">Rig</span>
+          </button>
+        )}
 
         {/* Centrifugal Twirl Impulse Burst */}
         <button
@@ -125,12 +143,12 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
           data-testid="sim3d-twirl-btn"
           onClick={() => sim.triggerTwirl(9.5)}
           title="Centrifugal Runway Twirl Spin Impulse"
-          className={`h-6 px-2 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+          className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
             sim.metrics.twirlRpm > 4 ? 'bg-fuchsia-600 text-white hover:bg-fuchsia-700' : idleBtnCls
           }`}
         >
           <RefreshCcw className="w-3 h-3" />
-          <span className="hidden lg:inline">Twirl</span>
+          <span className="hidden 2xl:inline">Twirl</span>
         </button>
 
         <button
@@ -166,7 +184,7 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
                 }`}
               >
                 <Icon className="w-3 h-3" />
-                <span className="hidden xl:inline">{label}</span>
+                <span className="hidden 2xl:inline">{label}</span>
               </button>
             );
           })}
@@ -227,10 +245,10 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
           data-testid="sim3d-snap-look-btn"
           onClick={sim.saveVisualSnapshot}
           title="Capture 3D Lookbook Snapshot"
-          className={`h-6 px-2 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${idleBtnCls}`}
+          className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${idleBtnCls}`}
         >
           <Camera className="w-3 h-3" />
-          <span className="hidden xl:inline">Snap</span>
+          <span className="hidden 2xl:inline">Snap</span>
           {sim.snapshots.length > 0 && (
             <span className="px-1 rounded-xs bg-[#C2593F] text-white text-[9px] font-mono leading-tight">
               {sim.snapshots.length}
@@ -245,12 +263,12 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
           aria-pressed={sim.showPatternMiniMap}
           onClick={sim.togglePatternMiniMap}
           title="Toggle 2D Pattern & Sewing Mini-Map"
-          className={`h-6 px-2 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+          className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
             sim.showPatternMiniMap ? 'bg-sky-600 text-white' : idleBtnCls
           }`}
         >
           <LayoutGrid className="w-3 h-3" />
-          <span>2D Map</span>
+          <span>2D</span>
         </button>
 
         {sim.meshSource === 'proposal-preview' ? (
@@ -258,10 +276,10 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
             type="button"
             data-testid="sim3d-return-baseline-btn"
             onClick={sim.returnToBaseline}
-            className="h-6 px-2 rounded-xs bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            className="h-6 px-1.5 rounded-xs bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
             <CornerUpLeft className="w-3 h-3" />
-            <span>Baseline</span>
+            <span>Base</span>
           </button>
         ) : (
           <button
@@ -269,10 +287,10 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
             data-testid="sim3d-proposal-preview-btn"
             onClick={sim.enterProposalPreview}
             title="Opt-in advisory preview of Pattern Atelier proposal"
-            className={`h-6 px-2 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${idleBtnCls}`}
+            className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${idleBtnCls}`}
           >
             <GitBranch className="w-3 h-3" />
-            <span className="hidden xl:inline">Proposal</span>
+            <span className="hidden 2xl:inline">Proposal</span>
           </button>
         )}
 

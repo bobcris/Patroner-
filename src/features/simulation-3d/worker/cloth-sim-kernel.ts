@@ -44,6 +44,7 @@ import {
   type SimulationFrameOutput,
   type SimulationGrabHandle,
   type SimulationMetrics,
+  type SkeletonColliderFrame,
   type SteamBrushStroke,
   type WetBrushStroke,
   type WindVectorConfig
@@ -241,6 +242,7 @@ export class ClothSimKernel {
   private walkCycleEnabled = false;
   private walkPhaseRad = 0;
   private activeTwirlOmega = 0; // rad/s decaying centrifugal twirl impulse
+  private skeletonColliders: SkeletonColliderFrame | null = null;
 
   private positions = new Float32Array(0);
   private restPositions = new Float32Array(0);
@@ -308,6 +310,9 @@ export class ClothSimKernel {
       this.buildSplitPanelGarmentMesh(config);
     } else {
       this.buildGarmentMesh(config);
+    }
+    if (this.skeletonColliders && !this.isSplitPanelTopology) {
+      this.alignMeshToSkeletonFrame(this.skeletonColliders);
     }
     this.applyPins();
     this.recomputeNormals();
@@ -385,6 +390,153 @@ export class ClothSimKernel {
 
   public setWind(wind: WindVectorConfig): void {
     this.wind = { ...wind };
+  }
+
+  public setSkeletonColliders(frame: SkeletonColliderFrame | null): void {
+    const hadPrev = this.skeletonColliders !== null;
+    this.skeletonColliders = frame;
+    if (frame && !hadPrev && this.iterationCount === 0 && !this.isSplitPanelTopology && this.positions.length > 0) {
+      this.alignMeshToSkeletonFrame(frame);
+      this.recomputeNormals();
+      this.computeFitFieldMaps();
+    }
+  }
+
+  /**
+   * Aligns the entire garment mesh cleanly onto a newly loaded rigged avatar's anatomical
+   * waist/chest frame at rest so Step #0/#1 never suffers a snap crease or initial body intersection.
+   */
+  private alignMeshToSkeletonFrame(skel: SkeletonColliderFrame): void {
+    const nVerts = this.positions.length / 3;
+    if (nVerts === 0) return;
+
+    // Determine whether this garment is waist-anchored (skirts) or upper-torso/shoulder-anchored (dresses/capes)
+    let topMaxY = 0;
+    for (let i = 0; i < nVerts; i++) {
+      if (this.baseInvMass[i] === 0) {
+        const ry = this.restPositions[i * 3 + 1];
+        if (ry > topMaxY) topMaxY = ry;
+      }
+    }
+    const isUpperGarment = topMaxY >= 1.24;
+    const fitScale = isUpperGarment
+      ? (skel.chestFitScale ?? skel.bodyFitScale ?? 1.12)
+      : (skel.bodyFitScale ?? 1.06);
+    const fitX = isUpperGarment ? Math.min(1.04, fitScale * 0.78) : fitScale;
+    const fitZ = fitScale;
+    const shiftY = isUpperGarment
+      ? (skel.chestOffsetY ?? skel.waistOffsetY ?? 0)
+      : (skel.waistOffsetY ?? 0);
+    const anchorCenter = isUpperGarment
+      ? (skel.chestCenter ?? skel.pelvisCenter)
+      : skel.pelvisCenter;
+    const cx = anchorCenter ? anchorCenter[0] : skel.hipsDelta[0];
+    const cz = anchorCenter ? anchorCenter[2] : skel.hipsDelta[2];
+    const yaw = isUpperGarment ? (skel.chestYawRad ?? skel.hipsYawRad) : skel.hipsYawRad;
+    const cosYaw = Math.cos(yaw);
+    const sinYaw = Math.sin(yaw);
+
+    for (let i = 0; i < nVerts; i++) {
+      const i3 = i * 3;
+      const rx = this.restPositions[i3] * fitX;
+      const ry = Math.max(0.04, this.restPositions[i3 + 1] + shiftY);
+      const rz = this.restPositions[i3 + 2] * fitZ;
+      const nx = rx * cosYaw + rz * sinYaw + cx;
+      const nz = -rx * sinYaw + rz * cosYaw + cz;
+      this.positions[i3] = nx;
+      this.positions[i3 + 1] = ry;
+      this.positions[i3 + 2] = nz;
+      this.prevPositions[i3] = nx;
+      this.prevPositions[i3 + 1] = ry;
+      this.prevPositions[i3 + 2] = nz;
+    }
+
+    // Gently push any free vertices strictly outside initial core envelope + capsules so cloth starts 100% clip-free
+    const clearance = 0.022;
+    const pelvisX = skel.pelvisCenter ? skel.pelvisCenter[0] : skel.hipsDelta[0];
+    const pelvisY = skel.pelvisCenter ? skel.pelvisCenter[1] : 0.94;
+    const pelvisZ = skel.pelvisCenter ? skel.pelvisCenter[2] : skel.hipsDelta[2];
+    const chestX = skel.chestCenter ? skel.chestCenter[0] : pelvisX;
+    const chestZ = skel.chestCenter ? skel.chestCenter[2] : pelvisZ;
+    const wFit = skel.bodyFitScale ?? 1.06;
+    const cFit = skel.chestFitScale ?? wFit * 1.12;
+    const measurements = this.config?.measurements;
+
+    for (let i = 0; i < nVerts; i++) {
+      if (this.baseInvMass[i] === 0) continue;
+      const i3 = i * 3;
+      let x = this.positions[i3];
+      const py = this.positions[i3 + 1];
+      let z = this.positions[i3 + 2];
+
+      const rxOut = this.restPositions[i3] * cosYaw + this.restPositions[i3 + 2] * sinYaw;
+      const rzOut = -this.restPositions[i3] * sinYaw + this.restPositions[i3 + 2] * cosYaw;
+      const outLen = Math.hypot(rxOut, rzOut);
+      const outDirX = outLen > 1e-4 ? rxOut / outLen : 0;
+      const outDirZ = outLen > 1e-4 ? rzOut / outLen : 1;
+
+      if (measurements && py >= pelvisY - 0.16 && py <= pelvisY + 0.58) {
+        const upperBlend = Math.max(0, Math.min(1, (py - (pelvisY + 0.08)) / 0.30));
+        const envCx = pelvisX + (chestX - pelvisX) * upperBlend;
+        const envCz = pelvisZ + (chestZ - pelvisZ) * upperBlend;
+        const localEvalY = Math.max(0.66, Math.min(1.44, py - (skel.waistOffsetY ?? 0)));
+        const { rx, rz } = evaluateAvatarRadiusAtY(localEvalY, measurements);
+        const fitNow = wFit + (cFit - wFit) * upperBlend;
+        const envRx = Math.max(rx * fitNow, 0.150) + clearance;
+        const envRz = Math.max(rz * fitNow, 0.146) + clearance;
+        const lx = x - envCx;
+        const lz = z - envCz;
+        const normSq = (lx * lx) / (envRx * envRx) + (lz * lz) / (envRz * envRz);
+        const sideDot = lx * outDirX + lz * outDirZ;
+        if (normSq < 1.0 || sideDot < 0) {
+          if (sideDot < 0.02 || normSq < 1e-6) {
+            x = envCx + outDirX * envRx;
+            z = envCz + outDirZ * envRz;
+          } else {
+            const scale = 1.0 / Math.sqrt(normSq);
+            x = envCx + lx * scale;
+            z = envCz + lz * scale;
+          }
+        }
+      }
+
+      for (let c = 0; c < skel.capsules.length; c++) {
+        const cap = skel.capsules[c];
+        const abx = cap.bx - cap.ax;
+        const aby = cap.by - cap.ay;
+        const abz = cap.bz - cap.az;
+        const abLenSq = abx * abx + aby * aby + abz * abz;
+        let t = 0;
+        if (abLenSq > 1e-8) {
+          t = Math.max(0, Math.min(1, ((x - cap.ax) * abx + (py - cap.ay) * aby + (z - cap.az) * abz) / abLenSq));
+        }
+        const qx = cap.ax + abx * t;
+        const qy = cap.ay + aby * t;
+        const qz = cap.az + abz * t;
+        const dx = x - qx;
+        const dy = py - qy;
+        const dz = z - qz;
+        const distSq = dx * dx + dy * dy + dz * dz;
+        const minR = cap.radius + clearance;
+        if (distSq < minR * minR) {
+          const dist = Math.sqrt(Math.max(1e-10, distSq));
+          let nx = dx / dist;
+          let nz = dz / dist;
+          if ((cap.kind === 'torso' || cap.kind === 'leg') && nx * outDirX + nz * outDirZ < 0.15) {
+            x = qx + outDirX * minR;
+            z = qz + outDirZ * minR;
+          } else {
+            const pen = minR - dist;
+            x += nx * pen;
+            z += nz * pen;
+          }
+        }
+      }
+      this.positions[i3] = x;
+      this.positions[i3 + 2] = z;
+      this.prevPositions[i3] = x;
+      this.prevPositions[i3 + 2] = z;
+    }
   }
 
   public setPins(pins: readonly ClothPin[]): void {
@@ -960,6 +1112,9 @@ export class ClothSimKernel {
     this.sewingActive = false;
     this.sewingProgress = this.isSplitPanelTopology ? 0.0 : 1.0;
     this.grabHandle = null;
+    if (this.skeletonColliders && !this.isSplitPanelTopology) {
+      this.alignMeshToSkeletonFrame(this.skeletonColliders);
+    }
     this.applyPins();
     this.recomputeSpringCompliances();
     this.recomputeNormals();
@@ -1014,7 +1169,8 @@ export class ClothSimKernel {
     }
 
     const clampedDt = Math.min(0.025, Math.max(0.004, dtSec));
-    const substeps = Math.max(2, Math.min(10, this.config.substeps || 4));
+    const baseSubsteps = Math.max(2, Math.min(10, this.config.substeps || 4));
+    const substeps = this.skeletonColliders ? Math.max(6, baseSubsteps) : baseSubsteps;
     const subDt = clampedDt / substeps;
     const subDtSq = subDt * subDt;
     const constraintIterations = this.particleDistanceMm <= 12 ? 3 : 2;
@@ -1101,8 +1257,53 @@ export class ClothSimKernel {
     const measurements = this.config.measurements;
     const poseId: ExtendedAvatarPoseId = this.walkCycleEnabled ? 'CATWALK_WALK' : this.config.poseId;
     const grab = this.grabHandle;
+    const skel = this.skeletonColliders;
 
     for (let s = 0; s < substeps; s++) {
+      // 0. Pre-integration Dual-Zone Live Rigged Skeleton Anchor Sync (Waist vs Chest/Shoulders)
+      if (skel && !this.isSplitPanelTopology) {
+        const waistFitScale = skel.bodyFitScale ?? 1.06;
+        const waistShiftY = skel.waistOffsetY ?? 0;
+        const wCx = skel.pelvisCenter ? skel.pelvisCenter[0] : skel.hipsDelta[0];
+        const wCz = skel.pelvisCenter ? skel.pelvisCenter[2] : skel.hipsDelta[2];
+        const wCos = Math.cos(skel.hipsYawRad);
+        const wSin = Math.sin(skel.hipsYawRad);
+
+        const chestFitScale = skel.chestFitScale ?? waistFitScale * 1.05;
+        const chestShiftY = skel.chestOffsetY ?? waistShiftY;
+        const cCx = skel.chestCenter ? skel.chestCenter[0] : wCx;
+        const cCz = skel.chestCenter ? skel.chestCenter[2] : wCz;
+        const cYaw = skel.chestYawRad ?? skel.hipsYawRad;
+        const cCos = Math.cos(cYaw);
+        const cSin = Math.sin(cYaw);
+
+        const rest = this.restPositions;
+        for (let i = 0; i < nVerts; i++) {
+          if (this.baseInvMass[i] === 0 && invM[i] === 0) {
+            const i3 = i * 3;
+            const isUpper = rest[i3 + 1] >= 1.24;
+            const fitX = isUpper ? Math.min(1.04, chestFitScale * 0.78) : waistFitScale;
+            const fitZ = isUpper ? chestFitScale : waistFitScale;
+            const sy = isUpper ? chestShiftY : waistShiftY;
+            const cx = isUpper ? cCx : wCx;
+            const cz = isUpper ? cCz : wCz;
+            const cosY = isUpper ? cCos : wCos;
+            const sinY = isUpper ? cSin : wSin;
+            const rx = rest[i3] * fitX;
+            const ry = rest[i3 + 1] + sy;
+            const rz = rest[i3 + 2] * fitZ;
+            const nx = rx * cosY + rz * sinY + cx;
+            const nz = -rx * sinY + rz * cosY + cz;
+            pos[i3] = nx;
+            pos[i3 + 1] = ry;
+            pos[i3 + 2] = nz;
+            prev[i3] = nx;
+            prev[i3 + 1] = ry;
+            prev[i3 + 2] = nz;
+          }
+        }
+      }
+
       // 1. Verlet integration + gravity world + wetness + aerodynamic wind + puff pressure + centrifugal twirl
       for (let i = 0; i < nVerts; i++) {
         if (invM[i] <= 0) continue;
@@ -1381,43 +1582,244 @@ export class ClothSimKernel {
         }
       }
 
-      // 3. Pose-aware & Runway-Walk-aware parametric dress-form avatar collision + fabric friction + wet cling
+      // 3. Pose-aware & Rigged-Skeleton-aware avatar collision + fabric friction + wet cling
       const minClearanceM = 0.008 + (ov.thicknessMm - 1.4) * 0.0012;
+      const skelCapsules = skel && skel.capsules.length > 0 ? skel.capsules : null;
+      const skelClearance = 0.019 + Math.max(0, ov.thicknessMm - 1.4) * 0.0012;
+      const skelFit = skel?.bodyFitScale ?? 1.06;
+      const pelvisX = skel?.pelvisCenter ? skel.pelvisCenter[0] : (skel?.hipsDelta[0] ?? 0);
+      const pelvisY = skel?.pelvisCenter ? skel.pelvisCenter[1] : 0.94;
+      const pelvisZ = skel?.pelvisCenter ? skel.pelvisCenter[2] : (skel?.hipsDelta[2] ?? 0);
+      const chestX = skel?.chestCenter ? skel.chestCenter[0] : pelvisX;
+      const chestZ = skel?.chestCenter ? skel.chestCenter[2] : pelvisZ;
+
+      const hipsYawNow = skel?.hipsYawRad ?? 0;
+      const chestYawNow = skel?.chestYawRad ?? hipsYawNow;
+
+      const resolveCoreEnvelopeForVertex = (i3: number, wet: number) => {
+        let x = pos[i3];
+        const y = pos[i3 + 1];
+        let z = pos[i3 + 2];
+        if (y < pelvisY - 0.16 || y > pelvisY + 0.58) return;
+        const upperBlend = Math.max(0, Math.min(1, (y - (pelvisY + 0.08)) / 0.30));
+        const envCx = pelvisX + (chestX - pelvisX) * upperBlend;
+        const envCz = pelvisZ + (chestZ - pelvisZ) * upperBlend;
+        const localEvalY = Math.max(0.66, Math.min(1.44, y - (skel?.waistOffsetY ?? 0)));
+        const { rx, rz } = evaluateAvatarRadiusAtY(localEvalY, measurements);
+        const fitNow = skelFit + ((skel?.chestFitScale ?? skelFit) - skelFit) * upperBlend;
+        const envRx = Math.max(rx * fitNow, 0.148) + skelClearance;
+        const envRz = Math.max(rz * fitNow, 0.144) + skelClearance;
+        const lx = x - envCx;
+        const lz = z - envCz;
+        const normSq = (lx * lx) / (envRx * envRx) + (lz * lz) / (envRz * envRz);
+
+        // Compute side-preserving anatomical outward direction in the torso's live twisted frame
+        const yawHere = hipsYawNow + (chestYawNow - hipsYawNow) * upperBlend;
+        const cYaw = Math.cos(yawHere);
+        const sYaw = Math.sin(yawHere);
+        const restX = this.restPositions[i3];
+        const restZ = this.restPositions[i3 + 2];
+        const rotRestX = restX * cYaw + restZ * sYaw;
+        const rotRestZ = -restX * sYaw + restZ * cYaw;
+        const rotRestLen = Math.hypot(rotRestX, rotRestZ);
+        const outDirX = rotRestLen > 1e-4 ? rotRestX / rotRestLen : 0;
+        const outDirZ = rotRestLen > 1e-4 ? rotRestZ / rotRestLen : 1;
+        const sideDot = lx * outDirX + lz * outDirZ;
+
+        if (normSq < 1.0 || sideDot < -0.015) {
+          if (sideDot < 0.02 || normSq < 1e-6) {
+            // Front/back panel vertex crossed behind torso centerline: snap cleanly to its anatomical exterior
+            x = envCx + outDirX * envRx;
+            z = envCz + outDirZ * envRz;
+          } else {
+            const scale = 1.0 / Math.sqrt(normSq);
+            x = envCx + lx * scale;
+            z = envCz + lz * scale;
+          }
+          pos[i3] = x;
+          pos[i3 + 2] = z;
+          const localFric = wet > 0.1 ? frictionRetain * (1 - wet * 0.55) : frictionRetain;
+          prev[i3] = x - (x - prev[i3]) * localFric;
+          prev[i3 + 2] = z - (z - prev[i3 + 2]) * localFric;
+        }
+      };
+
+      const resolveSkeletonCapsulesForVertex = (i3: number, strictHardPush: boolean) => {
+        if (!skelCapsules) return;
+        let x = pos[i3];
+        let py = pos[i3 + 1];
+        let z = pos[i3 + 2];
+        const upperBlend = Math.max(0, Math.min(1, (py - (pelvisY + 0.08)) / 0.30));
+        const yawHere = hipsYawNow + (chestYawNow - hipsYawNow) * upperBlend;
+        const skelCosYaw = Math.cos(yawHere);
+        const skelSinYaw = Math.sin(yawHere);
+        const restX = this.restPositions[i3];
+        const restZ = this.restPositions[i3 + 2];
+        const rotRestX = restX * skelCosYaw + restZ * skelSinYaw;
+        const rotRestZ = -restX * skelSinYaw + restZ * skelCosYaw;
+        const rotRestLen = Math.hypot(rotRestX, rotRestZ);
+        const outDirX = rotRestLen > 1e-4 ? rotRestX / rotRestLen : 0;
+        const outDirZ = rotRestLen > 1e-4 ? rotRestZ / rotRestLen : 1;
+
+        for (let c = 0; c < skelCapsules.length; c++) {
+          const cap = skelCapsules[c];
+          const abx = cap.bx - cap.ax;
+          const aby = cap.by - cap.ay;
+          const abz = cap.bz - cap.az;
+          const abLenSq = abx * abx + aby * aby + abz * abz;
+          let t = 0;
+          if (abLenSq > 1e-8) {
+            t = ((x - cap.ax) * abx + (py - cap.ay) * aby + (z - cap.az) * abz) / abLenSq;
+            if (t < 0) t = 0;
+            else if (t > 1) t = 1;
+          }
+          const qx = cap.ax + abx * t;
+          const qy = cap.ay + aby * t;
+          const qz = cap.az + abz * t;
+          const dx = x - qx;
+          const dy = py - qy;
+          const dz = z - qz;
+          const distSq = dx * dx + dy * dy + dz * dz;
+          const minR = cap.radius + skelClearance;
+          if (distSq < minR * minR) {
+            const dist = Math.sqrt(Math.max(1e-10, distSq));
+            let nx = dx / dist;
+            let ny = dy / dist;
+            let nz = dz / dist;
+
+            // Side-preserving guard: if a front/back/side panel vertex crosses past a torso or leg
+            // bone centerline, always push it back out to its anatomical garment side (zero inversion!)
+            const sideDot = nx * outDirX + nz * outDirZ;
+            if ((cap.kind === 'torso' || cap.kind === 'leg') && sideDot < 0.15) {
+              if (strictHardPush && sideDot < -0.1) {
+                x = qx + outDirX * minR;
+                z = qz + outDirZ * minR;
+                pos[i3] = x;
+                pos[i3 + 2] = z;
+                prev[i3] = x;
+                prev[i3 + 2] = z;
+                continue;
+              }
+              nx = nx * 0.25 + outDirX * 0.75;
+              ny *= 0.2;
+              nz = nz * 0.25 + outDirZ * 0.75;
+              const nLen = Math.hypot(nx, ny, nz);
+              if (nLen > 1e-5) {
+                nx /= nLen;
+                ny /= nLen;
+                nz /= nLen;
+              }
+            }
+
+            const rawPen = minR - dist;
+            const pen = strictHardPush ? rawPen : Math.min(0.06, rawPen);
+            x += nx * pen;
+            py = Math.max(0.02, py + ny * pen * 0.28);
+            z += nz * pen;
+            pos[i3] = x;
+            pos[i3 + 1] = py;
+            pos[i3 + 2] = z;
+            const damp = Math.max(0.28, frictionRetain * 0.68);
+            prev[i3] = x - (x - prev[i3]) * damp;
+            prev[i3 + 1] = py - (py - prev[i3 + 1]) * damp;
+            prev[i3 + 2] = z - (z - prev[i3 + 2]) * damp;
+          }
+        }
+      };
+
       for (let i = 0; i < nVerts; i++) {
         if (invM[i] <= 0) continue;
         const i3 = i * 3;
-        const x = pos[i3];
+        let x = pos[i3];
         const y = pos[i3 + 1];
-        const z = pos[i3 + 2];
+        let z = pos[i3 + 2];
 
         if (y < 0.02) {
           pos[i3 + 1] = 0.02;
         }
 
-        const { rx, rz } = evaluateAvatarRadiusAtY(y, measurements);
-        const poseOff = evaluatePoseCenterOffsetAtY(y, poseId, this.walkPhaseRad);
-        const lx = x - poseOff.cx;
-        const lz = z - poseOff.cz;
-        const targetRx = rx + minClearanceM;
-        const targetRz = rz * poseOff.zScale + minClearanceM;
-        const normSq = (lx * lx) / (targetRx * targetRx) + (lz * lz) / (targetRz * targetRz);
         const wet = Math.min(1, Math.max(this.vertexWetness[i], rainWet));
 
-        if (normSq < 1.0 && normSq > 1e-8) {
-          const scale = 1.0 / Math.sqrt(normSq);
-          const nx = poseOff.cx + lx * scale;
-          const nz = poseOff.cz + lz * scale;
-          pos[i3] = nx;
-          pos[i3 + 2] = nz;
-          const localFric = wet > 0.1 ? frictionRetain * (1 - wet * 0.55) : frictionRetain;
-          prev[i3] = nx - (nx - prev[i3]) * localFric;
-          prev[i3 + 1] = pos[i3 + 1] - (pos[i3 + 1] - prev[i3 + 1]) * localFric;
-          prev[i3 + 2] = nz - (nz - prev[i3 + 2]) * localFric;
-        } else if (wet > 0.2 && normSq < 1.35) {
-          // Wet-cloth capillary cling pulls nearby damp fabric gently toward the dress form
-          const cling = wet * 0.045;
-          pos[i3] = poseOff.cx + lx * (1 - cling);
-          pos[i3 + 2] = poseOff.cz + lz * (1 - cling);
+        if (skelCapsules) {
+          // 3a. Smooth live dual-zone pelvis/chest core envelope
+          resolveCoreEnvelopeForVertex(i3, wet);
+          // 3b. Live World-Space Animated Skeleton Bone Capsules
+          resolveSkeletonCapsulesForVertex(i3, false);
+        } else {
+          // Parametric Dress Form analytical elliptical collision
+          const { rx, rz } = evaluateAvatarRadiusAtY(y, measurements);
+          const poseOff = evaluatePoseCenterOffsetAtY(y, poseId, this.walkPhaseRad);
+          const cx = poseOff.cx;
+          const cz = poseOff.cz;
+          const lx = x - cx;
+          const lz = z - cz;
+          const targetRx = rx + minClearanceM;
+          const targetRz = rz * poseOff.zScale + minClearanceM;
+          const normSq = (lx * lx) / (targetRx * targetRx) + (lz * lz) / (targetRz * targetRz);
+
+          if (normSq < 1.0 && normSq > 1e-8) {
+            const scale = 1.0 / Math.sqrt(normSq);
+            x = cx + lx * scale;
+            z = cz + lz * scale;
+            pos[i3] = x;
+            pos[i3 + 2] = z;
+            const localFric = wet > 0.1 ? frictionRetain * (1 - wet * 0.55) : frictionRetain;
+            prev[i3] = x - (x - prev[i3]) * localFric;
+            prev[i3 + 1] = pos[i3 + 1] - (pos[i3 + 1] - prev[i3 + 1]) * localFric;
+            prev[i3 + 2] = z - (z - prev[i3 + 2]) * localFric;
+          } else if (wet > 0.2 && normSq < 1.35) {
+            // Wet-cloth capillary cling pulls nearby damp fabric gently toward the body
+            const cling = wet * 0.045;
+            x = cx + lx * (1 - cling);
+            z = cz + lz * (1 - cling);
+            pos[i3] = x;
+            pos[i3 + 2] = z;
+          }
+        }
+      }
+
+      // 3c. Post-collision 2-pass interleaved over-stretch limiter + strict zero-poke-through projection
+      if (skelCapsules) {
+        for (let pass = 0; pass < 2; pass++) {
+          for (let c = 0; c < this.springs.length; c++) {
+            const sp = this.springs[c];
+            if (sp.severed || (sp.kind !== 'warp' && sp.kind !== 'weft' && sp.kind !== 'seam')) continue;
+            const wa = invM[sp.a];
+            const wb = invM[sp.b];
+            const wSum = wa + wb;
+            if (wSum <= 0) continue;
+            const a3 = sp.a * 3;
+            const b3 = sp.b * 3;
+            const dx = pos[b3] - pos[a3];
+            const dy = pos[b3 + 1] - pos[a3 + 1];
+            const dz = pos[b3 + 2] - pos[a3 + 2];
+            const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            const maxLen = sp.restLength * 1.14;
+            if (dist <= maxLen || dist < 1e-6) continue;
+            const lambda = ((dist - maxLen) / wSum) * 0.58;
+            const invDist = 1 / dist;
+            const cx = dx * invDist * lambda;
+            const cy = dy * invDist * lambda;
+            const cz = dz * invDist * lambda;
+            if (wa > 0) {
+              pos[a3] += cx * wa;
+              pos[a3 + 1] += cy * wa;
+              pos[a3 + 2] += cz * wa;
+            }
+            if (wb > 0) {
+              pos[b3] -= cx * wb;
+              pos[b3 + 1] -= cy * wb;
+              pos[b3 + 2] -= cz * wb;
+            }
+          }
+          // Strict unclamped capsule & core envelope push-out so ZERO vertices remain inside limbs/knees/chest
+          for (let i = 0; i < nVerts; i++) {
+            if (invM[i] > 0) {
+              const i3 = i * 3;
+              resolveCoreEnvelopeForVertex(i3, 0);
+              resolveSkeletonCapsulesForVertex(i3, true);
+            }
+          }
         }
       }
 
@@ -2085,6 +2487,8 @@ export class ClothSimKernel {
       counts[sp.b] += 1;
     }
 
+    const skel = this.skeletonColliders;
+    const skelCaps = skel && skel.capsules.length > 0 ? skel.capsules : null;
     for (let i = 0; i < nVerts; i++) {
       if (counts[i] > 0) {
         this.strainMap[i] /= counts[i];
@@ -2094,16 +2498,39 @@ export class ClothSimKernel {
       const x = pos[i3];
       const y = pos[i3 + 1];
       const z = pos[i3 + 2];
-      const { rx, rz } = evaluateAvatarRadiusAtY(y, measurements);
-      const poseOff = evaluatePoseCenterOffsetAtY(y, poseId, this.walkPhaseRad);
-      const lx = x - poseOff.cx;
-      const lz = z - poseOff.cz;
-      const rActual = Math.sqrt(lx * lx + lz * lz);
-      const theta = Math.atan2(lx, lz);
-      const rBody = Math.sqrt(
-        Math.pow(Math.sin(theta) * rx, 2) + Math.pow(Math.cos(theta) * rz * poseOff.zScale, 2)
-      );
-      const radialGapCm = (rActual - rBody) * 100;
+      let radialGapCm = 0;
+
+      if (skelCaps) {
+        // Compute true signed surface gap against the live rigged skeleton capsules
+        let minSignedGapM = Infinity;
+        for (let c = 0; c < skelCaps.length; c++) {
+          const cap = skelCaps[c];
+          const abx = cap.bx - cap.ax;
+          const aby = cap.by - cap.ay;
+          const abz = cap.bz - cap.az;
+          const abLenSq = abx * abx + aby * aby + abz * abz;
+          let t = 0;
+          if (abLenSq > 1e-8) {
+            t = Math.max(0, Math.min(1, ((x - cap.ax) * abx + (y - cap.ay) * aby + (z - cap.az) * abz) / abLenSq));
+          }
+          const d = Math.hypot(x - (cap.ax + abx * t), y - (cap.ay + aby * t), z - (cap.az + abz * t));
+          const gap = d - cap.radius;
+          if (gap < minSignedGapM) minSignedGapM = gap;
+        }
+        radialGapCm = (Number.isFinite(minSignedGapM) ? minSignedGapM : 0.02) * 100;
+      } else {
+        const { rx, rz } = evaluateAvatarRadiusAtY(y, measurements);
+        const poseOff = evaluatePoseCenterOffsetAtY(y, poseId, this.walkPhaseRad);
+        const lx = x - poseOff.cx;
+        const lz = z - poseOff.cz;
+        const rActual = Math.sqrt(lx * lx + lz * lz);
+        const theta = Math.atan2(lx, lz);
+        const rBody = Math.sqrt(
+          Math.pow(Math.sin(theta) * rx, 2) + Math.pow(Math.cos(theta) * rz * poseOff.zScale, 2)
+        );
+        radialGapCm = (rActual - rBody) * 100;
+      }
+
       this.easeMap[i] = radialGapCm * 2 * Math.PI * 0.35;
       const contactFactor = Math.max(0, 1 - Math.max(0, radialGapCm) / 1.4);
       this.pressureMap[i] = contactFactor * (0.45 + this.strainMap[i] * 0.28 + this.stressMap[i] * 0.025);

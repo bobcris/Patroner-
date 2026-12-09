@@ -18,12 +18,16 @@ import { useProjectWorkspace } from '../../../state/ProjectWorkspaceContext';
 import { useOptionalPatternProposalSummary } from '../../pattern-workspace/PatternProposalSummaryContext';
 import {
   DEFAULT_AVATAR_MORPH_OVERRIDE,
+  DEFAULT_AVATAR_RIG_JOINTS,
   DEFAULT_FABRIC_PHYSICS_OVERRIDE,
   DEFAULT_GARMENT_CONSTRUCTION,
   DEFAULT_PHYSICS_ENVIRONMENT,
   DEFAULT_WIND_CONFIG,
   type AvatarDisplayStyle,
   type AvatarMorphOverride,
+  type AvatarMotionClipId,
+  type AvatarRigJointOverrides,
+  type AvatarStudioFinishId,
   type BlowerForcePulse,
   type Chalk3DStroke,
   type CinchBeltConstraint,
@@ -46,6 +50,8 @@ import {
   type PuffInflateStroke,
   type RendererCapabilityReport,
   type RendererPort,
+  type RiggedAvatarPresetId,
+  type RiggedAvatarRuntimeStatus,
   type RuffleGrowStroke,
   type SceneVisibilityFlags,
   type SimulationCameraPreset,
@@ -106,6 +112,15 @@ export interface SimulationRuntimeContextValue {
   readonly cinchTightness: number;
   readonly avatarMorph: AvatarMorphOverride;
   readonly poseId: ExtendedAvatarPoseId;
+  readonly riggedAvatarPreset: RiggedAvatarPresetId;
+  readonly riggedAvatarStatus: RiggedAvatarRuntimeStatus;
+  readonly avatarStudioFinish: AvatarStudioFinishId;
+  readonly avatarMotionClip: AvatarMotionClipId;
+  readonly avatarMotionPlaying: boolean;
+  readonly avatarMotionSpeed: number;
+  readonly avatarMotionNormTime: number;
+  readonly showSkeleton: boolean;
+  readonly avatarJoints: AvatarRigJointOverrides;
   readonly pins: readonly ClothPin[];
   readonly tacks: readonly ClothTack[];
   readonly trims: readonly ClothTrimAttachment[];
@@ -166,6 +181,16 @@ export interface SimulationRuntimeContextValue {
   readonly updateAvatarMorph: (patch: Partial<AvatarMorphOverride>) => void;
   readonly resetAvatarMorph: () => void;
   readonly setPoseId: (poseId: ExtendedAvatarPoseId) => void;
+  readonly setRiggedAvatarPreset: (presetId: RiggedAvatarPresetId) => void;
+  readonly setAvatarStudioFinish: (finish: AvatarStudioFinishId) => void;
+  readonly uploadCustomAvatarFile: (file: File) => void;
+  readonly setAvatarMotionClip: (clipId: AvatarMotionClipId) => void;
+  readonly toggleAvatarMotionPlaying: () => void;
+  readonly setAvatarMotionSpeed: (speed: number) => void;
+  readonly scrubAvatarMotion: (normalizedTime: number) => void;
+  readonly toggleShowSkeleton: () => void;
+  readonly updateAvatarJoints: (patch: Partial<AvatarRigJointOverrides>) => void;
+  readonly resetAvatarJoints: () => void;
   readonly addPin: (pin: Omit<ClothPin, 'id'>) => void;
   readonly removePin: (pinId: string) => void;
   readonly clearPins: () => void;
@@ -259,6 +284,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   }
 
   const rendererRef = useRef<RendererPort | null>(null);
+  const attachedRendererInstanceRef = useRef<RendererPort | null>(null);
+  const customAvatarBlobUrlRef = useRef<string | null>(null);
   const revisionCounterRef = useRef(1);
   const activeRevisionRef = useRef(1);
   const stepInFlightRef = useRef(false);
@@ -313,6 +340,28 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   });
 
   const [poseId, setPoseIdState] = useState<ExtendedAvatarPoseId>('CANONICAL_A_POSE');
+  const [riggedAvatarPreset, setRiggedAvatarPresetState] = useState<RiggedAvatarPresetId>('rpm-female');
+  const [avatarStudioFinish, setAvatarStudioFinishState] = useState<AvatarStudioFinishId>('alabaster');
+  const [riggedAvatarStatus, setRiggedAvatarStatus] = useState<RiggedAvatarRuntimeStatus>({
+    presetId: 'rpm-female',
+    loading: true,
+    loadedModelName: 'Aria',
+    boneCount: 0,
+    availableClips: [],
+    activeClip: 'idle',
+    motionPlaying: true,
+    motionSpeed: 1.0,
+    normalizedTime: 0,
+    error: null
+  });
+  const [avatarMotionClip, setAvatarMotionClipState] = useState<AvatarMotionClipId>('idle');
+  const [avatarMotionPlaying, setAvatarMotionPlaying] = useState<boolean>(true);
+  const [avatarMotionSpeed, setAvatarMotionSpeedState] = useState<number>(1.0);
+  const [avatarMotionNormTime, setAvatarMotionNormTime] = useState<number>(0);
+  const [showSkeleton, setShowSkeletonState] = useState<boolean>(false);
+  const [avatarJoints, setAvatarJoints] = useState<AvatarRigJointOverrides>({
+    ...DEFAULT_AVATAR_RIG_JOINTS
+  });
   const [pins, setPins] = useState<readonly ClothPin[]>([]);
   const [tacks, setTacks] = useState<readonly ClothTack[]>([]);
   const [trims, setTrims] = useState<readonly ClothTrimAttachment[]>([]);
@@ -437,6 +486,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   useEffect(() => {
     return () => {
       solverRef.current?.dispose();
+      if (customAvatarBlobUrlRef.current) {
+        URL.revokeObjectURL(customAvatarBlobUrlRef.current);
+        customAvatarBlobUrlRef.current = null;
+      }
     };
   }, []);
 
@@ -618,6 +671,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         : 1 / 60;
     lastStepTimestampRef.current = now;
 
+    // Stream live world-space rigged skeleton bone capsules & pelvis delta into XPBD cloth solver
+    const skelFrame = rendererRef.current?.getSkeletonColliderFrame() ?? null;
+    solver.setSkeletonColliders(skelFrame);
+
     void solver.step(revId, dtSec).then(frame => {
       stepInFlightRef.current = false;
       if (!frame || activeRevisionRef.current !== revId) return;
@@ -713,6 +770,18 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const toggleWalkCycle = useCallback(() => {
     setWalkCycleActive(prev => {
       const next = !prev;
+      if (riggedAvatarPreset !== 'dress-form') {
+        const nextClip: AvatarMotionClipId = next ? 'walk' : 'idle';
+        setAvatarMotionClipState(nextClip);
+        setAvatarMotionPlaying(true);
+        rendererRef.current?.setAvatarMotionPlaying(true);
+        rendererRef.current?.setAvatarMotionClip(nextClip);
+        solverRef.current?.setWalkCycle(false);
+        if (next && !isRunningRef.current) {
+          setIsRunning(true);
+        }
+        return next;
+      }
       solverRef.current?.setWalkCycle(next);
       if (next) {
         setPoseIdState('CATWALK_WALK');
@@ -724,7 +793,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       }
       return next;
     });
-  }, [poseId, setIsRunning]);
+  }, [poseId, riggedAvatarPreset, setIsRunning]);
 
   const togglePatternMiniMap = useCallback(() => {
     setShowPatternMiniMap(prev => !prev);
@@ -842,6 +911,133 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     },
     [setIsRunning]
   );
+
+  const setAvatarStudioFinish = useCallback((finish: AvatarStudioFinishId) => {
+    setAvatarStudioFinishState(finish);
+    rendererRef.current?.setAvatarStudioFinish(finish);
+  }, []);
+
+  const setRiggedAvatarPreset = useCallback((presetId: RiggedAvatarPresetId) => {
+    setRiggedAvatarPresetState(presetId);
+    setRiggedAvatarStatus(prev => ({
+      ...prev,
+      presetId,
+      loading: presetId !== 'dress-form',
+      error: null
+    }));
+    if (presetId === 'dress-form') {
+      solverRef.current?.setSkeletonColliders(null);
+    }
+    const renderer = rendererRef.current;
+    if (renderer) {
+      void renderer.setRiggedAvatarPreset(presetId).then(status => {
+        setRiggedAvatarStatus(status);
+        if (presetId !== 'dress-form') {
+          renderer.setAvatarMotionClip(avatarMotionClip);
+          // Sync garment cleanly to the newly loaded avatar's anatomical waist & capsules
+          const skelFrame = renderer.getSkeletonColliderFrame();
+          solverRef.current?.setSkeletonColliders(skelFrame);
+          void solverRef.current?.reset().then(async resetFrame => {
+            if (!resetFrame) return;
+            const settled = await solverRef.current?.step(activeRevisionRef.current, 1 / 60);
+            const finalFrame = settled ?? resetFrame;
+            setLatestFrame(finalFrame);
+            setMetrics(finalFrame.metrics);
+            renderer.updateGarmentMesh(finalFrame, selectedFabric, appearanceRef.current);
+          });
+        }
+      });
+    }
+  }, [avatarMotionClip, selectedFabric]);
+
+  const uploadCustomAvatarFile = useCallback((file: File) => {
+    if (customAvatarBlobUrlRef.current) {
+      URL.revokeObjectURL(customAvatarBlobUrlRef.current);
+    }
+    const blobUrl = URL.createObjectURL(file);
+    customAvatarBlobUrlRef.current = blobUrl;
+    const cleanLabel = file.name.replace(/\.(glb|gltf)$/i, '').slice(0, 22) || 'Custom Rig';
+    setRiggedAvatarPresetState('custom-glb');
+    setRiggedAvatarStatus(prev => ({
+      ...prev,
+      presetId: 'custom-glb',
+      loading: true,
+      loadedModelName: cleanLabel,
+      error: null
+    }));
+    const renderer = rendererRef.current;
+    if (renderer) {
+      void renderer.loadCustomRiggedAvatar(blobUrl, cleanLabel).then(status => {
+        setRiggedAvatarStatus(status);
+      });
+    }
+  }, []);
+
+  const setAvatarMotionClip = useCallback(
+    (clipId: AvatarMotionClipId) => {
+      setAvatarMotionClipState(clipId);
+      setWalkCycleActive(clipId === 'walk' || clipId === 'run' || clipId === 'samba' || clipId === 'runway-turn');
+      setAvatarMotionPlaying(true);
+      rendererRef.current?.setAvatarMotionPlaying(true);
+      rendererRef.current?.setAvatarMotionClip(clipId);
+      setRiggedAvatarStatus(prev => ({ ...prev, activeClip: clipId, motionPlaying: true }));
+      // Auto-start live cloth drape physics on dynamic body motions
+      if (
+        (clipId === 'walk' || clipId === 'run' || clipId === 'samba' || clipId === 'runway-turn' || clipId === 'walk-back') &&
+        !isRunningRef.current
+      ) {
+        setIsRunning(true);
+      }
+    },
+    [setIsRunning]
+  );
+
+  const toggleAvatarMotionPlaying = useCallback(() => {
+    setAvatarMotionPlaying(prev => {
+      const next = !prev;
+      rendererRef.current?.setAvatarMotionPlaying(next);
+      setRiggedAvatarStatus(s => ({ ...s, motionPlaying: next }));
+      return next;
+    });
+  }, []);
+
+  const setAvatarMotionSpeed = useCallback((speed: number) => {
+    const clamped = Math.max(0.25, Math.min(2.0, speed));
+    setAvatarMotionSpeedState(clamped);
+    rendererRef.current?.setAvatarMotionSpeed(clamped);
+    setRiggedAvatarStatus(s => ({ ...s, motionSpeed: clamped }));
+  }, []);
+
+  const scrubAvatarMotion = useCallback((normalizedTime: number) => {
+    const clamped = Math.max(0, Math.min(0.999, normalizedTime));
+    setAvatarMotionPlaying(false);
+    setAvatarMotionNormTime(clamped);
+    rendererRef.current?.setAvatarMotionPlaying(false);
+    rendererRef.current?.scrubAvatarMotion(clamped);
+    setRiggedAvatarStatus(s => ({ ...s, motionPlaying: false, normalizedTime: clamped }));
+  }, []);
+
+  const toggleShowSkeleton = useCallback(() => {
+    setShowSkeletonState(prev => {
+      const next = !prev;
+      rendererRef.current?.setShowSkeleton(next);
+      return next;
+    });
+  }, []);
+
+  const updateAvatarJoints = useCallback((patch: Partial<AvatarRigJointOverrides>) => {
+    setAvatarJoints(prev => {
+      const next = { ...prev, ...patch };
+      rendererRef.current?.setAvatarJointOverrides(next);
+      return next;
+    });
+  }, []);
+
+  const resetAvatarJoints = useCallback(() => {
+    const fresh = { ...DEFAULT_AVATAR_RIG_JOINTS };
+    setAvatarJoints(fresh);
+    rendererRef.current?.setAvatarJointOverrides(fresh);
+  }, []);
 
   const addPin = useCallback((pinInput: Omit<ClothPin, 'id'>) => {
     setPins(prev => {
@@ -1285,24 +1481,57 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const attachRenderer = useCallback(
     (renderer: RendererPort | null) => {
       rendererRef.current = renderer;
-      if (renderer) {
-        renderer.updateAvatarMeasurements(effectiveMeasurements, poseId, avatarStyle);
-        renderer.setSceneVisibility(sceneVisibility);
-        renderer.setVisualizationMode(visualizationMode);
-        renderer.setLightingPreset(lightingPreset);
-        renderer.setTurntableEnabled(turntableEnabled);
-        renderer.setWindVisual(wind);
-        renderer.setPins(pins);
-        renderer.setTacks(tacks, latestFrame?.positions);
-        renderer.setTrims(trims, latestFrame?.positions, latestFrame?.normals);
-        renderer.setTapeMeasures(tapeMeasures, latestFrame?.positions);
-        renderer.setChalkStrokes(chalkStrokes, latestFrame?.positions);
-        renderer.setCinchBelts(cinchBelts, effectiveMeasurements);
-        if (latestFrame) {
-          renderer.updateGarmentMesh(latestFrame, selectedFabric, appearanceRef.current);
-        } else {
-          void initializeSolverForCurrentState();
+      if (!renderer) {
+        attachedRendererInstanceRef.current = null;
+        return;
+      }
+
+      const isFreshRenderer = attachedRendererInstanceRef.current !== renderer;
+      if (isFreshRenderer) {
+        attachedRendererInstanceRef.current = renderer;
+        renderer.setAvatarMotionTimeCallback(normT => {
+          setAvatarMotionNormTime(normT);
+        });
+        renderer.setShowSkeleton(showSkeleton);
+        renderer.setAvatarStudioFinish(avatarStudioFinish);
+        renderer.setAvatarMotionSpeed(avatarMotionSpeed);
+        renderer.setAvatarMotionPlaying(avatarMotionPlaying);
+        renderer.setAvatarJointOverrides(avatarJoints);
+        if (riggedAvatarPreset !== 'custom-glb') {
+          void renderer.setRiggedAvatarPreset(riggedAvatarPreset).then(status => {
+            setRiggedAvatarStatus(status);
+            if (riggedAvatarPreset !== 'dress-form') {
+              renderer.setAvatarMotionClip(avatarMotionClip);
+              const skelFrame = renderer.getSkeletonColliderFrame();
+              solverRef.current?.setSkeletonColliders(skelFrame);
+              void solverRef.current?.step(activeRevisionRef.current, 1 / 60).then(settled => {
+                if (settled) {
+                  setLatestFrame(settled);
+                  setMetrics(settled.metrics);
+                  renderer.updateGarmentMesh(settled, selectedFabric, appearanceRef.current);
+                }
+              });
+            }
+          });
         }
+      }
+
+      renderer.updateAvatarMeasurements(effectiveMeasurements, poseId, avatarStyle);
+      renderer.setSceneVisibility(sceneVisibility);
+      renderer.setVisualizationMode(visualizationMode);
+      renderer.setLightingPreset(lightingPreset);
+      renderer.setTurntableEnabled(turntableEnabled);
+      renderer.setWindVisual(wind);
+      renderer.setPins(pins);
+      renderer.setTacks(tacks, latestFrame?.positions);
+      renderer.setTrims(trims, latestFrame?.positions, latestFrame?.normals);
+      renderer.setTapeMeasures(tapeMeasures, latestFrame?.positions);
+      renderer.setChalkStrokes(chalkStrokes, latestFrame?.positions);
+      renderer.setCinchBelts(cinchBelts, effectiveMeasurements);
+      if (latestFrame) {
+        renderer.updateGarmentMesh(latestFrame, selectedFabric, appearanceRef.current);
+      } else {
+        void initializeSolverForCurrentState();
       }
     },
     [
@@ -1322,7 +1551,14 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       cinchBelts,
       latestFrame,
       selectedFabric,
-      initializeSolverForCurrentState
+      initializeSolverForCurrentState,
+      riggedAvatarPreset,
+      avatarStudioFinish,
+      avatarMotionClip,
+      avatarMotionPlaying,
+      avatarMotionSpeed,
+      showSkeleton,
+      avatarJoints
     ]
   );
 
@@ -1362,6 +1598,15 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       cinchTightness,
       avatarMorph,
       poseId,
+      riggedAvatarPreset,
+      riggedAvatarStatus,
+      avatarStudioFinish,
+      avatarMotionClip,
+      avatarMotionPlaying,
+      avatarMotionSpeed,
+      avatarMotionNormTime,
+      showSkeleton,
+      avatarJoints,
       pins,
       tacks,
       trims,
@@ -1421,6 +1666,16 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       updateAvatarMorph,
       resetAvatarMorph,
       setPoseId,
+      setRiggedAvatarPreset,
+      setAvatarStudioFinish,
+      uploadCustomAvatarFile,
+      setAvatarMotionClip,
+      toggleAvatarMotionPlaying,
+      setAvatarMotionSpeed,
+      scrubAvatarMotion,
+      toggleShowSkeleton,
+      updateAvatarJoints,
+      resetAvatarJoints,
       addPin,
       removePin,
       clearPins,
@@ -1498,6 +1753,15 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       cinchTightness,
       avatarMorph,
       poseId,
+      riggedAvatarPreset,
+      riggedAvatarStatus,
+      avatarStudioFinish,
+      avatarMotionClip,
+      avatarMotionPlaying,
+      avatarMotionSpeed,
+      avatarMotionNormTime,
+      showSkeleton,
+      avatarJoints,
       pins,
       tacks,
       trims,
@@ -1544,6 +1808,16 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       updateAvatarMorph,
       resetAvatarMorph,
       setPoseId,
+      setRiggedAvatarPreset,
+      setAvatarStudioFinish,
+      uploadCustomAvatarFile,
+      setAvatarMotionClip,
+      toggleAvatarMotionPlaying,
+      setAvatarMotionSpeed,
+      scrubAvatarMotion,
+      toggleShowSkeleton,
+      updateAvatarJoints,
+      resetAvatarJoints,
       addPin,
       removePin,
       clearPins,
