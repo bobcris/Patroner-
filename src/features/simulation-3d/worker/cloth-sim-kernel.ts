@@ -4,12 +4,13 @@
  */
 
 /**
- * Patroner 3D Couture Studio — Anisotropic XPBD Cloth, Seam Sewing & Aerodynamics Kernel
+ * Patroner 3D Couture Studio — Advanced Anisotropic XPBD Cloth, Live 3D Panel Sewing,
+ * Self-Collision, Pneumatic Inflation, Elastic Shirring & Runway Kinematics Kernel
  *
  * Open-source algorithmic lineage:
- * - Extended Position-Based Dynamics (XPBD) cloth solver architecture inspired by
+ * - Extended Position-Based Dynamics (XPBD) cloth solver + spatial-hash self-collision inspired by
  *   Matthias Müller's MIT Ten-Minute-Physics XPBD & THREE-XPBD.
- * - 2D-to-3D garment panel seam topology inspired by MIT FashionCraft.
+ * - Multi-panel 2D-to-3D arrangement & live virtual sewing springs inspired by MIT FashionCraft.
  *
  * Zero DOM, zero React, zero Three.js dependencies.
  * Executes inside the dedicated Web Worker (`cloth-sim.worker.ts`) and is 100% unit-testable
@@ -20,18 +21,31 @@ import type { BodyMeasurements } from '../../../types';
 import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types';
 import {
   DEFAULT_FABRIC_PHYSICS_OVERRIDE,
+  DEFAULT_GARMENT_CONSTRUCTION,
+  DEFAULT_PHYSICS_ENVIRONMENT,
   DEFAULT_WIND_CONFIG,
+  type BlowerForcePulse,
+  type CinchBeltConstraint,
+  type ClothCutStroke,
   type ClothPin,
   type ClothTack,
+  type ElasticGatherStroke,
   type ExtendedAvatarPoseId,
   type FabricPhysicsOverride,
+  type FoldCreaseStroke,
+  type GarmentArchetypeId,
+  type GarmentConstructionOverride,
   type GarmentPanelDescriptor,
   type ParticleDistanceMm,
+  type PhysicsEnvironmentConfig,
+  type PuffInflateStroke,
+  type RuffleGrowStroke,
   type SimulationConfig,
   type SimulationFrameOutput,
   type SimulationGrabHandle,
   type SimulationMetrics,
   type SteamBrushStroke,
+  type WetBrushStroke,
   type WindVectorConfig
 } from '../ports/simulation-ports';
 
@@ -42,6 +56,13 @@ interface SpringConstraint {
   readonly baseRestLength: number;
   compliance: number;
   readonly kind: 'warp' | 'weft' | 'seam' | 'shear' | 'bend-warp' | 'bend-weft';
+  severed?: boolean;
+}
+
+interface SewingPair {
+  readonly a: number;
+  readonly b: number;
+  readonly initialGap: number;
 }
 
 const PANEL_SWATCH_PALETTE = [
@@ -61,7 +82,6 @@ export interface AvatarProfileSample {
 
 /**
  * Computes parametric dress-form cross-section radii (meters) at height y (meters, 0 = floor).
- * Torso spans roughly y = 0.72m (pelvis/hem) to y = 1.46m (neck base).
  */
 export function evaluateAvatarRadiusAtY(
   y: number,
@@ -81,6 +101,7 @@ export function evaluateAvatarRadiusAtY(
   const shoulderRz = bustRz * 0.68;
 
   const stops: AvatarProfileSample[] = [
+    { y: 0.16, rx: hipRx * 0.52, rz: hipRz * 0.52 },
     { y: 0.42, rx: hipRx * 0.68, rz: hipRz * 0.66 },
     { y: 0.68, rx: hipRx * 0.88, rz: hipRz * 0.86 },
     { y: 0.84, rx: hipRx, rz: hipRz },
@@ -112,12 +133,32 @@ export function evaluateAvatarRadiusAtY(
 }
 
 /**
- * Evaluates pose-dependent lateral/anterior center offset of the avatar torso/pelvis at height y.
+ * Evaluates pose-dependent lateral/anterior center offset of the avatar torso/pelvis at height y,
+ * including live sinusoidal catwalk walk-cycle kinematics when `walkPhaseRad` advances.
  */
 export function evaluatePoseCenterOffsetAtY(
   y: number,
-  poseId: ExtendedAvatarPoseId
+  poseId: ExtendedAvatarPoseId,
+  walkPhaseRad = 0
 ): { readonly cx: number; readonly cz: number; readonly zScale: number } {
+  if (poseId === 'CATWALK_WALK') {
+    const sway = Math.sin(walkPhaseRad);
+    const stride = Math.cos(walkPhaseRad);
+    if (y < 0.96) {
+      const legFactor = Math.min(1, (0.96 - y) / 0.62);
+      return {
+        cx: sway * 0.032 * (1 - legFactor * 0.35),
+        cz: stride * 0.085 * legFactor,
+        zScale: 1 + Math.abs(stride) * 0.24 * legFactor
+      };
+    }
+    const upperFactor = Math.min(1, (y - 0.96) / 0.45);
+    return {
+      cx: -sway * 0.014 * upperFactor,
+      cz: -stride * 0.012 * upperFactor,
+      zScale: 1
+    };
+  }
   if (poseId === 'SEATED_90') {
     if (y < 0.86) {
       const t = Math.min(1, (0.86 - y) / 0.44);
@@ -135,6 +176,40 @@ export function evaluatePoseCenterOffsetAtY(
   return { cx: 0, cz: 0, zScale: 1 };
 }
 
+/**
+ * Computes approximate surface-following geodesic arc length (cm) between two garment vertices,
+ * sampling intermediate surface curvature radially around the torso axis.
+ */
+export function computeSurfaceArcDistanceCm(
+  positions: Float32Array,
+  vertexA: number,
+  vertexB: number
+): number {
+  const nVerts = positions.length / 3;
+  if (vertexA < 0 || vertexA >= nVerts || vertexB < 0 || vertexB >= nVerts) return 0;
+  const ax = positions[vertexA * 3];
+  const ay = positions[vertexA * 3 + 1];
+  const az = positions[vertexA * 3 + 2];
+  const bx = positions[vertexB * 3];
+  const by = positions[vertexB * 3 + 1];
+  const bz = positions[vertexB * 3 + 2];
+
+  const rA = Math.hypot(ax, az);
+  const rB = Math.hypot(bx, bz);
+  const thetaA = Math.atan2(ax, az);
+  const thetaB = Math.atan2(bx, bz);
+  let dTheta = thetaB - thetaA;
+  while (dTheta > Math.PI) dTheta -= Math.PI * 2;
+  while (dTheta < -Math.PI) dTheta += Math.PI * 2;
+
+  const avgR = (rA + rB) * 0.5;
+  const arcHoriz = Math.abs(dTheta) * avgR;
+  const dy = by - ay;
+  const dr = rB - rA;
+  const geodesicM = Math.sqrt(arcHoriz * arcHoriz + dy * dy + dr * dr);
+  return Number((geodesicM * 100).toFixed(1));
+}
+
 function meshGridForParticleDistance(
   isSkirt: boolean,
   pd: ParticleDistanceMm
@@ -143,7 +218,7 @@ function meshGridForParticleDistance(
     return { rings: isSkirt ? 42 : 44, cols: 64 };
   }
   if (pd === 12) {
-    return { rings: isSkirt ? 32 : 34, cols: 48 };
+    return { rings: isSkirt ? 32 : 36, cols: 48 };
   }
   // 20mm baseline preserves exact NP2-W3 default topology (24x36 / 26x36)
   return { rings: isSkirt ? 24 : 26, cols: 36 };
@@ -153,31 +228,50 @@ export class ClothSimKernel {
   private config: SimulationConfig | null = null;
   private fabric: EnhancedFabricProperty | null = null;
   private physicsOverride: FabricPhysicsOverride = { ...DEFAULT_FABRIC_PHYSICS_OVERRIDE };
+  private construction: GarmentConstructionOverride = { ...DEFAULT_GARMENT_CONSTRUCTION };
+  private physicsEnv: PhysicsEnvironmentConfig = { ...DEFAULT_PHYSICS_ENVIRONMENT };
   private wind: WindVectorConfig = { ...DEFAULT_WIND_CONFIG };
   private strengthenActive = false;
   private frozenActive = false;
   private particleDistanceMm: ParticleDistanceMm = 20;
 
+  private arrangedExploded = false;
+  private sewingActive = false;
+  private sewingProgress = 1.0; // 1.0 = sewn shut, 0.0 = fully exploded on arrangement rings
+  private walkCycleEnabled = false;
+  private walkPhaseRad = 0;
+  private activeTwirlOmega = 0; // rad/s decaying centrifugal twirl impulse
+
   private positions = new Float32Array(0);
   private restPositions = new Float32Array(0);
   private prevPositions = new Float32Array(0);
   private normals = new Float32Array(0);
+  private baseIndices = new Uint32Array(0);
   private indices = new Uint32Array(0);
+  private cutTriangleMask = new Uint8Array(0);
+  private cutTriangleCount = 0;
   private seamEdges = new Uint32Array(0);
+  private sewingThreadEdges = new Uint32Array(0);
   private uvs = new Float32Array(0);
   private stressMap = new Float32Array(0);
   private strainMap = new Float32Array(0);
   private pressureMap = new Float32Array(0);
   private easeMap = new Float32Array(0);
+  private vertexPressure = new Float32Array(0);
+  private vertexWetness = new Float32Array(0);
   private invMass = new Float32Array(0);
   private baseInvMass = new Float32Array(0);
+  private tetherTopVertex = new Int32Array(0);
   private springs: SpringConstraint[] = [];
+  private sewingPairs: SewingPair[] = [];
   private panels: GarmentPanelDescriptor[] = [];
   private pins: ClothPin[] = [];
   private tacks: ClothTack[] = [];
+  private cinchBelts: CinchBeltConstraint[] = [];
   private grabHandle: SimulationGrabHandle | null = null;
   private gridCols = 36;
   private gridRings = 24;
+  private isSplitPanelTopology = false;
   private simTimeSec = 0;
   private iterationCount = 0;
   private revisionId = 0;
@@ -188,17 +282,33 @@ export class ClothSimKernel {
     this.physicsOverride = config.physicsOverride
       ? { ...config.physicsOverride }
       : { ...DEFAULT_FABRIC_PHYSICS_OVERRIDE };
+    this.construction = config.construction
+      ? { ...config.construction }
+      : { ...DEFAULT_GARMENT_CONSTRUCTION };
+    this.physicsEnv = config.physicsEnv
+      ? { ...config.physicsEnv }
+      : { ...DEFAULT_PHYSICS_ENVIRONMENT };
     this.wind = config.wind ? { ...config.wind } : { ...DEFAULT_WIND_CONFIG };
     this.strengthenActive = Boolean(config.strengthenActive);
     this.frozenActive = Boolean(config.frozenActive);
     this.particleDistanceMm = config.particleDistanceMm ?? 20;
+    this.arrangedExploded = Boolean(config.arrangedExploded);
+    this.sewingActive = false;
+    this.sewingProgress = this.arrangedExploded ? 0.0 : 1.0;
+    this.walkCycleEnabled = config.poseId === 'CATWALK_WALK';
+    this.walkPhaseRad = 0;
+    this.activeTwirlOmega = this.physicsEnv.angularVelocityRadSec;
     this.revisionId = config.revisionId;
     this.iterationCount = 0;
     this.simTimeSec = 0;
     this.pins = [...pins];
     this.grabHandle = null;
 
-    this.buildGarmentMesh(config);
+    if (this.arrangedExploded) {
+      this.buildSplitPanelGarmentMesh(config);
+    } else {
+      this.buildGarmentMesh(config);
+    }
     this.applyPins();
     this.recomputeNormals();
     this.computeFitFieldMaps();
@@ -212,6 +322,56 @@ export class ClothSimKernel {
       this.physicsOverride = { ...override };
     }
     this.recomputeSpringCompliances();
+  }
+
+  public updateConstruction(construction: GarmentConstructionOverride): void {
+    this.construction = { ...construction };
+  }
+
+  /**
+   * CLO3D 2D-to-3D Arrangement Toggle:
+   * Explodes the garment into 4 separated pattern panels around the avatar arrangement rings,
+   * connected by live virtual sewing threads ready to stitch together!
+   */
+  public setArrangedExploded(exploded: boolean): SimulationFrameOutput | null {
+    if (!this.config) return null;
+    this.arrangedExploded = exploded;
+    this.sewingActive = false;
+    this.sewingProgress = exploded ? 0.0 : 1.0;
+    this.iterationCount = 0;
+    this.grabHandle = null;
+    if (exploded) {
+      this.buildSplitPanelGarmentMesh(this.config);
+    } else {
+      this.buildGarmentMesh(this.config);
+    }
+    this.applyPins();
+    this.recomputeNormals();
+    this.computeFitFieldMaps();
+    return this.buildFrameOutput(true, 0);
+  }
+
+  /**
+   * Begins live XPBD virtual sewing: pulls separated 3D panels together along their matching
+   * sewing threads and drapes them onto the avatar!
+   */
+  public triggerLiveSew(): void {
+    if (!this.isSplitPanelTopology) return;
+    this.sewingActive = true;
+    // Unpin top ring of floating panels slightly while keeping top anchored radially to avatar collar/waist
+    // so they zip smoothly inward onto the body!
+    const nVerts = this.positions.length / 3;
+    for (let i = 0; i < nVerts; i++) {
+      if (this.baseInvMass[i] === 0) {
+        // Keep vertical suspension via top-ring guidance in step(), allow horizontal radial closing
+        this.invMass[i] = 0.35;
+      }
+    }
+    this.applyPins();
+  }
+
+  public setWalkCycle(enabled: boolean): void {
+    this.walkCycleEnabled = enabled;
   }
 
   public setStrengthen(active: boolean): void {
@@ -256,7 +416,6 @@ export class ClothSimKernel {
     const shrinkDelta = Math.max(-0.08, Math.min(0.08, stroke.shrinkageDelta));
     const smooth = Math.max(0, Math.min(0.65, stroke.smoothStrength));
 
-    // 1. Adjust rest lengths of local structural/shear springs (shrinkage or steam easing)
     if (Math.abs(shrinkDelta) > 1e-5) {
       for (let c = 0; c < this.springs.length; c++) {
         const sp = this.springs[c];
@@ -270,17 +429,15 @@ export class ClothSimKernel {
           const w = 1 - Math.sqrt(dSq) / r;
           const factor = 1 + shrinkDelta * w;
           const nextRest = sp.restLength * factor;
-          // Clamp within 75%..135% of base pattern length so mesh stays physically valid
           sp.restLength = Math.max(
-            sp.baseRestLength * 0.75,
-            Math.min(sp.baseRestLength * 1.35, nextRest)
+            sp.baseRestLength * 0.72,
+            Math.min(sp.baseRestLength * 1.38, nextRest)
           );
         }
       }
     }
 
-    // 2. Local Laplacian crease-ironing pass (relaxes sharp wrinkles under the steam head)
-    if (smooth > 1e-4) {
+    if (smooth > 1e-4 && !this.isSplitPanelTopology) {
       const cols = this.gridCols;
       const rings = this.gridRings;
       const snapshot = new Float32Array(this.positions);
@@ -321,21 +478,493 @@ export class ClothSimKernel {
     this.computeFitFieldMaps();
   }
 
+  /**
+   * CLO3D Elastic / Shirring & Gathering Tool:
+   * Contracts local weft/horizontal springs toward `stroke.ratio` (0.45..0.95) to cinch
+   * waistlines, cuffs, or ruched panels with organic couture gathers.
+   */
+  public applyElasticStroke(stroke: ElasticGatherStroke): void {
+    const nVerts = this.positions.length / 3;
+    if (nVerts === 0) return;
+
+    const cx = stroke.center[0];
+    const cy = stroke.center[1];
+    const cz = stroke.center[2];
+    const r = Math.max(0.04, stroke.radiusM);
+    const rSq = r * r;
+    const ratio = Math.max(0.45, Math.min(0.96, stroke.ratio));
+
+    for (let c = 0; c < this.springs.length; c++) {
+      const sp = this.springs[c];
+      if (sp.kind !== 'weft' && sp.kind !== 'seam' && sp.kind !== 'bend-weft') continue;
+      const a3 = sp.a * 3;
+      const b3 = sp.b * 3;
+      const mx = (this.positions[a3] + this.positions[b3]) * 0.5 - cx;
+      const my = (this.positions[a3 + 1] + this.positions[b3 + 1]) * 0.5 - cy;
+      const mz = (this.positions[a3 + 2] + this.positions[b3 + 2]) * 0.5 - cz;
+      const dSq = mx * mx + my * my + mz * mz;
+      if (dSq >= rSq) continue;
+
+      const w = 1 - Math.sqrt(dSq) / r;
+      const targetLen = sp.baseRestLength * (1 - (1 - ratio) * w);
+      sp.restLength = Math.max(sp.baseRestLength * 0.42, Math.min(sp.restLength, targetLen));
+      if (sp.kind === 'weft') {
+        sp.compliance = Math.min(sp.compliance, 0.000003);
+      }
+    }
+    this.recomputeNormals();
+    this.computeFitFieldMaps();
+  }
+
+  /**
+   * CLO3D Fold / Crease Tool:
+   * Sharpens permanent knife pleats/creases (strength > 0) by contracting bend springs
+   * and stiffening local curvature, or irons folds flat (strength < 0).
+   */
+  public applyFoldStroke(stroke: FoldCreaseStroke): void {
+    const nVerts = this.positions.length / 3;
+    if (nVerts === 0) return;
+
+    const cx = stroke.center[0];
+    const cy = stroke.center[1];
+    const cz = stroke.center[2];
+    const r = Math.max(0.04, stroke.radiusM);
+    const rSq = r * r;
+    const s = Math.max(-1, Math.min(1, stroke.strength));
+
+    for (let c = 0; c < this.springs.length; c++) {
+      const sp = this.springs[c];
+      if (sp.kind !== 'bend-weft' && sp.kind !== 'bend-warp') continue;
+      const a3 = sp.a * 3;
+      const b3 = sp.b * 3;
+      const mx = (this.positions[a3] + this.positions[b3]) * 0.5 - cx;
+      const my = (this.positions[a3 + 1] + this.positions[b3 + 1]) * 0.5 - cy;
+      const mz = (this.positions[a3 + 2] + this.positions[b3 + 2]) * 0.5 - cz;
+      const dSq = mx * mx + my * my + mz * mz;
+      if (dSq >= rSq) continue;
+
+      const w = 1 - Math.sqrt(dSq) / r;
+      if (s > 0) {
+        // Sharpen knife crease: shorten span slightly & increase fold stiffness
+        sp.restLength = Math.max(sp.baseRestLength * 0.65, sp.restLength * (1 - 0.14 * s * w));
+        sp.compliance = Math.max(0.00018, sp.compliance * (1 - 0.45 * w));
+      } else {
+        // Flatten crease back toward base span
+        sp.restLength = sp.restLength + (sp.baseRestLength - sp.restLength) * 0.45 * w;
+        sp.compliance = Math.min(0.004, sp.compliance * (1 + 0.35 * w));
+      }
+    }
+
+    // Add subtle outward ridge relief on knife crease so user sees instant sculptural feedback
+    if (s > 0.1) {
+      for (let i = 0; i < nVerts; i++) {
+        if (this.invMass[i] <= 0) continue;
+        const i3 = i * 3;
+        const dx = this.positions[i3] - cx;
+        const dy = this.positions[i3 + 1] - cy;
+        const dz = this.positions[i3 + 2] - cz;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq < rSq) {
+          const w = (1 - Math.sqrt(dSq) / r) * s;
+          const ridge = Math.sin(Math.atan2(this.positions[i3], this.positions[i3 + 2]) * 18) * 0.0045 * w;
+          this.positions[i3] += this.normals[i3] * ridge;
+          this.positions[i3 + 2] += this.normals[i3 + 2] * ridge;
+        }
+      }
+    }
+
+    this.recomputeNormals();
+    this.computeFitFieldMaps();
+  }
+
+  public setPhysicsEnvironment(env: PhysicsEnvironmentConfig): void {
+    this.physicsEnv = { ...env };
+    if (Math.abs(env.angularVelocityRadSec) > Math.abs(this.activeTwirlOmega)) {
+      this.activeTwirlOmega = env.angularVelocityRadSec;
+    } else if (Math.abs(env.angularVelocityRadSec) < 0.01 && Math.abs(this.activeTwirlOmega) < 0.25) {
+      this.activeTwirlOmega = 0;
+    }
+  }
+
+  public triggerTwirlImpulse(angularVelocityRadSec: number): void {
+    this.activeTwirlOmega = Math.max(-14, Math.min(14, angularVelocityRadSec));
+  }
+
+  public setCinchBelts(belts: readonly CinchBeltConstraint[]): void {
+    this.cinchBelts = [...belts];
+  }
+
+  /**
+   * Creative 3D Scissor / Slash & Slit Cutter:
+   * Physically severs springs and deletes crossed triangles along the 3D blade stroke
+   * so fabric splits open under gravity & wind into slits, slashes, and cutouts.
+   */
+  public applyCutStroke(stroke: ClothCutStroke): SimulationFrameOutput | null {
+    const nVerts = this.positions.length / 3;
+    if (nVerts === 0 || this.baseIndices.length === 0) return null;
+
+    const r = Math.max(0.018, stroke.radiusM);
+    const rSq = r * r;
+    const segments: Array<{
+      readonly ax: number;
+      readonly ay: number;
+      readonly az: number;
+      readonly bx: number;
+      readonly by: number;
+      readonly bz: number;
+    }> = [
+      {
+        ax: stroke.start[0],
+        ay: stroke.start[1],
+        az: stroke.start[2],
+        bx: stroke.end[0],
+        by: stroke.end[1],
+        bz: stroke.end[2]
+      }
+    ];
+    if (stroke.mirrorX) {
+      segments.push({
+        ax: -stroke.start[0],
+        ay: stroke.start[1],
+        az: stroke.start[2],
+        bx: -stroke.end[0],
+        by: stroke.end[1],
+        bz: stroke.end[2]
+      });
+    }
+
+    const distSqToSeg = (
+      px: number,
+      py: number,
+      pz: number,
+      seg: (typeof segments)[number]
+    ): number => {
+      const vx = seg.bx - seg.ax;
+      const vy = seg.by - seg.ay;
+      const vz = seg.bz - seg.az;
+      const lenSq = vx * vx + vy * vy + vz * vz;
+      let t = 0;
+      if (lenSq > 1e-8) {
+        t = Math.max(0, Math.min(1, ((px - seg.ax) * vx + (py - seg.ay) * vy + (pz - seg.az) * vz) / lenSq));
+      }
+      const cx = seg.ax + vx * t;
+      const cy = seg.ay + vy * t;
+      const cz = seg.az + vz * t;
+      const dx = px - cx;
+      const dy = py - cy;
+      const dz = pz - cz;
+      return dx * dx + dy * dy + dz * dz;
+    };
+
+    const touchedVerts = new Set<number>();
+    let severedCount = 0;
+
+    for (let c = 0; c < this.springs.length; c++) {
+      const sp = this.springs[c];
+      if (sp.severed) continue;
+      const a3 = sp.a * 3;
+      const b3 = sp.b * 3;
+      const mx = (this.positions[a3] + this.positions[b3]) * 0.5;
+      const my = (this.positions[a3 + 1] + this.positions[b3 + 1]) * 0.5;
+      const mz = (this.positions[a3 + 2] + this.positions[b3 + 2]) * 0.5;
+      for (const seg of segments) {
+        if (distSqToSeg(mx, my, mz, seg) <= rSq) {
+          sp.severed = true;
+          severedCount++;
+          touchedVerts.add(sp.a);
+          touchedVerts.add(sp.b);
+          // Disconnect long-range warp tether below severed warp springs so cut flaps hang freely
+          if (sp.kind === 'warp') {
+            this.tetherTopVertex[sp.b] = -1;
+          }
+          break;
+        }
+      }
+    }
+
+    const totalBaseTris = this.baseIndices.length / 3;
+    let newlyCutTris = 0;
+    for (let t = 0; t < totalBaseTris; t++) {
+      if (this.cutTriangleMask[t]) continue;
+      const ia = this.baseIndices[t * 3] * 3;
+      const ib = this.baseIndices[t * 3 + 1] * 3;
+      const ic = this.baseIndices[t * 3 + 2] * 3;
+      const cx = (this.positions[ia] + this.positions[ib] + this.positions[ic]) / 3;
+      const cy = (this.positions[ia + 1] + this.positions[ib + 1] + this.positions[ic + 1]) / 3;
+      const cz = (this.positions[ia + 2] + this.positions[ib + 2] + this.positions[ic + 2]) / 3;
+      for (const seg of segments) {
+        if (distSqToSeg(cx, cy, cz, seg) <= rSq * 0.85) {
+          this.cutTriangleMask[t] = 1;
+          newlyCutTris++;
+          break;
+        }
+      }
+    }
+
+    if (newlyCutTris > 0 || severedCount > 0) {
+      this.rebuildActiveIndicesFromCutMask();
+      // Give cut edge vertices a crisp parting impulse away from the blade so slashes visibly open right away
+      for (const v of touchedVerts) {
+        if (this.invMass[v] <= 0) continue;
+        const v3 = v * 3;
+        const seg = segments[0];
+        const midX = (seg.ax + seg.bx) * 0.5;
+        const signX = this.positions[v3] >= midX ? 1 : -1;
+        this.positions[v3] += signX * 0.004;
+        this.positions[v3 + 1] -= 0.002;
+      }
+      this.recomputeNormals();
+      this.computeFitFieldMaps();
+      return this.buildFrameOutput(true, 0);
+    }
+    return null;
+  }
+
+  public cutAlongVertices(vertexIndices: readonly number[], radiusM = 0.028): SimulationFrameOutput | null {
+    if (vertexIndices.length < 2) return null;
+    const nVerts = this.positions.length / 3;
+    let lastFrame: SimulationFrameOutput | null = null;
+    for (let i = 0; i < vertexIndices.length - 1; i++) {
+      const a = vertexIndices[i];
+      const b = vertexIndices[i + 1];
+      if (a < 0 || a >= nVerts || b < 0 || b >= nVerts) continue;
+      const res = this.applyCutStroke({
+        start: [this.positions[a * 3], this.positions[a * 3 + 1], this.positions[a * 3 + 2]],
+        end: [this.positions[b * 3], this.positions[b * 3 + 1], this.positions[b * 3 + 2]],
+        radiusM,
+        mirrorX: false
+      });
+      if (res) lastFrame = res;
+    }
+    return lastFrame ?? this.buildFrameOutput(true, 0);
+  }
+
+  public gatherAlongVertices(vertexIndices: readonly number[], ratio = 0.62): void {
+    if (vertexIndices.length < 2) return;
+    const nVerts = this.positions.length / 3;
+    for (let i = 0; i < vertexIndices.length; i += 2) {
+      const v = vertexIndices[i];
+      if (v < 0 || v >= nVerts) continue;
+      this.applyElasticStroke({
+        center: [this.positions[v * 3], this.positions[v * 3 + 1], this.positions[v * 3 + 2]],
+        radiusM: 0.085,
+        ratio
+      });
+    }
+  }
+
+  public healCuts(): SimulationFrameOutput | null {
+    if (this.baseIndices.length === 0) return null;
+    for (let c = 0; c < this.springs.length; c++) {
+      this.springs[c].severed = false;
+    }
+    this.cutTriangleMask.fill(0);
+    this.cutTriangleCount = 0;
+    this.indices = new Uint32Array(this.baseIndices);
+    this.recomputeNormals();
+    this.computeFitFieldMaps();
+    return this.buildFrameOutput(true, 0);
+  }
+
+  private rebuildActiveIndicesFromCutMask(): void {
+    const totalBaseTris = this.baseIndices.length / 3;
+    const kept: number[] = [];
+    let cutCount = 0;
+    for (let t = 0; t < totalBaseTris; t++) {
+      if (this.cutTriangleMask[t]) {
+        cutCount++;
+      } else {
+        kept.push(this.baseIndices[t * 3], this.baseIndices[t * 3 + 1], this.baseIndices[t * 3 + 2]);
+      }
+    }
+    this.cutTriangleCount = cutCount;
+    this.indices = new Uint32Array(kept);
+  }
+
+  /**
+   * Creative 3D Ruffle / Flounce Grower:
+   * Expands local weft & shear spring rest lengths (1.1..1.85x) so XPBD physics
+   * naturally buckles excess cloth into cascading couture ruffles & lettuce hems.
+   */
+  public applyRuffleStroke(stroke: RuffleGrowStroke): void {
+    const nVerts = this.positions.length / 3;
+    if (nVerts === 0) return;
+    const r = Math.max(0.04, stroke.radiusM);
+    const rSq = r * r;
+    const growth = Math.max(1.05, Math.min(1.9, stroke.growthRatio));
+    const centers: Array<readonly [number, number, number]> = [stroke.center];
+    if (stroke.mirrorX) {
+      centers.push([-stroke.center[0], stroke.center[1], stroke.center[2]]);
+    }
+
+    for (const [cx, cy, cz] of centers) {
+      for (let c = 0; c < this.springs.length; c++) {
+        const sp = this.springs[c];
+        if (sp.severed || (sp.kind !== 'weft' && sp.kind !== 'shear' && sp.kind !== 'bend-weft')) continue;
+        const a3 = sp.a * 3;
+        const b3 = sp.b * 3;
+        const mx = (this.positions[a3] + this.positions[b3]) * 0.5 - cx;
+        const my = (this.positions[a3 + 1] + this.positions[b3 + 1]) * 0.5 - cy;
+        const mz = (this.positions[a3 + 2] + this.positions[b3 + 2]) * 0.5 - cz;
+        const dSq = mx * mx + my * my + mz * mz;
+        if (dSq >= rSq) continue;
+        const w = 1 - Math.sqrt(dSq) / r;
+        const target = sp.baseRestLength * (1 + (growth - 1) * w);
+        sp.restLength = Math.min(sp.baseRestLength * 1.92, Math.max(sp.restLength, target));
+      }
+
+      // Give a subtle alternating wave perturbation so ruffles immediately bloom into crisp 3D waves
+      for (let i = 0; i < nVerts; i++) {
+        if (this.invMass[i] <= 0) continue;
+        const i3 = i * 3;
+        const dx = this.positions[i3] - cx;
+        const dy = this.positions[i3 + 1] - cy;
+        const dz = this.positions[i3 + 2] - cz;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq >= rSq) continue;
+        const w = 1 - Math.sqrt(dSq) / r;
+        const theta = Math.atan2(this.positions[i3], this.positions[i3 + 2]);
+        const wave = Math.sin(theta * 22 + this.positions[i3 + 1] * 14) * 0.011 * w;
+        this.positions[i3] += this.normals[i3] * wave;
+        this.positions[i3 + 2] += this.normals[i3 + 2] * wave;
+      }
+    }
+    this.recomputeNormals();
+    this.computeFitFieldMaps();
+  }
+
+  /**
+   * Creative 3D Puff / Balloon Volume Sculptor:
+   * Paints localized per-vertex internal pneumatic pressure (-1.5..+3.2 kPa) so designers
+   * can sculpt puffy bishop shoulders, quilted peplums, or avant-garde 3D bubbles directly on cloth.
+   */
+  public applyPuffStroke(stroke: PuffInflateStroke): void {
+    const nVerts = this.positions.length / 3;
+    if (nVerts === 0) return;
+    const r = Math.max(0.04, stroke.radiusM);
+    const rSq = r * r;
+    const centers: Array<readonly [number, number, number]> = [stroke.center];
+    if (stroke.mirrorX) {
+      centers.push([-stroke.center[0], stroke.center[1], stroke.center[2]]);
+    }
+
+    for (const [cx, cy, cz] of centers) {
+      for (let i = 0; i < nVerts; i++) {
+        if (this.invMass[i] <= 0) continue;
+        const i3 = i * 3;
+        const dx = this.positions[i3] - cx;
+        const dy = this.positions[i3 + 1] - cy;
+        const dz = this.positions[i3 + 2] - cz;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq >= rSq) continue;
+        const w = 1 - Math.sqrt(dSq) / r;
+        this.vertexPressure[i] = Math.max(
+          -1.5,
+          Math.min(3.4, this.vertexPressure[i] + stroke.pressureDelta * w)
+        );
+        // Immediate sculptural lift along surface normal for snappy visual feedback
+        const lift = stroke.pressureDelta * 0.008 * w;
+        this.positions[i3] += this.normals[i3] * lift;
+        this.positions[i3 + 1] += this.normals[i3 + 1] * lift * 0.35;
+        this.positions[i3 + 2] += this.normals[i3 + 2] * lift;
+      }
+    }
+    this.recomputeNormals();
+    this.computeFitFieldMaps();
+  }
+
+  /**
+   * Creative 3D Wet / Rain Soak Physics Brush:
+   * Locally saturates cloth vertices (0..1) — wet cloth becomes heavier, clings to the body,
+   * and visually darkens with glossy moisture.
+   */
+  public applyWetStroke(stroke: WetBrushStroke): void {
+    const nVerts = this.positions.length / 3;
+    if (nVerts === 0) return;
+    const r = Math.max(0.04, stroke.radiusM);
+    const rSq = r * r;
+    const centers: Array<readonly [number, number, number]> = [stroke.center];
+    if (stroke.mirrorX) {
+      centers.push([-stroke.center[0], stroke.center[1], stroke.center[2]]);
+    }
+
+    for (const [cx, cy, cz] of centers) {
+      for (let i = 0; i < nVerts; i++) {
+        const i3 = i * 3;
+        const dx = this.positions[i3] - cx;
+        const dy = this.positions[i3 + 1] - cy;
+        const dz = this.positions[i3 + 2] - cz;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq >= rSq) continue;
+        const w = 1 - Math.sqrt(dSq) / r;
+        this.vertexWetness[i] = Math.max(0, Math.min(1, this.vertexWetness[i] + stroke.wetnessDelta * w));
+      }
+    }
+  }
+
+  /**
+   * Creative 3D Interactive Wind Blower / Vortex Wand:
+   * Delivers an immediate directional jet or swirling vortex impulse right under the user's cursor.
+   */
+  public applyBlowerPulse(pulse: BlowerForcePulse): void {
+    const nVerts = this.positions.length / 3;
+    if (nVerts === 0) return;
+    const [cx, cy, cz] = pulse.center;
+    const [dxDir, dyDir, dzDir] = pulse.direction;
+    const r = Math.max(0.08, pulse.radiusM);
+    const rSq = r * r;
+    const strength = Math.max(0.1, Math.min(12, pulse.strength)) * 0.0045;
+
+    for (let i = 0; i < nVerts; i++) {
+      if (this.invMass[i] <= 0) continue;
+      const i3 = i * 3;
+      const rx = this.positions[i3] - cx;
+      const ry = this.positions[i3 + 1] - cy;
+      const rz = this.positions[i3 + 2] - cz;
+      const dSq = rx * rx + ry * ry + rz * rz;
+      if (dSq >= rSq) continue;
+      const w = 1 - Math.sqrt(dSq) / r;
+      let ix = dxDir * strength * w;
+      let iy = (dyDir + 0.25) * strength * w;
+      let iz = dzDir * strength * w;
+      if (pulse.vortex) {
+        // Tangential swirl around Y + outward lift
+        ix += -rz * strength * 4.5 * w;
+        iz += rx * strength * 4.5 * w;
+        iy += strength * 0.65 * w;
+      }
+      // Inject velocity by offsetting prevPositions backward
+      this.prevPositions[i3] -= ix;
+      this.prevPositions[i3 + 1] -= iy;
+      this.prevPositions[i3 + 2] -= iz;
+    }
+  }
+
   public reset(): SimulationFrameOutput | null {
     if (!this.config) return null;
     this.positions.set(this.restPositions);
     this.prevPositions.set(this.restPositions);
     for (let c = 0; c < this.springs.length; c++) {
       this.springs[c].restLength = this.springs[c].baseRestLength;
+      this.springs[c].severed = false;
     }
+    this.cutTriangleMask.fill(0);
+    this.cutTriangleCount = 0;
+    this.indices = new Uint32Array(this.baseIndices);
+    this.vertexPressure.fill(0);
+    this.vertexWetness.fill(0);
     this.iterationCount = 0;
     this.simTimeSec = 0;
+    this.walkPhaseRad = 0;
+    this.activeTwirlOmega = this.physicsEnv.angularVelocityRadSec;
+    this.sewingActive = false;
+    this.sewingProgress = this.isSplitPanelTopology ? 0.0 : 1.0;
     this.grabHandle = null;
     this.applyPins();
     this.recomputeSpringCompliances();
     this.recomputeNormals();
     this.computeFitFieldMaps();
-    return this.buildFrameOutput(false, 0);
+    return this.buildFrameOutput(true, 0);
   }
 
   private recomputeSpringCompliances(): void {
@@ -350,10 +979,10 @@ export class ClothSimKernel {
     const drapeCoeff = this.fabric.directional.bias.drapeCoefficient ?? 0.45;
     const bendScale = Math.min(4.0, Math.max(0.25, (drapeCoeff / 0.45) * ov.bendingStiffness));
 
-    // CLO3D Strengthen multiplies bending + structural stiffness for crisp flat draping
+    const archetype = this.resolveArchetype(this.config!);
+    const pleatStiffMult = archetype === 'knife-pleat' ? 2.1 : archetype === 'corset-peplum' ? 2.4 : 1.0;
     const strengthenMult = this.strengthenActive ? 4.5 : 1.0;
 
-    // Woven textile warp/weft constraints are near-inextensible; shear/bending stay supple for folds
     for (let i = 0; i < this.springs.length; i++) {
       const sp = this.springs[i];
       if (sp.kind === 'warp') {
@@ -366,9 +995,9 @@ export class ClothSimKernel {
       } else if (sp.kind === 'shear') {
         sp.compliance = 0.00014 / (shearScale * strengthenMult);
       } else if (sp.kind === 'bend-warp') {
-        sp.compliance = 0.0018 / (bendScale * strengthenMult);
+        sp.compliance = 0.0018 / (bendScale * strengthenMult * pleatStiffMult);
       } else {
-        sp.compliance = 0.0022 / (bendScale * strengthenMult);
+        sp.compliance = 0.0022 / (bendScale * strengthenMult * pleatStiffMult);
       }
     }
   }
@@ -391,17 +1020,59 @@ export class ClothSimKernel {
     const constraintIterations = this.particleDistanceMm <= 12 ? 3 : 2;
     this.simTimeSec += clampedDt;
 
+    if (this.walkCycleEnabled || this.config.poseId === 'CATWALK_WALK') {
+      this.walkPhaseRad = (this.walkPhaseRad + clampedDt * 3.8) % (Math.PI * 2);
+    }
+
+    // Advance live sewing closure smoothly when sewing separated panels
+    if (this.isSplitPanelTopology && this.sewingActive && this.sewingProgress < 1.0) {
+      this.sewingProgress = Math.min(1.0, this.sewingProgress + clampedDt * 0.92);
+    }
+
     const ov = this.physicsOverride;
+    const cons = this.construction;
+    const env = this.physicsEnv;
     const effectiveGsm = this.fabric.gsm * ov.weightScale;
     const gsmFactor = Math.min(1.6, Math.max(0.55, effectiveGsm / 300));
-    const gravityY = (this.config.gravityY || -9.81) * (0.85 + 0.15 * gsmFactor);
+    const gravityScale = this.isSplitPanelTopology && !this.sewingActive ? 0.08 : 1.0;
+
+    let envGravityBase = this.config.gravityY || -9.81;
+    let envDragBoost = 0;
+    let isZeroG = false;
+    let isUnderwater = false;
+    if (env.gravityPreset === 'moon') {
+      envGravityBase = -1.62;
+    } else if (env.gravityPreset === 'zero-g') {
+      envGravityBase = 0.0;
+      isZeroG = true;
+    } else if (env.gravityPreset === 'heavy') {
+      envGravityBase = -15.5;
+    } else if (env.gravityPreset === 'underwater') {
+      envGravityBase = -1.15;
+      envDragBoost = 0.045;
+      isUnderwater = true;
+    }
+
+    const gravityY = envGravityBase * (0.85 + 0.15 * gsmFactor) * gravityScale;
     const drapeCoeff = this.fabric.directional.bias.drapeCoefficient ?? 0.45;
     const baseDamp = 0.978 - (1 - drapeCoeff) * 0.014;
     const damping = Math.min(
       0.992,
-      Math.max(0.92, baseDamp - (ov.damping - 1.0) * 0.035 - (this.strengthenActive ? 0.012 : 0))
+      Math.max(
+        0.88,
+        baseDamp - (ov.damping - 1.0) * 0.035 - (this.strengthenActive ? 0.012 : 0) - envDragBoost
+      )
     );
     const frictionRetain = Math.max(0.15, Math.min(0.95, 1 - ov.friction * 0.65));
+
+    // Smoothly decay transient twirl impulse toward sustained angularVelocityRadSec
+    const targetOmega = env.angularVelocityRadSec;
+    this.activeTwirlOmega += (targetOmega - this.activeTwirlOmega) * Math.min(1, clampedDt * 0.85);
+    if (Math.abs(this.activeTwirlOmega) < 0.02 && Math.abs(targetOmega) < 0.02) {
+      this.activeTwirlOmega = 0;
+    }
+    const omega = this.activeTwirlOmega;
+    const omegaSq = omega * omega;
 
     // Precompute aerodynamic wind vector
     let windX = 0;
@@ -419,17 +1090,20 @@ export class ClothSimKernel {
       windZ = Math.cos(rad) * mag;
     }
 
+    const globalPressureAccel = Math.max(0, cons.internalPressureKpa) * 4.2;
+    const rainWet = Math.max(0, Math.min(1, env.rainWetness));
+
     const pos = this.positions;
     const prev = this.prevPositions;
     const norm = this.normals;
     const invM = this.invMass;
     const nVerts = pos.length / 3;
     const measurements = this.config.measurements;
-    const poseId = this.config.poseId;
+    const poseId: ExtendedAvatarPoseId = this.walkCycleEnabled ? 'CATWALK_WALK' : this.config.poseId;
     const grab = this.grabHandle;
 
     for (let s = 0; s < substeps; s++) {
-      // 1. Verlet integration + gravity + aerodynamic wind force
+      // 1. Verlet integration + gravity world + wetness + aerodynamic wind + puff pressure + centrifugal twirl
       for (let i = 0; i < nVerts; i++) {
         if (invM[i] <= 0) continue;
         const i3 = i * 3;
@@ -437,16 +1111,20 @@ export class ClothSimKernel {
         const y = pos[i3 + 1];
         const z = pos[i3 + 2];
 
-        const vx = (x - prev[i3]) * damping;
-        const vy = (y - prev[i3 + 1]) * damping;
-        const vz = (z - prev[i3 + 2]) * damping;
+        const wet = Math.min(1, Math.max(this.vertexWetness[i], rainWet));
+        const localDamp = wet > 0.05 ? Math.max(0.86, damping - wet * 0.03) : damping;
+
+        const vx = (x - prev[i3]) * localDamp;
+        const vy = (y - prev[i3 + 1]) * localDamp;
+        const vz = (z - prev[i3 + 2]) * localDamp;
 
         prev[i3] = x;
         prev[i3 + 1] = y;
         prev[i3 + 2] = z;
 
+        // Wet cloth is up to +65% heavier under gravity
         let ax = 0;
-        let ay = gravityY;
+        let ay = gravityY * (1 + wet * 0.65);
         let az = 0;
 
         if (windActive) {
@@ -454,15 +1132,46 @@ export class ClothSimKernel {
           const ny = norm[i3 + 1];
           const nz = norm[i3 + 2];
           const dot = windX * nx + windZ * nz;
-          const aeroScale = 0.42 / Math.max(0.45, gsmFactor);
+          const aeroScale = 0.42 / Math.max(0.45, gsmFactor * (1 + wet * 0.4));
           ax += (windX * 0.28 + nx * dot * 0.72) * aeroScale;
           ay += ny * dot * 0.35 * aeroScale;
           az += (windZ * 0.28 + nz * dot * 0.72) * aeroScale;
         }
 
+        // Dreamy floating micro-currents in Zero-G & Underwater modes
+        if (isZeroG) {
+          ax += Math.sin(this.simTimeSec * 1.4 + y * 4.5 + z * 3.0) * 0.55;
+          ay += Math.cos(this.simTimeSec * 1.1 + x * 4.0) * 0.45;
+          az += Math.cos(this.simTimeSec * 1.3 + y * 4.2 + x * 3.0) * 0.55;
+        } else if (isUnderwater) {
+          ax += Math.sin(this.simTimeSec * 1.8 + y * 5.0) * 1.4;
+          ay += Math.sin(this.simTimeSec * 1.2 + x * 5.0 + z * 5.0) * 0.55;
+          az += Math.cos(this.simTimeSec * 1.6 + y * 4.2) * 1.2;
+        }
+
+        // Centrifugal Twirl Spin Physics (F_centrifugal = m * ω² * r + tangential swirl)
+        if (omegaSq > 1e-4) {
+          ax += x * omegaSq * 0.65 - z * omega * 0.9;
+          az += z * omegaSq * 0.65 + x * omega * 0.9;
+          ay += Math.min(4.5, omegaSq * 0.08 * Math.hypot(x, z));
+        }
+
+        // Global + Per-Vertex Localized Pneumatic Puff Pressure along outward surface normal
+        const localPuffAccel = globalPressureAccel + this.vertexPressure[i] * 4.2;
+        if (Math.abs(localPuffAccel) > 1e-4) {
+          ax += norm[i3] * localPuffAccel;
+          ay += norm[i3 + 1] * localPuffAccel * 0.25;
+          az += norm[i3 + 2] * localPuffAccel;
+        }
+
         pos[i3] = x + vx + ax * subDtSq;
         pos[i3 + 1] = y + vy + ay * subDtSq;
         pos[i3 + 2] = z + vz + az * subDtSq;
+
+        // Keep top-edge suspension anchored vertically during live split-panel sewing
+        if (this.isSplitPanelTopology && this.baseInvMass[i] === 0) {
+          pos[i3 + 1] = this.restPositions[i3 + 1];
+        }
       }
 
       // 1b. Live CLO3D Grab & Pull soft radial coupling
@@ -492,10 +1201,11 @@ export class ClothSimKernel {
         }
       }
 
-      // 2. Multi-iteration Anisotropic XPBD Gauss-Seidel projection (prevents rubber-band sag!)
+      // 2. Multi-iteration Anisotropic XPBD Gauss-Seidel projection
       for (let iter = 0; iter < constraintIterations; iter++) {
         for (let c = 0; c < this.springs.length; c++) {
           const sp = this.springs[c];
+          if (sp.severed) continue;
           const wa = invM[sp.a];
           const wb = invM[sp.b];
           const wSum = wa + wb;
@@ -529,46 +1239,72 @@ export class ClothSimKernel {
             pos[b3 + 2] -= cz * wb;
           }
         }
-      }
 
-      // 2a. Long-range inextensible warp tether pass (Müller Ten-Minute-Physics XPBD anti-sag)
-      // Guarantees woven cloth never rubber-band stretches past realistic textile yield (~3.5%)
-      const maxWarpStretchRatio =
-        this.strengthenActive ? 1.015 : 1.0 + Math.min(0.06, 0.028 / Math.max(0.4, ov.warpStretch));
-      const cols = this.gridCols;
-      const rings = this.gridRings;
-      for (let c = 0; c < cols; c++) {
-        const top3 = c * 3;
-        const tx = pos[top3];
-        const ty = pos[top3 + 1];
-        const tz = pos[top3 + 2];
-        const rtx = this.restPositions[top3];
-        const rty = this.restPositions[top3 + 1];
-        const rtz = this.restPositions[top3 + 2];
-        for (let r = 1; r <= rings; r++) {
-          const idx = r * cols + c;
-          if (invM[idx] <= 0) continue;
-          const i3 = idx * 3;
-          const restDrop = Math.hypot(
-            this.restPositions[i3] - rtx,
-            this.restPositions[i3 + 1] - rty,
-            this.restPositions[i3 + 2] - rtz
-          );
-          const maxDist = restDrop * maxWarpStretchRatio;
-          const dx = pos[i3] - tx;
-          const dy = pos[i3 + 1] - ty;
-          const dz = pos[i3 + 2] - tz;
-          const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-          if (dist > maxDist && dist > 1e-6) {
-            const scale = maxDist / dist;
-            pos[i3] = tx + dx * scale;
-            pos[i3 + 1] = ty + dy * scale;
-            pos[i3 + 2] = tz + dz * scale;
+        // 2s. Live CLO3D Virtual Sewing Seam Springs (zips separated panels shut!)
+        if (this.isSplitPanelTopology && this.sewingActive && this.sewingPairs.length > 0) {
+          const openRatio = Math.max(0, 1 - this.sewingProgress);
+          const sewCompliance = 0.000018 / Math.max(1e-7, subDtSq);
+          for (let k = 0; k < this.sewingPairs.length; k++) {
+            const pair = this.sewingPairs[k];
+            const wa = invM[pair.a];
+            const wb = invM[pair.b];
+            const wSum = wa + wb;
+            if (wSum <= 0) continue;
+            const a3 = pair.a * 3;
+            const b3 = pair.b * 3;
+            const dx = pos[b3] - pos[a3];
+            const dy = pos[b3 + 1] - pos[a3 + 1];
+            const dz = pos[b3 + 2] - pos[a3 + 2];
+            const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            const targetGap = pair.initialGap * openRatio + 0.0005;
+            if (dist <= targetGap || dist < 1e-6) continue;
+
+            const lambda = (dist - targetGap) / (wSum + sewCompliance);
+            const invDist = 1 / dist;
+            const cx = dx * invDist * lambda;
+            const cy = dy * invDist * lambda;
+            const cz = dz * invDist * lambda;
+            if (wa > 0) {
+              pos[a3] += cx * wa;
+              pos[a3 + 1] += cy * wa;
+              pos[a3 + 2] += cz * wa;
+            }
+            if (wb > 0) {
+              pos[b3] -= cx * wb;
+              pos[b3 + 1] -= cy * wb;
+              pos[b3 + 2] -= cz * wb;
+            }
           }
         }
       }
 
-      // 2b. CLO3D Tack / Basting stitch constraints (pulls two cloth vertices cleanly together)
+      // 2a. Long-range inextensible warp tether pass (prevents vertical rubber-band sag)
+      const maxWarpStretchRatio =
+        this.strengthenActive ? 1.015 : 1.0 + Math.min(0.06, 0.028 / Math.max(0.4, ov.warpStretch));
+      for (let idx = 0; idx < nVerts; idx++) {
+        const topIdx = this.tetherTopVertex[idx];
+        if (topIdx < 0 || invM[idx] <= 0) continue;
+        const top3 = topIdx * 3;
+        const i3 = idx * 3;
+        const restDrop = Math.hypot(
+          this.restPositions[i3] - this.restPositions[top3],
+          this.restPositions[i3 + 1] - this.restPositions[top3 + 1],
+          this.restPositions[i3 + 2] - this.restPositions[top3 + 2]
+        );
+        const maxDist = restDrop * maxWarpStretchRatio;
+        const dx = pos[i3] - pos[top3];
+        const dy = pos[i3 + 1] - pos[top3 + 1];
+        const dz = pos[i3 + 2] - pos[top3 + 2];
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist > maxDist && dist > 1e-6) {
+          const scale = maxDist / dist;
+          pos[i3] = pos[top3] + dx * scale;
+          pos[i3 + 1] = pos[top3 + 1] + dy * scale;
+          pos[i3 + 2] = pos[top3 + 2] + dz * scale;
+        }
+      }
+
+      // 2b. CLO3D Tack / Basting stitch constraints
       for (let t = 0; t < this.tacks.length; t++) {
         const tack = this.tacks[t];
         if (
@@ -612,7 +1348,40 @@ export class ClothSimKernel {
         }
       }
 
-      // 3. Pose-aware parametric dress-form avatar collision + fabric friction
+      // 2c. Fast Spatial-Hash Cloth Self-Collision (runs on final substep for speed & crisp folds)
+      if (cons.selfCollision && s === substeps - 1 && !this.isSplitPanelTopology) {
+        this.resolveSelfCollision(0.011 + ov.thicknessMm * 0.0008);
+      }
+
+      // 2d. Creative 3D Elastic Cinch / Corset Lasso Belts
+      if (this.cinchBelts.length > 0) {
+        for (let b = 0; b < this.cinchBelts.length; b++) {
+          const belt = this.cinchBelts[b];
+          const bandHalfH = 0.045;
+          const { rx, rz } = evaluateAvatarRadiusAtY(belt.yLevel, measurements);
+          const poseOff = evaluatePoseCenterOffsetAtY(belt.yLevel, poseId, this.walkPhaseRad);
+          const targetRx = (rx + 0.011) * Math.max(0.85, Math.min(1.25, belt.radiusScale));
+          const targetRz = (rz * poseOff.zScale + 0.011) * Math.max(0.85, Math.min(1.25, belt.radiusScale));
+          for (let i = 0; i < nVerts; i++) {
+            if (invM[i] <= 0) continue;
+            const i3 = i * 3;
+            const dy = Math.abs(pos[i3 + 1] - belt.yLevel);
+            if (dy > bandHalfH) continue;
+            const w = (1 - dy / bandHalfH) * 0.35;
+            const lx = pos[i3] - poseOff.cx;
+            const lz = pos[i3 + 2] - poseOff.cz;
+            const normSq = (lx * lx) / (targetRx * targetRx) + (lz * lz) / (targetRz * targetRz);
+            if (normSq > 1.0 && normSq > 1e-8) {
+              const targetScale = 1.0 / Math.sqrt(normSq);
+              const blend = 1 + (targetScale - 1) * w;
+              pos[i3] = poseOff.cx + lx * blend;
+              pos[i3 + 2] = poseOff.cz + lz * blend;
+            }
+          }
+        }
+      }
+
+      // 3. Pose-aware & Runway-Walk-aware parametric dress-form avatar collision + fabric friction + wet cling
       const minClearanceM = 0.008 + (ov.thicknessMm - 1.4) * 0.0012;
       for (let i = 0; i < nVerts; i++) {
         if (invM[i] <= 0) continue;
@@ -621,28 +1390,34 @@ export class ClothSimKernel {
         const y = pos[i3 + 1];
         const z = pos[i3 + 2];
 
-        // Floor plane collision
         if (y < 0.02) {
           pos[i3 + 1] = 0.02;
         }
 
         const { rx, rz } = evaluateAvatarRadiusAtY(y, measurements);
-        const poseOff = evaluatePoseCenterOffsetAtY(y, poseId);
+        const poseOff = evaluatePoseCenterOffsetAtY(y, poseId, this.walkPhaseRad);
         const lx = x - poseOff.cx;
         const lz = z - poseOff.cz;
         const targetRx = rx + minClearanceM;
         const targetRz = rz * poseOff.zScale + minClearanceM;
         const normSq = (lx * lx) / (targetRx * targetRx) + (lz * lz) / (targetRz * targetRz);
+        const wet = Math.min(1, Math.max(this.vertexWetness[i], rainWet));
+
         if (normSq < 1.0 && normSq > 1e-8) {
           const scale = 1.0 / Math.sqrt(normSq);
           const nx = poseOff.cx + lx * scale;
           const nz = poseOff.cz + lz * scale;
           pos[i3] = nx;
           pos[i3 + 2] = nz;
-          // Tangential friction damping on body contact
-          prev[i3] = nx - (nx - prev[i3]) * frictionRetain;
-          prev[i3 + 1] = pos[i3 + 1] - (pos[i3 + 1] - prev[i3 + 1]) * frictionRetain;
-          prev[i3 + 2] = nz - (nz - prev[i3 + 2]) * frictionRetain;
+          const localFric = wet > 0.1 ? frictionRetain * (1 - wet * 0.55) : frictionRetain;
+          prev[i3] = nx - (nx - prev[i3]) * localFric;
+          prev[i3 + 1] = pos[i3 + 1] - (pos[i3 + 1] - prev[i3 + 1]) * localFric;
+          prev[i3 + 2] = nz - (nz - prev[i3 + 2]) * localFric;
+        } else if (wet > 0.2 && normSq < 1.35) {
+          // Wet-cloth capillary cling pulls nearby damp fabric gently toward the dress form
+          const cling = wet * 0.045;
+          pos[i3] = poseOff.cx + lx * (1 - cling);
+          pos[i3 + 2] = poseOff.cz + lz * (1 - cling);
         }
       }
 
@@ -666,21 +1441,234 @@ export class ClothSimKernel {
     return this.buildFrameOutput(false, t1 - t0);
   }
 
+  /**
+   * Lightweight grid-bucket spatial hash cloth self-collision repulsion (Müller Ten-Minute-Physics).
+   * Prevents adjacent folds or ruched layers from collapsing through one another.
+   */
+  private resolveSelfCollision(minDist: number): void {
+    const pos = this.positions;
+    const invM = this.invMass;
+    const nVerts = pos.length / 3;
+    const cellSize = minDist * 1.35;
+    const invCell = 1 / cellSize;
+    const minDistSq = minDist * minDist;
+    const buckets = new Map<number, number[]>();
+
+    const hashKey = (gx: number, gy: number, gz: number) =>
+      ((gx * 73856093) ^ (gy * 19349663) ^ (gz * 83492791)) | 0;
+
+    for (let i = 0; i < nVerts; i++) {
+      if (invM[i] <= 0) continue;
+      const i3 = i * 3;
+      const gx = Math.floor(pos[i3] * invCell);
+      const gy = Math.floor(pos[i3 + 1] * invCell);
+      const gz = Math.floor(pos[i3 + 2] * invCell);
+      const key = hashKey(gx, gy, gz);
+      let list = buckets.get(key);
+      if (!list) {
+        list = [];
+        buckets.set(key, list);
+      }
+      if (list.length < 10) {
+        list.push(i);
+      }
+    }
+
+    const cols = this.gridCols;
+    for (const list of buckets.values()) {
+      const len = list.length;
+      if (len < 2) continue;
+      for (let aIdx = 0; aIdx < len; aIdx++) {
+        const a = list[aIdx];
+        const a3 = a * 3;
+        for (let bIdx = aIdx + 1; bIdx < len; bIdx++) {
+          const b = list[bIdx];
+          // Skip immediate grid neighbors (handled by structural/shear springs)
+          const diffIdx = Math.abs(a - b);
+          if (diffIdx <= 2 || Math.abs(diffIdx - cols) <= 2) continue;
+
+          const b3 = b * 3;
+          const dx = pos[b3] - pos[a3];
+          const dy = pos[b3 + 1] - pos[a3 + 1];
+          const dz = pos[b3 + 2] - pos[a3 + 2];
+          const distSq = dx * dx + dy * dy + dz * dz;
+          if (distSq < minDistSq && distSq > 1e-9) {
+            const dist = Math.sqrt(distSq);
+            const push = (minDist - dist) * 0.35 / dist;
+            const px = dx * push;
+            const py = dy * push;
+            const pz = dz * push;
+            pos[a3] -= px;
+            pos[a3 + 1] -= py;
+            pos[a3 + 2] -= pz;
+            pos[b3] += px;
+            pos[b3 + 1] += py;
+            pos[b3 + 2] += pz;
+          }
+        }
+      }
+    }
+  }
+
+  private resolveArchetype(config: SimulationConfig): Exclude<GarmentArchetypeId, 'auto'> {
+    if (this.construction.archetype !== 'auto') {
+      return this.construction.archetype;
+    }
+    return config.garmentCategory === 'skirt' ? 'midi-skirt' : 'atelier-dress';
+  }
+
+  /**
+   * Evaluates sculpted silhouette vertex position (x, y, z) for any of the 6 couture archetypes.
+   */
+  private evaluateSilhouettePoint(
+    config: SimulationConfig,
+    archetype: Exclude<GarmentArchetypeId, 'auto'>,
+    uFrac: number,
+    vFrac: number
+  ): { readonly x: number; readonly y: number; readonly z: number } {
+    const isAutoBaseline =
+      this.construction.archetype === 'auto' &&
+      Math.abs(this.construction.hemDeltaCm) < 1e-4 &&
+      Math.abs(this.construction.flareScale - 1) < 1e-4 &&
+      Math.abs(this.construction.pleatDepth - 1) < 1e-4;
+
+    const proposalPerturb =
+      config.meshSource === 'proposal-preview' ? (config.proposalScaleDelta ?? 0.045) : 0;
+    const fabricEaseM = (config.fabric.recommendedEaseCm.hip || 4.0) / (100 * 2 * Math.PI);
+    const theta = uFrac * Math.PI * 2;
+    const hemDeltaM = this.construction.hemDeltaCm / 100;
+    const flareScale = this.construction.flareScale;
+    const pleatDepth = this.construction.pleatDepth;
+
+    // Exact NP2-W3 backward-compatible path when using untouched default 'auto'
+    if (isAutoBaseline) {
+      const isSkirt = config.garmentCategory === 'skirt';
+      const yTop = isSkirt ? 1.04 : 1.38;
+      const skirtLenM = Math.min(0.72, Math.max(0.38, (config.measurements.skirtLength || 60) / 100));
+      const yBottom = isSkirt ? Math.max(0.34, yTop - skirtLenM) : 0.88;
+      const y = yTop + (yBottom - yTop) * vFrac;
+      const avatar = evaluateAvatarRadiusAtY(y, config.measurements);
+      const isALine =
+        config.silhouette.toLowerCase().includes('a-line') ||
+        config.silhouette.toLowerCase().includes('flare');
+      const flareM = isSkirt
+        ? (isALine ? 0.095 : 0.042) * Math.pow(vFrac, 1.35)
+        : 0.018 * vFrac;
+      const easeM = 0.014 + fabricEaseM * 0.55 + flareM + proposalPerturb * (0.35 + 0.65 * vFrac);
+      const pleatWave =
+        isSkirt && vFrac > 0.25
+          ? Math.sin(theta * 6) * 0.008 * Math.pow(vFrac, 1.5)
+          : Math.sin(theta * 4) * 0.003 * vFrac;
+      const rx = avatar.rx + easeM + pleatWave;
+      const rz = avatar.rz + easeM + pleatWave;
+      return { x: Math.sin(theta) * rx, y, z: Math.cos(theta) * rz };
+    }
+
+    if (archetype === 'knife-pleat') {
+      const yTop = 1.04;
+      const lenM = Math.min(0.84, Math.max(0.32, (config.measurements.skirtLength || 64) / 100 + hemDeltaM));
+      const yBottom = Math.max(0.18, yTop - lenM);
+      const y = yTop + (yBottom - yTop) * vFrac;
+      const avatar = evaluateAvatarRadiusAtY(y, config.measurements);
+      const flareM = 0.125 * flareScale * Math.pow(vFrac, 1.25);
+      // 18 sharp accordion knife pleats deepening smoothly below the waistband
+      const saw = Math.sin(theta * 18) + 0.35 * Math.sin(theta * 36);
+      const pleatAmp = 0.019 * pleatDepth * Math.pow(Math.max(0, vFrac - 0.06), 1.1);
+      const easeM = 0.012 + fabricEaseM * 0.5 + flareM + proposalPerturb * vFrac;
+      const rx = avatar.rx + easeM + saw * pleatAmp;
+      const rz = avatar.rz + easeM + saw * pleatAmp;
+      return { x: Math.sin(theta) * rx, y, z: Math.cos(theta) * rz };
+    }
+
+    if (archetype === 'atelier-dress') {
+      const yTop = 1.37;
+      const yBottom = Math.max(0.22, 0.44 - hemDeltaM);
+      // Sculpted boat neckline scoop at center front & back
+      const neckScoop = vFrac < 0.14 ? Math.cos(theta * 2) * 0.022 * (1 - vFrac / 0.14) : 0;
+      const y = yTop + (yBottom - yTop) * vFrac - neckScoop;
+      const avatar = evaluateAvatarRadiusAtY(y, config.measurements);
+      const waistFrac = Math.max(0, (yTop - 1.04) / (yTop - yBottom));
+      const belowWaist = Math.max(0, (vFrac - waistFrac) / Math.max(0.1, 1 - waistFrac));
+      const skirtFlare = 0.135 * flareScale * Math.pow(belowWaist, 1.3);
+      const bodiceEase = 0.015 + fabricEaseM * 0.4;
+      const wave =
+        belowWaist > 0.15
+          ? Math.sin(theta * 8) * 0.011 * pleatDepth * Math.pow(belowWaist, 1.4)
+          : 0;
+      const rx = avatar.rx + bodiceEase + skirtFlare + wave + proposalPerturb * vFrac;
+      const rz = avatar.rz + bodiceEase + skirtFlare + wave + proposalPerturb * vFrac;
+      return { x: Math.sin(theta) * rx, y, z: Math.cos(theta) * rz };
+    }
+
+    if (archetype === 'corset-peplum') {
+      const yTop = 1.29;
+      const yBottom = Math.max(0.60, 0.80 - hemDeltaM * 0.5);
+      // Sweetheart neckline curve at top edge
+      const sweetheart = vFrac < 0.18 ? Math.cos(theta) * 0.024 * (1 - vFrac / 0.18) : 0;
+      const y = yTop + (yBottom - yTop) * vFrac - Math.max(0, sweetheart);
+      const avatar = evaluateAvatarRadiusAtY(y, config.measurements);
+      const peplumStart = 0.54;
+      const peplumT = Math.max(0, (vFrac - peplumStart) / (1 - peplumStart));
+      const cinch = vFrac < peplumStart ? 0.009 : 0.012 + 0.125 * flareScale * Math.pow(peplumT, 1.2);
+      const ruffle = peplumT > 0 ? Math.sin(theta * 10) * 0.022 * pleatDepth * peplumT : 0;
+      const rx = avatar.rx + cinch + ruffle;
+      const rz = avatar.rz + cinch + ruffle;
+      return { x: Math.sin(theta) * rx, y, z: Math.cos(theta) * rz };
+    }
+
+    if (archetype === 'couture-cape') {
+      const yTop = 1.42;
+      const yBottom = Math.max(0.45, 0.72 - hemDeltaM);
+      const y = yTop + (yBottom - yTop) * vFrac;
+      const avatar = evaluateAvatarRadiusAtY(y, config.measurements);
+      // Dramatic circular-cut shoulder cape sweeping outward over arms
+      const shoulderSweep = 0.025 + (0.28 * flareScale) * Math.pow(vFrac, 0.92);
+      const billows = Math.sin(theta * 9) * 0.026 * pleatDepth * Math.pow(vFrac, 1.35);
+      const rx = avatar.rx + shoulderSweep + billows;
+      const rz = avatar.rz + shoulderSweep * 0.88 + billows;
+      return { x: Math.sin(theta) * rx, y, z: Math.cos(theta) * rz };
+    }
+
+    if (archetype === 'wrap-gown') {
+      const yTop = 1.36;
+      const yBottom = Math.max(0.14, 0.20 - hemDeltaM * 0.5);
+      const asymV = vFrac < 0.12 ? Math.sin(theta) * 0.028 * (1 - vFrac / 0.12) : 0;
+      const y = yTop + (yBottom - yTop) * vFrac - asymV;
+      const avatar = evaluateAvatarRadiusAtY(y, config.measurements);
+      const belowWaist = Math.max(0, (vFrac - 0.30) / 0.70);
+      const gownSweep = 0.016 + 0.19 * flareScale * Math.pow(belowWaist, 1.35);
+      // Diagonal couture bias wrap drape folds
+      const biasFolds = Math.sin(theta * 7 + vFrac * 5.2) * 0.014 * pleatDepth * Math.pow(belowWaist, 1.2);
+      const rx = avatar.rx + gownSweep + biasFolds;
+      const rz = avatar.rz + gownSweep + biasFolds;
+      return { x: Math.sin(theta) * rx, y, z: Math.cos(theta) * rz };
+    }
+
+    // Default tailored 'midi-skirt' with construction overrides
+    const yTop = 1.04;
+    const lenM = Math.min(0.84, Math.max(0.32, (config.measurements.skirtLength || 60) / 100 + hemDeltaM));
+    const yBottom = Math.max(0.18, yTop - lenM);
+    const y = yTop + (yBottom - yTop) * vFrac;
+    const avatar = evaluateAvatarRadiusAtY(y, config.measurements);
+    const flareM = 0.095 * flareScale * Math.pow(vFrac, 1.35);
+    const easeM = 0.014 + fabricEaseM * 0.55 + flareM + proposalPerturb * (0.35 + 0.65 * vFrac);
+    const pleatWave =
+      vFrac > 0.25 ? Math.sin(theta * 6) * 0.008 * pleatDepth * Math.pow(vFrac, 1.5) : 0;
+    const rx = avatar.rx + easeM + pleatWave;
+    const rz = avatar.rz + easeM + pleatWave;
+    return { x: Math.sin(theta) * rx, y, z: Math.cos(theta) * rz };
+  }
+
   private buildGarmentMesh(config: SimulationConfig): void {
-    const isSkirt = config.garmentCategory === 'skirt';
+    this.isSplitPanelTopology = false;
+    this.sewingPairs = [];
+    this.sewingThreadEdges = new Uint32Array(0);
+
+    const archetype = this.resolveArchetype(config);
+    const isSkirt = archetype === 'midi-skirt' || archetype === 'knife-pleat';
     const { rings, cols } = meshGridForParticleDistance(isSkirt, this.particleDistanceMm);
     this.gridRings = rings;
     this.gridCols = cols;
-
-    const yTop = isSkirt ? 1.04 : 1.38;
-    const skirtLenM = Math.min(0.72, Math.max(0.38, (config.measurements.skirtLength || 60) / 100));
-    const yBottom = isSkirt ? Math.max(0.34, yTop - skirtLenM) : 0.88;
-
-    const isALine =
-      config.silhouette.toLowerCase().includes('a-line') ||
-      config.silhouette.toLowerCase().includes('flare');
-    const proposalPerturb =
-      config.meshSource === 'proposal-preview' ? (config.proposalScaleDelta ?? 0.045) : 0;
 
     const vCount = (rings + 1) * cols;
     this.positions = new Float32Array(vCount * 3);
@@ -692,57 +1680,40 @@ export class ClothSimKernel {
     this.strainMap = new Float32Array(vCount);
     this.pressureMap = new Float32Array(vCount);
     this.easeMap = new Float32Array(vCount);
+    this.vertexPressure = new Float32Array(vCount);
+    this.vertexWetness = new Float32Array(vCount);
     this.baseInvMass = new Float32Array(vCount);
     this.invMass = new Float32Array(vCount);
-
-    const fabricEaseM = (config.fabric.recommendedEaseCm.hip || 4.0) / (100 * 2 * Math.PI);
+    this.tetherTopVertex = new Int32Array(vCount);
 
     for (let r = 0; r <= rings; r++) {
       const vFrac = r / rings;
-      const y = yTop + (yBottom - yTop) * vFrac;
-      const avatar = evaluateAvatarRadiusAtY(y, config.measurements);
-
-      const flareM = isSkirt
-        ? (isALine ? 0.095 : 0.042) * Math.pow(vFrac, 1.35)
-        : 0.018 * vFrac;
-      const easeM = 0.014 + fabricEaseM * 0.55 + flareM + proposalPerturb * (0.35 + 0.65 * vFrac);
-
       for (let c = 0; c < cols; c++) {
         const uFrac = c / cols;
-        const theta = uFrac * Math.PI * 2;
-        const pleatWave =
-          isSkirt && vFrac > 0.25
-            ? Math.sin(theta * 6) * 0.008 * Math.pow(vFrac, 1.5)
-            : Math.sin(theta * 4) * 0.003 * vFrac;
-
-        const rx = avatar.rx + easeM + pleatWave;
-        const rz = avatar.rz + easeM + pleatWave;
-
-        const x = Math.sin(theta) * rx;
-        const z = Math.cos(theta) * rz;
-
+        const pt = this.evaluateSilhouettePoint(config, archetype, uFrac, vFrac);
         const idx = r * cols + c;
         const i3 = idx * 3;
-        this.positions[i3] = x;
-        this.positions[i3 + 1] = y;
-        this.positions[i3 + 2] = z;
+        this.positions[i3] = pt.x;
+        this.positions[i3 + 1] = pt.y;
+        this.positions[i3 + 2] = pt.z;
 
-        this.restPositions[i3] = x;
-        this.restPositions[i3 + 1] = y;
-        this.restPositions[i3 + 2] = z;
+        this.restPositions[i3] = pt.x;
+        this.restPositions[i3 + 1] = pt.y;
+        this.restPositions[i3 + 2] = pt.z;
 
-        this.prevPositions[i3] = x;
-        this.prevPositions[i3 + 1] = y;
-        this.prevPositions[i3 + 2] = z;
+        this.prevPositions[i3] = pt.x;
+        this.prevPositions[i3 + 1] = pt.y;
+        this.prevPositions[i3 + 2] = pt.z;
 
-        this.uvs[idx * 2] = uFrac * 2.0;
+        const uSeamless = uFrac <= 0.5 ? uFrac * 2.0 : (1.0 - uFrac) * 2.0;
+        this.uvs[idx * 2] = uSeamless;
         this.uvs[idx * 2 + 1] = 1 - vFrac;
 
         this.baseInvMass[idx] = r === 0 ? 0 : 1.0;
+        this.tetherTopVertex[idx] = r === 0 ? -1 : c;
       }
     }
 
-    // Build triangles (wrapped cylinder topology)
     const triIndices: number[] = [];
     for (let r = 0; r < rings; r++) {
       for (let c = 0; c < cols; c++) {
@@ -755,9 +1726,11 @@ export class ClothSimKernel {
         triIndices.push(b, d, e);
       }
     }
+    this.baseIndices = new Uint32Array(triIndices);
     this.indices = new Uint32Array(triIndices);
+    this.cutTriangleMask = new Uint8Array(triIndices.length / 3);
+    this.cutTriangleCount = 0;
 
-    // Identify 3D panel seam columns (Center Front, Left Side, Center Back, Right Side)
     const seamCols = new Set<number>([
       0,
       Math.floor(cols * 0.25),
@@ -765,8 +1738,6 @@ export class ClothSimKernel {
       Math.floor(cols * 0.75)
     ]);
     const seamEdgeList: number[] = [];
-
-    // Build anisotropic warp, weft, seam, shear, and bending springs
     const springs: SpringConstraint[] = [];
     const addSpring = (a: number, b: number, kind: SpringConstraint['kind']) => {
       const a3 = a * 3;
@@ -819,10 +1790,177 @@ export class ClothSimKernel {
     this.seamEdges = new Uint32Array(seamEdgeList);
     this.recomputeSpringCompliances();
 
-    // Map real workspace PatternPieces onto panel descriptors
+    this.buildPanelDescriptors(config, vCount, this.indices.length / 3);
+  }
+
+  /**
+   * Builds a true 4-Panel Separated Pattern Topology arranged radially outward on CLO3D
+   * arrangement rings, linked by live virtual sewing pairs (`sewingPairs` & `sewingThreadEdges`).
+   */
+  private buildSplitPanelGarmentMesh(config: SimulationConfig): void {
+    this.isSplitPanelTopology = true;
+    const archetype = this.resolveArchetype(config);
+    const isSkirt = archetype === 'midi-skirt' || archetype === 'knife-pleat';
+    const baseGrid = meshGridForParticleDistance(isSkirt, this.particleDistanceMm);
+    const rings = baseGrid.rings;
+    const panelCount = 4;
+    const colsPerPanel = Math.max(8, Math.floor(baseGrid.cols / panelCount));
+    const panelVertStride = (rings + 1) * (colsPerPanel + 1);
+    const vCount = panelCount * panelVertStride;
+    this.gridRings = rings;
+    this.gridCols = colsPerPanel + 1;
+
+    this.positions = new Float32Array(vCount * 3);
+    this.restPositions = new Float32Array(vCount * 3);
+    this.prevPositions = new Float32Array(vCount * 3);
+    this.normals = new Float32Array(vCount * 3);
+    this.uvs = new Float32Array(vCount * 2);
+    this.stressMap = new Float32Array(vCount);
+    this.strainMap = new Float32Array(vCount);
+    this.pressureMap = new Float32Array(vCount);
+    this.easeMap = new Float32Array(vCount);
+    this.baseInvMass = new Float32Array(vCount);
+    this.invMass = new Float32Array(vCount);
+    this.tetherTopVertex = new Int32Array(vCount);
+
+    const explodeRadialOffsetM = 0.22;
+    const triIndices: number[] = [];
+    const seamEdgeList: number[] = [];
+    const springs: SpringConstraint[] = [];
+
+    const addSpring = (a: number, b: number, kind: SpringConstraint['kind']) => {
+      const a3 = a * 3;
+      const b3 = b * 3;
+      const dx = this.restPositions[b3] - this.restPositions[a3];
+      const dy = this.restPositions[b3 + 1] - this.restPositions[a3 + 1];
+      const dz = this.restPositions[b3 + 2] - this.restPositions[a3 + 2];
+      const restLength = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      springs.push({
+        a,
+        b,
+        restLength,
+        baseRestLength: restLength,
+        compliance: 0.00018,
+        kind
+      });
+    };
+
+    for (let p = 0; p < panelCount; p++) {
+      const uStart = p / panelCount;
+      const uEnd = (p + 1) / panelCount;
+      const midTheta = ((uStart + uEnd) * 0.5) * Math.PI * 2;
+      const offX = Math.sin(midTheta) * explodeRadialOffsetM;
+      const offZ = Math.cos(midTheta) * explodeRadialOffsetM;
+      const vOffset = p * panelVertStride;
+
+      for (let r = 0; r <= rings; r++) {
+        const vFrac = r / rings;
+        for (let c = 0; c <= colsPerPanel; c++) {
+          const uFrac = uStart + (uEnd - uStart) * (c / colsPerPanel);
+          const pt = this.evaluateSilhouettePoint(config, archetype, uFrac, vFrac);
+          const idx = vOffset + r * (colsPerPanel + 1) + c;
+          const i3 = idx * 3;
+
+          // Rest positions store the un-exploded panel metric shape (shifted cleanly as a rigid panel)
+          this.restPositions[i3] = pt.x + offX;
+          this.restPositions[i3 + 1] = pt.y;
+          this.restPositions[i3 + 2] = pt.z + offZ;
+
+          this.positions[i3] = this.restPositions[i3];
+          this.positions[i3 + 1] = this.restPositions[i3 + 1];
+          this.positions[i3 + 2] = this.restPositions[i3 + 2];
+
+          this.prevPositions[i3] = this.positions[i3];
+          this.prevPositions[i3 + 1] = this.positions[i3 + 1];
+          this.prevPositions[i3 + 2] = this.positions[i3 + 2];
+
+          this.uvs[idx * 2] = uFrac * 2.0;
+          this.uvs[idx * 2 + 1] = 1 - vFrac;
+
+          this.baseInvMass[idx] = r === 0 ? 0 : 1.0;
+          this.tetherTopVertex[idx] = r === 0 ? -1 : vOffset + c;
+        }
+      }
+
+      for (let r = 0; r < rings; r++) {
+        for (let c = 0; c < colsPerPanel; c++) {
+          const a = vOffset + r * (colsPerPanel + 1) + c;
+          const b = a + 1;
+          const d = vOffset + (r + 1) * (colsPerPanel + 1) + c;
+          const e = d + 1;
+          triIndices.push(a, d, b);
+          triIndices.push(b, d, e);
+        }
+      }
+
+      for (let r = 0; r <= rings; r++) {
+        for (let c = 0; c <= colsPerPanel; c++) {
+          const idx = vOffset + r * (colsPerPanel + 1) + c;
+          if (c < colsPerPanel) {
+            const right = idx + 1;
+            const isWaistOrHem = r === 0 || r === rings;
+            addSpring(idx, right, isWaistOrHem ? 'seam' : 'weft');
+            if (isWaistOrHem) seamEdgeList.push(idx, right);
+          }
+          if (r < rings) {
+            const down = vOffset + (r + 1) * (colsPerPanel + 1) + c;
+            const isEdgeSeam = c === 0 || c === colsPerPanel;
+            addSpring(idx, down, isEdgeSeam ? 'seam' : 'warp');
+            if (isEdgeSeam) seamEdgeList.push(idx, down);
+            if (c < colsPerPanel) addSpring(idx, down + 1, 'shear');
+            if (c > 0) addSpring(idx, down - 1, 'shear');
+          }
+          if (r + 2 <= rings) {
+            addSpring(idx, vOffset + (r + 2) * (colsPerPanel + 1) + c, 'bend-warp');
+          }
+          if (c + 2 <= colsPerPanel) {
+            addSpring(idx, idx + 2, 'bend-weft');
+          }
+        }
+      }
+    }
+
+    // Build virtual sewing pairs bridging right edge of panel p to left edge of panel (p+1)%4
+    const sewingPairs: SewingPair[] = [];
+    const threadEdges: number[] = [];
+    for (let p = 0; p < panelCount; p++) {
+      const nextP = (p + 1) % panelCount;
+      const vOffA = p * panelVertStride;
+      const vOffB = nextP * panelVertStride;
+      for (let r = 0; r <= rings; r++) {
+        const idxA = vOffA + r * (colsPerPanel + 1) + colsPerPanel;
+        const idxB = vOffB + r * (colsPerPanel + 1) + 0;
+        const gap = Math.hypot(
+          this.positions[idxB * 3] - this.positions[idxA * 3],
+          this.positions[idxB * 3 + 1] - this.positions[idxA * 3 + 1],
+          this.positions[idxB * 3 + 2] - this.positions[idxA * 3 + 2]
+        );
+        sewingPairs.push({ a: idxA, b: idxB, initialGap: gap });
+        if (r % 2 === 0 || r === rings) {
+          threadEdges.push(idxA, idxB);
+        }
+      }
+    }
+
+    this.vertexPressure = new Float32Array(vCount);
+    this.vertexWetness = new Float32Array(vCount);
+    this.baseIndices = new Uint32Array(triIndices);
+    this.indices = new Uint32Array(triIndices);
+    this.cutTriangleMask = new Uint8Array(triIndices.length / 3);
+    this.cutTriangleCount = 0;
+    this.seamEdges = new Uint32Array(seamEdgeList);
+    this.sewingPairs = sewingPairs;
+    this.sewingThreadEdges = new Uint32Array(threadEdges);
+    this.springs = springs;
+    this.recomputeSpringCompliances();
+
+    this.buildPanelDescriptors(config, vCount, this.indices.length / 3);
+  }
+
+  private buildPanelDescriptors(config: SimulationConfig, vCount: number, trisTotal: number): void {
     const activePieces = config.pieces.length > 0 ? config.pieces : [];
-    const panelCount = Math.max(1, Math.min(activePieces.length || 2, 4));
-    const trisTotal = this.indices.length / 3;
+    const defaultNames = ['Front Right', 'Back Right', 'Back Left', 'Front Left'];
+    const panelCount = this.isSplitPanelTopology ? 4 : Math.max(1, Math.min(activePieces.length || 2, 4));
     const trisPerPanel = Math.floor(trisTotal / panelCount);
     const vertsPerPanel = Math.floor(vCount / panelCount);
     const descriptors: GarmentPanelDescriptor[] = [];
@@ -832,7 +1970,7 @@ export class ClothSimKernel {
       descriptors.push({
         pieceId: piece?.id ?? `panel-${p + 1}`,
         pieceCode: piece?.pieceCode ?? `P${p + 1}`,
-        name: piece?.name ?? (p === 0 ? 'Front Panel' : 'Back Panel'),
+        name: piece?.name ?? defaultNames[p % defaultNames.length],
         vertexStart: p * vertsPerPanel,
         vertexCount: p === panelCount - 1 ? vCount - p * vertsPerPanel : vertsPerPanel,
         triangleStart: p * trisPerPanel,
@@ -844,7 +1982,9 @@ export class ClothSimKernel {
   }
 
   private applyPins(): void {
-    this.invMass.set(this.baseInvMass);
+    if (!(this.isSplitPanelTopology && this.sewingActive)) {
+      this.invMass.set(this.baseInvMass);
+    }
     const nVerts = this.positions.length / 3;
     for (const pin of this.pins) {
       if (pin.vertexIndex >= 0 && pin.vertexIndex < nVerts) {
@@ -914,7 +2054,7 @@ export class ClothSimKernel {
     const pos = this.positions;
     const nVerts = pos.length / 3;
     const measurements = this.config.measurements;
-    const poseId = this.config.poseId;
+    const poseId: ExtendedAvatarPoseId = this.walkCycleEnabled ? 'CATWALK_WALK' : this.config.poseId;
     const warpMod = Math.max(150, this.fabric.directional.warp.tensileModulusN ?? 480);
     const weftMod = Math.max(120, this.fabric.directional.weft.tensileModulusN ?? warpMod * 0.88);
     const thicknessM = Math.max(0.0004, this.physicsOverride.thicknessMm * 0.001);
@@ -923,10 +2063,9 @@ export class ClothSimKernel {
     this.stressMap.fill(0);
     const counts = new Uint16Array(nVerts);
 
-    // Anisotropic strain (%) and internal tensile stress (kPa) from warp/weft/seam springs
     for (let c = 0; c < this.springs.length; c++) {
       const sp = this.springs[c];
-      if (sp.kind !== 'warp' && sp.kind !== 'weft' && sp.kind !== 'seam') continue;
+      if (sp.severed || (sp.kind !== 'warp' && sp.kind !== 'weft' && sp.kind !== 'seam')) continue;
       const a3 = sp.a * 3;
       const b3 = sp.b * 3;
       const dx = pos[b3] - pos[a3];
@@ -936,7 +2075,6 @@ export class ClothSimKernel {
       const strainRatio = Math.abs(dist - sp.baseRestLength) / Math.max(1e-5, sp.baseRestLength);
       const strainPct = strainRatio * 100;
       const modulus = sp.kind === 'weft' ? weftMod : warpMod;
-      // CLO3D Stress Map scale (0..100 kPa): internal tensile stress per unit cross-section area
       const stressKpa = Math.min(100, (strainRatio * modulus) / (thicknessM * 320));
 
       this.strainMap[sp.a] += strainPct;
@@ -957,7 +2095,7 @@ export class ClothSimKernel {
       const y = pos[i3 + 1];
       const z = pos[i3 + 2];
       const { rx, rz } = evaluateAvatarRadiusAtY(y, measurements);
-      const poseOff = evaluatePoseCenterOffsetAtY(y, poseId);
+      const poseOff = evaluatePoseCenterOffsetAtY(y, poseId, this.walkPhaseRad);
       const lx = x - poseOff.cx;
       const lz = z - poseOff.cz;
       const rActual = Math.sqrt(lx * lx + lz * lz);
@@ -1000,8 +2138,18 @@ export class ClothSimKernel {
       triangleCount: this.indices.length / 3,
       activePinCount: this.pins.length,
       activeTackCount: this.tacks.length,
-      particleDistanceMm: this.particleDistanceMm
+      particleDistanceMm: this.particleDistanceMm,
+      sewingClosurePct: Number((this.sewingProgress * 100).toFixed(0)),
+      walkPhaseRad: Number(this.walkPhaseRad.toFixed(3)),
+      cutTriangleCount: this.cutTriangleCount,
+      twirlRpm: Number(((Math.abs(this.activeTwirlOmega) * 60) / (Math.PI * 2)).toFixed(0))
     };
+
+    const wetnessOut = new Float32Array(nVerts);
+    const ambientRain = Math.max(0, Math.min(1, this.physicsEnv.rainWetness));
+    for (let i = 0; i < nVerts; i++) {
+      wetnessOut[i] = Math.min(1, Math.max(this.vertexWetness[i], ambientRain));
+    }
 
     return {
       revisionId: this.revisionId,
@@ -1010,10 +2158,12 @@ export class ClothSimKernel {
       indices: includeTopology ? new Uint32Array(this.indices) : undefined,
       uvs: includeTopology ? new Float32Array(this.uvs) : undefined,
       seamEdges: includeTopology ? new Uint32Array(this.seamEdges) : undefined,
+      sewingThreadEdges: includeTopology ? new Uint32Array(this.sewingThreadEdges) : undefined,
       stressMap: new Float32Array(this.stressMap),
       strainMap: new Float32Array(this.strainMap),
       pressureMap: new Float32Array(this.pressureMap),
       easeMap: new Float32Array(this.easeMap),
+      wetnessMap: wetnessOut,
       panels: includeTopology ? [...this.panels] : undefined,
       metrics
     };

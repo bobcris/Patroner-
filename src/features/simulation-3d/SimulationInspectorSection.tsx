@@ -22,6 +22,7 @@ const POSE_OPTIONS: ReadonlyArray<{ id: ExtendedAvatarPoseId; label: string }> =
   { id: 'TAILORED_STAND', label: 'Tailored Stand' },
   { id: 'ARM_FORWARD_45', label: 'Arm Forward 45°' },
   { id: 'RUNWAY_STRIDE', label: 'Runway Stride' },
+  { id: 'CATWALK_WALK', label: 'Catwalk Walk' },
   { id: 'SEATED_90', label: 'Seated 90°' }
 ];
 

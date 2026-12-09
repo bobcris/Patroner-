@@ -10,229 +10,42 @@ import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
 import type { BodyMeasurements } from '../../../types';
 import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types';
-import type {
-  AvatarDisplayStyle,
-  ClothPin,
-  ClothTack,
-  ExtendedAvatarPoseId,
-  GarmentAppearanceOptions,
-  GarmentPanelDescriptor,
-  RendererCapabilityReport,
-  RendererPickHit,
-  RendererPort,
-  SceneVisibilityFlags,
-  SimulationCameraPreset,
-  SimulationFrameOutput,
-  SimulationLightingPreset,
-  SimulationVisualizationMode
+import {
+  DEFAULT_WIND_CONFIG,
+  type AvatarDisplayStyle,
+  type Chalk3DStroke,
+  type CinchBeltConstraint,
+  type ClothPin,
+  type ClothTack,
+  type ClothTrimAttachment,
+  type ExtendedAvatarPoseId,
+  type GarmentAppearanceOptions,
+  type GarmentPanelDescriptor,
+  type PaintUvStroke,
+  type RendererCapabilityReport,
+  type RendererPickHit,
+  type RendererPort,
+  type SceneVisibilityFlags,
+  type SimulationCameraPreset,
+  type SimulationFrameOutput,
+  type SimulationLightingPreset,
+  type SimulationVisualizationMode,
+  type SurfaceTapeMeasure,
+  type WindVectorConfig
 } from '../ports/simulation-ports';
 import {
   evaluateAvatarRadiusAtY,
   evaluatePoseCenterOffsetAtY
 } from '../worker/cloth-sim-kernel';
+import {
+  FABRIC_VISUAL_STYLES,
+  buildTrimHardwareMesh,
+  createContactShadowTexture,
+  createCoutureTextileMaps,
+  type ProceduralTextileTextures
+} from './CoutureMaterialsFactory';
 
-// Enable open-source three-mesh-bvh accelerated raycasting on Three.js meshes with boundsTree
 type BvhGeometry = THREE.BufferGeometry & { boundsTree?: MeshBVH };
-
-interface FabricVisualStyle {
-  readonly baseHex: string;
-  readonly weaveHex: string;
-  readonly roughness: number;
-  readonly metalness: number;
-  readonly sheen: number;
-  readonly sheenRoughness: number;
-  readonly bumpScale: number;
-  readonly pattern: 'plain' | 'twill' | 'satin' | 'denim' | 'knit';
-}
-
-const FABRIC_VISUAL_STYLES: Readonly<Record<string, FabricVisualStyle>> = {
-  'wool-crepe': {
-    baseHex: '#3A3835',
-    weaveHex: '#504D48',
-    roughness: 0.84,
-    metalness: 0.0,
-    sheen: 0.36,
-    sheenRoughness: 0.72,
-    bumpScale: 0.0045,
-    pattern: 'plain'
-  },
-  'cotton-twill': {
-    baseHex: '#C7B89E',
-    weaveHex: '#B2A084',
-    roughness: 0.76,
-    metalness: 0.0,
-    sheen: 0.2,
-    sheenRoughness: 0.78,
-    bumpScale: 0.004,
-    pattern: 'twill'
-  },
-  'silk-charmeuse': {
-    baseHex: '#7D3C4A',
-    weaveHex: '#9C5262',
-    roughness: 0.32,
-    metalness: 0.08,
-    sheen: 0.88,
-    sheenRoughness: 0.28,
-    bumpScale: 0.0018,
-    pattern: 'satin'
-  },
-  'linen-heavy': {
-    baseHex: '#D8CEBC',
-    weaveHex: '#C0B29A',
-    roughness: 0.9,
-    metalness: 0.0,
-    sheen: 0.14,
-    sheenRoughness: 0.86,
-    bumpScale: 0.006,
-    pattern: 'plain'
-  },
-  'selvedge-denim': {
-    baseHex: '#2C3D55',
-    weaveHex: '#4E6584',
-    roughness: 0.85,
-    metalness: 0.0,
-    sheen: 0.22,
-    sheenRoughness: 0.82,
-    bumpScale: 0.0065,
-    pattern: 'denim'
-  },
-  'ponte-roma': {
-    baseHex: '#25282E',
-    weaveHex: '#393E48',
-    roughness: 0.74,
-    metalness: 0.0,
-    sheen: 0.32,
-    sheenRoughness: 0.68,
-    bumpScale: 0.0042,
-    pattern: 'knit'
-  }
-};
-
-function createProceduralTextileMaps(style: FabricVisualStyle): {
-  readonly albedo: THREE.CanvasTexture;
-  readonly bump: THREE.CanvasTexture;
-} {
-  const size = 256;
-  const albedoCanvas = document.createElement('canvas');
-  albedoCanvas.width = size;
-  albedoCanvas.height = size;
-  const ctx = albedoCanvas.getContext('2d');
-
-  const bumpCanvas = document.createElement('canvas');
-  bumpCanvas.width = size;
-  bumpCanvas.height = size;
-  const bCtx = bumpCanvas.getContext('2d');
-
-  if (ctx && bCtx) {
-    ctx.fillStyle = style.baseHex;
-    ctx.fillRect(0, 0, size, size);
-    bCtx.fillStyle = '#808080';
-    bCtx.fillRect(0, 0, size, size);
-
-    ctx.strokeStyle = style.weaveHex;
-    bCtx.strokeStyle = '#C8C8C8';
-
-    if (style.pattern === 'twill' || style.pattern === 'denim') {
-      ctx.lineWidth = style.pattern === 'denim' ? 2.2 : 1.5;
-      ctx.globalAlpha = style.pattern === 'denim' ? 0.38 : 0.28;
-      bCtx.lineWidth = 2;
-      bCtx.globalAlpha = 0.55;
-      for (let i = -size; i < size * 2; i += 6) {
-        ctx.beginPath();
-        ctx.moveTo(i, 0);
-        ctx.lineTo(i + size, size);
-        ctx.stroke();
-
-        bCtx.beginPath();
-        bCtx.moveTo(i, 0);
-        bCtx.lineTo(i + size, size);
-        bCtx.stroke();
-      }
-      ctx.globalAlpha = 0.14;
-      for (let y = 0; y < size; y += 4) {
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(size, y);
-        ctx.stroke();
-      }
-    } else if (style.pattern === 'satin') {
-      ctx.globalAlpha = 0.16;
-      ctx.lineWidth = 1;
-      bCtx.globalAlpha = 0.25;
-      bCtx.lineWidth = 1;
-      for (let x = 0; x < size; x += 4) {
-        ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, size);
-        ctx.stroke();
-        bCtx.beginPath();
-        bCtx.moveTo(x, 0);
-        bCtx.lineTo(x, size);
-        bCtx.stroke();
-      }
-    } else if (style.pattern === 'knit') {
-      ctx.globalAlpha = 0.24;
-      ctx.lineWidth = 1.3;
-      bCtx.globalAlpha = 0.45;
-      bCtx.lineWidth = 1.4;
-      for (let y = 0; y < size; y += 8) {
-        for (let x = 0; x < size; x += 6) {
-          ctx.beginPath();
-          ctx.moveTo(x, y);
-          ctx.lineTo(x + 3, y + 6);
-          ctx.lineTo(x + 6, y);
-          ctx.stroke();
-          bCtx.beginPath();
-          bCtx.moveTo(x, y);
-          bCtx.lineTo(x + 3, y + 6);
-          bCtx.lineTo(x + 6, y);
-          bCtx.stroke();
-        }
-      }
-    } else {
-      ctx.globalAlpha = 0.22;
-      ctx.lineWidth = 1;
-      bCtx.globalAlpha = 0.42;
-      bCtx.lineWidth = 1;
-      for (let p = 0; p < size; p += 5) {
-        ctx.beginPath();
-        ctx.moveTo(p, 0);
-        ctx.lineTo(p, size);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(0, p);
-        ctx.lineTo(size, p);
-        ctx.stroke();
-
-        bCtx.beginPath();
-        bCtx.moveTo(p, 0);
-        bCtx.lineTo(p, size);
-        bCtx.stroke();
-        bCtx.beginPath();
-        bCtx.moveTo(0, p);
-        bCtx.lineTo(size, p);
-        bCtx.stroke();
-      }
-    }
-    ctx.globalAlpha = 1.0;
-    bCtx.globalAlpha = 1.0;
-  }
-
-  const albedo = new THREE.CanvasTexture(albedoCanvas);
-  albedo.colorSpace = THREE.SRGBColorSpace;
-  albedo.wrapS = THREE.RepeatWrapping;
-  albedo.wrapT = THREE.RepeatWrapping;
-  albedo.repeat.set(5, 5);
-  albedo.needsUpdate = true;
-
-  const bump = new THREE.CanvasTexture(bumpCanvas);
-  bump.wrapS = THREE.RepeatWrapping;
-  bump.wrapT = THREE.RepeatWrapping;
-  bump.repeat.set(5, 5);
-  bump.needsUpdate = true;
-
-  return { albedo, bump };
-}
 
 function createDressFormLinenTexture(): THREE.CanvasTexture {
   const w = 512;
@@ -291,7 +104,8 @@ function createDressFormLinenTexture(): THREE.CanvasTexture {
 
 function buildDressFormTorsoGeometry(
   measurements: BodyMeasurements,
-  poseId: ExtendedAvatarPoseId
+  poseId: ExtendedAvatarPoseId,
+  walkPhaseRad = 0
 ): BvhGeometry {
   const rings = 40;
   const cols = 48;
@@ -306,7 +120,7 @@ function buildDressFormTorsoGeometry(
     const v = r / rings;
     const y = yTop + (yBottom - yTop) * v;
     const { rx, rz } = evaluateAvatarRadiusAtY(y, measurements);
-    const poseOff = evaluatePoseCenterOffsetAtY(y, poseId);
+    const poseOff = evaluatePoseCenterOffsetAtY(y, poseId, walkPhaseRad);
     const baseTuck = v > 0.94 ? 1 - ((v - 0.94) / 0.06) * 0.12 : 1;
 
     for (let c = 0; c <= cols; c++) {
@@ -341,19 +155,14 @@ function buildDressFormTorsoGeometry(
   return geo;
 }
 
-/**
- * Authentic CLO3D 8-Stop Diagnostic Fit Map Spectrum:
- * Blue (#1D4ED8) -> Cyan (#06B6D4) -> Teal (#10B981) -> Lime (#84CC16)
- * -> Yellow (#FACC15) -> Amber (#F59E0B) -> Orange (#F97316) -> Crimson (#DC2626)
- */
 const CLO_SPECTRUM_STOPS: ReadonlyArray<readonly [number, number, number]> = [
-  [0.11, 0.31, 0.85], // 0.00 Blue (Relaxed / 0 kPa / 100%)
+  [0.11, 0.31, 0.85], // 0.00 Blue
   [0.02, 0.71, 0.83], // 0.16 Cyan
   [0.06, 0.73, 0.51], // 0.33 Emerald
   [0.52, 0.80, 0.09], // 0.50 Lime
   [0.98, 0.80, 0.08], // 0.66 Yellow
   [0.97, 0.55, 0.07], // 0.82 Orange
-  [0.86, 0.15, 0.15]  // 1.00 Crimson Red (Max Stress/Strain/Pressure)
+  [0.86, 0.15, 0.15]  // 1.00 Crimson Red
 ];
 
 function sampleClo8ColorSpectrum(tRaw: number, outColor: THREE.Color): void {
@@ -363,7 +172,6 @@ function sampleClo8ColorSpectrum(tRaw: number, outColor: THREE.Color): void {
   const frac = scaled - idx;
   const c0 = CLO_SPECTRUM_STOPS[idx];
   const c1 = CLO_SPECTRUM_STOPS[idx + 1];
-  // Convert sRGB palette stops into linear working color space so heatmaps stay vivid under ACESFilmic
   outColor.setRGB(
     c0[0] + (c1[0] - c0[0]) * frac,
     c0[1] + (c1[1] - c0[1]) * frac,
@@ -379,7 +187,6 @@ function heatmapColorForNormalized(
 ): void {
   const t = Math.min(1, Math.max(0, tRaw));
   if (palette === 'ease') {
-    // CLO3D Fit Map (Tightness): Low ease -> Red ("Can't Wear"), Mid -> Green ("Wearable"), High -> Cyan-Blue
     sampleClo8ColorSpectrum(1 - t, outColor);
     return;
   }
@@ -497,10 +304,14 @@ export class ThreeRendererAdapter implements RendererPort {
   private fillLight: THREE.DirectionalLight | null = null;
   private rimLight: THREE.DirectionalLight | null = null;
   private plinthMesh: THREE.Mesh | null = null;
+  private contactShadowMesh: THREE.Mesh | null = null;
+  private contactShadowTex: THREE.CanvasTexture | null = null;
   private studioGrid: THREE.GridHelper | null = null;
 
   private avatarGroup: THREE.Group | null = null;
   private avatarTorsoMesh: THREE.Mesh | null = null;
+  private leftShoulderPivot: THREE.Group | null = null;
+  private rightShoulderPivot: THREE.Group | null = null;
   private arrangementGroup: THREE.Group | null = null;
   private dressFormLinenTex: THREE.CanvasTexture | null = null;
   private lastMeasurements: BodyMeasurements | null = null;
@@ -509,28 +320,35 @@ export class ThreeRendererAdapter implements RendererPort {
 
   private garmentMesh: THREE.Mesh | null = null;
   private garmentGeo: BvhGeometry | null = null;
+  private garmentInnerShellMesh: THREE.Mesh | null = null;
+  private garmentInnerShellGeo: THREE.BufferGeometry | null = null;
   private garmentMaterial: THREE.MeshPhysicalMaterial | null = null;
   private garmentThickMaterial: THREE.MeshPhysicalMaterial | null = null;
   private garmentMonochromeMaterial: THREE.MeshStandardMaterial | null = null;
   private garmentTranslucentMaterial: THREE.MeshPhysicalMaterial | null = null;
   private garmentHeatmapMaterial: THREE.MeshStandardMaterial | null = null;
   private garmentWireMaterial: THREE.MeshBasicMaterial | null = null;
-  private fabricTextureCache = new Map<
-    string,
-    { readonly albedo: THREE.CanvasTexture; readonly bump: THREE.CanvasTexture }
-  >();
-  private activeFabricId = '';
+  private fabricTextureCache = new Map<string, ProceduralTextileTextures>();
+  private activeMaterialCacheKey = '';
   private appearance: GarmentAppearanceOptions = {
     colorwayHex: null,
+    printFinish: 'solid',
+    topstitchHex: '#C8A054',
     strengthenActive: false,
     frozenActive: false,
-    thicknessMm: 1.4
+    thicknessMm: 1.4,
+    arrangedExploded: false
   };
 
   private seamLines: THREE.LineSegments | null = null;
   private seamGeo: THREE.BufferGeometry | null = null;
-  private seamMat: THREE.LineBasicMaterial | null = null;
+  private seamMat: THREE.LineDashedMaterial | null = null;
   private seamEdgeIndices: Uint32Array | null = null;
+
+  private sewingThreadLines: THREE.LineSegments | null = null;
+  private sewingThreadGeo: THREE.BufferGeometry | null = null;
+  private sewingThreadMat: THREE.LineBasicMaterial | null = null;
+  private sewingThreadEdgeIndices: Uint32Array | null = null;
 
   private tackLines: THREE.LineSegments | null = null;
   private tackGeo: THREE.BufferGeometry | null = null;
@@ -543,10 +361,43 @@ export class ThreeRendererAdapter implements RendererPort {
   private pinHeadMat: THREE.MeshStandardMaterial | null = null;
   private pinShaftMat: THREE.MeshStandardMaterial | null = null;
 
+  private trimsGroup: THREE.Group | null = null;
+  private activeTrims: readonly ClothTrimAttachment[] = [];
+
+  private tapeGroup: THREE.Group | null = null;
+  private activeTapeMeasures: readonly SurfaceTapeMeasure[] = [];
+
+  private chalkGroup: THREE.Group | null = null;
+  private activeChalkStrokes: readonly Chalk3DStroke[] = [];
+
+  private cinchGroup: THREE.Group | null = null;
+  private activeCinchBelts: readonly CinchBeltConstraint[] = [];
+
+  private cutPreviewLine: THREE.Line | null = null;
+  private cutPreviewGeo: THREE.BufferGeometry | null = null;
+  private cutPreviewMat: THREE.LineBasicMaterial | null = null;
+
+  // Live 1024x1024 3D UV Textile Painting Compositor
+  private paintCanvas: HTMLCanvasElement | null = null;
+  private baseBakedCanvas: HTMLCanvasElement | null = null;
+  private compositeCanvas: HTMLCanvasElement | null = null;
+  private compositeTex: THREE.CanvasTexture | null = null;
+  private hasPaintStrokes = false;
+  private activeFabricMaps: ProceduralTextileTextures | null = null;
+
+  private brushRing: THREE.LineLoop | null = null;
+  private brushRingMat: THREE.LineBasicMaterial | null = null;
+
+  private windGroup: THREE.Group | null = null;
+  private windConfig: WindVectorConfig = { ...DEFAULT_WIND_CONFIG };
+
   private raycaster = new THREE.Raycaster();
   private tmpColor = new THREE.Color();
   private tmpVecA = new THREE.Vector3();
   private tmpVecB = new THREE.Vector3();
+  private tmpVecC = new THREE.Vector3();
+  private tmpQuat = new THREE.Quaternion();
+  private tmpZAxis = new THREE.Vector3(0, 0, 1);
   private tmpPlane = new THREE.Plane();
   private tmpNdc = new THREE.Vector2();
 
@@ -649,6 +500,7 @@ export class ThreeRendererAdapter implements RendererPort {
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color('#EAE6DE');
+    scene.fog = new THREE.Fog('#EAE6DE', 7.5, 18.0);
     this.scene = scene;
 
     const pmrem = new THREE.PMREMGenerator(renderer);
@@ -665,10 +517,10 @@ export class ThreeRendererAdapter implements RendererPort {
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(0, 0.94, 0);
-    controls.enableDamping = true;
+    controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.08;
     controls.minDistance = 0.65;
-    controls.maxDistance = 4.2;
+    controls.maxDistance = 4.6;
     controls.minPolarAngle = 0.14;
     controls.maxPolarAngle = Math.PI * 0.56;
     controls.autoRotateSpeed = 1.8;
@@ -708,7 +560,7 @@ export class ThreeRendererAdapter implements RendererPort {
     this.rimLight = rimLight;
     scene.add(rimLight);
 
-    // Studio Plinth + Floor Grid
+    // Studio Plinth + Grounded Radial Contact Shadow + Floor Grid
     const plinthGeo = new THREE.CylinderGeometry(0.68, 0.72, 0.04, 56);
     const plinthMat = new THREE.MeshStandardMaterial({
       color: '#DCD6CA',
@@ -721,6 +573,22 @@ export class ThreeRendererAdapter implements RendererPort {
     plinth.name = 'studio-plinth';
     this.plinthMesh = plinth;
     scene.add(plinth);
+
+    this.contactShadowTex = createContactShadowTexture();
+    const shadowPlane = new THREE.Mesh(
+      new THREE.CircleGeometry(0.62, 40),
+      new THREE.MeshBasicMaterial({
+        map: this.contactShadowTex,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.7
+      })
+    );
+    shadowPlane.rotation.x = -Math.PI / 2;
+    shadowPlane.position.y = 0.003;
+    shadowPlane.name = 'studio-contact-shadow';
+    this.contactShadowMesh = shadowPlane;
+    scene.add(shadowPlane);
 
     this.rebuildStudioGrid('#B8B0A0', '#CFC8BA');
 
@@ -736,12 +604,13 @@ export class ThreeRendererAdapter implements RendererPort {
       acrossBack: 37
     };
     this.lastMeasurements = defaultMeas;
-    this.buildAvatarGroup(defaultMeas, this.lastPoseId, this.avatarStyle);
+    this.buildAvatarGroup(defaultMeas, this.lastPoseId, this.avatarStyle, 0);
 
     // Garment Mesh & CLO3D Surface Materials
     this.garmentGeo = new THREE.BufferGeometry() as BvhGeometry;
     this.garmentMaterial = new THREE.MeshPhysicalMaterial({
       color: '#ffffff',
+      vertexColors: true,
       roughness: 0.82,
       metalness: 0.0,
       sheen: 0.35,
@@ -751,14 +620,15 @@ export class ThreeRendererAdapter implements RendererPort {
     });
     this.garmentThickMaterial = new THREE.MeshPhysicalMaterial({
       color: '#ffffff',
-      roughness: 0.76,
+      vertexColors: true,
+      roughness: 0.74,
       metalness: 0.02,
-      sheen: 0.45,
-      sheenRoughness: 0.58,
-      clearcoat: 0.12,
-      clearcoatRoughness: 0.65,
+      sheen: 0.48,
+      sheenRoughness: 0.56,
+      clearcoat: 0.14,
+      clearcoatRoughness: 0.62,
       bumpScale: 0.0075,
-      side: THREE.DoubleSide
+      side: THREE.FrontSide
     });
     this.garmentMonochromeMaterial = new THREE.MeshStandardMaterial({
       color: '#E5E0D6',
@@ -792,22 +662,49 @@ export class ThreeRendererAdapter implements RendererPort {
     garmentMesh.castShadow = !isSoftwareGl;
     garmentMesh.receiveShadow = !isSoftwareGl;
     garmentMesh.visible = this.visibility.showGarment;
-    // Hook three-mesh-bvh accelerated raycast
     garmentMesh.raycast = acceleratedRaycast;
     this.garmentMesh = garmentMesh;
     scene.add(garmentMesh);
 
-    // 3D Couture Sewing Seam Lines
+    // Real 3D Inner Lining Shell for CLO3D Thick Surface Mode
+    this.garmentInnerShellGeo = new THREE.BufferGeometry();
+    const innerShellMat = new THREE.MeshStandardMaterial({
+      color: '#2A2724',
+      roughness: 0.88,
+      metalness: 0.02,
+      side: THREE.BackSide
+    });
+    const innerShell = new THREE.Mesh(this.garmentInnerShellGeo, innerShellMat);
+    innerShell.name = 'garment-thick-inner-shell';
+    innerShell.visible = false;
+    this.garmentInnerShellMesh = innerShell;
+    scene.add(innerShell);
+
+    // 3D Couture Dashed Topstitching Seam Lines
     this.seamGeo = new THREE.BufferGeometry();
-    this.seamMat = new THREE.LineBasicMaterial({
+    this.seamMat = new THREE.LineDashedMaterial({
       color: '#C8A054',
+      dashSize: 0.011,
+      gapSize: 0.005,
       transparent: true,
-      opacity: 0.78
+      opacity: 0.88
     });
     this.seamLines = new THREE.LineSegments(this.seamGeo, this.seamMat);
     this.seamLines.name = 'garment-seam-lines';
     this.seamLines.visible = this.visibility.showSeamLines;
     scene.add(this.seamLines);
+
+    // CLO3D Glowing Virtual Sewing Threads (connect separated 3D panels during Arrange & Live Sew!)
+    this.sewingThreadGeo = new THREE.BufferGeometry();
+    this.sewingThreadMat = new THREE.LineBasicMaterial({
+      color: '#0EA5E9',
+      transparent: true,
+      opacity: 0.92
+    });
+    this.sewingThreadLines = new THREE.LineSegments(this.sewingThreadGeo, this.sewingThreadMat);
+    this.sewingThreadLines.name = 'garment-sewing-threads';
+    this.sewingThreadLines.visible = false;
+    scene.add(this.sewingThreadLines);
 
     // 3D Tack / Basting Stitch Lines
     this.tackGeo = new THREE.BufferGeometry();
@@ -837,6 +734,74 @@ export class ThreeRendererAdapter implements RendererPort {
     });
     scene.add(this.pinsGroup);
 
+    // 3D Couture Hardware Trims Group
+    this.trimsGroup = new THREE.Group();
+    this.trimsGroup.name = 'cloth-trims-group';
+    scene.add(this.trimsGroup);
+
+    // 3D Tailor Tape Measure Group
+    this.tapeGroup = new THREE.Group();
+    this.tapeGroup.name = 'cloth-tape-measures-group';
+    scene.add(this.tapeGroup);
+
+    // 3D Tailor Chalk Style-Lines Group
+    this.chalkGroup = new THREE.Group();
+    this.chalkGroup.name = 'cloth-chalk-strokes-group';
+    scene.add(this.chalkGroup);
+
+    // 3D Cinch / Corset Lasso Belts Group
+    this.cinchGroup = new THREE.Group();
+    this.cinchGroup.name = 'cloth-cinch-belts-group';
+    scene.add(this.cinchGroup);
+
+    // 3D Scissor Laser Cut Preview Line
+    this.cutPreviewGeo = new THREE.BufferGeometry();
+    this.cutPreviewMat = new THREE.LineBasicMaterial({
+      color: '#EF4444',
+      transparent: true,
+      opacity: 0.95
+    });
+    this.cutPreviewLine = new THREE.Line(this.cutPreviewGeo, this.cutPreviewMat);
+    this.cutPreviewLine.name = 'scissor-cut-preview-line';
+    this.cutPreviewLine.visible = false;
+    scene.add(this.cutPreviewLine);
+
+    // Initialize 1024x1024 Live 3D UV Paint Compositor Canvases
+    const pSize = 1024;
+    this.paintCanvas = document.createElement('canvas');
+    this.paintCanvas.width = pSize;
+    this.paintCanvas.height = pSize;
+    this.baseBakedCanvas = document.createElement('canvas');
+    this.baseBakedCanvas.width = pSize;
+    this.baseBakedCanvas.height = pSize;
+    this.compositeCanvas = document.createElement('canvas');
+    this.compositeCanvas.width = pSize;
+    this.compositeCanvas.height = pSize;
+    this.compositeTex = new THREE.CanvasTexture(this.compositeCanvas);
+    this.compositeTex.colorSpace = THREE.SRGBColorSpace;
+    this.compositeTex.wrapS = THREE.ClampToEdgeWrapping;
+    this.compositeTex.wrapT = THREE.ClampToEdgeWrapping;
+    this.compositeTex.anisotropy = Math.min(8, Math.max(1, renderer.capabilities.getMaxAnisotropy()));
+
+    // 3D Brush Halo Preview Ring (for Steam, Elastic, Fold, Cut, Paint, Ruffle, Puff, Wet, Blower tools)
+    const ringPts: THREE.Vector3[] = [];
+    for (let i = 0; i < 32; i++) {
+      const a = (i / 32) * Math.PI * 2;
+      ringPts.push(new THREE.Vector3(Math.cos(a), Math.sin(a), 0));
+    }
+    this.brushRingMat = new THREE.LineBasicMaterial({ color: '#C2593F' });
+    this.brushRing = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(ringPts), this.brushRingMat);
+    this.brushRing.visible = false;
+    this.brushRing.name = 'clo-brush-preview-ring';
+    scene.add(this.brushRing);
+
+    // 3D Aerodynamic Wind Streamlines Group
+    this.windGroup = new THREE.Group();
+    this.windGroup.name = 'studio-wind-streamlines';
+    this.windGroup.visible = false;
+    this.buildWindStreamlines();
+    scene.add(this.windGroup);
+
     this.capabilities = {
       backend: 'webgl2',
       webGpuAttempted,
@@ -851,6 +816,47 @@ export class ThreeRendererAdapter implements RendererPort {
     this.applyLightingPreset(this.lightingPreset);
     this.requestRender();
     return this.capabilities;
+  }
+
+  private buildWindStreamlines(): void {
+    if (!this.windGroup) return;
+    while (this.windGroup.children.length > 0) {
+      this.windGroup.remove(this.windGroup.children[0]);
+    }
+    const lineMat = new THREE.LineBasicMaterial({
+      color: '#10B981',
+      transparent: true,
+      opacity: 0.62
+    });
+    const coneGeo = new THREE.ConeGeometry(0.016, 0.055, 8);
+    coneGeo.rotateX(Math.PI / 2);
+    const coneMat = new THREE.MeshBasicMaterial({
+      color: '#10B981',
+      transparent: true,
+      opacity: 0.78
+    });
+
+    const lanes: ReadonlyArray<readonly [number, number]> = [
+      [-0.42, 0.72],
+      [0.42, 0.88],
+      [-0.36, 1.14],
+      [0.38, 0.56],
+      [0.0, 1.32]
+    ];
+    for (const [xOff, yOff] of lanes) {
+      const pts: THREE.Vector3[] = [];
+      for (let i = 0; i <= 16; i++) {
+        const t = i / 16;
+        const z = -0.78 + t * 1.48;
+        const wave = Math.sin(t * Math.PI * 2 + xOff * 4) * 0.025;
+        pts.push(new THREE.Vector3(xOff + wave, yOff + wave * 0.4, z));
+      }
+      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat);
+      this.windGroup.add(line);
+      const arrow = new THREE.Mesh(coneGeo, coneMat);
+      arrow.position.set(xOff, yOff, 0.72);
+      this.windGroup.add(arrow);
+    }
   }
 
   private rebuildStudioGrid(centerHex: string, lineHex: string): void {
@@ -874,7 +880,8 @@ export class ThreeRendererAdapter implements RendererPort {
   private buildAvatarGroup(
     measurements: BodyMeasurements,
     poseId: ExtendedAvatarPoseId,
-    avatarStyle: AvatarDisplayStyle
+    avatarStyle: AvatarDisplayStyle,
+    walkPhaseRad = 0
   ): void {
     if (!this.scene) return;
     if (this.avatarGroup) {
@@ -909,7 +916,7 @@ export class ThreeRendererAdapter implements RendererPort {
       this.dressFormLinenTex = createDressFormLinenTexture();
     }
 
-    const torsoGeo = buildDressFormTorsoGeometry(measurements, poseId);
+    const torsoGeo = buildDressFormTorsoGeometry(measurements, poseId, walkPhaseRad);
     let torsoMat: THREE.Material;
     if (avatarStyle === 'studio-mannequin') {
       torsoMat = new THREE.MeshPhysicalMaterial({
@@ -952,7 +959,6 @@ export class ThreeRendererAdapter implements RendererPort {
     this.avatarTorsoMesh = torsoMesh;
     group.add(torsoMesh);
 
-    // Sculpted articulated wooden/linen shoulder caps & pose arms for Studio Mannequin / Pose feedback
     const shoulderY = 1.36;
     const { rx: shRx } = evaluateAvatarRadiusAtY(shoulderY, measurements);
     const armMat =
@@ -971,11 +977,27 @@ export class ThreeRendererAdapter implements RendererPort {
               metalness: 0.02
             });
 
+    const walkSwing = poseId === 'CATWALK_WALK' ? Math.sin(walkPhaseRad) * 0.42 : 0;
     const armPitchL =
-      poseId === 'ARM_FORWARD_45' ? -0.75 : poseId === 'RUNWAY_STRIDE' ? -0.22 : 0.05;
+      poseId === 'ARM_FORWARD_45'
+        ? -0.75
+        : poseId === 'RUNWAY_STRIDE'
+          ? -0.22
+          : poseId === 'CATWALK_WALK'
+            ? walkSwing
+            : 0.05;
     const armPitchR =
-      poseId === 'ARM_FORWARD_45' ? -0.75 : poseId === 'RUNWAY_STRIDE' ? 0.26 : 0.05;
+      poseId === 'ARM_FORWARD_45'
+        ? -0.75
+        : poseId === 'RUNWAY_STRIDE'
+          ? 0.26
+          : poseId === 'CATWALK_WALK'
+            ? -walkSwing
+            : 0.05;
     const armSplay = poseId === 'CANONICAL_A_POSE' ? 0.28 : poseId === 'TAILORED_STAND' ? 0.14 : 0.18;
+
+    this.leftShoulderPivot = null;
+    this.rightShoulderPivot = null;
 
     for (const side of [-1, 1] as const) {
       const shoulderPivot = new THREE.Group();
@@ -999,6 +1021,9 @@ export class ThreeRendererAdapter implements RendererPort {
       forearm.rotation.x = poseId === 'SEATED_90' ? -0.75 : -0.18;
       forearm.position.z = poseId === 'SEATED_90' ? 0.07 : 0.02;
       shoulderPivot.add(forearm);
+
+      if (side < 0) this.leftShoulderPivot = shoulderPivot;
+      else this.rightShoulderPivot = shoulderPivot;
 
       group.add(shoulderPivot);
     }
@@ -1095,15 +1120,36 @@ export class ThreeRendererAdapter implements RendererPort {
   public updateAvatarMeasurements(
     measurements: BodyMeasurements,
     poseId: ExtendedAvatarPoseId,
-    avatarStyle?: AvatarDisplayStyle
+    avatarStyle?: AvatarDisplayStyle,
+    walkPhaseRad = 0
   ): void {
     if (this.disposed || !this.scene) return;
+    const styleChanged = Boolean(avatarStyle && avatarStyle !== this.avatarStyle);
+    const measChanged =
+      !this.lastMeasurements ||
+      this.lastMeasurements.bust !== measurements.bust ||
+      this.lastMeasurements.waist !== measurements.waist ||
+      this.lastMeasurements.lowHip !== measurements.lowHip;
+    const poseChanged = poseId !== this.lastPoseId;
+
     this.lastMeasurements = measurements;
     this.lastPoseId = poseId;
     if (avatarStyle) {
       this.avatarStyle = avatarStyle;
     }
-    this.buildAvatarGroup(measurements, poseId, this.avatarStyle);
+
+    // Fast path during Catwalk Walk animation: articulate shoulders & subtle hip sway without reallocating geometry
+    if (!styleChanged && !measChanged && !poseChanged && poseId === 'CATWALK_WALK' && this.avatarGroup) {
+      const swing = Math.sin(walkPhaseRad) * 0.44;
+      if (this.leftShoulderPivot) this.leftShoulderPivot.rotation.x = swing;
+      if (this.rightShoulderPivot) this.rightShoulderPivot.rotation.x = -swing;
+      this.avatarGroup.rotation.y = Math.sin(walkPhaseRad) * 0.08;
+      this.avatarGroup.position.x = Math.sin(walkPhaseRad) * 0.018;
+      this.requestRender();
+      return;
+    }
+
+    this.buildAvatarGroup(measurements, poseId, this.avatarStyle, walkPhaseRad);
     this.requestRender();
   }
 
@@ -1122,6 +1168,9 @@ export class ThreeRendererAdapter implements RendererPort {
     }
     if (frame.seamEdges) {
       this.seamEdgeIndices = frame.seamEdges;
+    }
+    if (frame.sewingThreadEdges !== undefined) {
+      this.sewingThreadEdgeIndices = frame.sewingThreadEdges;
     }
 
     let topologyChanged = false;
@@ -1144,6 +1193,10 @@ export class ThreeRendererAdapter implements RendererPort {
         (normAttr.array as Float32Array).set(frame.normals);
         normAttr.needsUpdate = true;
       }
+      if (frame.indices && (!this.garmentGeo.index || this.garmentGeo.index.array.length !== frame.indices.length)) {
+        topologyChanged = true;
+        this.garmentGeo.setIndex(new THREE.BufferAttribute(frame.indices, 1));
+      }
     }
     this.garmentGeo.computeBoundingSphere();
 
@@ -1156,37 +1209,99 @@ export class ThreeRendererAdapter implements RendererPort {
       }
     }
 
-    // Update PBR weave + bump maps if fabric changed
-    if (this.activeFabricId !== fabric.id) {
-      this.activeFabricId = fabric.id;
+    // Update extruded inner shell for Thick Surface Mode (synced with live scissor cuts!)
+    this.updateThickInnerShell(frame, topologyChanged);
+
+    // Update PBR weave + print/finish maps if fabric or printFinish changed
+    const cacheKey = `${fabric.id}::${this.appearance.printFinish}`;
+    if (this.activeMaterialCacheKey !== cacheKey) {
+      this.activeMaterialCacheKey = cacheKey;
       const style = FABRIC_VISUAL_STYLES[fabric.id] ?? FABRIC_VISUAL_STYLES['wool-crepe'];
-      let maps = this.fabricTextureCache.get(fabric.id);
+      let maps = this.fabricTextureCache.get(cacheKey);
       if (!maps) {
-        maps = createProceduralTextileMaps(style);
-        this.fabricTextureCache.set(fabric.id, maps);
+        const maxAniso = this.renderer?.capabilities.getMaxAnisotropy() ?? 4;
+        maps = createCoutureTextileMaps(style, this.appearance.printFinish, maxAniso);
+        this.fabricTextureCache.set(cacheKey, maps);
       }
+      this.activeFabricMaps = maps;
+      this.bakeBaseTextileIntoComposite(maps);
+      const activeAlbedo = this.hasPaintStrokes && this.compositeTex ? this.compositeTex : maps.albedo;
       for (const mat of [this.garmentMaterial, this.garmentThickMaterial]) {
         if (!mat) continue;
-        mat.map = maps.albedo;
+        mat.map = activeAlbedo;
         mat.bumpMap = maps.bump;
-        mat.bumpScale = mat === this.garmentThickMaterial ? style.bumpScale * 1.65 : style.bumpScale;
-        mat.roughness = style.roughness;
-        mat.metalness = style.metalness;
-        mat.sheen = style.sheen;
-        mat.sheenRoughness = style.sheenRoughness;
+        mat.bumpScale = mat === this.garmentThickMaterial ? maps.bumpScale * 1.65 : maps.bumpScale;
+        mat.roughness = maps.roughness;
+        mat.metalness = maps.metalness;
+        mat.sheen = maps.sheen;
+        mat.sheenRoughness = maps.sheenRoughness;
+        mat.iridescence = maps.iridescence;
+        mat.clearcoat = mat === this.garmentThickMaterial ? Math.max(0.14, maps.clearcoat) : maps.clearcoat;
+        mat.transparent = maps.transparent;
+        mat.opacity = maps.opacity;
+        mat.depthWrite = !maps.transparent;
         mat.needsUpdate = true;
       }
     }
 
+    // Update topstitch color
+    if (this.seamMat && this.appearance.topstitchHex) {
+      this.seamMat.color.set(this.appearance.topstitchHex);
+    }
+
+    // Animate Catwalk Walk articulation if active
+    if (this.lastPoseId === 'CATWALK_WALK' && this.lastMeasurements) {
+      this.updateAvatarMeasurements(
+        this.lastMeasurements,
+        this.lastPoseId,
+        this.avatarStyle,
+        frame.metrics.walkPhaseRad
+      );
+    }
+
     this.updateSeamLinesGeometry(frame.positions);
+    this.updateSewingThreadGeometry(frame.positions, frame.metrics.sewingClosurePct);
     this.updateTackLinesGeometry(frame.positions);
+    this.updateTrimPositions(frame.positions, frame.normals);
+    this.updateTapeMeasureGeometry(frame.positions);
+    this.updateChalkStrokesGeometry(frame.positions);
     this.applyGarmentVisualizationAndColors();
     this.requestRender();
   }
 
+  private updateThickInnerShell(frame: SimulationFrameOutput, topologyChanged = false): void {
+    if (!this.garmentInnerShellMesh || !this.garmentInnerShellGeo) return;
+    const showThick = this.visualizationMode === 'thick-surface' && this.visibility.showGarment;
+    this.garmentInnerShellMesh.visible = showThick;
+    if (!showThick) return;
+
+    const thickOffsetM = Math.max(0.0022, this.appearance.thicknessMm * 0.0022);
+    const nVerts = frame.positions.length / 3;
+    let attr = this.garmentInnerShellGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!attr || attr.count !== nVerts) {
+      attr = new THREE.BufferAttribute(new Float32Array(nVerts * 3), 3);
+      this.garmentInnerShellGeo.setAttribute('position', attr);
+      if (this.garmentGeo?.index) {
+        this.garmentInnerShellGeo.setIndex(this.garmentGeo.index);
+      }
+    } else if (topologyChanged && this.garmentGeo?.index) {
+      this.garmentInnerShellGeo.setIndex(this.garmentGeo.index);
+    }
+    const out = attr.array as Float32Array;
+    for (let i = 0; i < nVerts; i++) {
+      const i3 = i * 3;
+      out[i3] = frame.positions[i3] - frame.normals[i3] * thickOffsetM;
+      out[i3 + 1] = frame.positions[i3 + 1] - frame.normals[i3 + 1] * thickOffsetM;
+      out[i3 + 2] = frame.positions[i3 + 2] - frame.normals[i3 + 2] * thickOffsetM;
+    }
+    attr.needsUpdate = true;
+    this.garmentInnerShellGeo.computeVertexNormals();
+  }
+
   private updateSeamLinesGeometry(positions: Float32Array): void {
-    if (!this.seamGeo || !this.seamEdgeIndices || this.seamEdgeIndices.length === 0) return;
+    if (!this.seamGeo || !this.seamLines || !this.seamEdgeIndices || this.seamEdgeIndices.length === 0) return;
     const edgeVertCount = this.seamEdgeIndices.length;
+    const nVerts = positions.length / 3;
     let attr = this.seamGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
     if (!attr || attr.count !== edgeVertCount) {
       attr = new THREE.BufferAttribute(new Float32Array(edgeVertCount * 3), 3);
@@ -1194,17 +1309,44 @@ export class ThreeRendererAdapter implements RendererPort {
     }
     const out = attr.array as Float32Array;
     for (let i = 0; i < edgeVertCount; i++) {
-      const vIdx = this.seamEdgeIndices[i] * 3;
-      // Offset 1.2mm radially outward so stitch line never z-fights cloth
+      const idx = Math.min(nVerts - 1, this.seamEdgeIndices[i]);
+      const vIdx = idx * 3;
       const x = positions[vIdx];
       const y = positions[vIdx + 1];
       const z = positions[vIdx + 2];
       const r = Math.hypot(x, z) || 1;
-      out[i * 3] = x + (x / r) * 0.0014;
+      out[i * 3] = x + (x / r) * 0.0016;
       out[i * 3 + 1] = y;
-      out[i * 3 + 2] = z + (z / r) * 0.0014;
+      out[i * 3 + 2] = z + (z / r) * 0.0016;
     }
     attr.needsUpdate = true;
+    this.seamLines.computeLineDistances();
+  }
+
+  private updateSewingThreadGeometry(positions: Float32Array, closurePct: number): void {
+    if (!this.sewingThreadGeo || !this.sewingThreadLines) return;
+    const edges = this.sewingThreadEdgeIndices;
+    if (!edges || edges.length === 0 || closurePct >= 99) {
+      this.sewingThreadLines.visible = false;
+      return;
+    }
+    const nVerts = positions.length / 3;
+    const edgeCount = edges.length;
+    let attr = this.sewingThreadGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!attr || attr.count !== edgeCount) {
+      attr = new THREE.BufferAttribute(new Float32Array(edgeCount * 3), 3);
+      this.sewingThreadGeo.setAttribute('position', attr);
+    }
+    const out = attr.array as Float32Array;
+    for (let i = 0; i < edgeCount; i++) {
+      const idx = Math.min(nVerts - 1, edges[i]) * 3;
+      out[i * 3] = positions[idx];
+      out[i * 3 + 1] = positions[idx + 1];
+      out[i * 3 + 2] = positions[idx + 2];
+    }
+    attr.needsUpdate = true;
+    this.sewingThreadGeo.computeBoundingSphere();
+    this.sewingThreadLines.visible = this.visibility.showGarment;
   }
 
   private updateTackLinesGeometry(positions: Float32Array): void {
@@ -1230,8 +1372,88 @@ export class ThreeRendererAdapter implements RendererPort {
     this.tackGeo.computeBoundingSphere();
   }
 
+  private updateTrimPositions(positions: Float32Array, normals: Float32Array): void {
+    if (!this.trimsGroup) return;
+    const nVerts = positions.length / 3;
+    for (let i = 0; i < this.activeTrims.length; i++) {
+      const trim = this.activeTrims[i];
+      const meshGroup = this.trimsGroup.children[i];
+      if (!meshGroup) continue;
+      const vIdx = Math.min(nVerts - 1, Math.max(0, trim.vertexIndex)) * 3;
+      const nx = normals[vIdx];
+      const ny = normals[vIdx + 1];
+      const nz = normals[vIdx + 2];
+      this.tmpVecC.set(nx, ny, nz).normalize();
+      meshGroup.position.set(
+        positions[vIdx] + this.tmpVecC.x * 0.003,
+        positions[vIdx + 1] + this.tmpVecC.y * 0.003,
+        positions[vIdx + 2] + this.tmpVecC.z * 0.003
+      );
+      this.tmpQuat.setFromUnitVectors(this.tmpZAxis, this.tmpVecC);
+      meshGroup.quaternion.copy(this.tmpQuat);
+    }
+  }
+
+  private updateTapeMeasureGeometry(positions: Float32Array): void {
+    if (!this.tapeGroup) return;
+    while (this.tapeGroup.children.length > 0) {
+      const child = this.tapeGroup.children[0];
+      this.tapeGroup.remove(child);
+      if ((child as THREE.Line).geometry) (child as THREE.Line).geometry.dispose();
+    }
+    if (this.activeTapeMeasures.length === 0) return;
+
+    const nVerts = positions.length / 3;
+    const tapeMat = new THREE.LineBasicMaterial({ color: '#FACC15' });
+    const beadGeo = new THREE.SphereGeometry(0.0085, 10, 10);
+    const beadMat = new THREE.MeshBasicMaterial({ color: '#EAB308' });
+
+    for (const m of this.activeTapeMeasures) {
+      const a3 = Math.min(nVerts - 1, Math.max(0, m.vertexA)) * 3;
+      const b3 = Math.min(nVerts - 1, Math.max(0, m.vertexB)) * 3;
+      const ax = positions[a3];
+      const ay = positions[a3 + 1];
+      const az = positions[a3 + 2];
+      const bx = positions[b3];
+      const by = positions[b3 + 1];
+      const bz = positions[b3 + 2];
+
+      const rA = Math.hypot(ax, az) + 0.005;
+      const rB = Math.hypot(bx, bz) + 0.005;
+      const thA = Math.atan2(ax, az);
+      let dTh = Math.atan2(bx, bz) - thA;
+      while (dTh > Math.PI) dTh -= Math.PI * 2;
+      while (dTh < -Math.PI) dTh += Math.PI * 2;
+
+      const pts: THREE.Vector3[] = [];
+      const steps = 18;
+      for (let s = 0; s <= steps; s++) {
+        const t = s / steps;
+        const th = thA + dTh * t;
+        const r = rA + (rB - rA) * t + Math.sin(t * Math.PI) * 0.004;
+        const y = ay + (by - ay) * t;
+        pts.push(new THREE.Vector3(Math.sin(th) * r, y, Math.cos(th) * r));
+      }
+      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), tapeMat);
+      this.tapeGroup.add(line);
+
+      const beadA = new THREE.Mesh(beadGeo, beadMat);
+      beadA.position.copy(pts[0]);
+      this.tapeGroup.add(beadA);
+
+      const beadB = new THREE.Mesh(beadGeo, beadMat);
+      beadB.position.copy(pts[pts.length - 1]);
+      this.tapeGroup.add(beadB);
+    }
+  }
+
   private applyGarmentVisualizationAndColors(): void {
     if (!this.garmentMesh || !this.garmentGeo || !this.lastFrame) return;
+
+    if (this.garmentInnerShellMesh) {
+      this.garmentInnerShellMesh.visible =
+        this.visualizationMode === 'thick-surface' && this.visibility.showGarment;
+    }
 
     if (this.visualizationMode === 'wireframe') {
       this.garmentMesh.material = this.garmentWireMaterial!;
@@ -1255,7 +1477,25 @@ export class ThreeRendererAdapter implements RendererPort {
           : this.garmentMaterial!;
       this.garmentMesh.material = mat;
 
-      // Apply CLO3D Strengthen (amber), Freeze (ice blue), or Colorway tint
+      // Update per-vertex wetness darkening (1.0 dry -> 0.56 rich soaked damp shade)
+      const vCount = this.lastFrame.positions.length / 3;
+      let colorAttr = this.garmentGeo.getAttribute('color') as THREE.BufferAttribute | undefined;
+      if (!colorAttr || colorAttr.count !== vCount) {
+        colorAttr = new THREE.BufferAttribute(new Float32Array(vCount * 3), 3);
+        this.garmentGeo.setAttribute('color', colorAttr);
+      }
+      const arr = colorAttr.array as Float32Array;
+      const wetMap = this.lastFrame.wetnessMap;
+      for (let i = 0; i < vCount; i++) {
+        const w = wetMap ? wetMap[i] : 0;
+        const shade = 1 - w * 0.44;
+        const blueTint = 1 - w * 0.36;
+        arr[i * 3] = shade;
+        arr[i * 3 + 1] = shade;
+        arr[i * 3 + 2] = blueTint;
+      }
+      colorAttr.needsUpdate = true;
+
       if (this.appearance.frozenActive) {
         mat.color.set('#A5C8E4');
         mat.emissive.set('#1E3A5F');
@@ -1306,6 +1546,9 @@ export class ThreeRendererAdapter implements RendererPort {
 
   public setVisualizationMode(mode: SimulationVisualizationMode): void {
     this.visualizationMode = mode;
+    if (this.lastFrame) {
+      this.updateThickInnerShell(this.lastFrame);
+    }
     this.applyGarmentVisualizationAndColors();
     this.requestRender();
   }
@@ -1314,6 +1557,7 @@ export class ThreeRendererAdapter implements RendererPort {
     const cfg = LIGHTING_PRESETS[preset];
     if (!cfg || !this.scene || !this.renderer) return;
     this.scene.background = new THREE.Color(cfg.bgHex);
+    this.scene.fog = new THREE.Fog(cfg.bgHex, 7.5, 18.0);
     this.renderer.toneMappingExposure = cfg.exposure;
 
     if (this.hemiLight) {
@@ -1365,6 +1609,15 @@ export class ThreeRendererAdapter implements RendererPort {
     }
   }
 
+  public setWindVisual(wind: WindVectorConfig): void {
+    this.windConfig = { ...wind };
+    if (this.windGroup) {
+      this.windGroup.visible = wind.enabled && wind.speedMps > 0.05;
+      this.windGroup.rotation.y = (wind.azimuthDeg * Math.PI) / 180;
+    }
+    this.requestRender();
+  }
+
   public setPins(pins: readonly ClothPin[]): void {
     if (!this.pinsGroup || !this.pinHeadGeo || !this.pinShaftGeo || !this.pinHeadMat || !this.pinShaftMat) {
       return;
@@ -1404,6 +1657,294 @@ export class ThreeRendererAdapter implements RendererPort {
     this.requestRender();
   }
 
+  public setTrims(
+    trims: readonly ClothTrimAttachment[],
+    positions?: Float32Array,
+    normals?: Float32Array
+  ): void {
+    this.activeTrims = trims;
+    if (!this.trimsGroup) return;
+    while (this.trimsGroup.children.length > 0) {
+      this.trimsGroup.remove(this.trimsGroup.children[0]);
+    }
+    for (const trim of trims) {
+      this.trimsGroup.add(buildTrimHardwareMesh(trim.kind, trim.scale));
+    }
+    const pos = positions ?? this.lastFrame?.positions;
+    const norm = normals ?? this.lastFrame?.normals;
+    if (pos && norm) {
+      this.updateTrimPositions(pos, norm);
+    }
+    this.requestRender();
+  }
+
+  public setTapeMeasures(measures: readonly SurfaceTapeMeasure[], positions?: Float32Array): void {
+    this.activeTapeMeasures = measures;
+    const pos = positions ?? this.lastFrame?.positions;
+    if (pos) {
+      this.updateTapeMeasureGeometry(pos);
+    }
+    this.requestRender();
+  }
+
+  private updateChalkStrokesGeometry(positions: Float32Array): void {
+    if (!this.chalkGroup) return;
+    while (this.chalkGroup.children.length > 0) {
+      const child = this.chalkGroup.children[0] as THREE.Line;
+      child.geometry?.dispose();
+      if (child.material && !Array.isArray(child.material)) child.material.dispose();
+      this.chalkGroup.remove(child);
+    }
+    const nVerts = positions.length / 3;
+    for (const stroke of this.activeChalkStrokes) {
+      if (stroke.vertexIndices.length < 2) continue;
+      const pts: THREE.Vector3[] = [];
+      for (const idx of stroke.vertexIndices) {
+        const clamped = Math.min(nVerts - 1, Math.max(0, idx)) * 3;
+        const x = positions[clamped];
+        const y = positions[clamped + 1];
+        const z = positions[clamped + 2];
+        const r = Math.hypot(x, z) || 1;
+        pts.push(new THREE.Vector3(x + (x / r) * 0.004, y, z + (z / r) * 0.004));
+      }
+      const line = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(pts),
+        new THREE.LineBasicMaterial({ color: stroke.colorHex })
+      );
+      this.chalkGroup.add(line);
+    }
+  }
+
+  public setChalkStrokes(strokes: readonly Chalk3DStroke[], positions?: Float32Array): void {
+    this.activeChalkStrokes = strokes;
+    const pos = positions ?? this.lastFrame?.positions;
+    if (pos) {
+      this.updateChalkStrokesGeometry(pos);
+    }
+    this.requestRender();
+  }
+
+  public setCinchBelts(belts: readonly CinchBeltConstraint[], measurements?: BodyMeasurements): void {
+    this.activeCinchBelts = belts;
+    if (!this.cinchGroup) return;
+    while (this.cinchGroup.children.length > 0) {
+      const child = this.cinchGroup.children[0] as THREE.Mesh;
+      child.geometry?.dispose();
+      if (child.material && !Array.isArray(child.material)) child.material.dispose();
+      this.cinchGroup.remove(child);
+    }
+    const meas = measurements ?? this.lastMeasurements;
+    if (!meas) return;
+    for (const belt of this.activeCinchBelts) {
+      const { rx, rz } = evaluateAvatarRadiusAtY(belt.yLevel, meas);
+      const scale = Math.max(0.85, Math.min(1.25, belt.radiusScale));
+      const pts: THREE.Vector3[] = [];
+      const segs = 48;
+      for (let i = 0; i <= segs; i++) {
+        const th = (i / segs) * Math.PI * 2;
+        pts.push(
+          new THREE.Vector3(
+            Math.sin(th) * (rx + 0.015) * scale,
+            belt.yLevel,
+            Math.cos(th) * (rz + 0.015) * scale
+          )
+        );
+      }
+      const curve = new THREE.CatmullRomCurve3(pts, true);
+      const tubeGeo = new THREE.TubeGeometry(curve, 64, 0.0055, 10, true);
+      const tubeMat = new THREE.MeshStandardMaterial({
+        color: belt.colorHex,
+        roughness: 0.28,
+        metalness: 0.65
+      });
+      this.cinchGroup.add(new THREE.Mesh(tubeGeo, tubeMat));
+    }
+    this.requestRender();
+  }
+
+  public setCutPreviewLine(
+    start: readonly [number, number, number] | null,
+    end?: readonly [number, number, number] | null
+  ): void {
+    if (!this.cutPreviewLine || !this.cutPreviewGeo) return;
+    if (!start || !end) {
+      this.cutPreviewLine.visible = false;
+      this.requestRender();
+      return;
+    }
+    const pts = [
+      new THREE.Vector3(start[0], start[1], start[2]),
+      new THREE.Vector3(end[0], end[1], end[2])
+    ];
+    this.cutPreviewGeo.setFromPoints(pts);
+    this.cutPreviewLine.visible = true;
+    this.requestRender();
+  }
+
+  private bakeBaseTextileIntoComposite(maps: ProceduralTextileTextures): void {
+    if (!this.baseBakedCanvas || !this.compositeCanvas || !this.paintCanvas || !this.compositeTex) return;
+    const size = this.baseBakedCanvas.width;
+    const bCtx = this.baseBakedCanvas.getContext('2d');
+    const srcImg = maps.albedo.image as HTMLCanvasElement | undefined;
+    if (bCtx && srcImg) {
+      const repX = Math.max(1, Math.round(maps.albedo.repeat.x));
+      const repY = Math.max(1, Math.round(maps.albedo.repeat.y));
+      const tileW = size / repX;
+      const tileH = size / repY;
+      bCtx.clearRect(0, 0, size, size);
+      for (let ty = 0; ty < repY; ty++) {
+        for (let tx = 0; tx < repX; tx++) {
+          bCtx.drawImage(srcImg, tx * tileW, ty * tileH, tileW, tileH);
+        }
+      }
+    }
+    this.refreshCompositeTexture();
+  }
+
+  private refreshCompositeTexture(): void {
+    if (!this.baseBakedCanvas || !this.compositeCanvas || !this.paintCanvas || !this.compositeTex) return;
+    const cCtx = this.compositeCanvas.getContext('2d');
+    if (!cCtx) return;
+    cCtx.clearRect(0, 0, this.compositeCanvas.width, this.compositeCanvas.height);
+    cCtx.drawImage(this.baseBakedCanvas, 0, 0);
+    cCtx.drawImage(this.paintCanvas, 0, 0);
+    this.compositeTex.needsUpdate = true;
+
+    const targetMap = this.hasPaintStrokes
+      ? this.compositeTex
+      : (this.activeFabricMaps?.albedo ?? this.compositeTex);
+    for (const mat of [this.garmentMaterial, this.garmentThickMaterial]) {
+      if (!mat) continue;
+      if (mat.map !== targetMap) {
+        mat.map = targetMap;
+        mat.needsUpdate = true;
+      }
+    }
+  }
+
+  public applyPaintUvStroke(stroke: PaintUvStroke): void {
+    if (!this.paintCanvas) return;
+    const ctx = this.paintCanvas.getContext('2d');
+    if (!ctx) return;
+
+    const size = this.paintCanvas.width;
+    const u = Math.max(0, Math.min(1, stroke.uv[0]));
+    const v = Math.max(0, Math.min(1, stroke.uv[1]));
+    const px = u * size;
+    const py = (1 - v) * size;
+    const radius = Math.max(4, Math.min(120, stroke.radiusPx));
+
+    ctx.save();
+    if (stroke.mode === 'eraser') {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = 'rgba(0,0,0,1)';
+      ctx.beginPath();
+      ctx.arc(px, py, radius * 1.15, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (stroke.mode === 'splatter') {
+      // Avant-garde McQueen runway spray paint splatter droplets
+      const seed = Math.floor(px * 13 + py * 37);
+      ctx.fillStyle = stroke.colorHex;
+      for (let i = 0; i < 20; i++) {
+        const a = ((seed + i * 97) % 360) * (Math.PI / 180);
+        const d = (((seed * 7 + i * 53) % 100) / 100) * radius * 2.1;
+        const dr = Math.max(2, (((seed + i * 29) % 100) / 100) * (radius * 0.38));
+        ctx.globalAlpha = Math.min(1, stroke.opacity * (0.55 + ((i * 17) % 45) / 100));
+        ctx.beginPath();
+        ctx.arc(px + Math.cos(a) * d, py + Math.sin(a) * d, dr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (stroke.mode === 'gold-foil') {
+      // Luminous metallic gold leaf embroidery stroke with shimmering highlights
+      const drawFoilDot = (x: number, y: number) => {
+        const rg = ctx.createRadialGradient(x, y, radius * 0.1, x, y, radius);
+        rg.addColorStop(0, '#FFF4CC');
+        rg.addColorStop(0.5, '#E2BA5A');
+        rg.addColorStop(1, 'rgba(176, 128, 38, 0)');
+        ctx.fillStyle = rg;
+        ctx.globalAlpha = stroke.opacity;
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.fill();
+      };
+      drawFoilDot(px, py);
+      if (stroke.prevUv) {
+        const prevX = Math.max(0, Math.min(1, stroke.prevUv[0])) * size;
+        const prevY = (1 - Math.max(0, Math.min(1, stroke.prevUv[1]))) * size;
+        const steps = Math.min(16, Math.max(2, Math.ceil(Math.hypot(px - prevX, py - prevY) / (radius * 0.35))));
+        for (let s = 1; s < steps; s++) {
+          const t = s / steps;
+          drawFoilDot(prevX + (px - prevX) * t, prevY + (py - prevY) * t);
+        }
+      }
+    } else {
+      // Smooth couture ink / textile dye stroke (zero dark halo rings)
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.globalAlpha = stroke.opacity;
+      ctx.strokeStyle = stroke.colorHex;
+      ctx.fillStyle = stroke.colorHex;
+      ctx.shadowColor = stroke.colorHex;
+      ctx.shadowBlur = Math.max(2, radius * 0.28);
+      if (stroke.prevUv) {
+        const prevX = Math.max(0, Math.min(1, stroke.prevUv[0])) * size;
+        const prevY = (1 - Math.max(0, Math.min(1, stroke.prevUv[1]))) * size;
+        if (Math.hypot(px - prevX, py - prevY) < size * 0.35) {
+          ctx.lineWidth = radius * 1.45;
+          ctx.beginPath();
+          ctx.moveTo(prevX, prevY);
+          ctx.lineTo(px, py);
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.arc(px, py, radius * 0.72, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        ctx.beginPath();
+        ctx.arc(px, py, radius * 0.72, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+
+    this.hasPaintStrokes = true;
+    this.refreshCompositeTexture();
+    this.requestRender();
+  }
+
+  public clearPaintLayer(): void {
+    if (!this.paintCanvas) return;
+    const ctx = this.paintCanvas.getContext('2d');
+    ctx?.clearRect(0, 0, this.paintCanvas.width, this.paintCanvas.height);
+    this.hasPaintStrokes = false;
+    this.refreshCompositeTexture();
+    this.requestRender();
+  }
+
+  public setBrushPreview(
+    point: readonly [number, number, number] | null,
+    radiusM = 0.1,
+    colorHex = '#C2593F'
+  ): void {
+    if (!this.brushRing || !this.brushRingMat) return;
+    if (!point) {
+      this.brushRing.visible = false;
+      this.requestRender();
+      return;
+    }
+    this.brushRingMat.color.set(colorHex);
+    this.brushRing.position.set(point[0], point[1], point[2]);
+    this.brushRing.scale.set(radiusM, radiusM, radiusM);
+    // Orient ring tangent to radial surface outward vector
+    this.tmpVecC.set(point[0], 0.08, point[2]).normalize();
+    this.brushRing.position.addScaledVector(this.tmpVecC, 0.008);
+    this.tmpQuat.setFromUnitVectors(this.tmpZAxis, this.tmpVecC);
+    this.brushRing.quaternion.copy(this.tmpQuat);
+    this.brushRing.visible = true;
+    this.requestRender();
+  }
+
   public setSelectedPieceId(pieceId: string | null): void {
     this.selectedPieceId = pieceId;
     this.applyGarmentVisualizationAndColors();
@@ -1414,6 +1955,10 @@ export class ThreeRendererAdapter implements RendererPort {
     this.visibility = flags;
     if (this.avatarGroup) this.avatarGroup.visible = flags.showAvatar;
     if (this.garmentMesh) this.garmentMesh.visible = flags.showGarment;
+    if (this.garmentInnerShellMesh) {
+      this.garmentInnerShellMesh.visible =
+        flags.showGarment && this.visualizationMode === 'thick-surface';
+    }
     if (this.pinsGroup) this.pinsGroup.visible = flags.showPins;
     if (this.studioGrid) this.studioGrid.visible = flags.showStudioGrid;
     if (this.seamLines) this.seamLines.visible = flags.showSeamLines && flags.showGarment;
@@ -1468,7 +2013,6 @@ export class ThreeRendererAdapter implements RendererPort {
     this.raycaster.setFromCamera(this.tmpNdc, this.camera);
     this.raycaster.firstHitOnly = true;
 
-    // 1. Check garment mesh first via BVH-accelerated raycast
     if (this.garmentMesh && this.garmentMesh.visible) {
       const hits = this.raycaster.intersectObject(this.garmentMesh, false);
       if (hits.length > 0) {
@@ -1485,12 +2029,12 @@ export class ThreeRendererAdapter implements RendererPort {
           pieceCode: panel?.pieceCode ?? 'P1',
           panelName: panel?.name ?? 'Garment Panel',
           vertexIndex,
+          uv: hit.uv ? [hit.uv.x, hit.uv.y] : undefined,
           worldPoint: [hit.point.x, hit.point.y, hit.point.z]
         };
       }
     }
 
-    // 2. Fallback to dress-form torso anatomical zone
     if (this.avatarTorsoMesh && this.avatarGroup?.visible) {
       const hits = this.raycaster.intersectObject(this.avatarTorsoMesh, false);
       if (hits.length > 0) {
@@ -1531,7 +2075,6 @@ export class ThreeRendererAdapter implements RendererPort {
     );
     this.raycaster.setFromCamera(this.tmpNdc, this.camera);
 
-    // Build camera-facing drag plane passing through anchorWorld
     this.camera.getWorldDirection(this.tmpVecA);
     this.tmpVecB.set(anchorWorld[0], anchorWorld[1], anchorWorld[2]);
     this.tmpPlane.setFromNormalAndCoplanarPoint(this.tmpVecA, this.tmpVecB);
@@ -1642,6 +2185,7 @@ export class ThreeRendererAdapter implements RendererPort {
     this.controls = null;
 
     this.garmentGeo?.dispose();
+    this.garmentInnerShellGeo?.dispose();
     this.garmentMaterial?.dispose();
     this.garmentThickMaterial?.dispose();
     this.garmentMonochromeMaterial?.dispose();
@@ -1650,13 +2194,20 @@ export class ThreeRendererAdapter implements RendererPort {
     this.garmentWireMaterial?.dispose();
     this.seamGeo?.dispose();
     this.seamMat?.dispose();
+    this.sewingThreadGeo?.dispose();
+    this.sewingThreadMat?.dispose();
     this.tackGeo?.dispose();
     this.tackMat?.dispose();
     this.pinHeadGeo?.dispose();
     this.pinShaftGeo?.dispose();
     this.pinHeadMat?.dispose();
     this.pinShaftMat?.dispose();
+    this.brushRingMat?.dispose();
+    this.cutPreviewGeo?.dispose();
+    this.cutPreviewMat?.dispose();
+    this.compositeTex?.dispose();
     this.dressFormLinenTex?.dispose();
+    this.contactShadowTex?.dispose();
 
     for (const maps of this.fabricTextureCache.values()) {
       maps.albedo.dispose();

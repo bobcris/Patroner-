@@ -7,28 +7,63 @@ import React, { useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Scissors,
   Layers,
+  Gem,
   Activity,
   User,
-  Wind,
   Sun,
   Download,
   Camera,
   RotateCw,
   Trash2,
-  RefreshCw
+  RefreshCw,
+  Expand,
+  Orbit,
+  Droplets
 } from 'lucide-react';
 import type {
   AvatarDisplayStyle,
   ExtendedAvatarPoseId,
+  GarmentArchetypeId,
+  GravityEnvironmentId,
   ParticleDistanceMm,
   SimulationCameraPreset,
   SimulationLightingPreset,
-  SimulationVisualizationMode
+  SimulationVisualizationMode,
+  TextilePrintFinishId,
+  TrimHardwareKind
 } from './ports/simulation-ports';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
+import { CreativeBrushBar } from './CreativeBrushBar';
 
-type BottomDockTab = 'fabric' | 'fit' | 'avatar' | 'physics' | 'stage';
+type BottomDockTab = 'garment' | 'fabric' | 'physics' | 'trims' | 'fit' | 'avatar' | 'stage';
+
+const GRAVITY_WORLDS: ReadonlyArray<{
+  readonly id: GravityEnvironmentId;
+  readonly label: string;
+  readonly badge: string;
+  readonly svgPath: string;
+}> = [
+  { id: 'earth', label: 'Earth', badge: '1.0g', svgPath: 'M16 5a11 11 0 1 0 0 22a11 11 0 1 0 0-22M5 16h22M16 5c4 3 4 19 0 22M16 5c-4 3-4 19 0 22' },
+  { id: 'moon', label: 'Moon', badge: '0.16g', svgPath: 'M21 17.5A8.5 8.5 0 0 1 11.5 8a8.5 8.5 0 1 0 9.5 9.5z' },
+  { id: 'zero-g', label: 'Zero-G', badge: '0.0g', svgPath: 'M16 12a4 4 0 1 0 0 8a4 4 0 1 0 0-8M4 16c3-7 21-7 24 0c-3 7-21 7-24 0z' },
+  { id: 'heavy', label: 'Heavy', badge: '1.6g', svgPath: 'M16 6v14M10 15l6 6l6-6M7 25h18' },
+  { id: 'underwater', label: 'Aqua', badge: 'H₂O', svgPath: 'M4 13c3-3 6-3 9 0s6 3 9 0s4-2 6 0M4 20c3-3 6-3 9 0s6 3 9 0s4-2 6 0' }
+];
+
+const GARMENT_ARCHETYPES: ReadonlyArray<{
+  readonly id: Exclude<GarmentArchetypeId, 'auto'>;
+  readonly label: string;
+  readonly svgPath: string;
+}> = [
+  { id: 'midi-skirt', label: 'Midi', svgPath: 'M11 8h10l4 18H7z' },
+  { id: 'knife-pleat', label: 'Pleated', svgPath: 'M11 8h10l5 18H6zM13 8l-2 18M16 8v18M19 8l2 18' },
+  { id: 'atelier-dress', label: 'Dress', svgPath: 'M12 5h8l2 6-2 4 5 11H7l5-11-2-4z' },
+  { id: 'corset-peplum', label: 'Corset', svgPath: 'M11 7c2 2 8 2 10 0l-1 8 5 6H7l5-6z' },
+  { id: 'couture-cape', label: 'Cape', svgPath: 'M13 5h6l9 18c-5 2-19 2-24 0z' },
+  { id: 'wrap-gown', label: 'Gown', svgPath: 'M12 4h8l1 8 6 15H5l6-15zM13 12l8 11' }
+];
 
 const FABRIC_SWATCH_META: Readonly<
   Record<string, { readonly bg: string; readonly stripe: string; readonly short: string }>
@@ -41,6 +76,69 @@ const FABRIC_SWATCH_META: Readonly<
   'ponte-roma': { bg: '#25282E', stripe: '#3E434E', short: 'Ponte' }
 };
 
+const PRINT_FINISH_TILES: ReadonlyArray<{
+  readonly id: TextilePrintFinishId;
+  readonly label: string;
+  readonly style: React.CSSProperties;
+}> = [
+  { id: 'solid', label: 'Weave', style: { background: '#78716C' } },
+  {
+    id: 'houndstooth',
+    label: 'Hound',
+    style: {
+      backgroundColor: '#F2ECE1',
+      backgroundImage:
+        'conic-gradient(#1D1B1A 90deg, transparent 90deg 180deg, #1D1B1A 180deg 270deg, transparent 270deg)',
+      backgroundSize: '8px 8px'
+    }
+  },
+  {
+    id: 'pinstripe',
+    label: 'Stripe',
+    style: {
+      backgroundColor: '#1C222D',
+      backgroundImage: 'repeating-linear-gradient(90deg, transparent 0 4px, #E5E0D5 4px 5px)'
+    }
+  },
+  {
+    id: 'tartan',
+    label: 'Tartan',
+    style: {
+      backgroundColor: '#1F3A32',
+      backgroundImage:
+        'linear-gradient(90deg, rgba(155,36,42,0.75) 2px, transparent 2px), linear-gradient(rgba(218,178,86,0.75) 2px, transparent 2px)',
+      backgroundSize: '8px 8px'
+    }
+  },
+  {
+    id: 'velvet',
+    label: 'Velvet',
+    style: { background: 'radial-gradient(circle at 30% 30%, #8C314E, #4A1828 70%, #240A12)' }
+  },
+  {
+    id: 'metallic-lame',
+    label: 'Lamé',
+    style: { background: 'linear-gradient(135deg, #F6E2B3 0%, #C89F52 48%, #7C5C24 100%)' }
+  },
+  {
+    id: 'silk-organza',
+    label: 'Sheer',
+    style: {
+      background:
+        'linear-gradient(135deg, rgba(244,240,232,0.95) 0%, rgba(208,225,240,0.65) 55%, rgba(244,226,235,0.85) 100%)'
+    }
+  },
+  {
+    id: 'quilted-puffer',
+    label: 'Quilt',
+    style: {
+      backgroundColor: '#2B313B',
+      backgroundImage:
+        'repeating-linear-gradient(45deg, transparent 0 6px, rgba(255,255,255,0.22) 6px 7px), repeating-linear-gradient(-45deg, transparent 0 6px, rgba(255,255,255,0.22) 6px 7px)'
+    }
+  }
+];
+
 const COLORWAY_DOTS: ReadonlyArray<{ readonly hex: string | null; readonly label: string; readonly preview: string }> = [
   { hex: null, label: 'Native', preview: 'conic-gradient(#D8CEBC, #7D3C4A, #2C3D55, #D8CEBC)' },
   { hex: '#F3EFE6', label: 'Ivory', preview: '#F3EFE6' },
@@ -50,6 +148,20 @@ const COLORWAY_DOTS: ReadonlyArray<{ readonly hex: string | null; readonly label
   { hex: '#4B5A45', label: 'Olive', preview: '#4B5A45' },
   { hex: '#B97A4B', label: 'Camel', preview: '#B97A4B' },
   { hex: '#C7A9B3', label: 'Blush', preview: '#C7A9B3' }
+];
+
+const TOPSTITCH_DOTS: ReadonlyArray<{ readonly hex: string; readonly label: string }> = [
+  { hex: '#C8A054', label: 'Gold Thread' },
+  { hex: '#F5F1E8', label: 'Ivory Thread' },
+  { hex: '#DC2626', label: 'Couture Red Thread' },
+  { hex: '#18181B', label: 'Noir Thread' }
+];
+
+const TRIM_CARDS: ReadonlyArray<{ readonly id: TrimHardwareKind; readonly label: string; readonly glyph: string }> = [
+  { id: 'brass-button', label: 'Button', glyph: '◉' },
+  { id: 'pearl-stud', label: 'Pearl', glyph: '◎' },
+  { id: 'zipper-pull', label: 'Zipper', glyph: '⇕' },
+  { id: 'tailor-clasp', label: 'Clasp', glyph: '⋈' }
 ];
 
 const CAMERA_PRESETS: ReadonlyArray<{ readonly id: SimulationCameraPreset; readonly label: string }> = [
@@ -79,8 +191,13 @@ const POSE_CARDS: ReadonlyArray<{ readonly id: ExtendedAvatarPoseId; readonly la
   },
   {
     id: 'RUNWAY_STRIDE',
-    label: 'Runway',
+    label: 'Stride',
     svgPath: 'M16 5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 0 1 0-5M12 11h8l3 7m-11-7l-2 7m3-7l1 9l-3 9m5-9l4 9'
+  },
+  {
+    id: 'CATWALK_WALK',
+    label: 'Catwalk',
+    svgPath: 'M16 5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 0 1 0-5M11 11h10l4 5m-14-5l-4 7m6-7l2 8l-4 9m5-9l5 9'
   },
   {
     id: 'SEATED_90',
@@ -127,7 +244,6 @@ function triggerDownload(url: string, filename: string): void {
 
 /**
  * CLO3D 8-Color Diagnostic Fit Map Vertical Scale Legend.
- * Visible only when Stress / Strain / Pressure / Ease map is active.
  */
 export const CloFitMapLegend: React.FC = React.memo(() => {
   const sim = useSimulationRuntime();
@@ -177,13 +293,12 @@ export const CloFitMapLegend: React.FC = React.memo(() => {
 CloFitMapLegend.displayName = 'CloFitMapLegend';
 
 /**
- * Unified Collapsible Bottom Studio Dock — Visual-First CLO3D Control Strip.
- * Default collapsed so 90%+ of the viewport remains pure unobstructed 3D garment stage.
+ * Unified Collapsible Bottom Studio Dock — Visual-First CLO3D Atelier Control Strip.
  */
 export const CloStudioBottomDock: React.FC = React.memo(() => {
   const sim = useSimulationRuntime();
   const [expanded, setExpanded] = useState(false);
-  const [activeTab, setActiveTab] = useState<BottomDockTab>('fabric');
+  const [activeTab, setActiveTab] = useState<BottomDockTab>('garment');
 
   const isDarkStage = sim.lightingPreset !== 'atelier-daylight';
   const shellCls = isDarkStage
@@ -247,10 +362,12 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
     readonly label: string;
     readonly Icon: React.FC<{ className?: string }>;
   }> = [
+    { id: 'garment', label: 'Garment', Icon: Scissors },
     { id: 'fabric', label: 'Fabric', Icon: Layers },
+    { id: 'physics', label: 'Physics', Icon: Orbit },
+    { id: 'trims', label: 'Trims', Icon: Gem },
     { id: 'fit', label: 'Fit Maps', Icon: Activity },
     { id: 'avatar', label: 'Avatar', Icon: User },
-    { id: 'physics', label: 'Physics', Icon: Wind },
     { id: 'stage', label: 'Stage', Icon: Sun }
   ];
 
@@ -264,120 +381,580 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
       data-testid="sim3d-bottom-dock"
       className="pointer-events-none absolute bottom-2.5 inset-x-3 z-10 flex flex-col items-center gap-1.5"
     >
+      {/* Floating Visual Contextual Brush Palette (auto-stacks cleanly above dock with zero overlap) */}
+      <CreativeBrushBar />
+
       {/* Expandable Visual Studio Strip */}
       {expanded && (
         <div
           data-testid={`sim3d-dock-panel-${activeTab}`}
-          className={`pointer-events-auto w-full max-w-4xl rounded-sm border shadow-md px-3.5 py-2.5 ${shellCls}`}
+          className={`pointer-events-auto w-full max-w-5xl rounded-sm border shadow-md px-3.5 py-2.5 ${shellCls}`}
         >
-          {/* 1. FABRIC SWATCHES, COLORWAY & PHYSICS */}
-          {activeTab === 'fabric' && (
+          {/* 1. GARMENT SILHOUETTES, LIVE 3D SEWING, PLEATS & PUFFER PRESSURE */}
+          {activeTab === 'garment' && (
             <div className="flex flex-wrap items-center justify-between gap-4">
-              {/* Visual Textile Swatch Tiles */}
+              {/* 6 Architectural SVG Silhouette Cards */}
               <div className="flex items-center gap-1.5">
-                {sim.fabricCatalog.map(fab => {
-                  const meta = FABRIC_SWATCH_META[fab.id] ?? {
-                    bg: '#666',
-                    stripe: '#888',
-                    short: fab.name.slice(0, 6)
-                  };
-                  const active = sim.selectedFabricId === fab.id;
+                {GARMENT_ARCHETYPES.map(arch => {
+                  const active =
+                    sim.construction.archetype === arch.id ||
+                    (sim.construction.archetype === 'auto' && arch.id === 'midi-skirt');
                   return (
                     <button
-                      key={fab.id}
+                      key={arch.id}
                       type="button"
-                      data-testid={`sim3d-swatch-${fab.id}`}
-                      title={`${fab.name} · ${fab.gsm} gsm`}
-                      onClick={() => sim.setSelectedFabricId(fab.id)}
-                      className={`group flex flex-col items-center gap-1 p-1 rounded-xs border cursor-pointer transition-all ${
-                        active
-                          ? 'border-[#C2593F] ring-1 ring-[#C2593F]'
-                          : isDarkStage
-                            ? 'border-neutral-700 hover:border-neutral-500'
-                            : 'border-neutral-200 hover:border-neutral-400'
+                      data-testid={`sim3d-archetype-${arch.id}`}
+                      onClick={() => sim.updateConstruction({ archetype: arch.id })}
+                      className={`w-14 py-1.5 rounded-xs border flex flex-col items-center gap-1 cursor-pointer transition-colors ${
+                        active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
                       }`}
                     >
-                      <span
-                        className="w-10 h-10 rounded-xs block border border-black/15"
-                        style={{
-                          backgroundColor: meta.bg,
-                          backgroundImage: `repeating-linear-gradient(45deg, transparent, transparent 3px, ${meta.stripe}55 3px, ${meta.stripe}55 5px)`
-                        }}
-                      />
-                      <span className="text-[10px] font-medium leading-none">{meta.short}</span>
+                      <svg
+                        viewBox="0 0 32 32"
+                        className="w-6 h-6"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d={arch.svgPath} />
+                      </svg>
+                      <span className="text-[9px] font-medium leading-none">{arch.label}</span>
                     </button>
                   );
                 })}
               </div>
 
-              {/* Colorway Dye Dots */}
-              <div className="flex flex-col gap-1.5">
-                <span className={`text-[9px] font-mono uppercase tracking-wider ${mutedCls}`}>
-                  Colorway
-                </span>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {COLORWAY_DOTS.map(dot => {
-                    const active = sim.physicsOverride.colorwayHex === dot.hex;
+              {/* Live Sculptural Pattern Cut & Inflation Sliders */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 flex-1 min-w-[260px]">
+                <label className="flex flex-col gap-0.5">
+                  <div className="flex justify-between text-[10px] font-mono">
+                    <span className={mutedCls}>Hem</span>
+                    <span className="tabular-nums">
+                      {sim.construction.hemDeltaCm > 0
+                        ? `+${sim.construction.hemDeltaCm}`
+                        : sim.construction.hemDeltaCm}
+                      cm
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-16}
+                    max={22}
+                    step={2}
+                    value={sim.construction.hemDeltaCm}
+                    onChange={e => sim.updateConstruction({ hemDeltaCm: Number(e.target.value) })}
+                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <div className="flex justify-between text-[10px] font-mono">
+                    <span className={mutedCls}>Flare</span>
+                    <span className="tabular-nums">{Math.round(sim.construction.flareScale * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={1.9}
+                    step={0.1}
+                    value={sim.construction.flareScale}
+                    onChange={e => sim.updateConstruction({ flareScale: Number(e.target.value) })}
+                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <div className="flex justify-between text-[10px] font-mono">
+                    <span className={mutedCls}>Pleats</span>
+                    <span className="tabular-nums">{Math.round(sim.construction.pleatDepth * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={2.0}
+                    step={0.1}
+                    value={sim.construction.pleatDepth}
+                    onChange={e => sim.updateConstruction({ pleatDepth: Number(e.target.value) })}
+                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <div className="flex justify-between text-[10px] font-mono">
+                    <span className={mutedCls}>Puffer</span>
+                    <span className="tabular-nums">{sim.construction.internalPressureKpa.toFixed(1)} kPa</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={2.2}
+                    step={0.1}
+                    value={sim.construction.internalPressureKpa}
+                    onChange={e => {
+                      const val = Number(e.target.value);
+                      sim.updateConstruction({ internalPressureKpa: val });
+                      if (val > 0 && !sim.isRunning) sim.setIsRunning(true);
+                    }}
+                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                  />
+                </label>
+              </div>
+
+              {/* Explode / Live Sew Controls */}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="sim3d-dock-explode-btn"
+                  onClick={sim.explodePanelsToArrangement}
+                  className={`h-8 px-2.5 rounded-xs border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                    sim.arrangedExploded ? 'bg-sky-600 text-white border-sky-600' : tileIdleCls
+                  }`}
+                >
+                  <Expand className="w-3.5 h-3.5" />
+                  <span>Arrange</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="sim3d-dock-sew-btn"
+                  onClick={sim.triggerLiveSewPanels}
+                  className="h-8 px-2.5 rounded-xs bg-[#C2593F] hover:bg-[#AA4A33] text-white text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Scissors className="w-3.5 h-3.5" />
+                  <span>Sew</span>
+                </button>
+                <button
+                  type="button"
+                  title="Reset garment cut"
+                  onClick={sim.resetConstruction}
+                  className={`p-1.5 rounded-xs border cursor-pointer ${tileIdleCls}`}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* 2. FABRIC SWATCHES, COUTURE PRINTS/FINISHES, COLORWAY, TOPSTITCH & PHYSICS */}
+          {activeTab === 'fabric' && (
+            <div className="flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                {/* 6 Base Physical Textile Swatches */}
+                <div className="flex items-center gap-1">
+                  {sim.fabricCatalog.map(fab => {
+                    const meta = FABRIC_SWATCH_META[fab.id] ?? {
+                      bg: '#666',
+                      stripe: '#888',
+                      short: fab.name.slice(0, 6)
+                    };
+                    const active = sim.selectedFabricId === fab.id && sim.physicsOverride.printFinish === 'solid';
                     return (
                       <button
-                        key={dot.label}
+                        key={fab.id}
                         type="button"
-                        title={dot.label}
-                        onClick={() => sim.updatePhysicsOverride({ colorwayHex: dot.hex })}
-                        className={`w-5 h-5 rounded-full border cursor-pointer ${
-                          active ? 'ring-2 ring-[#C2593F] ring-offset-1' : 'border-black/25'
+                        data-testid={`sim3d-swatch-${fab.id}`}
+                        title={`${fab.name} · ${fab.gsm} gsm`}
+                        onClick={() => sim.setSelectedFabricId(fab.id)}
+                        className={`flex flex-col items-center gap-0.5 p-1 rounded-xs border cursor-pointer transition-all ${
+                          active
+                            ? 'border-[#C2593F] ring-1 ring-[#C2593F]'
+                            : isDarkStage
+                              ? 'border-neutral-700 hover:border-neutral-500'
+                              : 'border-neutral-200 hover:border-neutral-400'
                         }`}
-                        style={{ background: dot.preview }}
-                      />
+                      >
+                        <span
+                          className="w-8 h-8 rounded-xs block border border-black/15"
+                          style={{
+                            backgroundColor: meta.bg,
+                            backgroundImage: `repeating-linear-gradient(45deg, transparent, transparent 3px, ${meta.stripe}55 3px, ${meta.stripe}55 5px)`
+                          }}
+                        />
+                        <span className="text-[9px] font-medium leading-none">{meta.short}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* 8 Couture Print & Finish Shaders */}
+                <div className="flex items-center gap-1">
+                  {PRINT_FINISH_TILES.map(tile => {
+                    const active = sim.physicsOverride.printFinish === tile.id;
+                    return (
+                      <button
+                        key={tile.id}
+                        type="button"
+                        data-testid={`sim3d-print-${tile.id}`}
+                        title={tile.label}
+                        onClick={() => sim.updatePhysicsOverride({ printFinish: tile.id, colorwayHex: null })}
+                        className={`flex flex-col items-center gap-0.5 p-1 rounded-xs border cursor-pointer transition-all ${
+                          active
+                            ? 'border-[#C2593F] ring-1 ring-[#C2593F]'
+                            : isDarkStage
+                              ? 'border-neutral-700 hover:border-neutral-500'
+                              : 'border-neutral-200 hover:border-neutral-400'
+                        }`}
+                      >
+                        <span
+                          className="w-8 h-8 rounded-xs block border border-black/20"
+                          style={tile.style}
+                        />
+                        <span className="text-[9px] font-medium leading-none">{tile.label}</span>
+                      </button>
                     );
                   })}
                 </div>
               </div>
 
-              {/* Compact Visual Physics Sliders */}
-              <div className="grid grid-cols-3 gap-x-4 gap-y-1.5 flex-1 min-w-[260px]">
-                {(
-                  [
-                    ['Weight', 'weightScale', 0.5, 1.8, `${Math.round(sim.selectedFabric.gsm * sim.physicsOverride.weightScale)}g`],
-                    ['Warp', 'warpStretch', 0.4, 2.2, `${Math.round(sim.physicsOverride.warpStretch * 100)}%`],
-                    ['Weft', 'weftStretch', 0.4, 2.2, `${Math.round(sim.physicsOverride.weftStretch * 100)}%`],
-                    ['Bend', 'bendingStiffness', 0.3, 2.5, `${Math.round(sim.physicsOverride.bendingStiffness * 100)}%`],
-                    ['Shear', 'shearStiffness', 0.4, 2.2, `${Math.round(sim.physicsOverride.shearStiffness * 100)}%`],
-                    ['Seam', 'seamTension', 0.78, 1.15, `${Math.round(sim.physicsOverride.seamTension * 100)}%`]
-                  ] as const
-                ).map(([label, key, min, max, readout]) => (
-                  <label key={key} className="flex flex-col gap-0.5">
-                    <div className="flex items-center justify-between text-[10px] font-mono">
-                      <span className={mutedCls}>{label}</span>
-                      <span className="tabular-nums">{readout}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={min}
-                      max={max}
-                      step={0.05}
-                      value={sim.physicsOverride[key]}
-                      onChange={e =>
-                        sim.updatePhysicsOverride({ [key]: Number(e.target.value) })
-                      }
-                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                    />
-                  </label>
-                ))}
-              </div>
+              {/* Bottom Row: Colorway Dots + Topstitch Thread Dots + 6 Physics Sliders */}
+              <div className="flex flex-wrap items-center justify-between gap-4 pt-1 border-t border-neutral-200/20">
+                <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-1">
+                    {COLORWAY_DOTS.map(dot => {
+                      const active = sim.physicsOverride.colorwayHex === dot.hex;
+                      return (
+                        <button
+                          key={dot.label}
+                          type="button"
+                          title={`Dye: ${dot.label}`}
+                          onClick={() => sim.updatePhysicsOverride({ colorwayHex: dot.hex })}
+                          className={`w-4.5 h-4.5 rounded-full border cursor-pointer ${
+                            active ? 'ring-2 ring-[#C2593F] ring-offset-1' : 'border-black/25'
+                          }`}
+                          style={{ background: dot.preview }}
+                        />
+                      );
+                    })}
+                  </div>
+                  <div className={`h-4 w-px ${isDarkStage ? 'bg-neutral-700' : 'bg-neutral-200'}`} />
+                  <div className="flex items-center gap-1" title="Topstitch Thread Color">
+                    {TOPSTITCH_DOTS.map(st => {
+                      const active = sim.physicsOverride.topstitchHex === st.hex;
+                      return (
+                        <button
+                          key={st.hex}
+                          type="button"
+                          title={st.label}
+                          onClick={() => sim.updatePhysicsOverride({ topstitchHex: st.hex })}
+                          className={`w-4 h-4 rounded-xs border cursor-pointer ${
+                            active ? 'ring-2 ring-[#C2593F] ring-offset-1' : 'border-black/25'
+                          }`}
+                          style={{ backgroundColor: st.hex }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
 
-              <button
-                type="button"
-                title="Reset fabric physics"
-                onClick={sim.resetPhysicsOverride}
-                className={`p-1.5 rounded-xs border cursor-pointer ${tileIdleCls}`}
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-              </button>
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-x-3 gap-y-1 flex-1 min-w-[300px]">
+                  {(
+                    [
+                      ['Weight', 'weightScale', 0.5, 1.8, `${Math.round(sim.selectedFabric.gsm * sim.physicsOverride.weightScale)}g`],
+                      ['Warp', 'warpStretch', 0.4, 2.2, `${Math.round(sim.physicsOverride.warpStretch * 100)}%`],
+                      ['Weft', 'weftStretch', 0.4, 2.2, `${Math.round(sim.physicsOverride.weftStretch * 100)}%`],
+                      ['Bend', 'bendingStiffness', 0.3, 2.5, `${Math.round(sim.physicsOverride.bendingStiffness * 100)}%`],
+                      ['Shear', 'shearStiffness', 0.4, 2.2, `${Math.round(sim.physicsOverride.shearStiffness * 100)}%`],
+                      ['Seam', 'seamTension', 0.78, 1.15, `${Math.round(sim.physicsOverride.seamTension * 100)}%`]
+                    ] as const
+                  ).map(([label, key, min, max, readout]) => (
+                    <label key={key} className="flex flex-col gap-0.5">
+                      <div className="flex items-center justify-between text-[9.5px] font-mono">
+                        <span className={mutedCls}>{label}</span>
+                        <span className="tabular-nums">{readout}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={min}
+                        max={max}
+                        step={0.05}
+                        value={sim.physicsOverride[key]}
+                        onChange={e => sim.updatePhysicsOverride({ [key]: Number(e.target.value) })}
+                        className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                      />
+                    </label>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  title="Reset fabric physics"
+                  onClick={sim.resetPhysicsOverride}
+                  className={`p-1.5 rounded-xs border cursor-pointer ${tileIdleCls}`}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           )}
 
-          {/* 2. CLO3D 4 DIAGNOSTIC FIT MAPS + STEAM DIAL */}
+          {/* 2.5. DEEP PHYSICS LAB: 5 GRAVITY WORLDS, CENTRIFUGAL TWIRL, RAIN SOAK & LOOKBOOK SNAPSHOTS */}
+          {activeTab === 'physics' && (
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              {/* 5 Visual Gravity World Cards */}
+              <div className="flex items-center gap-1.5">
+                {GRAVITY_WORLDS.map(world => {
+                  const active = sim.physicsEnv.gravityPreset === world.id;
+                  return (
+                    <button
+                      key={world.id}
+                      type="button"
+                      data-testid={`sim3d-gravity-${world.id}`}
+                      onClick={() => sim.updatePhysicsEnv({ gravityPreset: world.id })}
+                      className={`w-14 py-1.5 rounded-xs border flex flex-col items-center gap-0.5 cursor-pointer transition-colors ${
+                        active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                      }`}
+                    >
+                      <svg
+                        viewBox="0 0 32 32"
+                        className="w-5 h-5"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d={world.svgPath} />
+                      </svg>
+                      <span className="text-[9px] font-medium leading-none">{world.label}</span>
+                      <span className="text-[8px] font-mono opacity-75 leading-none">{world.badge}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Centrifugal Twirl + Rain Soak + Pressure Sliders */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-1 min-w-[260px]">
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between text-[10px] font-mono">
+                    <span className={mutedCls}>Twirl Spin</span>
+                    <span className="tabular-nums">{sim.metrics.twirlRpm} RPM</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="sim3d-physics-twirl-burst"
+                      onClick={() => sim.triggerTwirl(10.0)}
+                      className="h-5 px-2 rounded-xs bg-fuchsia-600 hover:bg-fuchsia-700 text-white text-[9.5px] font-mono cursor-pointer shrink-0"
+                    >
+                      Burst
+                    </button>
+                    <input
+                      type="range"
+                      data-testid="sim3d-twirl-speed-slider"
+                      min={0}
+                      max={8}
+                      step={0.5}
+                      value={sim.physicsEnv.angularVelocityRadSec}
+                      onChange={e =>
+                        sim.updatePhysicsEnv({ angularVelocityRadSec: Number(e.target.value) })
+                      }
+                      className="w-full h-1 accent-fuchsia-500 cursor-pointer"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between text-[10px] font-mono">
+                    <span className={`inline-flex items-center gap-1 ${mutedCls}`}>
+                      <Droplets className="w-3 h-3 text-sky-500" />
+                      Rain Soak
+                    </span>
+                    <span className="tabular-nums">
+                      {Math.round(sim.physicsEnv.rainWetness * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    data-testid="sim3d-rain-wetness-slider"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={sim.physicsEnv.rainWetness}
+                    onChange={e =>
+                      sim.updatePhysicsEnv({ rainWetness: Number(e.target.value) })
+                    }
+                    className="w-full h-1 accent-sky-500 cursor-pointer"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between text-[10px] font-mono">
+                    <span className={mutedCls}>Air Pressure</span>
+                    <span className="tabular-nums">
+                      {sim.construction.internalPressureKpa.toFixed(1)} kPa
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={2.4}
+                    step={0.1}
+                    value={sim.construction.internalPressureKpa}
+                    onChange={e => {
+                      const val = Number(e.target.value);
+                      sim.updateConstruction({ internalPressureKpa: val });
+                      if (val > 0 && !sim.isRunning) sim.setIsRunning(true);
+                    }}
+                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                  />
+                </label>
+              </div>
+
+              {/* Visual Lookbook Snapshots Strip */}
+              <div className="flex items-center gap-1.5">
+                {sim.snapshots.map(snap => (
+                  <button
+                    key={snap.id}
+                    type="button"
+                    title={`Download ${snap.label}`}
+                    onClick={() => triggerDownload(snap.dataUrl, `${snap.label.toLowerCase().replace(/\s+/g, '-')}.png`)}
+                    className="w-10 h-10 rounded-xs overflow-hidden border border-neutral-400/50 cursor-pointer hover:ring-2 hover:ring-[#C2593F]"
+                  >
+                    <img src={snap.dataUrl} alt={snap.label} className="w-full h-full object-cover" />
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  data-testid="sim3d-physics-snap-btn"
+                  onClick={sim.saveVisualSnapshot}
+                  title="Save Visual Look Snapshot"
+                  className={`h-10 px-2 rounded-xs border text-[10px] font-mono inline-flex flex-col items-center justify-center gap-0.5 cursor-pointer ${tileIdleCls}`}
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span className="text-[8.5px] leading-none">Snap</span>
+                </button>
+                <button
+                  type="button"
+                  title="Reset Physics World"
+                  onClick={() =>
+                    sim.updatePhysicsEnv({
+                      gravityPreset: 'earth',
+                      angularVelocityRadSec: 0,
+                      rainWetness: 0
+                    })
+                  }
+                  className={`h-10 px-2 rounded-xs border cursor-pointer ${tileIdleCls}`}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* 3. 3D COUTURE TRIMS, ELASTIC SHIRRING, STEAM & TAPE MEASURES */}
+          {activeTab === 'trims' && (
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              {/* 4 Visual 3D Hardware Trims */}
+              <div className="flex items-center gap-1.5">
+                {TRIM_CARDS.map(trim => {
+                  const active = sim.activeTrimKind === trim.id && sim.studioTool === 'trim';
+                  return (
+                    <button
+                      key={trim.id}
+                      type="button"
+                      data-testid={`sim3d-trim-${trim.id}`}
+                      onClick={() => {
+                        sim.setActiveTrimKind(trim.id);
+                        sim.setStudioTool('trim');
+                      }}
+                      className={`w-16 py-1.5 rounded-xs border flex flex-col items-center gap-0.5 cursor-pointer ${
+                        active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                      }`}
+                    >
+                      <span className="text-base leading-none">{trim.glyph}</span>
+                      <span className="text-[9.5px] font-medium leading-none">{trim.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Sculpt Tool Dials (Elastic Gather Ratio + Steam Shrink) */}
+              <div className="grid grid-cols-2 gap-4 flex-1 min-w-[220px]">
+                <label className="flex flex-col gap-0.5">
+                  <div className="flex justify-between text-[10px] font-mono">
+                    <span className={mutedCls}>Elastic Ratio</span>
+                    <span className="tabular-nums">{Math.round(sim.elasticRatio * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.48}
+                    max={0.92}
+                    step={0.04}
+                    value={sim.elasticRatio}
+                    onChange={e => {
+                      sim.setElasticRatio(Number(e.target.value));
+                      sim.setStudioTool('elastic');
+                    }}
+                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <div className="flex justify-between text-[10px] font-mono">
+                    <span className={mutedCls}>Steam Shrink/Ease</span>
+                    <span className="tabular-nums">
+                      {sim.steamShrinkPct > 0 ? `+${sim.steamShrinkPct}%` : `${sim.steamShrinkPct}%`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-5}
+                    max={5}
+                    step={0.5}
+                    value={sim.steamShrinkPct}
+                    onChange={e => {
+                      sim.setSteamShrinkPct(Number(e.target.value));
+                      sim.setStudioTool('steam');
+                    }}
+                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                  />
+                </label>
+              </div>
+
+              {/* Active Counters & Clear Actions */}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={sim.trims.length === 0}
+                  onClick={sim.clearTrims}
+                  className={`h-7 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 ${tileIdleCls}`}
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Trims ({sim.trims.length})</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={sim.tapeMeasures.length === 0}
+                  onClick={sim.clearTapeMeasures}
+                  className={`h-7 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 ${tileIdleCls}`}
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Tapes ({sim.tapeMeasures.length})</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={sim.pins.length === 0}
+                  onClick={sim.clearPins}
+                  className={`h-7 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 ${tileIdleCls}`}
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Pins ({sim.pins.length})</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={sim.tacks.length === 0}
+                  onClick={sim.clearTacks}
+                  className={`h-7 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 ${tileIdleCls}`}
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Tacks ({sim.tacks.length})</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* 4. CLO3D 4 DIAGNOSTIC FIT MAPS + SELF-COLLISION */}
           {activeTab === 'fit' && (
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center gap-2">
@@ -396,10 +973,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       type="button"
                       data-testid={`sim3d-fitcard-${modeId}`}
                       onClick={() => sim.setVisualizationMode(modeId)}
-                      className={`w-34 px-2.5 py-2 rounded-xs border text-left cursor-pointer transition-all ${
-                        active
-                          ? 'border-[#C2593F] ring-1 ring-[#C2593F]'
-                          : tileIdleCls
+                      className={`w-36 px-2.5 py-2 rounded-xs border text-left cursor-pointer transition-all ${
+                        active ? 'border-[#C2593F] ring-1 ring-[#C2593F]' : tileIdleCls
                       }`}
                     >
                       <div
@@ -420,44 +995,25 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                 })}
               </div>
 
-              {/* Steam Brush Shrink / Ease Control */}
-              <div className="flex items-center gap-3 pl-3 border-l border-neutral-200/30">
-                <label className="flex flex-col gap-1 w-44">
-                  <div className="flex items-center justify-between text-[10px] font-mono">
-                    <span className={mutedCls}>Steam Shrink / Ease</span>
-                    <span className="tabular-nums font-semibold">
-                      {sim.steamShrinkPct > 0 ? `+${sim.steamShrinkPct}%` : `${sim.steamShrinkPct}%`}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={-5}
-                    max={5}
-                    step={0.5}
-                    value={sim.steamShrinkPct}
-                    onChange={e => sim.setSteamShrinkPct(Number(e.target.value))}
-                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                  />
-                </label>
-                <button
-                  type="button"
-                  onClick={() => sim.setStudioTool('steam')}
-                  className={`h-8 px-2.5 rounded-xs text-[11px] font-medium cursor-pointer border ${
-                    sim.studioTool === 'steam'
-                      ? 'bg-[#C2593F] text-white border-[#C2593F]'
-                      : tileIdleCls
-                  }`}
-                >
-                  Steam Tool
-                </button>
-              </div>
+              <button
+                type="button"
+                data-testid="sim3d-self-collision-toggle"
+                aria-pressed={sim.construction.selfCollision}
+                onClick={() => sim.updateConstruction({ selfCollision: !sim.construction.selfCollision })}
+                className={`h-8 px-3 rounded-xs border text-[11px] font-mono cursor-pointer whitespace-nowrap ${
+                  sim.construction.selfCollision
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : tileIdleCls
+                }`}
+              >
+                Self-Collision: {sim.construction.selfCollision ? 'ON' : 'OFF'}
+              </button>
             </div>
           )}
 
-          {/* 3. AVATAR POSE SILHOUETTES, STYLE & MORPH SLIDERS */}
+          {/* 5. AVATAR POSE SILHOUETTES (WITH CATWALK WALK), STYLE & MORPH SLIDERS */}
           {activeTab === 'avatar' && (
             <div className="flex flex-wrap items-center justify-between gap-4">
-              {/* Visual Pose Silhouette Cards */}
               <div className="flex items-center gap-1.5">
                 {POSE_CARDS.map(pose => {
                   const active = sim.poseId === pose.id;
@@ -467,13 +1023,19 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       type="button"
                       data-testid={`sim3d-pose-${pose.id}`}
                       onClick={() => sim.setPoseId(pose.id)}
-                      className={`w-14 py-1.5 rounded-xs border flex flex-col items-center gap-1 cursor-pointer ${
-                        active
-                          ? 'bg-[#C2593F] text-white border-[#C2593F]'
-                          : tileIdleCls
+                      className={`w-13 py-1.5 rounded-xs border flex flex-col items-center gap-1 cursor-pointer ${
+                        active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
                       }`}
                     >
-                      <svg viewBox="0 0 32 32" className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <svg
+                        viewBox="0 0 32 32"
+                        className="w-6 h-6"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
                         <path d={pose.svgPath} />
                       </svg>
                       <span className="text-[9px] font-medium leading-none">{pose.label}</span>
@@ -482,38 +1044,31 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                 })}
               </div>
 
-              {/* Avatar Finish Style */}
-              <div className="flex flex-col gap-1">
-                <span className={`text-[9px] font-mono uppercase tracking-wider ${mutedCls}`}>
-                  Form Style
-                </span>
-                <div className="grid grid-cols-2 gap-1">
-                  {(
-                    [
-                      ['linen-form', 'Linen'],
-                      ['studio-mannequin', 'Studio'],
-                      ['xray-glass', 'X-Ray'],
-                      ['wireframe', 'Cage']
-                    ] as ReadonlyArray<readonly [AvatarDisplayStyle, string]>
-                  ).map(([styleId, label]) => (
-                    <button
-                      key={styleId}
-                      type="button"
-                      onClick={() => sim.setAvatarStyle(styleId)}
-                      className={`h-6 px-2 rounded-xs border text-[10px] font-medium cursor-pointer ${
-                        sim.avatarStyle === styleId
-                          ? 'bg-neutral-900 text-white border-neutral-900'
-                          : tileIdleCls
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+              <div className="grid grid-cols-2 gap-1">
+                {(
+                  [
+                    ['linen-form', 'Linen'],
+                    ['studio-mannequin', 'Studio'],
+                    ['xray-glass', 'X-Ray'],
+                    ['wireframe', 'Cage']
+                  ] as ReadonlyArray<readonly [AvatarDisplayStyle, string]>
+                ).map(([styleId, label]) => (
+                  <button
+                    key={styleId}
+                    type="button"
+                    onClick={() => sim.setAvatarStyle(styleId)}
+                    className={`h-6 px-2 rounded-xs border text-[10px] font-medium cursor-pointer ${
+                      sim.avatarStyle === styleId
+                        ? 'bg-neutral-900 text-white border-neutral-900'
+                        : tileIdleCls
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
 
-              {/* Live Sculptural Morph Sliders */}
-              <div className="grid grid-cols-3 gap-3 flex-1 min-w-[240px]">
+              <div className="grid grid-cols-3 gap-3 flex-1 min-w-[220px]">
                 {(
                   [
                     ['Bust', 'bustDeltaCm', sim.avatarMorph.bustDeltaCm],
@@ -550,17 +1105,41 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
             </div>
           )}
 
-          {/* 4. INTERACTIVE WIND COMPASS, PARTICLE DISTANCE & PINS/TACKS */}
-          {activeTab === 'physics' && (
+          {/* 6. STUDIO LIGHTING SPHERES, WIND COMPASS, PARTICLE DISTANCE & EXPORTERS */}
+          {activeTab === 'stage' && (
             <div className="flex flex-wrap items-center justify-between gap-4">
+              {/* Visual Lighting Spheres */}
+              <div className="flex items-center gap-1.5">
+                {LIGHTING_SPHERES.map(light => {
+                  const active = sim.lightingPreset === light.id;
+                  return (
+                    <button
+                      key={light.id}
+                      type="button"
+                      data-testid={`sim3d-light-${light.id}`}
+                      onClick={() => sim.setLightingPreset(light.id)}
+                      className={`flex flex-col items-center gap-1 px-2 py-1.5 rounded-xs border cursor-pointer ${
+                        active ? 'border-[#C2593F] ring-1 ring-[#C2593F]' : tileIdleCls
+                      }`}
+                    >
+                      <span
+                        className="w-6 h-6 rounded-full block shadow-inner border border-black/20"
+                        style={{ background: light.sphereGrad }}
+                      />
+                      <span className="text-[9.5px] font-medium leading-none">{light.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
               {/* Interactive 2D Wind Compass */}
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2.5">
                 <svg
                   viewBox="0 0 72 72"
                   data-testid="sim3d-wind-compass"
                   onPointerDown={handleWindCompassPointer}
                   onPointerMove={handleWindCompassPointer}
-                  className="w-16 h-16 cursor-crosshair shrink-0 select-none"
+                  className="w-13 h-13 cursor-crosshair shrink-0 select-none"
                 >
                   <circle
                     cx="36"
@@ -571,8 +1150,6 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     strokeWidth="1.5"
                   />
                   <circle cx="36" cy="36" r="16" fill="none" stroke="#9CA3AF" strokeOpacity="0.35" strokeDasharray="2 2" />
-                  <line x1="36" y1="6" x2="36" y2="66" stroke="#9CA3AF" strokeOpacity="0.25" />
-                  <line x1="6" y1="36" x2="66" y2="36" stroke="#9CA3AF" strokeOpacity="0.25" />
                   <line
                     x1="36"
                     y1="36"
@@ -582,164 +1159,86 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     strokeWidth="2.2"
                     strokeLinecap="round"
                   />
-                  <circle
-                    cx={windDotX}
-                    cy={windDotY}
-                    r="4.5"
-                    fill={sim.wind.enabled ? '#10B981' : '#C2593F'}
-                  />
+                  <circle cx={windDotX} cy={windDotY} r="4.5" fill={sim.wind.enabled ? '#10B981' : '#C2593F'} />
                 </svg>
-
-                <div className="flex flex-col gap-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[11px] font-semibold">Wind</span>
-                    <button
-                      type="button"
-                      onClick={() => sim.updateWind({ enabled: !sim.wind.enabled })}
-                      className={`h-5 px-2 rounded-xs text-[10px] font-mono cursor-pointer ${
-                        sim.wind.enabled
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-neutral-200 text-neutral-700'
-                      }`}
-                    >
-                      {sim.wind.enabled ? 'ON' : 'OFF'}
-                    </button>
-                  </div>
-                  <span className={`text-[10px] font-mono tabular-nums ${mutedCls}`}>
-                    {sim.wind.speedMps.toFixed(1)} m/s · {sim.wind.azimuthDeg}°
+                <div className="flex flex-col gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => sim.updateWind({ enabled: !sim.wind.enabled })}
+                    className={`h-5 px-2 rounded-xs text-[9.5px] font-mono cursor-pointer ${
+                      sim.wind.enabled ? 'bg-emerald-600 text-white' : 'bg-neutral-200 text-neutral-700'
+                    }`}
+                  >
+                    Wind {sim.wind.enabled ? 'ON' : 'OFF'}
+                  </button>
+                  <span className={`text-[9.5px] font-mono tabular-nums ${mutedCls}`}>
+                    {sim.wind.speedMps.toFixed(1)}m/s · {sim.wind.azimuthDeg}°
                   </span>
                 </div>
               </div>
 
-              {/* CLO3D Particle Distance (Mesh Resolution) */}
-              <div className="flex flex-col gap-1">
-                <span className={`text-[9px] font-mono uppercase tracking-wider ${mutedCls}`}>
-                  Particle Distance
-                </span>
-                <div className="flex items-center gap-1.5">
-                  {(
-                    [
-                      [20, '20mm', 'Draft'],
-                      [12, '12mm', 'Atelier'],
-                      [8, '8mm', 'Couture']
-                    ] as ReadonlyArray<readonly [ParticleDistanceMm, string, string]>
-                  ).map(([pd, mm, tag]) => {
-                    const active = sim.particleDistanceMm === pd;
-                    return (
-                      <button
-                        key={pd}
-                        type="button"
-                        data-testid={`sim3d-pd-${pd}`}
-                        onClick={() => sim.setParticleDistanceMm(pd)}
-                        className={`px-2.5 py-1.5 rounded-xs border text-center cursor-pointer ${
-                          active
-                            ? 'bg-[#C2593F] text-white border-[#C2593F]'
-                            : tileIdleCls
-                        }`}
-                      >
-                        <div className="text-[11px] font-mono font-semibold leading-none">{mm}</div>
-                        <div className="text-[9px] opacity-80 mt-0.5 leading-none">{tag}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Active Pins & Tacks Quick Pills */}
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={sim.pins.length === 0}
-                  onClick={sim.clearPins}
-                  className={`h-8 px-2.5 rounded-xs border text-[11px] font-mono inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 ${tileIdleCls}`}
-                >
-                  <Trash2 className="w-3 h-3" />
-                  <span>Pins ({sim.pins.length})</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={sim.tacks.length === 0}
-                  onClick={sim.clearTacks}
-                  className={`h-8 px-2.5 rounded-xs border text-[11px] font-mono inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 ${tileIdleCls}`}
-                >
-                  <Trash2 className="w-3 h-3" />
-                  <span>Tacks ({sim.tacks.length})</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* 5. STUDIO LIGHTING SPHERES, TURNTABLE & 3D EXPORT */}
-          {activeTab === 'stage' && (
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              {/* Visual Lighting Sphere Thumbnails */}
-              <div className="flex items-center gap-2">
-                {LIGHTING_SPHERES.map(light => {
-                  const active = sim.lightingPreset === light.id;
-                  return (
-                    <button
-                      key={light.id}
-                      type="button"
-                      data-testid={`sim3d-light-${light.id}`}
-                      onClick={() => sim.setLightingPreset(light.id)}
-                      className={`flex flex-col items-center gap-1 px-2.5 py-1.5 rounded-xs border cursor-pointer ${
-                        active
-                          ? 'border-[#C2593F] ring-1 ring-[#C2593F]'
-                          : tileIdleCls
-                      }`}
-                    >
-                      <span
-                        className="w-7 h-7 rounded-full block shadow-inner border border-black/20"
-                        style={{ background: light.sphereGrad }}
-                      />
-                      <span className="text-[10px] font-medium leading-none">{light.label}</span>
-                    </button>
-                  );
-                })}
+              {/* Particle Distance */}
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    [20, '20mm'],
+                    [12, '12mm'],
+                    [8, '8mm']
+                  ] as ReadonlyArray<readonly [ParticleDistanceMm, string]>
+                ).map(([pd, mm]) => (
+                  <button
+                    key={pd}
+                    type="button"
+                    data-testid={`sim3d-pd-${pd}`}
+                    onClick={() => sim.setParticleDistanceMm(pd)}
+                    className={`h-8 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${
+                      sim.particleDistanceMm === pd
+                        ? 'bg-[#C2593F] text-white border-[#C2593F]'
+                        : tileIdleCls
+                    }`}
+                  >
+                    {mm}
+                  </button>
+                ))}
               </div>
 
               {/* Turntable & Real Exporters */}
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
                   data-testid="sim3d-turntable-btn"
                   aria-pressed={sim.turntableEnabled}
                   onClick={sim.toggleTurntable}
-                  className={`h-8 px-3 rounded-xs border text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${
-                    sim.turntableEnabled
-                      ? 'bg-[#C2593F] text-white border-[#C2593F]'
-                      : tileIdleCls
+                  className={`h-8 px-2.5 rounded-xs border text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                    sim.turntableEnabled ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
                   }`}
                 >
                   <RotateCw className="w-3.5 h-3.5" />
                   <span>360°</span>
                 </button>
-
                 <button
                   type="button"
                   data-testid="sim3d-export-png"
                   onClick={handleExportPNG}
-                  className={`h-8 px-2.5 rounded-xs border text-[11px] font-mono inline-flex items-center gap-1.5 cursor-pointer ${tileIdleCls}`}
+                  className={`h-8 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
                 >
                   <Camera className="w-3.5 h-3.5" />
                   <span>.PNG</span>
                 </button>
-
                 <button
                   type="button"
                   data-testid="sim3d-export-glb"
                   onClick={() => void handleExportGLB()}
-                  className={`h-8 px-2.5 rounded-xs border text-[11px] font-mono inline-flex items-center gap-1.5 cursor-pointer ${tileIdleCls}`}
+                  className={`h-8 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>.GLB</span>
                 </button>
-
                 <button
                   type="button"
                   data-testid="sim3d-export-obj"
                   onClick={handleExportOBJ}
-                  className={`h-8 px-2.5 rounded-xs border text-[11px] font-mono inline-flex items-center gap-1.5 cursor-pointer ${tileIdleCls}`}
+                  className={`h-8 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>.OBJ</span>
@@ -763,7 +1262,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
               data-testid={`sim3d-dock-tab-${id}`}
               aria-expanded={active}
               onClick={() => openTab(id)}
-              className={`h-7 px-2.5 rounded-xs text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+              className={`h-7 px-2.5 rounded-xs text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                 active
                   ? 'bg-[#C2593F] text-white'
                   : isDarkStage

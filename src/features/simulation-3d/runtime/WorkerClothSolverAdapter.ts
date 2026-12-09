@@ -5,14 +5,24 @@
 
 import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types';
 import type {
+  BlowerForcePulse,
+  CinchBeltConstraint,
+  ClothCutStroke,
   ClothPin,
   ClothSolverPort,
   ClothTack,
+  ElasticGatherStroke,
   FabricPhysicsOverride,
+  FoldCreaseStroke,
+  GarmentConstructionOverride,
+  PhysicsEnvironmentConfig,
+  PuffInflateStroke,
+  RuffleGrowStroke,
   SimulationConfig,
   SimulationFrameOutput,
   SimulationGrabHandle,
   SteamBrushStroke,
+  WetBrushStroke,
   WindVectorConfig
 } from '../ports/simulation-ports';
 import { ClothSimKernel } from '../worker/cloth-sim-kernel';
@@ -86,6 +96,32 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
     this.pending.clear();
   }
 
+  private requestFrame(
+    buildMsg: (requestId: number) => ClothWorkerRequest,
+    fallback: (kernel: ClothSimKernel) => SimulationFrameOutput | null
+  ): Promise<SimulationFrameOutput | null> {
+    if (this.disposed) return Promise.resolve(null);
+    if (this.worker) {
+      const requestId = this.nextRequestId++;
+      const promise = new Promise<SimulationFrameOutput | null>(resolve => {
+        this.pending.set(requestId, resolve);
+      });
+      this.worker.postMessage(buildMsg(requestId));
+      return promise;
+    }
+    if (!this.fallbackKernel) return Promise.resolve(null);
+    return Promise.resolve().then(() => (this.disposed || !this.fallbackKernel ? null : fallback(this.fallbackKernel)));
+  }
+
+  private postOneWay(msg: ClothWorkerRequest, fallback: (kernel: ClothSimKernel) => void): void {
+    if (this.disposed) return;
+    if (this.worker) {
+      this.worker.postMessage(msg);
+    } else if (this.fallbackKernel) {
+      fallback(this.fallbackKernel);
+    }
+  }
+
   public async initialize(
     config: SimulationConfig,
     pins: readonly ClothPin[]
@@ -93,18 +129,10 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
     this.activeRevisionId = config.revisionId;
 
     if (this.worker && !this.disposed) {
-      const requestId = this.nextRequestId++;
-      const promise = new Promise<SimulationFrameOutput | null>(resolve => {
-        this.pending.set(requestId, resolve);
-      });
-      const msg: ClothWorkerRequest = {
-        type: 'INIT',
-        requestId,
-        config,
-        pins
-      };
-      this.worker.postMessage(msg);
-      const result = await promise;
+      const result = await this.requestFrame(
+        requestId => ({ type: 'INIT', requestId, config, pins }),
+        k => k.initialize(config, pins)
+      );
       if (result) return result;
     }
 
@@ -115,117 +143,138 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
 
   public async step(revisionId: number, dtSec: number): Promise<SimulationFrameOutput | null> {
     if (this.disposed || revisionId !== this.activeRevisionId) return null;
-
-    if (this.worker) {
-      const requestId = this.nextRequestId++;
-      const promise = new Promise<SimulationFrameOutput | null>(resolve => {
-        this.pending.set(requestId, resolve);
-      });
-      const msg: ClothWorkerRequest = {
-        type: 'STEP',
-        requestId,
-        revisionId,
-        dtSec
-      };
-      this.worker.postMessage(msg);
-      return promise;
-    }
-
-    if (!this.fallbackKernel) return null;
-    await Promise.resolve();
-    if (this.disposed || revisionId !== this.activeRevisionId) return null;
-    return this.fallbackKernel.step(revisionId, dtSec);
+    return this.requestFrame(
+      requestId => ({ type: 'STEP', requestId, revisionId, dtSec }),
+      k => (revisionId !== this.activeRevisionId ? null : k.step(revisionId, dtSec))
+    );
   }
 
   public updateFabric(fabric: EnhancedFabricProperty, override?: FabricPhysicsOverride): void {
-    if (this.disposed) return;
-    if (this.worker) {
-      this.worker.postMessage({
-        type: 'UPDATE_FABRIC',
-        fabric,
-        override
-      } satisfies ClothWorkerRequest);
-    } else {
-      this.fallbackKernel?.updateFabric(fabric, override);
-    }
+    this.postOneWay({ type: 'UPDATE_FABRIC', fabric, override }, k => k.updateFabric(fabric, override));
+  }
+
+  public updateConstruction(construction: GarmentConstructionOverride): void {
+    this.postOneWay({ type: 'UPDATE_CONSTRUCTION', construction }, k => k.updateConstruction(construction));
+  }
+
+  public setPhysicsEnvironment(env: PhysicsEnvironmentConfig): void {
+    this.postOneWay({ type: 'SET_PHYSICS_ENV', env }, k => k.setPhysicsEnvironment(env));
+  }
+
+  public triggerTwirlImpulse(angularVelocityRadSec: number): void {
+    this.postOneWay(
+      { type: 'TWIRL_IMPULSE', angularVelocityRadSec },
+      k => k.triggerTwirlImpulse(angularVelocityRadSec)
+    );
+  }
+
+  public setArrangedExploded(exploded: boolean): Promise<SimulationFrameOutput | null> {
+    return this.requestFrame(
+      requestId => ({ type: 'SET_ARRANGED_EXPLODED', requestId, exploded }),
+      k => k.setArrangedExploded(exploded)
+    );
+  }
+
+  public triggerLiveSew(): void {
+    this.postOneWay({ type: 'TRIGGER_LIVE_SEW' }, k => k.triggerLiveSew());
+  }
+
+  public setWalkCycle(enabled: boolean): void {
+    this.postOneWay({ type: 'SET_WALK_CYCLE', enabled }, k => k.setWalkCycle(enabled));
   }
 
   public setPins(pins: readonly ClothPin[]): void {
-    if (this.disposed) return;
-    if (this.worker) {
-      this.worker.postMessage({ type: 'SET_PINS', pins } satisfies ClothWorkerRequest);
-    } else {
-      this.fallbackKernel?.setPins(pins);
-    }
+    this.postOneWay({ type: 'SET_PINS', pins }, k => k.setPins(pins));
   }
 
   public setTacks(tacks: readonly ClothTack[]): void {
-    if (this.disposed) return;
-    if (this.worker) {
-      this.worker.postMessage({ type: 'SET_TACKS', tacks } satisfies ClothWorkerRequest);
-    } else {
-      this.fallbackKernel?.setTacks(tacks);
-    }
+    this.postOneWay({ type: 'SET_TACKS', tacks }, k => k.setTacks(tacks));
+  }
+
+  public setCinchBelts(belts: readonly CinchBeltConstraint[]): void {
+    this.postOneWay({ type: 'SET_CINCH_BELTS', belts }, k => k.setCinchBelts(belts));
   }
 
   public setGrabHandle(handle: SimulationGrabHandle | null): void {
-    if (this.disposed) return;
-    if (this.worker) {
-      this.worker.postMessage({ type: 'SET_GRAB', handle } satisfies ClothWorkerRequest);
-    } else {
-      this.fallbackKernel?.setGrabHandle(handle);
-    }
+    this.postOneWay({ type: 'SET_GRAB', handle }, k => k.setGrabHandle(handle));
   }
 
   public applySteamStroke(stroke: SteamBrushStroke): void {
-    if (this.disposed) return;
-    if (this.worker) {
-      this.worker.postMessage({ type: 'STEAM_STROKE', stroke } satisfies ClothWorkerRequest);
-    } else {
-      this.fallbackKernel?.applySteamStroke(stroke);
-    }
+    this.postOneWay({ type: 'STEAM_STROKE', stroke }, k => k.applySteamStroke(stroke));
+  }
+
+  public applyElasticStroke(stroke: ElasticGatherStroke): void {
+    this.postOneWay({ type: 'ELASTIC_STROKE', stroke }, k => k.applyElasticStroke(stroke));
+  }
+
+  public applyFoldStroke(stroke: FoldCreaseStroke): void {
+    this.postOneWay({ type: 'FOLD_STROKE', stroke }, k => k.applyFoldStroke(stroke));
+  }
+
+  public applyCutStroke(stroke: ClothCutStroke): Promise<SimulationFrameOutput | null> {
+    return this.requestFrame(
+      requestId => ({ type: 'CUT_STROKE', requestId, stroke }),
+      k => k.applyCutStroke(stroke)
+    );
+  }
+
+  public healCuts(): Promise<SimulationFrameOutput | null> {
+    return this.requestFrame(
+      requestId => ({ type: 'HEAL_CUTS', requestId }),
+      k => k.healCuts()
+    );
+  }
+
+  public cutAlongVertices(
+    vertexIndices: readonly number[],
+    radiusM?: number
+  ): Promise<SimulationFrameOutput | null> {
+    return this.requestFrame(
+      requestId => ({ type: 'CUT_ALONG_VERTICES', requestId, vertexIndices, radiusM }),
+      k => k.cutAlongVertices(vertexIndices, radiusM)
+    );
+  }
+
+  public gatherAlongVertices(vertexIndices: readonly number[], ratio?: number): void {
+    this.postOneWay(
+      { type: 'GATHER_ALONG_VERTICES', vertexIndices, ratio },
+      k => k.gatherAlongVertices(vertexIndices, ratio)
+    );
+  }
+
+  public applyRuffleStroke(stroke: RuffleGrowStroke): void {
+    this.postOneWay({ type: 'RUFFLE_STROKE', stroke }, k => k.applyRuffleStroke(stroke));
+  }
+
+  public applyPuffStroke(stroke: PuffInflateStroke): void {
+    this.postOneWay({ type: 'PUFF_STROKE', stroke }, k => k.applyPuffStroke(stroke));
+  }
+
+  public applyWetStroke(stroke: WetBrushStroke): void {
+    this.postOneWay({ type: 'WET_STROKE', stroke }, k => k.applyWetStroke(stroke));
+  }
+
+  public applyBlowerPulse(pulse: BlowerForcePulse): void {
+    this.postOneWay({ type: 'BLOWER_PULSE', pulse }, k => k.applyBlowerPulse(pulse));
   }
 
   public setStrengthen(active: boolean): void {
-    if (this.disposed) return;
-    if (this.worker) {
-      this.worker.postMessage({ type: 'SET_STRENGTHEN', active } satisfies ClothWorkerRequest);
-    } else {
-      this.fallbackKernel?.setStrengthen(active);
-    }
+    this.postOneWay({ type: 'SET_STRENGTHEN', active }, k => k.setStrengthen(active));
   }
 
   public setFrozen(active: boolean): void {
-    if (this.disposed) return;
-    if (this.worker) {
-      this.worker.postMessage({ type: 'SET_FROZEN', active } satisfies ClothWorkerRequest);
-    } else {
-      this.fallbackKernel?.setFrozen(active);
-    }
+    this.postOneWay({ type: 'SET_FROZEN', active }, k => k.setFrozen(active));
   }
 
   public setWind(wind: WindVectorConfig): void {
-    if (this.disposed) return;
-    if (this.worker) {
-      this.worker.postMessage({ type: 'SET_WIND', wind } satisfies ClothWorkerRequest);
-    } else {
-      this.fallbackKernel?.setWind(wind);
-    }
+    this.postOneWay({ type: 'SET_WIND', wind }, k => k.setWind(wind));
   }
 
-  public async reset(): Promise<SimulationFrameOutput | null> {
-    if (this.disposed) return null;
-    if (this.worker) {
-      const requestId = this.nextRequestId++;
-      const promise = new Promise<SimulationFrameOutput | null>(resolve => {
-        this.pending.set(requestId, resolve);
-      });
-      this.worker.postMessage({ type: 'RESET', requestId } satisfies ClothWorkerRequest);
-      return promise;
-    }
-    if (!this.fallbackKernel) return null;
-    await Promise.resolve();
-    return this.fallbackKernel.reset();
+  public reset(): Promise<SimulationFrameOutput | null> {
+    return this.requestFrame(
+      requestId => ({ type: 'RESET', requestId }),
+      k => k.reset()
+    );
   }
 
   public dispose(): void {

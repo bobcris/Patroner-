@@ -4,28 +4,65 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Scissors } from 'lucide-react';
+import { AlertTriangle, Ruler, Scissors } from 'lucide-react';
 import { useProjectWorkspace } from '../../state/ProjectWorkspaceContext';
 import { useViewportInteraction } from '../../state/ViewportInteractionContext';
+import type { SimulationStudioTool } from './ports/simulation-ports';
 import { ThreeRendererAdapter } from './runtime/ThreeRendererAdapter';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
 import { SimulationSceneTree } from './SimulationSceneTree';
 import { SimulationTransportHud } from './SimulationTransportHud';
 import { CloStudioToolRail } from './CloStudioToolRail';
 import { CloFitMapLegend, CloStudioBottomDock } from './CloStudioBottomDock';
+import { CloPatternMiniMap } from './CloPatternMiniMap';
 import { FitBenchmarksDrawer } from './FitBenchmarksDrawer';
 
 export interface Simulation3DWorkspaceProps {
   readonly compactSplitMode?: boolean;
 }
 
+type SculptBrushTool = 'steam' | 'elastic' | 'fold' | 'ruffle' | 'puff' | 'wet';
+
+function isSculptBrushTool(tool: SimulationStudioTool): tool is SculptBrushTool {
+  return (
+    tool === 'steam' ||
+    tool === 'elastic' ||
+    tool === 'fold' ||
+    tool === 'ruffle' ||
+    tool === 'puff' ||
+    tool === 'wet'
+  );
+}
+
+function getBrushRingColor(tool: SimulationStudioTool): string {
+  switch (tool) {
+    case 'cut':
+      return '#F43F5E';
+    case 'paint':
+      return '#D97706';
+    case 'chalk':
+      return '#38BDF8';
+    case 'ruffle':
+      return '#D946EF';
+    case 'puff':
+      return '#F59E0B';
+    case 'wet':
+      return '#2563EB';
+    case 'blower':
+      return '#10B981';
+    case 'cinch':
+      return '#EAB308';
+    case 'elastic':
+      return '#0EA5E9';
+    case 'fold':
+      return '#F59E0B';
+    default:
+      return '#C2593F';
+  }
+}
+
 /**
- * Patroner 3D Couture Drape Studio (CLO3D-Grade Interactive Workspace).
- *
- * Mounts an isolated Three.js + three-mesh-bvh WebGL2 viewport connected to the
- * asynchronous anisotropic XPBD Web Worker solver. Supports interactive Grab/Pull,
- * Pin, Tack/Baste, Steam/Iron brush, Strengthen, Freeze, 4 CLO3D Fit Maps,
- * Wind Compass, Parametric Avatar Poses/Morphs, Studio Lighting, and GLB/OBJ Export.
+ * Patroner 3D Couture Creative Authoring & Deep Physics Studio.
  */
 export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React.memo(
   ({ compactSplitMode = false }) => {
@@ -41,17 +78,34 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
     const canvasHostRef = useRef<HTMLDivElement | null>(null);
     const adapterRef = useRef<ThreeRendererAdapter | null>(null);
     const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
+
     const grabAnchorRef = useRef<{
       vertexIndex: number;
       worldPoint: readonly [number, number, number];
     } | null>(null);
-    const steamingActiveRef = useRef(false);
+
+    const brushingToolRef = useRef<SculptBrushTool | null>(null);
+    const paintingActiveRef = useRef(false);
+    const prevPaintUvRef = useRef<readonly [number, number] | null>(null);
+    const prevPaintMirrorUvRef = useRef<readonly [number, number] | null>(null);
+
+    const cutStartWorldRef = useRef<readonly [number, number, number] | null>(null);
+    const cutLastWorldRef = useRef<readonly [number, number, number] | null>(null);
+
+    const chalkVertsRef = useRef<number[] | null>(null);
+
+    const blowerActiveRef = useRef(false);
+    const blowerLastWorldRef = useRef<readonly [number, number, number] | null>(null);
+    const blowerPlaneAnchorRef = useRef<readonly [number, number, number]>([0, 0.92, 0.14]);
+
+    const cinchDraggingRef = useRef(false);
+
+    const lastHoverPreviewMsRef = useRef(0);
     const [mountError, setMountError] = useState<string | null>(null);
 
     const isCadSupported = workspaceBundle.isCadSupported && workspaceBundle.pieces.length > 0;
     const effectiveTool = activeTool === 'cloth-pin' ? 'pin' : sim.studioTool;
 
-    // Mount Three.js renderer inside isolated container ref with clean teardown
     useEffect(() => {
       const host = canvasHostRef.current;
       if (!host || !isCadSupported) return;
@@ -94,12 +148,16 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [isCadSupported]);
 
-    // Sync selected piece highlight to renderer
     useEffect(() => {
       adapterRef.current?.setSelectedPieceId(selectedPieceId);
     }, [selectedPieceId]);
 
-    // Keyboard shortcuts for CLO3D studio tools (ignored when typing in inputs)
+    useEffect(() => {
+      adapterRef.current?.setCutPreviewLine(null);
+      adapterRef.current?.setBrushPreview(null);
+    }, [effectiveTool]);
+
+    // Full Creative Studio Keyboard Shortcuts
     useEffect(() => {
       if (compactSplitMode) return;
       const onKeyDown = (e: KeyboardEvent) => {
@@ -124,27 +182,132 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           sim.setStudioTool('select');
         } else if (k === 'g') {
           sim.setStudioTool('grab');
+        } else if (k === 'x') {
+          sim.setStudioTool('cut');
+        } else if (k === 'd') {
+          sim.setStudioTool('paint');
+        } else if (k === 'l') {
+          sim.setStudioTool('chalk');
+        } else if (k === 'j') {
+          sim.setStudioTool('ruffle');
+        } else if (k === 'u') {
+          sim.setStudioTool('puff');
+        } else if (k === 'i') {
+          sim.setStudioTool('wet');
+        } else if (k === 'n') {
+          sim.setStudioTool('cinch');
+        } else if (k === 'o') {
+          sim.setStudioTool('blower');
         } else if (k === 'p') {
           sim.setStudioTool('pin');
         } else if (k === 't') {
           sim.setStudioTool('tack');
         } else if (k === 's') {
           sim.setStudioTool('steam');
+        } else if (k === 'e') {
+          sim.setStudioTool('elastic');
+        } else if (k === 'c') {
+          sim.setStudioTool('fold');
+        } else if (k === 'b') {
+          sim.setStudioTool('trim');
+        } else if (k === 'm') {
+          sim.setStudioTool('measure');
+        } else if (k === 'a') {
+          sim.explodePanelsToArrangement();
         } else if (k === 'k') {
           sim.toggleStrengthen();
         } else if (k === 'f') {
           sim.toggleFrozen();
+        } else if (k === 'w') {
+          sim.toggleWalkCycle();
         }
       };
       window.addEventListener('keydown', onKeyDown);
       return () => window.removeEventListener('keydown', onKeyDown);
     }, [compactSplitMode, sim]);
 
+    const applySculptBrushAtWorldPoint = (
+      tool: SculptBrushTool,
+      worldPoint: readonly [number, number, number],
+      shiftKey: boolean
+    ) => {
+      const r = sim.brushRadiusM;
+      const mirror = sim.symmetryMirror;
+      if (tool === 'steam') {
+        sim.applySteamStroke({
+          center: worldPoint,
+          radiusM: r,
+          shrinkageDelta: (shiftKey ? -1 : 1) * sim.steamShrinkPct * 0.0035,
+          smoothStrength: 0.28
+        });
+      } else if (tool === 'elastic') {
+        sim.applyElasticStroke({
+          center: worldPoint,
+          radiusM: r,
+          ratio: sim.elasticRatio
+        });
+      } else if (tool === 'fold') {
+        sim.applyFoldStroke({
+          center: worldPoint,
+          radiusM: r,
+          strength: shiftKey ? -sim.foldStrength : sim.foldStrength
+        });
+      } else if (tool === 'ruffle') {
+        sim.applyRuffleStroke({
+          center: worldPoint,
+          radiusM: r,
+          growthRatio: sim.ruffleGrowth,
+          mirrorX: mirror
+        });
+      } else if (tool === 'puff') {
+        sim.applyPuffStroke({
+          center: worldPoint,
+          radiusM: r,
+          pressureDelta: (shiftKey ? -1 : 1) * sim.puffDelta,
+          mirrorX: mirror
+        });
+      } else if (tool === 'wet') {
+        sim.applyWetStroke({
+          center: worldPoint,
+          radiusM: r,
+          wetnessDelta: shiftKey ? -0.45 : 0.45,
+          mirrorX: mirror
+        });
+      }
+    };
+
+    const paintAtUv = (uv: readonly [number, number]) => {
+      const radiusPx = Math.max(8, Math.round(sim.brushRadiusM * 260));
+      sim.applyPaintUvStroke({
+        uv,
+        prevUv: prevPaintUvRef.current ?? undefined,
+        radiusPx,
+        colorHex: sim.paintColorHex,
+        mode: sim.paintMode,
+        opacity: sim.paintMode === 'splatter' ? 0.85 : 0.92
+      });
+      prevPaintUvRef.current = uv;
+
+      if (sim.symmetryMirror) {
+        const mirrorUv: readonly [number, number] = [1 - uv[0], uv[1]];
+        sim.applyPaintUvStroke({
+          uv: mirrorUv,
+          prevUv: prevPaintMirrorUvRef.current ?? undefined,
+          radiusPx,
+          colorHex: sim.paintColorHex,
+          mode: sim.paintMode,
+          opacity: sim.paintMode === 'splatter' ? 0.85 : 0.92
+        });
+        prevPaintMirrorUvRef.current = mirrorUv;
+      }
+    };
+
     const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
+      if (e.button !== 0) return;
 
-      // 1. Live CLO3D Grab & Pull Cloth tool
-      if (effectiveTool === 'grab' && e.button === 0) {
+      // 1. GRAB CLOTH
+      if (effectiveTool === 'grab') {
         const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
         if (hit && hit.hitType === 'garment-panel' && hit.vertexIndex !== undefined) {
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -156,30 +319,97 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           sim.setGrabHandle({
             vertexIndex: hit.vertexIndex,
             targetPos: hit.worldPoint,
-            radiusM: 0.14
+            radiusM: Math.max(0.12, sim.brushRadiusM)
           });
         }
         return;
       }
 
-      // 2. Live CLO3D Steam / Iron Brush tool
-      if (effectiveTool === 'steam' && e.button === 0) {
+      // 2. 3D SCISSOR / SLASH CUT
+      if (effectiveTool === 'cut') {
         const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
         if (hit && hit.hitType === 'garment-panel') {
           e.currentTarget.setPointerCapture(e.pointerId);
           adapterRef.current?.setOrbitEnabled(false);
-          steamingActiveRef.current = true;
-          sim.applySteamStroke({
-            center: hit.worldPoint,
-            radiusM: 0.12,
-            shrinkageDelta: sim.steamShrinkPct * 0.004,
-            smoothStrength: 0.32
-          });
+          cutStartWorldRef.current = hit.worldPoint;
+          cutLastWorldRef.current = hit.worldPoint;
+          adapterRef.current?.setCutPreviewLine(hit.worldPoint, hit.worldPoint);
+        }
+        return;
+      }
+
+      // 3. 3D UV TEXTILE PAINTING
+      if (effectiveTool === 'paint') {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        if (hit && hit.hitType === 'garment-panel' && hit.uv) {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          adapterRef.current?.setOrbitEnabled(false);
+          paintingActiveRef.current = true;
+          prevPaintUvRef.current = null;
+          prevPaintMirrorUvRef.current = null;
+          paintAtUv(hit.uv);
+        }
+        return;
+      }
+
+      // 4. 3D TAILOR'S CHALK STYLE LINE
+      if (effectiveTool === 'chalk') {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        if (hit && hit.hitType === 'garment-panel' && hit.vertexIndex !== undefined) {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          adapterRef.current?.setOrbitEnabled(false);
+          chalkVertsRef.current = [hit.vertexIndex];
+        }
+        return;
+      }
+
+      // 5. 3D WIND BLOWER / VORTEX WAND
+      if (effectiveTool === 'blower') {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        adapterRef.current?.setOrbitEnabled(false);
+        blowerActiveRef.current = true;
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        const anchor = hit ? hit.worldPoint : blowerPlaneAnchorRef.current;
+        blowerPlaneAnchorRef.current = anchor;
+        const projected =
+          adapterRef.current?.projectClientToDragPlane(e.clientX, e.clientY, anchor) ?? anchor;
+        blowerLastWorldRef.current = projected;
+        sim.applyBlowerPulse({
+          center: projected,
+          direction: [0.3, 0.25, -0.9],
+          radiusM: Math.max(0.24, sim.brushRadiusM * 2.3),
+          strength: 16,
+          vortex: sim.blowerVortex
+        });
+        return;
+      }
+
+      // 6. 3D CINCH / CORSET BELT LASSO
+      if (effectiveTool === 'cinch') {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        if (hit && (hit.hitType === 'garment-panel' || hit.hitType === 'avatar-zone')) {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          adapterRef.current?.setOrbitEnabled(false);
+          cinchDraggingRef.current = true;
+          sim.addCinchBeltAtY(hit.worldPoint[1]);
+        }
+        return;
+      }
+
+      // 7. 3D SCULPT / PHYSICS BRUSHES (Ruffle, Puff, Wet, Elastic, Fold, Steam)
+      if (isSculptBrushTool(effectiveTool)) {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        if (hit && hit.hitType === 'garment-panel') {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          adapterRef.current?.setOrbitEnabled(false);
+          brushingToolRef.current = effectiveTool;
+          applySculptBrushAtWorldPoint(effectiveTool, hit.worldPoint, e.shiftKey);
         }
       }
     };
 
     const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+      // 1. GRAB
       if (grabAnchorRef.current) {
         const projected = adapterRef.current?.projectClientToDragPlane(
           e.clientX,
@@ -190,44 +420,239 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           sim.setGrabHandle({
             vertexIndex: grabAnchorRef.current.vertexIndex,
             targetPos: projected,
-            radiusM: 0.14
+            radiusM: Math.max(0.12, sim.brushRadiusM)
           });
         }
         return;
       }
 
-      if (steamingActiveRef.current) {
+      // 2. SCISSOR CUT LASER LINE + INCREMENTAL SLICE
+      if (cutStartWorldRef.current && cutLastWorldRef.current) {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        const endPt =
+          hit && hit.hitType === 'garment-panel'
+            ? hit.worldPoint
+            : adapterRef.current?.projectClientToDragPlane(
+                e.clientX,
+                e.clientY,
+                cutLastWorldRef.current
+              );
+        if (endPt) {
+          adapterRef.current?.setCutPreviewLine(cutStartWorldRef.current, endPt);
+          const segDist = Math.hypot(
+            endPt[0] - cutLastWorldRef.current[0],
+            endPt[1] - cutLastWorldRef.current[1],
+            endPt[2] - cutLastWorldRef.current[2]
+          );
+          if (segDist >= 0.03) {
+            sim.applyCutStroke({
+              start: cutLastWorldRef.current,
+              end: endPt,
+              radiusM: Math.max(0.016, sim.brushRadiusM * 0.16),
+              mirrorX: sim.symmetryMirror
+            });
+            cutLastWorldRef.current = endPt;
+          }
+        }
+        return;
+      }
+
+      // 3. PAINT
+      if (paintingActiveRef.current) {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        if (hit && hit.hitType === 'garment-panel' && hit.uv) {
+          paintAtUv(hit.uv);
+          adapterRef.current?.setBrushPreview(
+            hit.worldPoint,
+            Math.max(0.03, sim.brushRadiusM * 0.5),
+            sim.paintColorHex
+          );
+        }
+        return;
+      }
+
+      // 4. CHALK
+      if (chalkVertsRef.current) {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        if (hit && hit.hitType === 'garment-panel' && hit.vertexIndex !== undefined) {
+          const arr = chalkVertsRef.current;
+          if (arr[arr.length - 1] !== hit.vertexIndex) {
+            arr.push(hit.vertexIndex);
+            if (sim.latestFrame) {
+              adapterRef.current?.setChalkStrokes(
+                [
+                  ...sim.chalkStrokes,
+                  { id: 'draft', colorHex: sim.chalkColorHex, vertexIndices: arr }
+                ],
+                sim.latestFrame.positions
+              );
+            }
+          }
+        }
+        return;
+      }
+
+      // 5. BLOWER WAND
+      if (blowerActiveRef.current && blowerLastWorldRef.current) {
+        const projected = adapterRef.current?.projectClientToDragPlane(
+          e.clientX,
+          e.clientY,
+          blowerPlaneAnchorRef.current
+        );
+        if (projected) {
+          const dx = projected[0] - blowerLastWorldRef.current[0];
+          const dy = projected[1] - blowerLastWorldRef.current[1];
+          const dz = projected[2] - blowerLastWorldRef.current[2];
+          const len = Math.hypot(dx, dy, dz);
+          const dir: readonly [number, number, number] =
+            len > 0.004 ? [dx / len, dy / len + 0.25, dz / len - 0.3] : [0, 0.25, -0.9];
+          sim.applyBlowerPulse({
+            center: projected,
+            direction: dir,
+            radiusM: Math.max(0.24, sim.brushRadiusM * 2.3),
+            strength: Math.min(24, 12 + len * 140),
+            vortex: sim.blowerVortex
+          });
+          adapterRef.current?.setBrushPreview(
+            projected,
+            Math.max(0.14, sim.brushRadiusM * 1.4),
+            '#10B981'
+          );
+          blowerLastWorldRef.current = projected;
+        }
+        return;
+      }
+
+      // 6. CINCH DRAG
+      if (cinchDraggingRef.current) {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        if (hit && (hit.hitType === 'garment-panel' || hit.hitType === 'avatar-zone')) {
+          sim.addCinchBeltAtY(hit.worldPoint[1]);
+        }
+        return;
+      }
+
+      // 7. SCULPT BRUSHES
+      if (brushingToolRef.current) {
         const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
         if (hit && hit.hitType === 'garment-panel') {
-          sim.applySteamStroke({
-            center: hit.worldPoint,
-            radiusM: 0.12,
-            shrinkageDelta: sim.steamShrinkPct * 0.003,
-            smoothStrength: 0.25
-          });
+          applySculptBrushAtWorldPoint(brushingToolRef.current, hit.worldPoint, e.shiftKey);
+          adapterRef.current?.setBrushPreview(
+            hit.worldPoint,
+            sim.brushRadiusM,
+            getBrushRingColor(brushingToolRef.current)
+          );
+        }
+        return;
+      }
+
+      // Throttled 3D cursor halo preview ring when hovering with any brush/creative tool
+      if (
+        isSculptBrushTool(effectiveTool) ||
+        effectiveTool === 'paint' ||
+        effectiveTool === 'cut' ||
+        effectiveTool === 'chalk' ||
+        effectiveTool === 'blower'
+      ) {
+        const now = performance.now();
+        if (now - lastHoverPreviewMsRef.current > 40) {
+          lastHoverPreviewMsRef.current = now;
+          const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+          if (hit && hit.hitType === 'garment-panel') {
+            adapterRef.current?.setBrushPreview(
+              hit.worldPoint,
+              effectiveTool === 'cut' || effectiveTool === 'chalk'
+                ? 0.035
+                : effectiveTool === 'paint'
+                  ? Math.max(0.03, sim.brushRadiusM * 0.5)
+                  : sim.brushRadiusM,
+              effectiveTool === 'paint' ? sim.paintColorHex : getBrushRingColor(effectiveTool)
+            );
+          } else {
+            adapterRef.current?.setBrushPreview(null);
+          }
         }
       }
     };
 
+    const handlePointerLeave = () => {
+      adapterRef.current?.setBrushPreview(null);
+    };
+
     const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+      const releaseCaptureAndOrbit = () => {
+        adapterRef.current?.setOrbitEnabled(true);
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        pointerDownPosRef.current = null;
+      };
+
       if (grabAnchorRef.current) {
         grabAnchorRef.current = null;
         sim.setGrabHandle(null);
-        adapterRef.current?.setOrbitEnabled(true);
-        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-          e.currentTarget.releasePointerCapture(e.pointerId);
-        }
-        pointerDownPosRef.current = null;
+        releaseCaptureAndOrbit();
         return;
       }
 
-      if (steamingActiveRef.current) {
-        steamingActiveRef.current = false;
-        adapterRef.current?.setOrbitEnabled(true);
-        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-          e.currentTarget.releasePointerCapture(e.pointerId);
+      if (cutStartWorldRef.current && cutLastWorldRef.current) {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        const endPt =
+          hit && hit.hitType === 'garment-panel'
+            ? hit.worldPoint
+            : adapterRef.current?.projectClientToDragPlane(
+                e.clientX,
+                e.clientY,
+                cutLastWorldRef.current
+              ) ?? cutLastWorldRef.current;
+        sim.applyCutStroke({
+          start: cutLastWorldRef.current,
+          end: endPt,
+          radiusM: Math.max(0.018, sim.brushRadiusM * 0.18),
+          mirrorX: sim.symmetryMirror
+        });
+        cutStartWorldRef.current = null;
+        cutLastWorldRef.current = null;
+        adapterRef.current?.setCutPreviewLine(null);
+        releaseCaptureAndOrbit();
+        return;
+      }
+
+      if (paintingActiveRef.current) {
+        paintingActiveRef.current = false;
+        prevPaintUvRef.current = null;
+        prevPaintMirrorUvRef.current = null;
+        releaseCaptureAndOrbit();
+        return;
+      }
+
+      if (chalkVertsRef.current) {
+        const verts = chalkVertsRef.current;
+        chalkVertsRef.current = null;
+        if (verts.length >= 2) {
+          sim.addChalkStroke(verts);
         }
-        pointerDownPosRef.current = null;
+        releaseCaptureAndOrbit();
+        return;
+      }
+
+      if (blowerActiveRef.current) {
+        blowerActiveRef.current = false;
+        blowerLastWorldRef.current = null;
+        adapterRef.current?.setBrushPreview(null);
+        releaseCaptureAndOrbit();
+        return;
+      }
+
+      if (cinchDraggingRef.current) {
+        cinchDraggingRef.current = false;
+        releaseCaptureAndOrbit();
+        return;
+      }
+
+      if (brushingToolRef.current) {
+        brushingToolRef.current = null;
+        releaseCaptureAndOrbit();
         return;
       }
 
@@ -240,7 +665,6 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
       const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
       if (!hit) return;
 
-      // Pin Tool
       if (effectiveTool === 'pin' && hit.hitType === 'garment-panel' && hit.vertexIndex !== undefined) {
         const label = `Pin #${sim.pins.length + 1} (${hit.pieceCode ?? 'P1'})`;
         sim.addPin({
@@ -260,13 +684,21 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
         return;
       }
 
-      // CLO3D Tack / Baste Tool (2 clicks)
       if (effectiveTool === 'tack' && hit.hitType === 'garment-panel' && hit.vertexIndex !== undefined) {
         sim.handleTackVertexClick(hit.vertexIndex, hit.pieceCode);
         return;
       }
 
-      // Default Selection
+      if (effectiveTool === 'trim' && hit.hitType === 'garment-panel' && hit.vertexIndex !== undefined) {
+        sim.addTrimAtVertex(hit.vertexIndex, hit.pieceId);
+        return;
+      }
+
+      if (effectiveTool === 'measure' && hit.hitType === 'garment-panel' && hit.vertexIndex !== undefined) {
+        sim.handleMeasureVertexClick(hit.vertexIndex);
+        return;
+      }
+
       if (hit.hitType === 'garment-panel' && hit.pieceId) {
         selectEntity({
           kind: 'simulation-panel',
@@ -316,55 +748,68 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
     }
 
     const cursorClass =
-      effectiveTool === 'pin' || effectiveTool === 'tack' || effectiveTool === 'steam'
-        ? 'cursor-crosshair'
-        : effectiveTool === 'grab'
-          ? 'cursor-grab active:cursor-grabbing'
-          : 'cursor-grab active:cursor-grabbing';
+      effectiveTool === 'select' || effectiveTool === 'grab'
+        ? 'cursor-grab active:cursor-grabbing'
+        : 'cursor-crosshair';
 
     return (
       <div
         data-testid="simulation-3d-workspace"
         className="flex-1 min-w-0 min-h-0 flex relative overflow-hidden bg-[#EAE6DE]"
       >
-        {/* Optional Left Scene Tree Organizer (hidden in compact 2D/3D split view) */}
         {!compactSplitMode && <SimulationSceneTree />}
 
-        {/* Dominant Unobstructed 3D Viewport Stage */}
         <div className="flex-1 min-w-0 min-h-0 relative overflow-hidden">
-          {/* Isolated WebGL Canvas Host — zero React children inside ref node */}
           <div
             ref={canvasHostRef}
             data-testid="sim3d-canvas-host"
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
+            onPointerLeave={handlePointerLeave}
             className={`w-full h-full ${cursorClass}`}
           />
 
-          {/* Top Compact Transport, Surface Modes & Fit Maps Bar */}
           <SimulationTransportHud />
 
-          {/* Left Floating CLO3D Icon Tool Rail */}
           {!compactSplitMode && <CloStudioToolRail />}
 
-          {/* Right Vertical 8-Color Fit Map Legend (only when a Fit Map is active) */}
+          {/* Floating Synchronized 2D Pattern & Color-Coded Sewing Mini-Map */}
+          {!compactSplitMode && <CloPatternMiniMap />}
+
+          {/* Floating Live 3D Tape Measure Readout Chips (positioned clear of 2-col rail) */}
+          {sim.tapeMeasures.length > 0 && (
+            <div
+              data-testid="sim3d-tape-readouts"
+              className="pointer-events-none absolute top-[88px] left-[84px] z-10 flex flex-col gap-1"
+            >
+              {sim.tapeMeasures.map((m, idx) => (
+                <div
+                  key={m.id}
+                  className="px-2 py-0.5 rounded-xs bg-yellow-400 text-neutral-950 border border-yellow-600 text-[10px] font-mono font-semibold inline-flex items-center gap-1 shadow-xs"
+                >
+                  <Ruler className="w-3 h-3" />
+                  <span>
+                    T{idx + 1}: {m.lengthCm.toFixed(1)} cm
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
           <CloFitMapLegend />
 
-          {/* Bottom Unified Collapsible Visual Studio Dock */}
           {!compactSplitMode && <CloStudioBottomDock />}
 
-          {/* Subtle Bottom-Left Governance Tag (Ultra-compact, zero clutter) */}
           <div
             data-testid="sim3d-viewport-provenance"
-            className="pointer-events-none absolute bottom-2.5 left-3 z-10 hidden xl:flex items-center gap-1"
+            className="pointer-events-none absolute top-[52px] right-3 z-10 hidden xl:flex items-center gap-1"
           >
             <span className="px-1.5 py-0.5 rounded-xs bg-white/95 border border-neutral-300 text-[9px] font-mono text-neutral-600 shadow-2xs">
               {sim.meshSource === 'proposal-preview' ? 'PROPOSAL' : 'C0'} · {sim.particleDistanceMm}mm
             </span>
           </div>
 
-          {/* Honest Fallback Notice if WebGL2 context failed */}
           {mountError && (
             <div
               data-testid="sim3d-mount-error"
@@ -381,7 +826,6 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           )}
         </div>
 
-        {/* Slide-Over Analytical Benchmarks (B1-B4) & AC-09 Physical Validation Drawer */}
         <FitBenchmarksDrawer />
       </div>
     );

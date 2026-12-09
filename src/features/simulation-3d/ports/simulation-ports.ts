@@ -32,7 +32,48 @@ export type SimulationStudioTool =
   | 'grab'
   | 'pin'
   | 'tack'
-  | 'steam';
+  | 'cut'
+  | 'paint'
+  | 'chalk'
+  | 'ruffle'
+  | 'puff'
+  | 'elastic'
+  | 'fold'
+  | 'steam'
+  | 'wet'
+  | 'cinch'
+  | 'blower'
+  | 'trim'
+  | 'measure';
+
+export type PaintBrushMode = 'ink' | 'gold-foil' | 'splatter' | 'eraser';
+
+export type GravityEnvironmentId = 'earth' | 'moon' | 'zero-g' | 'heavy' | 'underwater';
+
+export type GarmentArchetypeId =
+  | 'auto'
+  | 'midi-skirt'
+  | 'knife-pleat'
+  | 'atelier-dress'
+  | 'corset-peplum'
+  | 'couture-cape'
+  | 'wrap-gown';
+
+export type TextilePrintFinishId =
+  | 'solid'
+  | 'houndstooth'
+  | 'pinstripe'
+  | 'tartan'
+  | 'velvet'
+  | 'metallic-lame'
+  | 'silk-organza'
+  | 'quilted-puffer';
+
+export type TrimHardwareKind =
+  | 'brass-button'
+  | 'pearl-stud'
+  | 'zipper-pull'
+  | 'tailor-clasp';
 
 export type SimulationLightingPreset =
   | 'atelier-daylight'
@@ -51,7 +92,8 @@ export type ParticleDistanceMm = 20 | 12 | 8;
 export type ExtendedAvatarPoseId =
   | AvatarPoseId
   | 'RUNWAY_STRIDE'
-  | 'TAILORED_STAND';
+  | 'TAILORED_STAND'
+  | 'CATWALK_WALK';
 
 export type RendererBackendType = 'webgpu' | 'webgl2' | 'fallback-unavailable';
 
@@ -80,6 +122,45 @@ export interface ClothTack {
   readonly label: string;
 }
 
+export interface ClothTrimAttachment {
+  readonly id: string;
+  readonly kind: TrimHardwareKind;
+  readonly vertexIndex: number;
+  readonly pieceId: string;
+  readonly scale: number;
+  readonly label: string;
+}
+
+export interface SurfaceTapeMeasure {
+  readonly id: string;
+  readonly vertexA: number;
+  readonly vertexB: number;
+  readonly lengthCm: number;
+  readonly label: string;
+}
+
+export interface Chalk3DStroke {
+  readonly id: string;
+  readonly colorHex: string;
+  readonly vertexIndices: readonly number[];
+}
+
+export interface CinchBeltConstraint {
+  readonly id: string;
+  readonly yLevel: number;
+  readonly radiusScale: number;
+  readonly colorHex: string;
+}
+
+export interface PaintUvStroke {
+  readonly uv: readonly [number, number];
+  readonly prevUv?: readonly [number, number];
+  readonly radiusPx: number;
+  readonly colorHex: string;
+  readonly mode: PaintBrushMode;
+  readonly opacity: number;
+}
+
 export interface SimulationGrabHandle {
   readonly vertexIndex: number;
   readonly targetPos: readonly [number, number, number];
@@ -93,6 +174,70 @@ export interface SteamBrushStroke {
   readonly shrinkageDelta: number;
   /** 0..1 wrinkle smoothing strength */
   readonly smoothStrength: number;
+  readonly mirrorX?: boolean;
+}
+
+export interface ElasticGatherStroke {
+  readonly center: readonly [number, number, number];
+  readonly radiusM: number;
+  /** Target contraction ratio (0.45..0.95) for elastic shirring/gathering */
+  readonly ratio: number;
+  readonly mirrorX?: boolean;
+}
+
+export interface FoldCreaseStroke {
+  readonly center: readonly [number, number, number];
+  readonly radiusM: number;
+  /** Target fold sharpness (-1..+1: positive knife crease, negative flatten) */
+  readonly strength: number;
+  readonly mirrorX?: boolean;
+}
+
+export interface ClothCutStroke {
+  readonly start: readonly [number, number, number];
+  readonly end: readonly [number, number, number];
+  readonly radiusM: number;
+  readonly mirrorX?: boolean;
+}
+
+export interface RuffleGrowStroke {
+  readonly center: readonly [number, number, number];
+  readonly radiusM: number;
+  /** Expansion multiplier (1.1..1.85) growing weft area to create couture ruffles */
+  readonly growthRatio: number;
+  readonly mirrorX?: boolean;
+}
+
+export interface PuffInflateStroke {
+  readonly center: readonly [number, number, number];
+  readonly radiusM: number;
+  /** Local pneumatic pressure delta (-1.0..+2.0 kPa) */
+  readonly pressureDelta: number;
+  readonly mirrorX?: boolean;
+}
+
+export interface WetBrushStroke {
+  readonly center: readonly [number, number, number];
+  readonly radiusM: number;
+  /** Local wetness delta (-0.6..+0.6) */
+  readonly wetnessDelta: number;
+  readonly mirrorX?: boolean;
+}
+
+export interface BlowerForcePulse {
+  readonly center: readonly [number, number, number];
+  readonly direction: readonly [number, number, number];
+  readonly radiusM: number;
+  readonly strength: number;
+  readonly vortex: boolean;
+}
+
+export interface PhysicsEnvironmentConfig {
+  readonly gravityPreset: GravityEnvironmentId;
+  /** Continuous or decaying turntable spin rate in rad/s for centrifugal twirl */
+  readonly angularVelocityRadSec: number;
+  /** Global ambient rain wetness (0..1) */
+  readonly rainWetness: number;
 }
 
 export interface WindVectorConfig {
@@ -100,6 +245,20 @@ export interface WindVectorConfig {
   readonly speedMps: number;
   readonly azimuthDeg: number;
   readonly turbulence: number;
+}
+
+export interface GarmentConstructionOverride {
+  readonly archetype: GarmentArchetypeId;
+  /** Hem length offset in cm (-18..+24) */
+  readonly hemDeltaCm: number;
+  /** Silhouette flare multiplier (0.5..2.0) */
+  readonly flareScale: number;
+  /** Pleat amplitude multiplier (0..2.0) */
+  readonly pleatDepth: number;
+  /** Internal pneumatic pressure (kPa) for CLO3D puffer / down inflation (0..2.5) */
+  readonly internalPressureKpa: number;
+  /** Enable spatial-hash cloth self-collision repulsion */
+  readonly selfCollision: boolean;
 }
 
 export interface FabricPhysicsOverride {
@@ -113,6 +272,8 @@ export interface FabricPhysicsOverride {
   readonly seamTension: number;
   readonly thicknessMm: number;
   readonly colorwayHex: string | null;
+  readonly printFinish: TextilePrintFinishId;
+  readonly topstitchHex: string;
 }
 
 export interface AvatarMorphOverride {
@@ -121,11 +282,26 @@ export interface AvatarMorphOverride {
   readonly hipDeltaCm: number;
 }
 
+export const DEFAULT_PHYSICS_ENVIRONMENT: PhysicsEnvironmentConfig = {
+  gravityPreset: 'earth',
+  angularVelocityRadSec: 0,
+  rainWetness: 0
+};
+
 export const DEFAULT_WIND_CONFIG: WindVectorConfig = {
   enabled: false,
   speedMps: 3.2,
   azimuthDeg: 35,
   turbulence: 0.35
+};
+
+export const DEFAULT_GARMENT_CONSTRUCTION: GarmentConstructionOverride = {
+  archetype: 'auto',
+  hemDeltaCm: 0,
+  flareScale: 1.0,
+  pleatDepth: 1.0,
+  internalPressureKpa: 0,
+  selfCollision: true
 };
 
 export const DEFAULT_FABRIC_PHYSICS_OVERRIDE: FabricPhysicsOverride = {
@@ -138,7 +314,9 @@ export const DEFAULT_FABRIC_PHYSICS_OVERRIDE: FabricPhysicsOverride = {
   friction: 0.45,
   seamTension: 1.0,
   thicknessMm: 1.4,
-  colorwayHex: null
+  colorwayHex: null,
+  printFinish: 'solid',
+  topstitchHex: '#C8A054'
 };
 
 export const DEFAULT_AVATAR_MORPH_OVERRIDE: AvatarMorphOverride = {
@@ -185,9 +363,12 @@ export interface SimulationConfig {
   readonly proposalScaleDelta?: number;
   readonly particleDistanceMm?: ParticleDistanceMm;
   readonly physicsOverride?: FabricPhysicsOverride;
+  readonly construction?: GarmentConstructionOverride;
+  readonly physicsEnv?: PhysicsEnvironmentConfig;
   readonly wind?: WindVectorConfig;
   readonly strengthenActive?: boolean;
   readonly frozenActive?: boolean;
+  readonly arrangedExploded?: boolean;
 }
 
 export interface SimulationMetrics {
@@ -203,6 +384,14 @@ export interface SimulationMetrics {
   readonly activePinCount: number;
   readonly activeTackCount: number;
   readonly particleDistanceMm: ParticleDistanceMm;
+  /** 0 = exploded on arrangement rings, 100 = fully sewn shut */
+  readonly sewingClosurePct: number;
+  /** Current runway animation cycle phase (0..2pi) */
+  readonly walkPhaseRad: number;
+  /** Number of triangles removed by live 3D Scissor cutting */
+  readonly cutTriangleCount: number;
+  /** Current centrifugal twirl spin speed in RPM */
+  readonly twirlRpm: number;
 }
 
 export interface SimulationFrameOutput {
@@ -213,28 +402,50 @@ export interface SimulationFrameOutput {
   readonly uvs?: Float32Array;
   /** Pairs of vertex indices representing 3D panel sewing & topstitch seams */
   readonly seamEdges?: Uint32Array;
+  /** Pairs of vertex indices representing live 3D sewing threads bridging separated panels */
+  readonly sewingThreadEdges?: Uint32Array;
   readonly stressMap: Float32Array;
   readonly strainMap: Float32Array;
   readonly pressureMap: Float32Array;
   readonly easeMap: Float32Array;
+  /** Per-vertex moisture/rain soak field (0..1) driving weight, cling, and glossy darkening */
+  readonly wetnessMap?: Float32Array;
   readonly panels?: readonly GarmentPanelDescriptor[];
   readonly metrics: SimulationMetrics;
 }
 
 /**
  * Strict ClothSolverPort decoupling UI/Rendering from Solver implementation.
- * Phase 2: Anisotropic XPBD-Verlet Web Worker solver (warp/weft/shear/bending/seams/tacks/wind/steam)
- * with transferable ArrayBuffers and deterministic revision rejection.
+ * Phase 4: Creative 3D Fashion Authoring Physics Engine — Live Topology Cutting/Tearing,
+ * Area-Growing Ruffles, Per-Vertex Pneumatic Puff Sculpting, Wetness Cling Physics,
+ * Interactive Blower/Vortex Jets, Elastic Cinch Belts, Gravity Worlds, & Centrifugal Twirl.
  */
 export interface ClothSolverPort {
   readonly solverBackend: 'web-worker-xpbd' | 'async-fallback-xpbd';
   initialize(config: SimulationConfig, pins: readonly ClothPin[]): Promise<SimulationFrameOutput>;
   step(revisionId: number, dtSec: number): Promise<SimulationFrameOutput | null>;
   updateFabric(fabric: EnhancedFabricProperty, override?: FabricPhysicsOverride): void;
+  updateConstruction(construction: GarmentConstructionOverride): void;
+  setPhysicsEnvironment(env: PhysicsEnvironmentConfig): void;
+  triggerTwirlImpulse(angularVelocityRadSec: number): void;
+  setArrangedExploded(exploded: boolean): Promise<SimulationFrameOutput | null>;
+  triggerLiveSew(): void;
+  setWalkCycle(enabled: boolean): void;
   setPins(pins: readonly ClothPin[]): void;
   setTacks(tacks: readonly ClothTack[]): void;
+  setCinchBelts(belts: readonly CinchBeltConstraint[]): void;
   setGrabHandle(handle: SimulationGrabHandle | null): void;
   applySteamStroke(stroke: SteamBrushStroke): void;
+  applyElasticStroke(stroke: ElasticGatherStroke): void;
+  applyFoldStroke(stroke: FoldCreaseStroke): void;
+  applyCutStroke(stroke: ClothCutStroke): Promise<SimulationFrameOutput | null>;
+  healCuts(): Promise<SimulationFrameOutput | null>;
+  applyRuffleStroke(stroke: RuffleGrowStroke): void;
+  applyPuffStroke(stroke: PuffInflateStroke): void;
+  applyWetStroke(stroke: WetBrushStroke): void;
+  applyBlowerPulse(pulse: BlowerForcePulse): void;
+  cutAlongVertices(vertexIndices: readonly number[], radiusM?: number): Promise<SimulationFrameOutput | null>;
+  gatherAlongVertices(vertexIndices: readonly number[], ratio?: number): void;
   setStrengthen(active: boolean): void;
   setFrozen(active: boolean): void;
   setWind(wind: WindVectorConfig): void;
@@ -250,6 +461,7 @@ export interface RendererPickHit {
   readonly zoneId?: string;
   readonly zoneLabel?: string;
   readonly vertexIndex?: number;
+  readonly uv?: readonly [number, number];
   readonly worldPoint: readonly [number, number, number];
 }
 
@@ -265,9 +477,12 @@ export interface SceneVisibilityFlags {
 
 export interface GarmentAppearanceOptions {
   readonly colorwayHex: string | null;
+  readonly printFinish: TextilePrintFinishId;
+  readonly topstitchHex: string;
   readonly strengthenActive: boolean;
   readonly frozenActive: boolean;
   readonly thicknessMm: number;
+  readonly arrangedExploded: boolean;
 }
 
 /**
@@ -284,14 +499,24 @@ export interface RendererPort {
   updateAvatarMeasurements(
     measurements: BodyMeasurements,
     poseId: ExtendedAvatarPoseId,
-    avatarStyle?: AvatarDisplayStyle
+    avatarStyle?: AvatarDisplayStyle,
+    walkPhaseRad?: number
   ): void;
   setVisualizationMode(mode: SimulationVisualizationMode): void;
   setLightingPreset(preset: SimulationLightingPreset): void;
   setTurntableEnabled(enabled: boolean): void;
   setOrbitEnabled(enabled: boolean): void;
+  setWindVisual(wind: WindVectorConfig): void;
   setPins(pins: readonly ClothPin[]): void;
   setTacks(tacks: readonly ClothTack[], positions?: Float32Array): void;
+  setTrims(trims: readonly ClothTrimAttachment[], positions?: Float32Array, normals?: Float32Array): void;
+  setTapeMeasures(measures: readonly SurfaceTapeMeasure[], positions?: Float32Array): void;
+  setChalkStrokes(strokes: readonly Chalk3DStroke[], positions?: Float32Array): void;
+  setCinchBelts(belts: readonly CinchBeltConstraint[], measurements?: BodyMeasurements): void;
+  setCutPreviewLine(start: readonly [number, number, number] | null, end?: readonly [number, number, number] | null): void;
+  applyPaintUvStroke(stroke: PaintUvStroke): void;
+  clearPaintLayer(): void;
+  setBrushPreview(point: readonly [number, number, number] | null, radiusM?: number, colorHex?: string): void;
   setSelectedPieceId(pieceId: string | null): void;
   setSceneVisibility(flags: SceneVisibilityFlags): void;
   setCameraPreset(preset: SimulationCameraPreset): void;

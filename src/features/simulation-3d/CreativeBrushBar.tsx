@@ -1,0 +1,471 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React from 'react';
+import {
+  FlipHorizontal2,
+  Paintbrush,
+  Sparkles,
+  SprayCan,
+  Eraser,
+  Trash2,
+  Scissors,
+  Shrink,
+  RotateCcw,
+  Wind,
+  Tornado,
+  Droplets,
+  CircleDot,
+  Waves
+} from 'lucide-react';
+import type { PaintBrushMode, SimulationStudioTool } from './ports/simulation-ports';
+import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
+
+const PAINT_SWATCHES: readonly string[] = [
+  '#C2593F',
+  '#111111',
+  '#F5F1E8',
+  '#D4AF37',
+  '#1D4ED8',
+  '#059669',
+  '#BE185D',
+  '#7C3AED'
+];
+
+const CHALK_SWATCHES: readonly string[] = ['#38BDF8', '#FACC15', '#F43F5E', '#FFFFFF'];
+
+const PAINT_MODES: ReadonlyArray<{
+  readonly id: PaintBrushMode;
+  readonly label: string;
+  readonly Icon: React.FC<{ className?: string }>;
+}> = [
+  { id: 'ink', label: 'Ink', Icon: Paintbrush },
+  { id: 'gold-foil', label: 'Foil', Icon: Sparkles },
+  { id: 'splatter', label: 'Spray', Icon: SprayCan },
+  { id: 'eraser', label: 'Erase', Icon: Eraser }
+];
+
+const CREATIVE_BRUSH_TOOLS = new Set<SimulationStudioTool>([
+  'cut',
+  'paint',
+  'chalk',
+  'ruffle',
+  'puff',
+  'wet',
+  'cinch',
+  'blower',
+  'elastic',
+  'fold',
+  'steam'
+]);
+
+/**
+ * Floating visual-first contextual palette bar for active creative 3D authoring tools.
+ * Mounted inside the bottom dock flex stack so it NEVER overlaps the expanded dock.
+ * Zero backdrop-blur over WebGL.
+ */
+export const CreativeBrushBar: React.FC = React.memo(() => {
+  const sim = useSimulationRuntime();
+  const tool = sim.studioTool;
+
+  if (!CREATIVE_BRUSH_TOOLS.has(tool)) {
+    return null;
+  }
+
+  const isDarkStage = sim.lightingPreset !== 'atelier-daylight';
+  const shellCls = isDarkStage
+    ? 'bg-[#18191D] border-neutral-700 text-neutral-200'
+    : 'bg-white border-neutral-300 text-neutral-900';
+  const mutedCls = isDarkStage ? 'text-neutral-400' : 'text-neutral-500';
+  const dividerCls = isDarkStage ? 'bg-neutral-700' : 'bg-neutral-200';
+  const tileIdleCls = isDarkStage
+    ? 'bg-[#22242A] border-neutral-700 hover:border-neutral-500 text-neutral-200'
+    : 'bg-neutral-50 border-neutral-200 hover:border-neutral-400 text-neutral-800';
+
+  const supportsSymmetry =
+    tool === 'cut' ||
+    tool === 'paint' ||
+    tool === 'ruffle' ||
+    tool === 'puff' ||
+    tool === 'wet' ||
+    tool === 'elastic' ||
+    tool === 'fold' ||
+    tool === 'steam';
+
+  const supportsRadius =
+    tool === 'cut' ||
+    tool === 'paint' ||
+    tool === 'ruffle' ||
+    tool === 'puff' ||
+    tool === 'wet' ||
+    tool === 'blower' ||
+    tool === 'elastic' ||
+    tool === 'fold' ||
+    tool === 'steam';
+
+  const radiusCm = Math.round(sim.brushRadiusM * 100);
+
+  return (
+    <div
+      data-testid="sim3d-creative-brush-bar"
+      data-active-tool={tool}
+      className={`pointer-events-auto flex flex-wrap items-center gap-2 rounded-sm border shadow-sm px-2.5 py-1.5 ${shellCls}`}
+    >
+      {/* Active Tool Badge */}
+      <span className="h-5 px-1.5 rounded-xs bg-[#C2593F] text-white text-[9.5px] font-mono font-semibold uppercase tracking-wide inline-flex items-center">
+        {tool}
+      </span>
+
+      {/* Universal Brush Radius Dial */}
+      {supportsRadius && (
+        <label className="flex items-center gap-1.5" title="Brush Size">
+          <span
+            className="rounded-full border border-current opacity-70 shrink-0"
+            style={{
+              width: `${Math.max(8, Math.min(18, radiusCm * 0.9))}px`,
+              height: `${Math.max(8, Math.min(18, radiusCm * 0.9))}px`
+            }}
+          />
+          <input
+            type="range"
+            data-testid="sim3d-brush-radius-slider"
+            min={0.04}
+            max={0.22}
+            step={0.01}
+            value={sim.brushRadiusM}
+            onChange={e => sim.setBrushRadiusM(Number(e.target.value))}
+            className="w-16 h-1 accent-[#C2593F] cursor-pointer"
+          />
+          <span className={`text-[9.5px] font-mono tabular-nums w-7 ${mutedCls}`}>{radiusCm}cm</span>
+        </label>
+      )}
+
+      {/* Universal L<->R Symmetry Mirror Toggle */}
+      {supportsSymmetry && (
+        <button
+          type="button"
+          data-testid="sim3d-symmetry-toggle"
+          aria-pressed={sim.symmetryMirror}
+          title="Left-Right Bilateral Symmetry Mirror"
+          onClick={sim.toggleSymmetryMirror}
+          className={`h-6 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer transition-colors ${
+            sim.symmetryMirror ? 'bg-sky-600 text-white border-sky-600' : tileIdleCls
+          }`}
+        >
+          <FlipHorizontal2 className="w-3 h-3" />
+          <span>L↔R</span>
+        </button>
+      )}
+
+      <div className={`h-4 w-px ${dividerCls}`} aria-hidden="true" />
+
+      {/* PAINT TOOL CONTROLS */}
+      {tool === 'paint' && (
+        <>
+          <div className="flex items-center gap-0.5">
+            {PAINT_MODES.map(({ id, label, Icon }) => {
+              const active = sim.paintMode === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  data-testid={`sim3d-paint-mode-${id}`}
+                  aria-pressed={active}
+                  onClick={() => sim.setPaintMode(id)}
+                  className={`h-6 px-1.5 rounded-xs border text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                    active ? 'bg-neutral-900 text-white border-neutral-900' : tileIdleCls
+                  }`}
+                >
+                  <Icon className="w-3 h-3" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-1">
+            {PAINT_SWATCHES.map(hex => {
+              const active = sim.paintColorHex.toLowerCase() === hex.toLowerCase();
+              return (
+                <button
+                  key={hex}
+                  type="button"
+                  data-testid={`sim3d-paint-color-${hex.slice(1)}`}
+                  title={hex}
+                  onClick={() => {
+                    sim.setPaintColorHex(hex);
+                    if (sim.paintMode === 'eraser') sim.setPaintMode('ink');
+                  }}
+                  className={`w-4.5 h-4.5 rounded-full border cursor-pointer transition-transform ${
+                    active ? 'ring-2 ring-[#C2593F] ring-offset-1 scale-110' : 'border-black/30'
+                  }`}
+                  style={{ backgroundColor: hex }}
+                />
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            data-testid="sim3d-clear-paint-btn"
+            title="Clear Painted Artwork"
+            onClick={sim.clearPaintLayer}
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
+          >
+            <Trash2 className="w-3 h-3" />
+            <span>Clear</span>
+          </button>
+        </>
+      )}
+
+      {/* 3D SCISSOR CUT TOOL CONTROLS */}
+      {tool === 'cut' && (
+        <>
+          <span className={`text-[10px] font-mono tabular-nums ${mutedCls}`}>
+            Slash across cloth · {sim.metrics.cutTriangleCount} cut
+          </span>
+          <button
+            type="button"
+            data-testid="sim3d-heal-cuts-btn"
+            disabled={sim.metrics.cutTriangleCount === 0}
+            onClick={sim.healCuts}
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 ${tileIdleCls}`}
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>Heal Cuts</span>
+          </button>
+        </>
+      )}
+
+      {/* 3D TAILOR CHALK CONTROLS */}
+      {tool === 'chalk' && (
+        <>
+          <div className="flex items-center gap-1">
+            {CHALK_SWATCHES.map(hex => {
+              const active = sim.chalkColorHex.toLowerCase() === hex.toLowerCase();
+              return (
+                <button
+                  key={hex}
+                  type="button"
+                  onClick={() => sim.setChalkColorHex(hex)}
+                  className={`w-4.5 h-4.5 rounded-full border cursor-pointer ${
+                    active ? 'ring-2 ring-[#C2593F] ring-offset-1' : 'border-black/30'
+                  }`}
+                  style={{ backgroundColor: hex }}
+                />
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            data-testid="sim3d-chalk-cut-btn"
+            disabled={sim.chalkStrokes.length === 0}
+            onClick={sim.cutAlongChalk}
+            className="h-6 px-2 rounded-xs bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Scissors className="w-3 h-3" />
+            <span>Cut Line</span>
+          </button>
+          <button
+            type="button"
+            data-testid="sim3d-chalk-gather-btn"
+            disabled={sim.chalkStrokes.length === 0}
+            onClick={sim.gatherAlongChalk}
+            className="h-6 px-2 rounded-xs bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Shrink className="w-3 h-3" />
+            <span>Gather</span>
+          </button>
+          <button
+            type="button"
+            data-testid="sim3d-chalk-clear-btn"
+            disabled={sim.chalkStrokes.length === 0}
+            onClick={sim.clearChalkStrokes}
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 ${tileIdleCls}`}
+          >
+            <Trash2 className="w-3 h-3" />
+            <span>{sim.chalkStrokes.length}</span>
+          </button>
+        </>
+      )}
+
+      {/* 3D RUFFLE / FLOUNCE GROWTH CONTROLS */}
+      {tool === 'ruffle' && (
+        <label className="flex items-center gap-2">
+          <Waves className="w-3.5 h-3.5 text-fuchsia-500" />
+          <input
+            type="range"
+            data-testid="sim3d-ruffle-growth-slider"
+            min={1.15}
+            max={1.9}
+            step={0.05}
+            value={sim.ruffleGrowth}
+            onChange={e => sim.setRuffleGrowth(Number(e.target.value))}
+            className="w-20 h-1 accent-fuchsia-500 cursor-pointer"
+          />
+          <span className="text-[10px] font-mono tabular-nums">
+            +{Math.round((sim.ruffleGrowth - 1) * 100)}%
+          </span>
+        </label>
+      )}
+
+      {/* 3D PNEUMATIC PUFF SCULPT CONTROLS */}
+      {tool === 'puff' && (
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => sim.setPuffDelta(Math.abs(sim.puffDelta))}
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${
+              sim.puffDelta >= 0 ? 'bg-amber-500 text-neutral-950 border-amber-500' : tileIdleCls
+            }`}
+          >
+            +Inflate
+          </button>
+          <button
+            type="button"
+            onClick={() => sim.setPuffDelta(-Math.abs(sim.puffDelta))}
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${
+              sim.puffDelta < 0 ? 'bg-indigo-600 text-white border-indigo-600' : tileIdleCls
+            }`}
+          >
+            -Deflate
+          </button>
+          <input
+            type="range"
+            min={0.4}
+            max={2.4}
+            step={0.2}
+            value={Math.abs(sim.puffDelta)}
+            onChange={e =>
+              sim.setPuffDelta((sim.puffDelta < 0 ? -1 : 1) * Number(e.target.value))
+            }
+            className="w-16 h-1 accent-[#C2593F] cursor-pointer"
+          />
+        </div>
+      )}
+
+      {/* 3D WET / RAIN SOAK BRUSH CONTROLS */}
+      {tool === 'wet' && (
+        <div className="flex items-center gap-2">
+          <Droplets className="w-3.5 h-3.5 text-sky-500" />
+          <span className={`text-[10px] font-mono ${mutedCls}`}>Paint soak · Shift = Dry</span>
+          <button
+            type="button"
+            onClick={() => sim.updatePhysicsEnv({ rainWetness: 0 })}
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${tileIdleCls}`}
+          >
+            Dry All
+          </button>
+        </div>
+      )}
+
+      {/* 3D CINCH / CORSET BELT CONTROLS */}
+      {tool === 'cinch' && (
+        <div className="flex items-center gap-2">
+          <CircleDot className="w-3.5 h-3.5 text-amber-500" />
+          <input
+            type="range"
+            data-testid="sim3d-cinch-tightness-slider"
+            min={0.78}
+            max={1.06}
+            step={0.02}
+            value={sim.cinchTightness}
+            onChange={e => sim.setCinchTightness(Number(e.target.value))}
+            className="w-20 h-1 accent-amber-500 cursor-pointer"
+          />
+          <span className="text-[10px] font-mono tabular-nums">
+            {Math.round(sim.cinchTightness * 100)}%
+          </span>
+          <button
+            type="button"
+            data-testid="sim3d-clear-cinch-btn"
+            disabled={sim.cinchBelts.length === 0}
+            onClick={sim.clearCinchBelts}
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 ${tileIdleCls}`}
+          >
+            <Trash2 className="w-3 h-3" />
+            <span>Belts ({sim.cinchBelts.length})</span>
+          </button>
+        </div>
+      )}
+
+      {/* 3D WIND BLOWER / VORTEX WAND CONTROLS */}
+      {tool === 'blower' && (
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="sim3d-blower-vortex-toggle"
+            aria-pressed={sim.blowerVortex}
+            onClick={sim.toggleBlowerVortex}
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${
+              sim.blowerVortex ? 'bg-emerald-600 text-white border-emerald-600' : tileIdleCls
+            }`}
+          >
+            {sim.blowerVortex ? <Tornado className="w-3 h-3" /> : <Wind className="w-3 h-3" />}
+            <span>{sim.blowerVortex ? 'Vortex' : 'Air Jet'}</span>
+          </button>
+          <span className={`text-[10px] font-mono ${mutedCls}`}>Drag to blast cloth</span>
+        </div>
+      )}
+
+      {/* ELASTIC / FOLD / STEAM QUICK DIALS */}
+      {tool === 'elastic' && (
+        <label className="flex items-center gap-2">
+          <span className={`text-[10px] font-mono ${mutedCls}`}>Gather</span>
+          <input
+            type="range"
+            min={0.48}
+            max={0.92}
+            step={0.04}
+            value={sim.elasticRatio}
+            onChange={e => sim.setElasticRatio(Number(e.target.value))}
+            className="w-20 h-1 accent-sky-500 cursor-pointer"
+          />
+          <span className="text-[10px] font-mono tabular-nums">
+            {Math.round(sim.elasticRatio * 100)}%
+          </span>
+        </label>
+      )}
+
+      {tool === 'fold' && (
+        <label className="flex items-center gap-2">
+          <span className={`text-[10px] font-mono ${mutedCls}`}>Crease</span>
+          <input
+            type="range"
+            min={0.2}
+            max={1.2}
+            step={0.1}
+            value={sim.foldStrength}
+            onChange={e => sim.setFoldStrength(Number(e.target.value))}
+            className="w-20 h-1 accent-amber-500 cursor-pointer"
+          />
+          <span className="text-[10px] font-mono tabular-nums">
+            {Math.round(sim.foldStrength * 100)}%
+          </span>
+        </label>
+      )}
+
+      {tool === 'steam' && (
+        <label className="flex items-center gap-2">
+          <span className={`text-[10px] font-mono ${mutedCls}`}>Steam</span>
+          <input
+            type="range"
+            min={-5}
+            max={5}
+            step={0.5}
+            value={sim.steamShrinkPct}
+            onChange={e => sim.setSteamShrinkPct(Number(e.target.value))}
+            className="w-20 h-1 accent-[#C2593F] cursor-pointer"
+          />
+          <span className="text-[10px] font-mono tabular-nums">
+            {sim.steamShrinkPct > 0 ? `+${sim.steamShrinkPct}%` : `${sim.steamShrinkPct}%`}
+          </span>
+        </label>
+      )}
+    </div>
+  );
+});
+
+CreativeBrushBar.displayName = 'CreativeBrushBar';

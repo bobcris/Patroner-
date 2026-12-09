@@ -13,13 +13,23 @@
 import { ClothSimKernel } from './cloth-sim-kernel';
 import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types';
 import type {
+  BlowerForcePulse,
+  CinchBeltConstraint,
+  ClothCutStroke,
   ClothPin,
   ClothTack,
+  ElasticGatherStroke,
   FabricPhysicsOverride,
+  FoldCreaseStroke,
+  GarmentConstructionOverride,
+  PhysicsEnvironmentConfig,
+  PuffInflateStroke,
+  RuffleGrowStroke,
   SimulationConfig,
   SimulationFrameOutput,
   SimulationGrabHandle,
   SteamBrushStroke,
+  WetBrushStroke,
   WindVectorConfig
 } from '../ports/simulation-ports';
 
@@ -27,10 +37,27 @@ export type ClothWorkerRequest =
   | { type: 'INIT'; requestId: number; config: SimulationConfig; pins: readonly ClothPin[] }
   | { type: 'STEP'; requestId: number; revisionId: number; dtSec: number }
   | { type: 'UPDATE_FABRIC'; fabric: EnhancedFabricProperty; override?: FabricPhysicsOverride }
+  | { type: 'UPDATE_CONSTRUCTION'; construction: GarmentConstructionOverride }
+  | { type: 'SET_PHYSICS_ENV'; env: PhysicsEnvironmentConfig }
+  | { type: 'TWIRL_IMPULSE'; angularVelocityRadSec: number }
+  | { type: 'SET_ARRANGED_EXPLODED'; requestId: number; exploded: boolean }
+  | { type: 'TRIGGER_LIVE_SEW' }
+  | { type: 'SET_WALK_CYCLE'; enabled: boolean }
   | { type: 'SET_PINS'; pins: readonly ClothPin[] }
   | { type: 'SET_TACKS'; tacks: readonly ClothTack[] }
+  | { type: 'SET_CINCH_BELTS'; belts: readonly CinchBeltConstraint[] }
   | { type: 'SET_GRAB'; handle: SimulationGrabHandle | null }
   | { type: 'STEAM_STROKE'; stroke: SteamBrushStroke }
+  | { type: 'ELASTIC_STROKE'; stroke: ElasticGatherStroke }
+  | { type: 'FOLD_STROKE'; stroke: FoldCreaseStroke }
+  | { type: 'CUT_STROKE'; requestId: number; stroke: ClothCutStroke }
+  | { type: 'HEAL_CUTS'; requestId: number }
+  | { type: 'CUT_ALONG_VERTICES'; requestId: number; vertexIndices: readonly number[]; radiusM?: number }
+  | { type: 'GATHER_ALONG_VERTICES'; vertexIndices: readonly number[]; ratio?: number }
+  | { type: 'RUFFLE_STROKE'; stroke: RuffleGrowStroke }
+  | { type: 'PUFF_STROKE'; stroke: PuffInflateStroke }
+  | { type: 'WET_STROKE'; stroke: WetBrushStroke }
+  | { type: 'BLOWER_PULSE'; pulse: BlowerForcePulse }
   | { type: 'SET_STRENGTHEN'; active: boolean }
   | { type: 'SET_FROZEN'; active: boolean }
   | { type: 'SET_WIND'; wind: WindVectorConfig }
@@ -62,9 +89,11 @@ function postFrame(requestId: number, frame: SimulationFrameOutput | null): void
     frame.pressureMap.buffer as ArrayBuffer,
     frame.easeMap.buffer as ArrayBuffer
   ];
+  if (frame.wetnessMap) transferables.push(frame.wetnessMap.buffer as ArrayBuffer);
   if (frame.indices) transferables.push(frame.indices.buffer as ArrayBuffer);
   if (frame.uvs) transferables.push(frame.uvs.buffer as ArrayBuffer);
   if (frame.seamEdges) transferables.push(frame.seamEdges.buffer as ArrayBuffer);
+  if (frame.sewingThreadEdges) transferables.push(frame.sewingThreadEdges.buffer as ArrayBuffer);
 
   (self as unknown as Worker).postMessage(
     {
@@ -80,17 +109,39 @@ self.onmessage = (event: MessageEvent<ClothWorkerRequest>) => {
   const msg = event.data;
   switch (msg.type) {
     case 'INIT': {
-      const frame = kernel.initialize(msg.config, msg.pins);
-      postFrame(msg.requestId, frame);
+      postFrame(msg.requestId, kernel.initialize(msg.config, msg.pins));
       break;
     }
     case 'STEP': {
-      const frame = kernel.step(msg.revisionId, msg.dtSec);
-      postFrame(msg.requestId, frame);
+      postFrame(msg.requestId, kernel.step(msg.revisionId, msg.dtSec));
       break;
     }
     case 'UPDATE_FABRIC': {
       kernel.updateFabric(msg.fabric, msg.override);
+      break;
+    }
+    case 'UPDATE_CONSTRUCTION': {
+      kernel.updateConstruction(msg.construction);
+      break;
+    }
+    case 'SET_PHYSICS_ENV': {
+      kernel.setPhysicsEnvironment(msg.env);
+      break;
+    }
+    case 'TWIRL_IMPULSE': {
+      kernel.triggerTwirlImpulse(msg.angularVelocityRadSec);
+      break;
+    }
+    case 'SET_ARRANGED_EXPLODED': {
+      postFrame(msg.requestId, kernel.setArrangedExploded(msg.exploded));
+      break;
+    }
+    case 'TRIGGER_LIVE_SEW': {
+      kernel.triggerLiveSew();
+      break;
+    }
+    case 'SET_WALK_CYCLE': {
+      kernel.setWalkCycle(msg.enabled);
       break;
     }
     case 'SET_PINS': {
@@ -101,12 +152,56 @@ self.onmessage = (event: MessageEvent<ClothWorkerRequest>) => {
       kernel.setTacks(msg.tacks);
       break;
     }
+    case 'SET_CINCH_BELTS': {
+      kernel.setCinchBelts(msg.belts);
+      break;
+    }
     case 'SET_GRAB': {
       kernel.setGrabHandle(msg.handle);
       break;
     }
     case 'STEAM_STROKE': {
       kernel.applySteamStroke(msg.stroke);
+      break;
+    }
+    case 'ELASTIC_STROKE': {
+      kernel.applyElasticStroke(msg.stroke);
+      break;
+    }
+    case 'FOLD_STROKE': {
+      kernel.applyFoldStroke(msg.stroke);
+      break;
+    }
+    case 'CUT_STROKE': {
+      postFrame(msg.requestId, kernel.applyCutStroke(msg.stroke));
+      break;
+    }
+    case 'HEAL_CUTS': {
+      postFrame(msg.requestId, kernel.healCuts());
+      break;
+    }
+    case 'CUT_ALONG_VERTICES': {
+      postFrame(msg.requestId, kernel.cutAlongVertices(msg.vertexIndices, msg.radiusM));
+      break;
+    }
+    case 'GATHER_ALONG_VERTICES': {
+      kernel.gatherAlongVertices(msg.vertexIndices, msg.ratio);
+      break;
+    }
+    case 'RUFFLE_STROKE': {
+      kernel.applyRuffleStroke(msg.stroke);
+      break;
+    }
+    case 'PUFF_STROKE': {
+      kernel.applyPuffStroke(msg.stroke);
+      break;
+    }
+    case 'WET_STROKE': {
+      kernel.applyWetStroke(msg.stroke);
+      break;
+    }
+    case 'BLOWER_PULSE': {
+      kernel.applyBlowerPulse(msg.pulse);
       break;
     }
     case 'SET_STRENGTHEN': {
@@ -122,8 +217,7 @@ self.onmessage = (event: MessageEvent<ClothWorkerRequest>) => {
       break;
     }
     case 'RESET': {
-      const frame = kernel.reset();
-      postFrame(msg.requestId, frame);
+      postFrame(msg.requestId, kernel.reset());
       break;
     }
   }
