@@ -12,6 +12,7 @@ import type {
   ClothPin,
   ClothSolverPort,
   ClothTack,
+  CutoutPunchStroke,
   DartPinchStroke,
   ElasticGatherStroke,
   FabricPhysicsOverride,
@@ -223,6 +224,13 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
     );
   }
 
+  public applyCutoutStroke(stroke: CutoutPunchStroke): Promise<SimulationFrameOutput | null> {
+    return this.requestFrame(
+      requestId => ({ type: 'CUTOUT_STROKE', requestId, stroke }),
+      k => k.applyCutoutStroke(stroke)
+    );
+  }
+
   public healCuts(): Promise<SimulationFrameOutput | null> {
     return this.requestFrame(
       requestId => ({ type: 'HEAL_CUTS', requestId }),
@@ -290,11 +298,11 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
   public setSkeletonColliders(frame: SkeletonColliderFrame | null): void {
     if (this.disposed) return;
     if (this.worker) {
-      if (frame?.surfaceContacts) {
-        this.worker.postMessage(
-          { type: 'SET_SKELETON_COLLIDERS', frame },
-          [frame.surfaceContacts.buffer as ArrayBuffer]
-        );
+      const transfers: ArrayBuffer[] = [];
+      if (frame?.surfaceContacts) transfers.push(frame.surfaceContacts.buffer as ArrayBuffer);
+      if (frame?.syncedPositions) transfers.push(frame.syncedPositions.buffer as ArrayBuffer);
+      if (transfers.length > 0) {
+        this.worker.postMessage({ type: 'SET_SKELETON_COLLIDERS', frame }, transfers);
       } else {
         this.worker.postMessage({ type: 'SET_SKELETON_COLLIDERS', frame });
       }

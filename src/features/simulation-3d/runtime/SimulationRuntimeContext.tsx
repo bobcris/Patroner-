@@ -21,6 +21,7 @@ import {
   DEFAULT_AVATAR_RIG_JOINTS,
   DEFAULT_FABRIC_PHYSICS_OVERRIDE,
   DEFAULT_GARMENT_CONSTRUCTION,
+  DEFAULT_GARMENT_MODULAR_DESIGN,
   DEFAULT_PHYSICS_ENVIRONMENT,
   DEFAULT_WIND_CONFIG,
   type AvatarDisplayStyle,
@@ -35,6 +36,8 @@ import {
   type ClothPin,
   type ClothTack,
   type ClothTrimAttachment,
+  type CutoutPunchStroke,
+  type CutoutShapeId,
   type DartPinchStroke,
   type ElasticGatherStroke,
   type ExtendedAvatarPoseId,
@@ -42,8 +45,10 @@ import {
   type FoldCreaseStroke,
   type GarmentAppearanceOptions,
   type GarmentConstructionOverride,
+  type GarmentModularDesign,
   type GarmentPanelDescriptor,
   type HemSculptStroke,
+  type MotifUvStamp,
   type PaintBrushMode,
   type PaintUvStroke,
   type ParticleDistanceMm,
@@ -55,7 +60,10 @@ import {
   type RiggedAvatarPresetId,
   type RiggedAvatarRuntimeStatus,
   type RuffleGrowStroke,
+  type SavedDesignLook,
   type SceneVisibilityFlags,
+  type SeamDrawStyle,
+  type SeamUvStroke,
   type SimulationCameraPreset,
   type SimulationConfig,
   type SimulationFrameOutput,
@@ -65,6 +73,7 @@ import {
   type SimulationStudioTool,
   type SimulationVisualizationMode,
   type SmockSculptStroke,
+  type StampMotifId,
   type SteamBrushStroke,
   type SurfaceTapeMeasure,
   type TrimHardwareKind,
@@ -116,6 +125,14 @@ export interface SimulationRuntimeContextValue {
   readonly dartDepth: number;
   readonly hemSculptDelta: number;
   readonly smockPattern: 'honeycomb' | 'accordion' | 'box-pleat';
+  readonly cutoutShape: CutoutShapeId;
+  readonly seamDrawStyle: SeamDrawStyle;
+  readonly seamDrawColorHex: string;
+  readonly stampMotif: StampMotifId;
+  readonly stampColorHex: string;
+  readonly stampRotationDeg: number;
+  readonly customStampDataUrl: string | null;
+  readonly savedLooks: readonly SavedDesignLook[];
   readonly avatarMorph: AvatarMorphOverride;
   readonly poseId: ExtendedAvatarPoseId;
   readonly riggedAvatarPreset: RiggedAvatarPresetId;
@@ -164,6 +181,8 @@ export interface SimulationRuntimeContextValue {
   readonly updatePhysicsOverride: (patch: Partial<FabricPhysicsOverride>) => void;
   readonly resetPhysicsOverride: () => void;
   readonly updateConstruction: (patch: Partial<GarmentConstructionOverride>) => void;
+  readonly updateModularDesign: (patch: Partial<GarmentModularDesign>) => void;
+  readonly resetModularDesign: () => void;
   readonly resetConstruction: () => void;
   readonly updatePhysicsEnv: (patch: Partial<PhysicsEnvironmentConfig>) => void;
   readonly triggerTwirl: (angularVelocityRadSec?: number) => void;
@@ -187,6 +206,13 @@ export interface SimulationRuntimeContextValue {
   readonly setDartDepth: (depth: number) => void;
   readonly setHemSculptDelta: (deltaM: number) => void;
   readonly setSmockPattern: (pattern: 'honeycomb' | 'accordion' | 'box-pleat') => void;
+  readonly setCutoutShape: (shape: CutoutShapeId) => void;
+  readonly setSeamDrawStyle: (style: SeamDrawStyle) => void;
+  readonly setSeamDrawColorHex: (hex: string) => void;
+  readonly setStampMotif: (motif: StampMotifId) => void;
+  readonly setStampColorHex: (hex: string) => void;
+  readonly setStampRotationDeg: (deg: number) => void;
+  readonly uploadCustomStampFile: (file: File) => void;
   readonly updateAvatarMorph: (patch: Partial<AvatarMorphOverride>) => void;
   readonly resetAvatarMorph: () => void;
   readonly setPoseId: (poseId: ExtendedAvatarPoseId) => void;
@@ -207,6 +233,7 @@ export interface SimulationRuntimeContextValue {
   readonly removeTack: (tackId: string) => void;
   readonly clearTacks: () => void;
   readonly addTrimAtVertex: (vertexIndex: number, pieceId?: string) => void;
+  readonly placeAutoTrimRow: (kind: 'button-placket' | 'waist-studs') => void;
   readonly clearTrims: () => void;
   readonly handleMeasureVertexClick: (vertexIndex: number) => void;
   readonly clearTapeMeasures: () => void;
@@ -221,6 +248,7 @@ export interface SimulationRuntimeContextValue {
   readonly applyElasticStroke: (stroke: ElasticGatherStroke) => void;
   readonly applyFoldStroke: (stroke: FoldCreaseStroke) => void;
   readonly applyCutStroke: (stroke: ClothCutStroke) => void;
+  readonly applyCutoutStroke: (stroke: CutoutPunchStroke) => void;
   readonly healCuts: () => void;
   readonly applyRuffleStroke: (stroke: RuffleGrowStroke) => void;
   readonly applyPuffStroke: (stroke: PuffInflateStroke) => void;
@@ -231,7 +259,12 @@ export interface SimulationRuntimeContextValue {
   readonly applySmockStroke: (stroke: SmockSculptStroke) => void;
   readonly autoFitGarment: () => void;
   readonly applyPaintUvStroke: (stroke: PaintUvStroke) => void;
+  readonly applySeamUvStroke: (stroke: SeamUvStroke) => void;
+  readonly applyMotifUvStamp: (stamp: MotifUvStamp) => void;
   readonly clearPaintLayer: () => void;
+  readonly saveCurrentLook: (name?: string) => void;
+  readonly applySavedLook: (lookId: string) => void;
+  readonly deleteSavedLook: (lookId: string) => void;
   readonly saveVisualSnapshot: () => void;
   readonly clearVisualSnapshots: () => void;
   readonly toggleSceneFlag: (
@@ -252,6 +285,10 @@ export interface SimulationRuntimeContextValue {
   readonly captureSnapshot: () => string | null;
   readonly exportOBJ: () => string | null;
   readonly exportGLB: () => Promise<Blob | null>;
+  readonly exportTexturePng: () => string | null;
+  readonly downloadGarmentObj: () => void;
+  readonly downloadGarmentGlb: () => void;
+  readonly downloadTexturePng: () => void;
   readonly attachRenderer: (renderer: RendererPort | null) => void;
   readonly setRendererCapabilities: (report: RendererCapabilityReport) => void;
 }
@@ -306,6 +343,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const lastStepTimestampRef = useRef<number>(0);
   const frameSamplesRef = useRef<number[]>([]);
   const latestPositionsRef = useRef<Float32Array | null>(null);
+  const lastCorrectedPositionsRef = useRef<Float32Array | null>(null);
+  const activeIndicesRef = useRef<Uint32Array | null>(null);
   const riggedAvatarPresetRef = useRef<RiggedAvatarPresetId>('rpm-female');
 
   const [isRunning, setIsRunningState] = useState(false);
@@ -353,6 +392,14 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const [dartDepth, setDartDepth] = useState<number>(0.24);
   const [hemSculptDelta, setHemSculptDelta] = useState<number>(0.08);
   const [smockPattern, setSmockPattern] = useState<'honeycomb' | 'accordion' | 'box-pleat'>('honeycomb');
+  const [cutoutShape, setCutoutShape] = useState<CutoutShapeId>('oval');
+  const [seamDrawStyle, setSeamDrawStyle] = useState<SeamDrawStyle>('gold-piping');
+  const [seamDrawColorHex, setSeamDrawColorHex] = useState<string>('#D4AF37');
+  const [stampMotif, setStampMotif] = useState<StampMotifId>('atelier-crest');
+  const [stampColorHex, setStampColorHex] = useState<string>('#D4AF37');
+  const [stampRotationDeg, setStampRotationDeg] = useState<number>(0);
+  const [customStampDataUrl, setCustomStampDataUrl] = useState<string | null>(null);
+  const [savedLooks, setSavedLooks] = useState<readonly SavedDesignLook[]>([]);
   const [avatarMorph, setAvatarMorph] = useState<AvatarMorphOverride>({
     ...DEFAULT_AVATAR_MORPH_OVERRIDE
   });
@@ -455,7 +502,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
   const currentSpecRev = currentSpec.specificationRevisionId ?? `v${currentSpec.version}`;
   const currentMeasSig = `${effectiveMeasurements.bust}-${effectiveMeasurements.waist}-${effectiveMeasurements.lowHip}-${effectiveMeasurements.skirtLength}`;
-  const constructionGeoSig = `${construction.archetype}:${construction.hemDeltaCm}:${construction.flareScale}:${construction.pleatDepth}:${construction.fitEaseCm ?? 0}`;
+  const modSig = construction.modularDesign?.enabled
+    ? `mod:${construction.modularDesign.neckline}:${construction.modularDesign.backCut}:${construction.modularDesign.waistline}:${construction.modularDesign.skirtCut}:${construction.modularDesign.hemline}:${construction.modularDesign.sideSlitRatio}`
+    : 'mod:off';
+  const constructionGeoSig = `${construction.archetype}:${construction.hemDeltaCm}:${construction.flareScale}:${construction.pleatDepth}:${construction.fitEaseCm ?? 0}:${modSig}`;
   const currentProposalKey = proposalSummary?.summary
     ? `${proposalSummary.summary.totalActiveOps}:${proposalSummary.summary.editedPieceCodes.join(',')}`
     : 'none';
@@ -552,6 +602,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     solver.setWalkCycle(walkCycleActive || poseId === 'CATWALK_WALK');
 
     let readyFrame = initialFrame;
+    if (readyFrame.indices) {
+      activeIndicesRef.current = readyFrame.indices;
+    }
+    lastCorrectedPositionsRef.current = null;
     const renderer = rendererRef.current;
     if (renderer && riggedAvatarPresetRef.current !== 'dress-form' && !arrangedExploded) {
       const skelFrame = renderer.getSkeletonColliderFrame(readyFrame.positions);
@@ -562,7 +616,14 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           readyFrame = { ...readyFrame, ...settled, indices: readyFrame.indices, uvs: readyFrame.uvs, seamEdges: readyFrame.seamEdges, sewingThreadEdges: readyFrame.sewingThreadEdges, panels: readyFrame.panels };
         }
       }
-      renderer.projectClothOutsideAvatarSurface(readyFrame.positions, 0.0065);
+      const nProj = renderer.projectClothOutsideAvatarSurface(
+        readyFrame.positions,
+        0.0085,
+        activeIndicesRef.current
+      );
+      if (nProj > 0) {
+        lastCorrectedPositionsRef.current = new Float32Array(readyFrame.positions);
+      }
     }
 
     latestPositionsRef.current = readyFrame.positions;
@@ -686,6 +747,35 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     });
   }, []);
 
+  const updateModularDesign = useCallback((patch: Partial<GarmentModularDesign>) => {
+    setConstruction(prev => {
+      const curMod = prev.modularDesign ?? DEFAULT_GARMENT_MODULAR_DESIGN;
+      const nextMod: GarmentModularDesign = {
+        ...curMod,
+        ...patch,
+        enabled: patch.enabled ?? true
+      };
+      const next: GarmentConstructionOverride = {
+        ...prev,
+        modularDesign: nextMod
+      };
+      setArrangedExploded(false);
+      solverRef.current?.updateConstruction(next);
+      return next;
+    });
+  }, []);
+
+  const resetModularDesign = useCallback(() => {
+    setConstruction(prev => {
+      const next: GarmentConstructionOverride = {
+        ...prev,
+        modularDesign: { ...DEFAULT_GARMENT_MODULAR_DESIGN }
+      };
+      solverRef.current?.updateConstruction(next);
+      return next;
+    });
+  }, []);
+
   const resetConstruction = useCallback(() => {
     const fresh = { ...DEFAULT_GARMENT_CONSTRUCTION };
     setConstruction(fresh);
@@ -706,17 +796,36 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         : 1 / 60;
     lastStepTimestampRef.current = now;
 
-    // Stream exact live three-mesh-bvh surface contacts, 3D bone anchors & inner capsules into Worker
-    const skelFrame = rendererRef.current?.getSkeletonColliderFrame(latestPositionsRef.current) ?? null;
+    // Stream exact live three-mesh-bvh surface contacts, calibrated tapered capsules,
+    // inertial pelvis frame delta, AND closed-loop BVH-corrected vertex positions into Worker
+    const rawSkel = rendererRef.current?.getSkeletonColliderFrame(latestPositionsRef.current) ?? null;
+    let skelFrame = rawSkel;
+    if (rawSkel && lastCorrectedPositionsRef.current) {
+      skelFrame = {
+        ...rawSkel,
+        syncedPositions: lastCorrectedPositionsRef.current
+      };
+      lastCorrectedPositionsRef.current = null;
+    }
     solver.setSkeletonColliders(skelFrame);
 
     void solver.step(revId, dtSec).then(frame => {
       stepInFlightRef.current = false;
       if (!frame || activeRevisionRef.current !== revId) return;
 
+      if (frame.indices) {
+        activeIndicesRef.current = frame.indices;
+      }
       const renderer = rendererRef.current;
       if (renderer && riggedAvatarPresetRef.current !== 'dress-form') {
-        renderer.projectClothOutsideAvatarSurface(frame.positions, 0.0065);
+        const nProj = renderer.projectClothOutsideAvatarSurface(
+          frame.positions,
+          0.0085,
+          activeIndicesRef.current
+        );
+        if (nProj > 0) {
+          lastCorrectedPositionsRef.current = new Float32Array(frame.positions);
+        }
       }
       latestPositionsRef.current = frame.positions;
 
@@ -873,7 +982,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       tool !== 'ruffle' &&
       tool !== 'puff' &&
       tool !== 'wet' &&
-      tool !== 'blower'
+      tool !== 'blower' &&
+      tool !== 'cutout' &&
+      tool !== 'seam-draw' &&
+      tool !== 'stamp'
     ) {
       rendererRef.current?.setBrushPreview(null);
     }
@@ -989,7 +1101,15 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
             panels: draftedFrame.panels
           }
         : draftedFrame;
-      renderer.projectClothOutsideAvatarSurface(finalFrame.positions, 0.0065);
+      if (finalFrame.indices) {
+        activeIndicesRef.current = finalFrame.indices;
+      }
+      const nProj = renderer.projectClothOutsideAvatarSurface(
+        finalFrame.positions,
+        0.0085,
+        activeIndicesRef.current
+      );
+      lastCorrectedPositionsRef.current = nProj > 0 ? new Float32Array(finalFrame.positions) : null;
       latestPositionsRef.current = finalFrame.positions;
       setLatestFrame(finalFrame);
       setMetrics(finalFrame.metrics);
@@ -1232,6 +1352,89 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     [activeTrimKind, latestFrame?.positions, latestFrame?.normals]
   );
 
+  const placeAutoTrimRow = useCallback(
+    (kind: 'button-placket' | 'waist-studs') => {
+      const pos = latestFrame?.positions;
+      if (!pos || pos.length < 30) return;
+      const nVerts = pos.length / 3;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (let i = 0; i < nVerts; i++) {
+        const y = pos[i * 3 + 1];
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      const spanY = Math.max(0.2, maxY - minY);
+      const chosenVerts: number[] = [];
+
+      if (kind === 'button-placket') {
+        // 6 evenly spaced front-center (+Z, X≈0) buttons down bodice/skirt placket
+        const count = 6;
+        for (let k = 0; k < count; k++) {
+          const targetY = maxY - spanY * (0.1 + (k / (count - 1)) * 0.62);
+          let bestIdx = -1;
+          let bestScore = Infinity;
+          for (let i = 0; i < nVerts; i++) {
+            const x = pos[i * 3];
+            const y = pos[i * 3 + 1];
+            const z = pos[i * 3 + 2];
+            if (z <= 0) continue; // front only
+            const score = Math.abs(x) * 2.4 + Math.abs(y - targetY) * 1.8;
+            if (score < bestScore) {
+              bestScore = score;
+              bestIdx = i;
+            }
+          }
+          if (bestIdx >= 0 && !chosenVerts.includes(bestIdx)) {
+            chosenVerts.push(bestIdx);
+          }
+        }
+      } else {
+        // 12 evenly spaced circumferential waist studs around waist height
+        const targetY = maxY - spanY * 0.28;
+        const count = 12;
+        for (let k = 0; k < count; k++) {
+          const targetTheta = (k / count) * Math.PI * 2;
+          let bestIdx = -1;
+          let bestScore = Infinity;
+          for (let i = 0; i < nVerts; i++) {
+            const x = pos[i * 3];
+            const y = pos[i * 3 + 1];
+            const z = pos[i * 3 + 2];
+            let dTheta = Math.atan2(x, z) - targetTheta;
+            while (dTheta > Math.PI) dTheta -= Math.PI * 2;
+            while (dTheta < -Math.PI) dTheta += Math.PI * 2;
+            const score = Math.abs(dTheta) * 0.25 + Math.abs(y - targetY) * 2.2;
+            if (score < bestScore) {
+              bestScore = score;
+              bestIdx = i;
+            }
+          }
+          if (bestIdx >= 0 && !chosenVerts.includes(bestIdx)) {
+            chosenVerts.push(bestIdx);
+          }
+        }
+      }
+
+      const hwKind: TrimHardwareKind =
+        kind === 'button-placket' ? activeTrimKind : 'pearl-stud';
+      setTrims(prev => {
+        const added: ClothTrimAttachment[] = chosenVerts.map((vIdx, idx) => ({
+          id: `trim-row-${Date.now().toString(36)}-${idx}`,
+          kind: hwKind,
+          vertexIndex: vIdx,
+          pieceId: 'panel-1',
+          scale: kind === 'waist-studs' ? 0.92 : 1.05,
+          label: `${kind === 'button-placket' ? 'Placket' : 'Waist Stud'} #${idx + 1}`
+        }));
+        const next = [...prev, ...added];
+        rendererRef.current?.setTrims(next, latestFrame?.positions, latestFrame?.normals);
+        return next;
+      });
+    },
+    [activeTrimKind, latestFrame?.positions, latestFrame?.normals]
+  );
+
   const clearTrims = useCallback(() => {
     setTrims([]);
     rendererRef.current?.setTrims([]);
@@ -1351,6 +1554,21 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     (stroke: ClothCutStroke) => {
       void solverRef.current?.applyCutStroke(stroke).then(frame => {
         if (!frame) return;
+        if (frame.indices) activeIndicesRef.current = frame.indices;
+        setLatestFrame(frame);
+        setMetrics(frame.metrics);
+        rendererRef.current?.updateGarmentMesh(frame, selectedFabric, appearanceRef.current);
+      });
+      if (!isRunningRef.current) setIsRunning(true);
+    },
+    [selectedFabric, setIsRunning]
+  );
+
+  const applyCutoutStroke = useCallback(
+    (stroke: CutoutPunchStroke) => {
+      void solverRef.current?.applyCutoutStroke(stroke).then(frame => {
+        if (!frame) return;
+        if (frame.indices) activeIndicesRef.current = frame.indices;
         setLatestFrame(frame);
         setMetrics(frame.metrics);
         rendererRef.current?.updateGarmentMesh(frame, selectedFabric, appearanceRef.current);
@@ -1363,6 +1581,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const healCuts = useCallback(() => {
     void solverRef.current?.healCuts().then(frame => {
       if (!frame) return;
+      if (frame.indices) activeIndicesRef.current = frame.indices;
       setLatestFrame(frame);
       setMetrics(frame.metrics);
       rendererRef.current?.updateGarmentMesh(frame, selectedFabric, appearanceRef.current);
@@ -1446,6 +1665,26 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     rendererRef.current?.applyPaintUvStroke(stroke);
   }, []);
 
+  const applySeamUvStroke = useCallback((stroke: SeamUvStroke) => {
+    rendererRef.current?.applySeamUvStroke(stroke);
+  }, []);
+
+  const applyMotifUvStamp = useCallback((stamp: MotifUvStamp) => {
+    rendererRef.current?.applyMotifUvStamp(stamp);
+  }, []);
+
+  const uploadCustomStampFile = useCallback((file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : null;
+      if (!dataUrl) return;
+      setCustomStampDataUrl(dataUrl);
+      setStampMotif('custom-image');
+      rendererRef.current?.setCustomStampDataUrl(dataUrl);
+    };
+    reader.readAsDataURL(file);
+  }, []);
+
   const clearPaintLayer = useCallback(() => {
     rendererRef.current?.clearPaintLayer();
   }, []);
@@ -1520,6 +1759,57 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     setCinchBelts([]);
     solverRef.current?.setCinchBelts([]);
     rendererRef.current?.setCinchBelts([]);
+  }, []);
+
+  const saveCurrentLook = useCallback(
+    (customName?: string) => {
+      const thumb = rendererRef.current?.captureSnapshotDataUrl() ?? null;
+      setSavedLooks(prev => {
+        const nextIndex = prev.length + 1;
+        const label =
+          customName?.trim() ||
+          `${construction.modularDesign?.enabled ? construction.modularDesign.skirtCut : construction.archetype} #${nextIndex}`;
+        const look: SavedDesignLook = {
+          id: `look-${Date.now().toString(36)}-${nextIndex}`,
+          name: label,
+          createdAt: Date.now(),
+          fabricId: selectedFabricId,
+          physicsOverride: { ...physicsOverride },
+          construction: {
+            ...construction,
+            modularDesign: construction.modularDesign ? { ...construction.modularDesign } : undefined
+          },
+          thumbnailDataUrl: thumb
+        };
+        return [look, ...prev].slice(0, 8);
+      });
+    },
+    [construction, physicsOverride, selectedFabricId]
+  );
+
+  const applySavedLook = useCallback(
+    (lookId: string) => {
+      const found = savedLooks.find(l => l.id === lookId);
+      if (!found) return;
+      setSelectedFabricIdState(found.fabricId);
+      const fabricObj =
+        ENHANCED_PRESET_FABRICS.find(f => f.id === found.fabricId) ?? ENHANCED_PRESET_FABRICS[0];
+      setPhysicsOverride({ ...found.physicsOverride });
+      solverRef.current?.updateFabric(fabricObj, found.physicsOverride);
+      const nextCons: GarmentConstructionOverride = {
+        ...found.construction,
+        modularDesign: found.construction.modularDesign
+          ? { ...found.construction.modularDesign }
+          : undefined
+      };
+      setConstruction(nextCons);
+      solverRef.current?.updateConstruction(nextCons);
+    },
+    [savedLooks]
+  );
+
+  const deleteSavedLook = useCallback((lookId: string) => {
+    setSavedLooks(prev => prev.filter(l => l.id !== lookId));
   }, []);
 
   const saveVisualSnapshot = useCallback(() => {
@@ -1606,6 +1896,45 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
   const exportGLB = useCallback(() => {
     return rendererRef.current?.exportGarmentGLB() ?? Promise.resolve(null);
+  }, []);
+
+  const exportTexturePng = useCallback(() => {
+    return rendererRef.current?.exportPaintTextureDataUrl() ?? null;
+  }, []);
+
+  const triggerDownloadBlob = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const downloadGarmentObj = useCallback(() => {
+    const obj = rendererRef.current?.exportGarmentOBJ();
+    if (!obj) return;
+    triggerDownloadBlob(new Blob([obj], { type: 'text/plain;charset=utf-8' }), 'patroner-garment.obj');
+  }, []);
+
+  const downloadGarmentGlb = useCallback(() => {
+    void rendererRef.current?.exportGarmentGLB().then(blob => {
+      if (!blob) return;
+      triggerDownloadBlob(blob, 'patroner-garment.glb');
+    });
+  }, []);
+
+  const downloadTexturePng = useCallback(() => {
+    const dataUrl = rendererRef.current?.exportPaintTextureDataUrl();
+    if (!dataUrl) return;
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = 'patroner-garment-uv.png';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
   }, []);
 
   const attachRenderer = useCallback(
@@ -1721,6 +2050,14 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       dartDepth,
       hemSculptDelta,
       smockPattern,
+      cutoutShape,
+      seamDrawStyle,
+      seamDrawColorHex,
+      stampMotif,
+      stampColorHex,
+      stampRotationDeg,
+      customStampDataUrl,
+      savedLooks,
       avatarMorph,
       poseId,
       riggedAvatarPreset,
@@ -1768,6 +2105,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       updatePhysicsOverride,
       resetPhysicsOverride,
       updateConstruction,
+      updateModularDesign,
+      resetModularDesign,
       resetConstruction,
       updatePhysicsEnv,
       triggerTwirl,
@@ -1791,6 +2130,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setDartDepth,
       setHemSculptDelta,
       setSmockPattern,
+      setCutoutShape,
+      setSeamDrawStyle,
+      setSeamDrawColorHex,
+      setStampMotif,
+      setStampColorHex,
+      setStampRotationDeg,
+      uploadCustomStampFile,
       updateAvatarMorph,
       resetAvatarMorph,
       setPoseId,
@@ -1811,6 +2157,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       removeTack,
       clearTacks,
       addTrimAtVertex,
+      placeAutoTrimRow,
       clearTrims,
       handleMeasureVertexClick,
       clearTapeMeasures,
@@ -1825,6 +2172,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       applyElasticStroke,
       applyFoldStroke,
       applyCutStroke,
+      applyCutoutStroke,
       healCuts,
       applyRuffleStroke,
       applyPuffStroke,
@@ -1835,7 +2183,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       applySmockStroke,
       autoFitGarment,
       applyPaintUvStroke,
+      applySeamUvStroke,
+      applyMotifUvStamp,
       clearPaintLayer,
+      saveCurrentLook,
+      applySavedLook,
+      deleteSavedLook,
       saveVisualSnapshot,
       clearVisualSnapshots,
       toggleSceneFlag,
@@ -1848,6 +2201,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       captureSnapshot,
       exportOBJ,
       exportGLB,
+      exportTexturePng,
+      downloadGarmentObj,
+      downloadGarmentGlb,
+      downloadTexturePng,
       attachRenderer,
       setRendererCapabilities: setCapabilities
     }),
@@ -1886,6 +2243,14 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       dartDepth,
       hemSculptDelta,
       smockPattern,
+      cutoutShape,
+      seamDrawStyle,
+      seamDrawColorHex,
+      stampMotif,
+      stampColorHex,
+      stampRotationDeg,
+      customStampDataUrl,
+      savedLooks,
       avatarMorph,
       poseId,
       riggedAvatarPreset,
@@ -1932,6 +2297,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       updatePhysicsOverride,
       resetPhysicsOverride,
       updateConstruction,
+      updateModularDesign,
+      resetModularDesign,
       resetConstruction,
       updatePhysicsEnv,
       triggerTwirl,
@@ -1940,6 +2307,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       toggleFrozen,
       toggleSymmetryMirror,
       toggleBlowerVortex,
+      uploadCustomStampFile,
       updateAvatarMorph,
       resetAvatarMorph,
       setPoseId,
@@ -1960,6 +2328,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       removeTack,
       clearTacks,
       addTrimAtVertex,
+      placeAutoTrimRow,
       clearTrims,
       handleMeasureVertexClick,
       clearTapeMeasures,
@@ -1974,6 +2343,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       applyElasticStroke,
       applyFoldStroke,
       applyCutStroke,
+      applyCutoutStroke,
       healCuts,
       applyRuffleStroke,
       applyPuffStroke,
@@ -1984,7 +2354,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       applySmockStroke,
       autoFitGarment,
       applyPaintUvStroke,
+      applySeamUvStroke,
+      applyMotifUvStamp,
       clearPaintLayer,
+      saveCurrentLook,
+      applySavedLook,
+      deleteSavedLook,
       saveVisualSnapshot,
       clearVisualSnapshots,
       toggleSceneFlag,
@@ -1996,6 +2371,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       captureSnapshot,
       exportOBJ,
       exportGLB,
+      exportTexturePng,
+      downloadGarmentObj,
+      downloadGarmentGlb,
+      downloadTexturePng,
       attachRenderer
     ]
   );

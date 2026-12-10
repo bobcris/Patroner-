@@ -46,10 +46,72 @@ export type SimulationStudioTool =
   | 'dart'
   | 'hem'
   | 'smock'
+  | 'cutout'
+  | 'seam-draw'
+  | 'stamp'
   | 'trim'
   | 'measure';
 
 export type PaintBrushMode = 'ink' | 'gold-foil' | 'splatter' | 'eraser';
+
+export type CutoutShapeId = 'oval' | 'diamond' | 'keyhole' | 'slash';
+
+export type SeamDrawStyle = 'topstitch' | 'gold-piping' | 'double-seam' | 'embroidery';
+
+export type StampMotifId =
+  | 'atelier-crest'
+  | 'botanical-rose'
+  | 'art-deco-fan'
+  | 'starburst'
+  | 'baroque-scroll'
+  | 'custom-image';
+
+export type NecklineCutId =
+  | 'default'
+  | 'strapless'
+  | 'sweetheart'
+  | 'v-neck'
+  | 'boat'
+  | 'square'
+  | 'halter'
+  | 'one-shoulder';
+
+export type BackCutId = 'full' | 'scoop' | 'deep-v' | 'open-keyhole';
+
+export type WaistlineStyleId = 'natural' | 'empire' | 'drop-basque' | 'corset-cinch';
+
+export type SkirtCutId =
+  | 'default'
+  | 'pencil'
+  | 'a-line'
+  | 'sunburst'
+  | 'mermaid'
+  | 'pleated'
+  | 'tiered'
+  | 'crinoline';
+
+export type HemlineCutId = 'level' | 'high-low' | 'asym-slash' | 'handkerchief' | 'scalloped';
+
+export interface GarmentModularDesign {
+  readonly enabled: boolean;
+  readonly neckline: NecklineCutId;
+  readonly backCut: BackCutId;
+  readonly waistline: WaistlineStyleId;
+  readonly skirtCut: SkirtCutId;
+  readonly hemline: HemlineCutId;
+  /** Thigh side-slit height (0..0.75 of skirt length) */
+  readonly sideSlitRatio: number;
+}
+
+export const DEFAULT_GARMENT_MODULAR_DESIGN: GarmentModularDesign = {
+  enabled: false,
+  neckline: 'default',
+  backCut: 'full',
+  waistline: 'natural',
+  skirtCut: 'default',
+  hemline: 'level',
+  sideSlitRatio: 0
+};
 
 export type GravityEnvironmentId = 'earth' | 'moon' | 'zero-g' | 'heavy' | 'underwater';
 
@@ -141,6 +203,8 @@ export interface SkeletonColliderCapsule {
   readonly by: number;
   readonly bz: number;
   readonly radius: number;
+  /** Optional tapered end radius at point B (meters) for anatomically accurate thigh/calf/torso volumes */
+  readonly radiusB?: number;
   readonly kind?: 'torso' | 'leg' | 'arm';
 }
 
@@ -218,6 +282,15 @@ export interface SkeletonColliderFrame {
    * When normal length is 0, no avatar triangle is within proximity search radius.
    */
   readonly surfaceContacts?: Float32Array;
+  /** Frame-to-frame pelvis translation delta (meters) for inertial skinning follow-through */
+  readonly pelvisFrameDelta?: readonly [number, number, number];
+  /** Frame-to-frame pelvis yaw rotation delta (radians) for inertial turn follow-through */
+  readonly pelvisYawDelta?: number;
+  /**
+   * Closed-loop BVH + triangle-midpoint corrected cloth vertex positions synced back from the
+   * main thread so the XPBD worker never drifts inside fast-moving limbs.
+   */
+  readonly syncedPositions?: Float32Array;
 }
 
 export interface RiggedAvatarRuntimeStatus {
@@ -418,6 +491,39 @@ export interface SmockSculptStroke {
   readonly mirrorX?: boolean;
 }
 
+export interface CutoutPunchStroke {
+  readonly center: readonly [number, number, number];
+  readonly radiusM: number;
+  readonly shape: CutoutShapeId;
+  readonly mirrorX?: boolean;
+}
+
+export interface SeamUvStroke {
+  readonly uv: readonly [number, number];
+  readonly prevUv?: readonly [number, number];
+  readonly style: SeamDrawStyle;
+  readonly colorHex: string;
+  readonly widthPx: number;
+}
+
+export interface MotifUvStamp {
+  readonly uv: readonly [number, number];
+  readonly motif: StampMotifId;
+  readonly colorHex: string;
+  readonly sizePx: number;
+  readonly rotationDeg: number;
+}
+
+export interface SavedDesignLook {
+  readonly id: string;
+  readonly name: string;
+  readonly createdAt: number;
+  readonly fabricId: string;
+  readonly physicsOverride: FabricPhysicsOverride;
+  readonly construction: GarmentConstructionOverride;
+  readonly thumbnailDataUrl?: string | null;
+}
+
 export interface GarmentConstructionOverride {
   readonly archetype: GarmentArchetypeId;
   /** Hem length offset in cm (-18..+24) */
@@ -432,6 +538,8 @@ export interface GarmentConstructionOverride {
   readonly selfCollision: boolean;
   /** Live tailoring ease adjustment in cm (-2.5 tight bodycon .. +8.0 relaxed drape) */
   readonly fitEaseCm?: number;
+  /** Modular Couture Garment Builder overrides (neckline, back cut, waist, skirt, hem, slit) */
+  readonly modularDesign?: GarmentModularDesign;
 }
 
 export interface FabricPhysicsOverride {
@@ -620,6 +728,7 @@ export interface ClothSolverPort {
   applyDartStroke(stroke: DartPinchStroke): void;
   applyHemSculptStroke(stroke: HemSculptStroke): void;
   applySmockStroke(stroke: SmockSculptStroke): void;
+  applyCutoutStroke(stroke: CutoutPunchStroke): Promise<SimulationFrameOutput | null>;
   cutAlongVertices(vertexIndices: readonly number[], radiusM?: number): Promise<SimulationFrameOutput | null>;
   gatherAlongVertices(vertexIndices: readonly number[], ratio?: number): void;
   setStrengthen(active: boolean): void;
@@ -693,7 +802,11 @@ export interface RendererPort {
   setAvatarMotionTimeCallback(cb: ((normTime: number) => void) | null): void;
   getSkeletonColliderFrame(clothPositions?: Float32Array | null): SkeletonColliderFrame | null;
   getAvatarBodyProfile(): AvatarBodyProfile | null;
-  projectClothOutsideAvatarSurface(positions: Float32Array, clearanceM?: number): void;
+  projectClothOutsideAvatarSurface(
+    positions: Float32Array,
+    clearanceM?: number,
+    indices?: Uint32Array | null
+  ): number;
   setVisualizationMode(mode: SimulationVisualizationMode): void;
   setLightingPreset(preset: SimulationLightingPreset): void;
   setTurntableEnabled(enabled: boolean): void;
@@ -707,6 +820,10 @@ export interface RendererPort {
   setCinchBelts(belts: readonly CinchBeltConstraint[], measurements?: BodyMeasurements): void;
   setCutPreviewLine(start: readonly [number, number, number] | null, end?: readonly [number, number, number] | null): void;
   applyPaintUvStroke(stroke: PaintUvStroke): void;
+  applySeamUvStroke(stroke: SeamUvStroke): void;
+  applyMotifUvStamp(stamp: MotifUvStamp): void;
+  setCustomStampDataUrl(dataUrl: string | null): void;
+  exportPaintTextureDataUrl(): string | null;
   clearPaintLayer(): void;
   setBrushPreview(point: readonly [number, number, number] | null, radiusM?: number, colorHex?: string): void;
   setSelectedPieceId(pieceId: string | null): void;

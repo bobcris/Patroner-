@@ -41,8 +41,14 @@ function getBrushRingColor(tool: SimulationStudioTool): string {
   switch (tool) {
     case 'cut':
       return '#F43F5E';
+    case 'cutout':
+      return '#F43F5E';
     case 'paint':
       return '#D97706';
+    case 'seam-draw':
+      return '#D97706';
+    case 'stamp':
+      return '#9333EA';
     case 'chalk':
       return '#38BDF8';
     case 'ruffle':
@@ -97,6 +103,10 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
     const paintingActiveRef = useRef(false);
     const prevPaintUvRef = useRef<readonly [number, number] | null>(null);
     const prevPaintMirrorUvRef = useRef<readonly [number, number] | null>(null);
+
+    const seamDrawingActiveRef = useRef(false);
+    const prevSeamUvRef = useRef<readonly [number, number] | null>(null);
+    const prevSeamMirrorUvRef = useRef<readonly [number, number] | null>(null);
 
     const cutStartWorldRef = useRef<readonly [number, number, number] | null>(null);
     const cutLastWorldRef = useRef<readonly [number, number, number] | null>(null);
@@ -193,8 +203,14 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           sim.setStudioTool('grab');
         } else if (k === 'x') {
           sim.setStudioTool('cut');
+        } else if (k === 'z') {
+          sim.setStudioTool('cutout');
         } else if (k === 'd') {
           sim.setStudioTool('paint');
+        } else if (k === '1') {
+          sim.setStudioTool('seam-draw');
+        } else if (k === '2') {
+          sim.setStudioTool('stamp');
         } else if (k === 'l') {
           sim.setStudioTool('chalk');
         } else if (k === 'j') {
@@ -339,6 +355,30 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
       }
     };
 
+    const drawSeamAtUv = (uv: readonly [number, number]) => {
+      const widthPx = Math.max(3, Math.round(sim.brushRadiusM * 75));
+      sim.applySeamUvStroke({
+        uv,
+        prevUv: prevSeamUvRef.current ?? undefined,
+        style: sim.seamDrawStyle,
+        colorHex: sim.seamDrawColorHex,
+        widthPx
+      });
+      prevSeamUvRef.current = uv;
+
+      if (sim.symmetryMirror) {
+        const mirrorUv: readonly [number, number] = [1 - uv[0], uv[1]];
+        sim.applySeamUvStroke({
+          uv: mirrorUv,
+          prevUv: prevSeamMirrorUvRef.current ?? undefined,
+          style: sim.seamDrawStyle,
+          colorHex: sim.seamDrawColorHex,
+          widthPx
+        });
+        prevSeamMirrorUvRef.current = mirrorUv;
+      }
+    };
+
     const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
       if (e.button !== 0) return;
@@ -375,6 +415,20 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
         return;
       }
 
+      // 2B. 3D COUTURE CUTOUT / APERTURE PUNCH
+      if (effectiveTool === 'cutout') {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        if (hit && hit.hitType === 'garment-panel') {
+          sim.applyCutoutStroke({
+            center: hit.worldPoint,
+            radiusM: Math.max(0.035, sim.brushRadiusM * 0.65),
+            shape: sim.cutoutShape,
+            mirrorX: sim.symmetryMirror
+          });
+        }
+        return;
+      }
+
       // 3. 3D UV TEXTILE PAINTING
       if (effectiveTool === 'paint') {
         const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
@@ -385,6 +439,45 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           prevPaintUvRef.current = null;
           prevPaintMirrorUvRef.current = null;
           paintAtUv(hit.uv);
+        }
+        return;
+      }
+
+      // 3B. 3D SEAM / PIPING / EMBROIDERY LINE CREATOR
+      if (effectiveTool === 'seam-draw') {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        if (hit && hit.hitType === 'garment-panel' && hit.uv) {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          adapterRef.current?.setOrbitEnabled(false);
+          seamDrawingActiveRef.current = true;
+          prevSeamUvRef.current = null;
+          prevSeamMirrorUvRef.current = null;
+          drawSeamAtUv(hit.uv);
+        }
+        return;
+      }
+
+      // 3C. 3D MOTIF & CUSTOM ARTWORK STAMP
+      if (effectiveTool === 'stamp') {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        if (hit && hit.hitType === 'garment-panel' && hit.uv) {
+          const sizePx = Math.max(36, Math.round(sim.brushRadiusM * 780));
+          sim.applyMotifUvStamp({
+            uv: hit.uv,
+            motif: sim.stampMotif,
+            colorHex: sim.stampColorHex,
+            sizePx,
+            rotationDeg: sim.stampRotationDeg
+          });
+          if (sim.symmetryMirror) {
+            sim.applyMotifUvStamp({
+              uv: [1 - hit.uv[0], hit.uv[1]],
+              motif: sim.stampMotif,
+              colorHex: sim.stampColorHex,
+              sizePx,
+              rotationDeg: -sim.stampRotationDeg
+            });
+          }
         }
         return;
       }
@@ -508,6 +601,16 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
         return;
       }
 
+      // 3B. SEAM / PIPING / EMBROIDERY LINE
+      if (seamDrawingActiveRef.current) {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        if (hit && hit.hitType === 'garment-panel' && hit.uv) {
+          drawSeamAtUv(hit.uv);
+          adapterRef.current?.setBrushPreview(hit.worldPoint, 0.025, sim.seamDrawColorHex);
+        }
+        return;
+      }
+
       // 4. CHALK
       if (chalkVertsRef.current) {
         const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
@@ -587,7 +690,10 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
       if (
         isSculptBrushTool(effectiveTool) ||
         effectiveTool === 'paint' ||
+        effectiveTool === 'seam-draw' ||
+        effectiveTool === 'stamp' ||
         effectiveTool === 'cut' ||
+        effectiveTool === 'cutout' ||
         effectiveTool === 'chalk' ||
         effectiveTool === 'blower'
       ) {
@@ -598,12 +704,20 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           if (hit && hit.hitType === 'garment-panel') {
             adapterRef.current?.setBrushPreview(
               hit.worldPoint,
-              effectiveTool === 'cut' || effectiveTool === 'chalk'
+              effectiveTool === 'cut' || effectiveTool === 'chalk' || effectiveTool === 'seam-draw'
                 ? 0.035
-                : effectiveTool === 'paint'
-                  ? Math.max(0.03, sim.brushRadiusM * 0.5)
-                  : sim.brushRadiusM,
-              effectiveTool === 'paint' ? sim.paintColorHex : getBrushRingColor(effectiveTool)
+                : effectiveTool === 'cutout'
+                  ? Math.max(0.035, sim.brushRadiusM * 0.65)
+                  : effectiveTool === 'paint' || effectiveTool === 'stamp'
+                    ? Math.max(0.03, sim.brushRadiusM * 0.5)
+                    : sim.brushRadiusM,
+              effectiveTool === 'paint'
+                ? sim.paintColorHex
+                : effectiveTool === 'seam-draw'
+                  ? sim.seamDrawColorHex
+                  : effectiveTool === 'stamp'
+                    ? sim.stampColorHex
+                    : getBrushRingColor(effectiveTool)
             );
           } else {
             adapterRef.current?.setBrushPreview(null);
@@ -659,6 +773,14 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
         paintingActiveRef.current = false;
         prevPaintUvRef.current = null;
         prevPaintMirrorUvRef.current = null;
+        releaseCaptureAndOrbit();
+        return;
+      }
+
+      if (seamDrawingActiveRef.current) {
+        seamDrawingActiveRef.current = false;
+        prevSeamUvRef.current = null;
+        prevSeamMirrorUvRef.current = null;
         releaseCaptureAndOrbit();
         return;
       }

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React from 'react';
+import React, { useRef } from 'react';
 import {
   FlipHorizontal2,
   Paintbrush,
@@ -18,9 +18,16 @@ import {
   Tornado,
   Droplets,
   CircleDot,
-  Waves
+  Waves,
+  Upload
 } from 'lucide-react';
-import type { PaintBrushMode, SimulationStudioTool } from './ports/simulation-ports';
+import type {
+  CutoutShapeId,
+  PaintBrushMode,
+  SeamDrawStyle,
+  SimulationStudioTool,
+  StampMotifId
+} from './ports/simulation-ports';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
 
 const PAINT_SWATCHES: readonly string[] = [
@@ -36,6 +43,31 @@ const PAINT_SWATCHES: readonly string[] = [
 
 const CHALK_SWATCHES: readonly string[] = ['#38BDF8', '#FACC15', '#F43F5E', '#FFFFFF'];
 
+const CUTOUT_SHAPES: ReadonlyArray<{ readonly id: CutoutShapeId; readonly label: string }> = [
+  { id: 'oval', label: 'Oval' },
+  { id: 'diamond', label: 'Diamond' },
+  { id: 'keyhole', label: 'Keyhole' },
+  { id: 'slash', label: 'Slash' }
+];
+
+const SEAM_STYLES: ReadonlyArray<{ readonly id: SeamDrawStyle; readonly label: string }> = [
+  { id: 'topstitch', label: 'Topstitch' },
+  { id: 'gold-piping', label: 'Piping' },
+  { id: 'double-seam', label: 'Double' },
+  { id: 'embroidery', label: 'Embroider' }
+];
+
+const STAMP_MOTIFS: ReadonlyArray<{
+  readonly id: Exclude<StampMotifId, 'custom-image'>;
+  readonly label: string;
+}> = [
+  { id: 'atelier-crest', label: 'Crest' },
+  { id: 'botanical-rose', label: 'Rose' },
+  { id: 'art-deco-fan', label: 'Deco' },
+  { id: 'starburst', label: 'Star' },
+  { id: 'baroque-scroll', label: 'Scroll' }
+];
+
 const PAINT_MODES: ReadonlyArray<{
   readonly id: PaintBrushMode;
   readonly label: string;
@@ -49,7 +81,10 @@ const PAINT_MODES: ReadonlyArray<{
 
 const CREATIVE_BRUSH_TOOLS = new Set<SimulationStudioTool>([
   'cut',
+  'cutout',
   'paint',
+  'seam-draw',
+  'stamp',
   'chalk',
   'ruffle',
   'puff',
@@ -71,6 +106,7 @@ const CREATIVE_BRUSH_TOOLS = new Set<SimulationStudioTool>([
  */
 export const CreativeBrushBar: React.FC = React.memo(() => {
   const sim = useSimulationRuntime();
+  const stampFileInputRef = useRef<HTMLInputElement | null>(null);
   const tool = sim.studioTool;
 
   if (!CREATIVE_BRUSH_TOOLS.has(tool)) {
@@ -89,7 +125,10 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
 
   const supportsSymmetry =
     tool === 'cut' ||
+    tool === 'cutout' ||
     tool === 'paint' ||
+    tool === 'seam-draw' ||
+    tool === 'stamp' ||
     tool === 'ruffle' ||
     tool === 'puff' ||
     tool === 'wet' ||
@@ -102,7 +141,10 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
 
   const supportsRadius =
     tool === 'cut' ||
+    tool === 'cutout' ||
     tool === 'paint' ||
+    tool === 'seam-draw' ||
+    tool === 'stamp' ||
     tool === 'ruffle' ||
     tool === 'puff' ||
     tool === 'wet' ||
@@ -244,6 +286,190 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
           >
             <RotateCcw className="w-3 h-3" />
             <span>Heal Cuts</span>
+          </button>
+        </>
+      )}
+
+      {/* 3D COUTURE CUTOUT / APERTURE PUNCH CONTROLS */}
+      {tool === 'cutout' && (
+        <>
+          <div className="flex items-center gap-1">
+            {CUTOUT_SHAPES.map(shape => {
+              const active = sim.cutoutShape === shape.id;
+              return (
+                <button
+                  key={shape.id}
+                  type="button"
+                  data-testid={`sim3d-cutout-${shape.id}`}
+                  aria-pressed={active}
+                  onClick={() => sim.setCutoutShape(shape.id)}
+                  className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${
+                    active ? 'bg-rose-600 text-white border-rose-600' : tileIdleCls
+                  }`}
+                >
+                  {shape.label}
+                </button>
+              );
+            })}
+          </div>
+          <span className={`text-[10px] font-mono tabular-nums ${mutedCls}`}>
+            {sim.metrics.cutTriangleCount} cut
+          </span>
+          <button
+            type="button"
+            data-testid="sim3d-cutout-heal-btn"
+            disabled={sim.metrics.cutTriangleCount === 0}
+            onClick={sim.healCuts}
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 ${tileIdleCls}`}
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>Heal</span>
+          </button>
+        </>
+      )}
+
+      {/* 3D SEAM / PIPING / EMBROIDERY LINE CONTROLS */}
+      {tool === 'seam-draw' && (
+        <>
+          <div className="flex items-center gap-1">
+            {SEAM_STYLES.map(st => {
+              const active = sim.seamDrawStyle === st.id;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  data-testid={`sim3d-seam-style-${st.id}`}
+                  aria-pressed={active}
+                  onClick={() => sim.setSeamDrawStyle(st.id)}
+                  className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${
+                    active ? 'bg-amber-600 text-white border-amber-600' : tileIdleCls
+                  }`}
+                >
+                  {st.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-1">
+            {PAINT_SWATCHES.slice(0, 6).map(hex => {
+              const active = sim.seamDrawColorHex.toLowerCase() === hex.toLowerCase();
+              return (
+                <button
+                  key={hex}
+                  type="button"
+                  title={hex}
+                  onClick={() => sim.setSeamDrawColorHex(hex)}
+                  className={`w-4 h-4 rounded-full border cursor-pointer transition-transform ${
+                    active ? 'ring-2 ring-[#C2593F] ring-offset-1 scale-110' : 'border-black/30'
+                  }`}
+                  style={{ backgroundColor: hex }}
+                />
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            data-testid="sim3d-seam-clear-btn"
+            title="Clear Drawn Seams & Artwork"
+            onClick={sim.clearPaintLayer}
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
+          >
+            <Trash2 className="w-3 h-3" />
+            <span>Clear</span>
+          </button>
+        </>
+      )}
+
+      {/* 3D MOTIF & CUSTOM ARTWORK STAMP CONTROLS */}
+      {tool === 'stamp' && (
+        <>
+          <div className="flex items-center gap-1">
+            {STAMP_MOTIFS.map(m => {
+              const active = sim.stampMotif === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  data-testid={`sim3d-stamp-motif-${m.id}`}
+                  aria-pressed={active}
+                  onClick={() => sim.setStampMotif(m.id)}
+                  className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono cursor-pointer ${
+                    active ? 'bg-purple-600 text-white border-purple-600' : tileIdleCls
+                  }`}
+                >
+                  {m.label}
+                </button>
+              );
+            })}
+            <input
+              ref={stampFileInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={e => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  sim.uploadCustomStampFile(file);
+                  e.target.value = '';
+                }
+              }}
+            />
+            <button
+              type="button"
+              data-testid="sim3d-stamp-upload-btn"
+              aria-pressed={sim.stampMotif === 'custom-image'}
+              title="Upload Custom PNG/JPG Graphic Logo"
+              onClick={() => stampFileInputRef.current?.click()}
+              className={`h-6 px-2 rounded-xs border border-dashed text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${
+                sim.stampMotif === 'custom-image'
+                  ? 'bg-purple-600 text-white border-purple-600'
+                  : tileIdleCls
+              }`}
+            >
+              <Upload className="w-3 h-3" />
+              <span>Logo</span>
+            </button>
+          </div>
+          <div className="flex items-center gap-1">
+            {PAINT_SWATCHES.slice(0, 5).map(hex => {
+              const active = sim.stampColorHex.toLowerCase() === hex.toLowerCase();
+              return (
+                <button
+                  key={hex}
+                  type="button"
+                  title={hex}
+                  onClick={() => sim.setStampColorHex(hex)}
+                  className={`w-4 h-4 rounded-full border cursor-pointer transition-transform ${
+                    active ? 'ring-2 ring-[#C2593F] ring-offset-1 scale-110' : 'border-black/30'
+                  }`}
+                  style={{ backgroundColor: hex }}
+                />
+              );
+            })}
+          </div>
+          <label className="flex items-center gap-1" title="Stamp Rotation">
+            <input
+              type="range"
+              data-testid="sim3d-stamp-rot-slider"
+              min={-180}
+              max={180}
+              step={15}
+              value={sim.stampRotationDeg}
+              onChange={e => sim.setStampRotationDeg(Number(e.target.value))}
+              className="w-14 h-1 accent-purple-600 cursor-pointer"
+            />
+            <span className={`text-[9.5px] font-mono tabular-nums w-8 ${mutedCls}`}>
+              {sim.stampRotationDeg}°
+            </span>
+          </label>
+          <button
+            type="button"
+            data-testid="sim3d-stamp-clear-btn"
+            title="Clear Stamped Graphics"
+            onClick={sim.clearPaintLayer}
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
+          >
+            <Trash2 className="w-3 h-3" />
           </button>
         </>
       )}

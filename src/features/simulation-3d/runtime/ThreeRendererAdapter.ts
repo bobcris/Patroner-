@@ -25,6 +25,7 @@ import {
   type ExtendedAvatarPoseId,
   type GarmentAppearanceOptions,
   type GarmentPanelDescriptor,
+  type MotifUvStamp,
   type PaintUvStroke,
   type RendererCapabilityReport,
   type RendererPickHit,
@@ -32,6 +33,7 @@ import {
   type RiggedAvatarPresetId,
   type RiggedAvatarRuntimeStatus,
   type SceneVisibilityFlags,
+  type SeamUvStroke,
   type SimulationCameraPreset,
   type SimulationFrameOutput,
   type SimulationLightingPreset,
@@ -399,6 +401,7 @@ export class ThreeRendererAdapter implements RendererPort {
   private compositeTex: THREE.CanvasTexture | null = null;
   private hasPaintStrokes = false;
   private activeFabricMaps: ProceduralTextileTextures | null = null;
+  private customStampImage: HTMLImageElement | null = null;
 
   private brushRing: THREE.LineLoop | null = null;
   private brushRingMat: THREE.LineBasicMaterial | null = null;
@@ -1941,6 +1944,261 @@ export class ThreeRendererAdapter implements RendererPort {
     this.requestRender();
   }
 
+  public applySeamUvStroke(stroke: SeamUvStroke): void {
+    if (!this.paintCanvas) return;
+    const ctx = this.paintCanvas.getContext('2d');
+    if (!ctx) return;
+
+    const size = this.paintCanvas.width;
+    const x1 = Math.max(0, Math.min(1, stroke.uv[0])) * size;
+    const y1 = (1 - Math.max(0, Math.min(1, stroke.uv[1]))) * size;
+    const x0 = stroke.prevUv ? Math.max(0, Math.min(1, stroke.prevUv[0])) * size : x1;
+    const y0 = stroke.prevUv ? (1 - Math.max(0, Math.min(1, stroke.prevUv[1]))) * size : y1;
+    const segLen = Math.hypot(x1 - x0, y1 - y0);
+    if (stroke.prevUv && segLen > size * 0.35) return; // avoid seam-wrap streaks
+
+    const w = Math.max(2, Math.min(24, stroke.widthPx));
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (stroke.style === 'gold-piping') {
+      // 3D dimensional couture cord / metallic piping (shadow + body + bright specular edge)
+      ctx.strokeStyle = 'rgba(28, 22, 14, 0.55)';
+      ctx.lineWidth = w * 1.65;
+      ctx.beginPath();
+      ctx.moveTo(x0 + 1.5, y0 + 2);
+      ctx.lineTo(x1 + 1.5, y1 + 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = stroke.colorHex || '#D4AF37';
+      ctx.lineWidth = w * 1.15;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255, 248, 220, 0.85)';
+      ctx.lineWidth = Math.max(1.2, w * 0.34);
+      ctx.beginPath();
+      ctx.moveTo(x0 - 0.8, y0 - 0.8);
+      ctx.lineTo(x1 - 0.8, y1 - 0.8);
+      ctx.stroke();
+    } else if (stroke.style === 'double-seam') {
+      // Twin-needle flat-felled denim / tailoring topstitch
+      const angle = segLen > 0.5 ? Math.atan2(y1 - y0, x1 - x0) : 0;
+      const nx = -Math.sin(angle) * (w * 0.72);
+      const ny = Math.cos(angle) * (w * 0.72);
+      ctx.setLineDash([Math.max(6, w * 1.6), Math.max(4, w * 1.1)]);
+      ctx.strokeStyle = stroke.colorHex || '#E6C267';
+      ctx.lineWidth = Math.max(1.8, w * 0.42);
+      ctx.beginPath();
+      ctx.moveTo(x0 + nx, y0 + ny);
+      ctx.lineTo(x1 + nx, y1 + ny);
+      ctx.moveTo(x0 - nx, y0 - ny);
+      ctx.lineTo(x1 - nx, y1 - ny);
+      ctx.stroke();
+    } else if (stroke.style === 'embroidery') {
+      // Couture cross-stitch & scalloped botanical embroidery along stroke
+      const steps = Math.max(1, Math.ceil(segLen / Math.max(6, w * 1.5)));
+      const angle = segLen > 0.5 ? Math.atan2(y1 - y0, x1 - x0) : 0;
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      const arm = Math.max(4, w * 0.95);
+      ctx.strokeStyle = stroke.colorHex || '#C8A054';
+      ctx.lineWidth = Math.max(1.8, w * 0.36);
+      for (let s = 0; s <= steps; s++) {
+        const t = steps > 0 ? s / steps : 0;
+        const cx = x0 + (x1 - x0) * t;
+        const cy = y0 + (y1 - y0) * t;
+        // X-stitch rotated with seam tangent
+        ctx.beginPath();
+        ctx.moveTo(cx + (-cosA - sinA) * arm, cy + (-sinA + cosA) * arm);
+        ctx.lineTo(cx + (cosA + sinA) * arm, cy + (sinA - cosA) * arm);
+        ctx.moveTo(cx + (-cosA + sinA) * arm, cy + (-sinA - cosA) * arm);
+        ctx.lineTo(cx + (cosA - sinA) * arm, cy + (sinA + cosA) * arm);
+        ctx.stroke();
+      }
+    } else {
+      // Crisp single-needle contrast couture topstitching
+      ctx.setLineDash([Math.max(7, w * 1.9), Math.max(4, w * 1.15)]);
+      ctx.strokeStyle = 'rgba(20, 18, 16, 0.35)';
+      ctx.lineWidth = Math.max(2.2, w * 0.65);
+      ctx.beginPath();
+      ctx.moveTo(x0 + 1, y0 + 1.2);
+      ctx.lineTo(x1 + 1, y1 + 1.2);
+      ctx.stroke();
+
+      ctx.strokeStyle = stroke.colorHex || '#F5EFE2';
+      ctx.lineWidth = Math.max(1.8, w * 0.52);
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    this.hasPaintStrokes = true;
+    this.refreshCompositeTexture();
+    this.requestRender();
+  }
+
+  public setCustomStampDataUrl(dataUrl: string | null): void {
+    if (!dataUrl) {
+      this.customStampImage = null;
+      return;
+    }
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      this.customStampImage = img;
+    };
+    img.src = dataUrl;
+  }
+
+  public applyMotifUvStamp(stamp: MotifUvStamp): void {
+    if (!this.paintCanvas) return;
+    const ctx = this.paintCanvas.getContext('2d');
+    if (!ctx) return;
+
+    const size = this.paintCanvas.width;
+    const px = Math.max(0, Math.min(1, stamp.uv[0])) * size;
+    const py = (1 - Math.max(0, Math.min(1, stamp.uv[1]))) * size;
+    const r = Math.max(18, Math.min(260, stamp.sizePx));
+    const rad = (stamp.rotationDeg * Math.PI) / 180;
+
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(rad);
+    ctx.strokeStyle = stamp.colorHex;
+    ctx.fillStyle = stamp.colorHex;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (stamp.motif === 'custom-image' && this.customStampImage) {
+      const img = this.customStampImage;
+      const aspect = img.width > 0 && img.height > 0 ? img.width / img.height : 1;
+      const drawW = aspect >= 1 ? r * 2 : r * 2 * aspect;
+      const drawH = aspect >= 1 ? (r * 2) / aspect : r * 2;
+      ctx.drawImage(img, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+    } else if (stamp.motif === 'atelier-crest') {
+      // Haute-couture diamond crest with laurel arc and monogram needle
+      ctx.lineWidth = Math.max(2.5, r * 0.055);
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.92);
+      ctx.lineTo(r * 0.68, 0);
+      ctx.lineTo(0, r * 0.92);
+      ctx.lineTo(-r * 0.68, 0);
+      ctx.closePath();
+      ctx.stroke();
+
+      ctx.lineWidth = Math.max(1.5, r * 0.03);
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.72);
+      ctx.lineTo(r * 0.52, 0);
+      ctx.lineTo(0, r * 0.72);
+      ctx.lineTo(-r * 0.52, 0);
+      ctx.closePath();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.24, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.48);
+      ctx.lineTo(0, r * 0.48);
+      ctx.moveTo(-r * 0.34, 0);
+      ctx.lineTo(r * 0.34, 0);
+      ctx.stroke();
+    } else if (stamp.motif === 'botanical-rose') {
+      // Sculptural couture botanical bloom with layered petals & stem leaves
+      ctx.lineWidth = Math.max(2, r * 0.045);
+      for (let p = 0; p < 6; p++) {
+        const a = (p / 6) * Math.PI * 2;
+        ctx.save();
+        ctx.rotate(a);
+        ctx.beginPath();
+        ctx.ellipse(0, -r * 0.42, r * 0.24, r * 0.44, 0, 0, Math.PI * 2);
+        ctx.globalAlpha = 0.24;
+        ctx.fill();
+        ctx.globalAlpha = 0.95;
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.16, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (stamp.motif === 'art-deco-fan') {
+      // Architectural 1920s Art-Deco sunburst fan
+      ctx.lineWidth = Math.max(2, r * 0.042);
+      for (let i = -4; i <= 4; i++) {
+        const a = -Math.PI * 0.5 + (i / 4) * (Math.PI * 0.44);
+        ctx.beginPath();
+        ctx.moveTo(0, r * 0.42);
+        ctx.lineTo(Math.cos(a) * r * 0.95, r * 0.42 + Math.sin(a) * r * 0.95);
+        ctx.stroke();
+      }
+      for (const frac of [0.35, 0.65, 0.95]) {
+        ctx.beginPath();
+        ctx.arc(0, r * 0.42, r * frac, -Math.PI * 0.94, -Math.PI * 0.06);
+        ctx.stroke();
+      }
+    } else if (stamp.motif === 'starburst') {
+      // 8-point runway celestial starburst
+      ctx.beginPath();
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * Math.PI * 2 - Math.PI * 0.5;
+        const radLen = i % 2 === 0 ? r * 0.96 : r * 0.28;
+        const x = Math.cos(a) * radLen;
+        const y = Math.sin(a) * radLen;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.globalAlpha = 0.88;
+      ctx.fill();
+    } else {
+      // 'baroque-scroll' symmetrical damask flourish
+      ctx.lineWidth = Math.max(2.4, r * 0.055);
+      for (const sgn of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(0, r * 0.65);
+        ctx.bezierCurveTo(
+          sgn * r * 0.9,
+          r * 0.5,
+          sgn * r * 0.95,
+          -r * 0.45,
+          sgn * r * 0.35,
+          -r * 0.62
+        );
+        ctx.bezierCurveTo(
+          sgn * r * 0.08,
+          -r * 0.7,
+          sgn * r * 0.14,
+          -r * 0.18,
+          sgn * r * 0.42,
+          -r * 0.24
+        );
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(0, -r * 0.74, r * 0.12, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+
+    this.hasPaintStrokes = true;
+    this.refreshCompositeTexture();
+    this.requestRender();
+  }
+
+  public exportPaintTextureDataUrl(): string | null {
+    if (!this.compositeCanvas) return null;
+    this.refreshCompositeTexture();
+    return this.compositeCanvas.toDataURL('image/png');
+  }
+
   public setBrushPreview(
     point: readonly [number, number, number] | null,
     radiusM = 0.1,
@@ -2067,15 +2325,32 @@ export class ThreeRendererAdapter implements RendererPort {
   }
 
   public getSkeletonColliderFrame(clothPositions?: Float32Array | null): SkeletonColliderFrame | null {
-    return this.riggedAvatar.extractSkeletonColliders(clothPositions);
+    const skel = this.riggedAvatar.extractSkeletonColliders(clothPositions);
+    // Keep floating Arrangement Points locked to the live walking avatar pelvis & yaw
+    if (skel && this.arrangementGroup) {
+      if (skel.pelvisCenter) {
+        this.arrangementGroup.position.set(skel.pelvisCenter[0], 0, skel.pelvisCenter[2]);
+      }
+      this.arrangementGroup.rotation.y = skel.hipsYawRad;
+    }
+    return skel;
   }
 
   public getAvatarBodyProfile(): AvatarBodyProfile | null {
     return this.riggedAvatar.getBodyProfile();
   }
 
-  public projectClothOutsideAvatarSurface(positions: Float32Array, clearanceM = 0.0045): number {
-    return this.riggedAvatar.projectClothOutsideSurface(positions, clearanceM);
+  public projectClothOutsideAvatarSurface(
+    positions: Float32Array,
+    clearanceM = 0.0085,
+    indices?: Uint32Array | null
+  ): number {
+    const triIndices =
+      indices ??
+      (this.garmentGeo?.index?.array instanceof Uint32Array
+        ? this.garmentGeo.index.array
+        : null);
+    return this.riggedAvatar.projectClothOutsideSurface(positions, clearanceM, triIndices);
   }
 
   public setCameraPreset(preset: SimulationCameraPreset): void {

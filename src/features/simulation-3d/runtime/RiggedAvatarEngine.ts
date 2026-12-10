@@ -30,7 +30,7 @@ import {
   retargetAnimationClipForSkeleton,
   type BoneRestFrame
 } from './avatar-rig-math';
-import { AvatarSurfaceBVH } from './AvatarSurfaceBVH';
+import { AvatarSurfaceBVH, type CalibratedCapsuleSpec } from './AvatarSurfaceBVH';
 
 // Module-scope reusable scratch math objects (ZERO GC allocations in update loop)
 const _vecA = new THREE.Vector3();
@@ -178,10 +178,14 @@ export class RiggedAvatarEngine {
 
   private surfaceBvh: AvatarSurfaceBVH | null = null;
   private bodyProfile: AvatarBodyProfile | null = null;
+  private calibratedCapsules: readonly CalibratedCapsuleSpec[] = [];
   private surfaceDirty = true;
   private restWaistAnchor: RestBoneAnchor | null = null;
   private restBustAnchor: RestBoneAnchor | null = null;
   private restCollarAnchor: RestBoneAnchor | null = null;
+  private prevPelvisPos = new THREE.Vector3(0, 0.94, 0);
+  private prevHipsYaw = 0;
+  private hasPrevPelvis = false;
 
   private presetId: RiggedAvatarPresetId = 'rpm-female';
   private studioFinish: AvatarStudioFinishId = 'alabaster';
@@ -210,14 +214,18 @@ export class RiggedAvatarEngine {
     return this.bodyProfile;
   }
 
-  public projectClothOutsideSurface(positions: Float32Array, clearanceM = 0.0045): number {
+  public projectClothOutsideSurface(
+    positions: Float32Array,
+    clearanceM = 0.0085,
+    indices?: Uint32Array | null
+  ): number {
     if (!this.surfaceBvh || !this.currentRoot || this.presetId === 'dress-form') return 0;
     if (this.surfaceDirty) {
       this.currentRoot.updateMatrixWorld(true);
       this.surfaceBvh.updateAnimatedSurface();
       this.surfaceDirty = false;
     }
-    return this.surfaceBvh.projectClothOutsideSurface(positions, clearanceM);
+    return this.surfaceBvh.projectClothOutsideSurface(positions, clearanceM, indices);
   }
 
   public getStatus(): RiggedAvatarRuntimeStatus {
@@ -657,6 +665,8 @@ export class RiggedAvatarEngine {
           `${this.presetId}:${label}`,
           this.boneByCanonical
         );
+        this.calibratedCapsules = this.surfaceBvh.calibrateAnatomicalCapsules(this.boneByCanonical);
+        this.hasPrevPelvis = false;
 
         // Immediately restore exact animated Idle pose and refit the live BVH surface
         for (let i = 0; i < armBones.length; i++) {
@@ -673,6 +683,7 @@ export class RiggedAvatarEngine {
       } catch {
         this.surfaceBvh = null;
         this.bodyProfile = null;
+        this.calibratedCapsules = [];
       }
 
       return this.getStatus();
@@ -945,17 +956,30 @@ export class RiggedAvatarEngine {
     }
 
     const capsules: SkeletonColliderCapsule[] = [];
-    for (const pair of HUMANOID_COLLIDER_BONE_PAIRS) {
-      const bA = this.boneByCanonical.get(pair.boneA);
-      const bB = this.boneByCanonical.get(pair.boneB);
-      if (!bA || !bB) continue;
-      bA.getWorldPosition(_vecA);
-      bB.getWorldPosition(_vecB);
-      if (
-        Number.isFinite(_vecA.x) &&
-        Number.isFinite(_vecB.x) &&
-        _vecA.distanceToSquared(_vecB) > 0.0004
-      ) {
+    if (this.calibratedCapsules.length > 0) {
+      for (const spec of this.calibratedCapsules) {
+        const bA = this.boneByCanonical.get(spec.boneA);
+        const bB = this.boneByCanonical.get(spec.boneB);
+        if (!bA || !bB) continue;
+        bA.getWorldPosition(_vecA);
+        bB.getWorldPosition(_vecB);
+        if (!Number.isFinite(_vecA.x) || !Number.isFinite(_vecB.x)) continue;
+        if (_vecA.distanceToSquared(_vecB) <= 0.0004) continue;
+
+        // Apply live yaw-rotated back/vertical offset for pelvis/glute & upper-back/shoulder-blade bars
+        if (spec.backOffsetM || spec.yOffsetM) {
+          const refYaw = spec.anchorBone === 'Spine2' ? chestYaw : hipsYaw;
+          const offX = Math.sin(refYaw) * (spec.backOffsetM ?? 0);
+          const offZ = Math.cos(refYaw) * (spec.backOffsetM ?? 0);
+          const offY = spec.yOffsetM ?? 0;
+          _vecA.x += offX;
+          _vecA.y += offY;
+          _vecA.z += offZ;
+          _vecB.x += offX;
+          _vecB.y += offY;
+          _vecB.z += offZ;
+        }
+
         capsules.push({
           ax: _vecA.x,
           ay: _vecA.y,
@@ -963,11 +987,56 @@ export class RiggedAvatarEngine {
           bx: _vecB.x,
           by: _vecB.y,
           bz: _vecB.z,
-          radius: pair.radius,
-          kind: pair.kind
+          radius: spec.radiusA,
+          radiusB: spec.radiusB,
+          kind: spec.kind
         });
       }
+    } else {
+      for (const pair of HUMANOID_COLLIDER_BONE_PAIRS) {
+        const bA = this.boneByCanonical.get(pair.boneA);
+        const bB = this.boneByCanonical.get(pair.boneB);
+        if (!bA || !bB) continue;
+        bA.getWorldPosition(_vecA);
+        bB.getWorldPosition(_vecB);
+        if (
+          Number.isFinite(_vecA.x) &&
+          Number.isFinite(_vecB.x) &&
+          _vecA.distanceToSquared(_vecB) > 0.0004
+        ) {
+          capsules.push({
+            ax: _vecA.x,
+            ay: _vecA.y,
+            az: _vecA.z,
+            bx: _vecB.x,
+            by: _vecB.y,
+            bz: _vecB.z,
+            radius: pair.radius,
+            kind: pair.kind
+          });
+        }
+      }
     }
+
+    // Track frame-to-frame pelvis motion deltas for smooth inertial skinning follow-through
+    let pelvisFrameDelta: readonly [number, number, number] = [0, 0, 0];
+    let pelvisYawDelta = 0;
+    if (this.hasPrevPelvis) {
+      const fdx = pelvisCenter[0] - this.prevPelvisPos.x;
+      const fdy = pelvisCenter[1] - this.prevPelvisPos.y;
+      const fdz = pelvisCenter[2] - this.prevPelvisPos.z;
+      let dyaw = hipsYaw - this.prevHipsYaw;
+      while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+      while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+      // Guard against animation loop wrap discontinuities
+      if (Math.hypot(fdx, fdy, fdz) < 0.08 && Math.abs(dyaw) < 0.35) {
+        pelvisFrameDelta = [fdx, fdy, fdz];
+        pelvisYawDelta = dyaw;
+      }
+    }
+    this.prevPelvisPos.set(pelvisCenter[0], pelvisCenter[1], pelvisCenter[2]);
+    this.prevHipsYaw = hipsYaw;
+    this.hasPrevPelvis = true;
 
     // Refit animated three-mesh-bvh surface when skeleton moved & extract per-vertex contact planes
     let surfaceContacts: Float32Array | undefined;
@@ -977,7 +1046,7 @@ export class RiggedAvatarEngine {
         this.surfaceDirty = false;
       }
       if (clothPositions && clothPositions.length > 0) {
-        surfaceContacts = this.surfaceBvh.extractClothSurfaceContacts(clothPositions, 0.085);
+        surfaceContacts = this.surfaceBvh.extractClothSurfaceContacts(clothPositions, 0.13);
       }
     }
 
@@ -995,7 +1064,9 @@ export class RiggedAvatarEngine {
       waistAnchor: this.buildLiveBoneAnchor(this.restWaistAnchor),
       bustAnchor: this.buildLiveBoneAnchor(this.restBustAnchor),
       collarAnchor: this.buildLiveBoneAnchor(this.restCollarAnchor),
-      surfaceContacts
+      surfaceContacts,
+      pelvisFrameDelta,
+      pelvisYawDelta
     };
   }
 

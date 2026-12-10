@@ -31,7 +31,10 @@ import {
   Wind,
   Minimize2,
   ArrowUpDown,
-  Grid3x3
+  Grid3x3,
+  Aperture,
+  Spline,
+  Stamp
 } from 'lucide-react';
 import type { SimulationStudioTool } from './ports/simulation-ports';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
@@ -48,7 +51,10 @@ const CREATIVE_STUDIO_TOOLS: readonly ToolBtnSpec[] = [
   { id: 'select', label: 'Select / Orbit', hotkey: 'V', Icon: MousePointer2 },
   { id: 'grab', label: 'Grab & Pull Cloth', hotkey: 'G', Icon: Hand },
   { id: 'cut', label: '3D Scissor / Slash Cut', hotkey: 'X', Icon: Scissors, accent: 'bg-rose-600 text-white' },
+  { id: 'cutout', label: '3D Couture Cutout Punch', hotkey: 'Z', Icon: Aperture, accent: 'bg-rose-500 text-white' },
   { id: 'paint', label: '3D Paint & Gold Foil Brush', hotkey: 'D', Icon: Paintbrush, accent: 'bg-amber-600 text-white' },
+  { id: 'seam-draw', label: '3D Seam & Piping Line', hotkey: '1', Icon: Spline, accent: 'bg-amber-600 text-white' },
+  { id: 'stamp', label: '3D Motif & Artwork Stamp', hotkey: '2', Icon: Stamp, accent: 'bg-purple-600 text-white' },
   { id: 'chalk', label: '3D Tailor Chalk Style Line', hotkey: 'L', Icon: Pencil, accent: 'bg-sky-600 text-white' },
   { id: 'ruffle', label: '3D Ruffle / Flounce Grow', hotkey: 'J', Icon: Waves, accent: 'bg-fuchsia-600 text-white' },
   { id: 'puff', label: '3D Pneumatic Puff Sculpt', hotkey: 'U', Icon: Cloud, accent: 'bg-amber-500 text-neutral-950' },
@@ -90,7 +96,7 @@ export const CloStudioToolRail: React.FC = React.memo(() => {
       role="toolbar"
       aria-label="3D Couture Creative Authoring & Physics Tools"
       aria-orientation="vertical"
-      className={`pointer-events-auto absolute left-3 top-1/2 -translate-y-1/2 z-10 flex flex-col items-center gap-1 p-1 rounded-sm border shadow-sm ${surfaceCls}`}
+      className={`pointer-events-auto absolute left-3 top-[56px] z-10 flex flex-col items-center gap-1 p-1 rounded-sm border shadow-sm ${surfaceCls}`}
     >
       {/* 17 Interactive 3D Creative & Construction Tools + Symmetry Mirror (9x2 Grid) */}
       <div className="grid grid-cols-2 gap-0.5">

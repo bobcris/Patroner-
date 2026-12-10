@@ -19,6 +19,7 @@ import type {
   ClothCutStroke,
   ClothPin,
   ClothTack,
+  CutoutPunchStroke,
   DartPinchStroke,
   ElasticGatherStroke,
   FabricPhysicsOverride,
@@ -56,6 +57,7 @@ export type ClothWorkerRequest =
   | { type: 'ELASTIC_STROKE'; stroke: ElasticGatherStroke }
   | { type: 'FOLD_STROKE'; stroke: FoldCreaseStroke }
   | { type: 'CUT_STROKE'; requestId: number; stroke: ClothCutStroke }
+  | { type: 'CUTOUT_STROKE'; requestId: number; stroke: CutoutPunchStroke }
   | { type: 'HEAL_CUTS'; requestId: number }
   | { type: 'CUT_ALONG_VERTICES'; requestId: number; vertexIndices: readonly number[]; radiusM?: number }
   | { type: 'GATHER_ALONG_VERTICES'; vertexIndices: readonly number[]; ratio?: number }
@@ -185,6 +187,10 @@ self.onmessage = (event: MessageEvent<ClothWorkerRequest>) => {
     }
     case 'CUT_STROKE': {
       postFrame(msg.requestId, kernel.applyCutStroke(msg.stroke));
+      break;
+    }
+    case 'CUTOUT_STROKE': {
+      postFrame(msg.requestId, kernel.applyCutoutStroke(msg.stroke));
       break;
     }
     case 'HEAL_CUTS': {

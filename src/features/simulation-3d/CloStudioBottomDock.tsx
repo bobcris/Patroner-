@@ -24,19 +24,29 @@ import {
   Play,
   Pause,
   Upload,
-  Bone
+  Bone,
+  Sparkles,
+  BookmarkPlus,
+  X,
+  ImageDown
 } from 'lucide-react';
-import type {
-  AvatarDisplayStyle,
-  ExtendedAvatarPoseId,
-  GarmentArchetypeId,
-  GravityEnvironmentId,
-  ParticleDistanceMm,
-  SimulationCameraPreset,
-  SimulationLightingPreset,
-  SimulationVisualizationMode,
-  TextilePrintFinishId,
-  TrimHardwareKind
+import {
+  DEFAULT_GARMENT_MODULAR_DESIGN,
+  type AvatarDisplayStyle,
+  type BackCutId,
+  type ExtendedAvatarPoseId,
+  type GarmentArchetypeId,
+  type GravityEnvironmentId,
+  type HemlineCutId,
+  type NecklineCutId,
+  type ParticleDistanceMm,
+  type SimulationCameraPreset,
+  type SimulationLightingPreset,
+  type SimulationVisualizationMode,
+  type SkirtCutId,
+  type TextilePrintFinishId,
+  type TrimHardwareKind,
+  type WaistlineStyleId
 } from './ports/simulation-ports';
 import {
   AVATAR_MOTION_CATALOG,
@@ -54,7 +64,51 @@ const AVATAR_ARCHETYPE_SVG: Readonly<Record<RiggedAvatarPresetMeta['archetype'],
   form: 'M14 5h4v2h-4zM11 9h10l-1.5 6l2.5 5H10l2.5-5zM16 20v7.5M12 27.5h8'
 };
 
-type BottomDockTab = 'garment' | 'fabric' | 'physics' | 'trims' | 'fit' | 'avatar' | 'stage';
+type BottomDockTab = 'create' | 'garment' | 'fabric' | 'physics' | 'trims' | 'fit' | 'avatar' | 'stage';
+
+const MODULAR_NECKLINES: ReadonlyArray<{ readonly id: NecklineCutId; readonly label: string }> = [
+  { id: 'default', label: 'Default' },
+  { id: 'strapless', label: 'Strapless' },
+  { id: 'sweetheart', label: 'Sweetheart' },
+  { id: 'v-neck', label: 'V-Neck' },
+  { id: 'boat', label: 'Boat' },
+  { id: 'square', label: 'Square' },
+  { id: 'halter', label: 'Halter' },
+  { id: 'one-shoulder', label: '1-Shldr' }
+];
+
+const MODULAR_BACKS: ReadonlyArray<{ readonly id: BackCutId; readonly label: string }> = [
+  { id: 'full', label: 'Full' },
+  { id: 'scoop', label: 'Scoop' },
+  { id: 'deep-v', label: 'Deep V' },
+  { id: 'open-keyhole', label: 'Keyhole' }
+];
+
+const MODULAR_WAISTS: ReadonlyArray<{ readonly id: WaistlineStyleId; readonly label: string }> = [
+  { id: 'natural', label: 'Natural' },
+  { id: 'empire', label: 'Empire' },
+  { id: 'drop-basque', label: 'Basque' },
+  { id: 'corset-cinch', label: 'Corset' }
+];
+
+const MODULAR_SKIRTS: ReadonlyArray<{ readonly id: SkirtCutId; readonly label: string }> = [
+  { id: 'default', label: 'Default' },
+  { id: 'pencil', label: 'Pencil' },
+  { id: 'a-line', label: 'A-Line' },
+  { id: 'sunburst', label: 'Sunburst' },
+  { id: 'mermaid', label: 'Mermaid' },
+  { id: 'pleated', label: 'Pleated' },
+  { id: 'tiered', label: 'Tiered' },
+  { id: 'crinoline', label: 'Crinoline' }
+];
+
+const MODULAR_HEMS: ReadonlyArray<{ readonly id: HemlineCutId; readonly label: string }> = [
+  { id: 'level', label: 'Level' },
+  { id: 'high-low', label: 'High-Low' },
+  { id: 'asym-slash', label: 'Asym' },
+  { id: 'handkerchief', label: 'Hanky' },
+  { id: 'scalloped', label: 'Scallop' }
+];
 
 const GRAVITY_WORLDS: ReadonlyArray<{
   readonly id: GravityEnvironmentId;
@@ -384,6 +438,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
     readonly label: string;
     readonly Icon: React.FC<{ className?: string }>;
   }> = [
+    { id: 'create', label: 'Create', Icon: Sparkles },
     { id: 'garment', label: 'Garment', Icon: Scissors },
     { id: 'fabric', label: 'Fabric', Icon: Layers },
     { id: 'physics', label: 'Physics', Icon: Orbit },
@@ -392,6 +447,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
     { id: 'avatar', label: 'Avatar', Icon: User },
     { id: 'stage', label: 'Stage', Icon: Sun }
   ];
+
+  const modular = sim.construction.modularDesign ?? DEFAULT_GARMENT_MODULAR_DESIGN;
 
   const windRad = (sim.wind.azimuthDeg * Math.PI) / 180;
   const windNorm = Math.min(1, sim.wind.speedMps / 10);
@@ -412,6 +469,236 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
           data-testid={`sim3d-dock-panel-${activeTab}`}
           className={`pointer-events-auto w-full max-w-5xl rounded-sm border shadow-md px-3.5 py-2.5 ${shellCls}`}
         >
+          {/* 0. MODULAR COUTURE GARMENT DESIGN BUILDER + SAVED LOOKS + 3D/UV EXPORT */}
+          {activeTab === 'create' && (
+            <div className="flex flex-col gap-2">
+              {/* Row 1: Neckline Cut + Back Cut + Waistline Style */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className={`text-[9.5px] font-mono uppercase tracking-wide mr-1 ${mutedCls}`}>
+                    Neck
+                  </span>
+                  {MODULAR_NECKLINES.map(opt => {
+                    const active = modular.neckline === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`sim3d-mod-neck-${opt.id}`}
+                        aria-pressed={active}
+                        onClick={() => sim.updateModularDesign({ neckline: opt.id })}
+                        className={`h-6 px-1.5 rounded-xs border text-[10px] font-medium cursor-pointer transition-colors ${
+                          active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className={`text-[9.5px] font-mono uppercase tracking-wide mr-1 ${mutedCls}`}>
+                    Back
+                  </span>
+                  {MODULAR_BACKS.map(opt => {
+                    const active = modular.backCut === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`sim3d-mod-back-${opt.id}`}
+                        aria-pressed={active}
+                        onClick={() => sim.updateModularDesign({ backCut: opt.id })}
+                        className={`h-6 px-1.5 rounded-xs border text-[10px] font-medium cursor-pointer transition-colors ${
+                          active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className={`text-[9.5px] font-mono uppercase tracking-wide mr-1 ${mutedCls}`}>
+                    Waist
+                  </span>
+                  {MODULAR_WAISTS.map(opt => {
+                    const active = modular.waistline === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`sim3d-mod-waist-${opt.id}`}
+                        aria-pressed={active}
+                        onClick={() => sim.updateModularDesign({ waistline: opt.id })}
+                        className={`h-6 px-1.5 rounded-xs border text-[10px] font-medium cursor-pointer transition-colors ${
+                          active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Row 2: Skirt Cut + Hemline Cut + Thigh Side Slit */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className={`text-[9.5px] font-mono uppercase tracking-wide mr-1 ${mutedCls}`}>
+                    Skirt
+                  </span>
+                  {MODULAR_SKIRTS.map(opt => {
+                    const active = modular.skirtCut === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`sim3d-mod-skirt-${opt.id}`}
+                        aria-pressed={active}
+                        onClick={() => sim.updateModularDesign({ skirtCut: opt.id })}
+                        className={`h-6 px-1.5 rounded-xs border text-[10px] font-medium cursor-pointer transition-colors ${
+                          active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className={`text-[9.5px] font-mono uppercase tracking-wide mr-1 ${mutedCls}`}>
+                    Hem
+                  </span>
+                  {MODULAR_HEMS.map(opt => {
+                    const active = modular.hemline === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`sim3d-mod-hem-${opt.id}`}
+                        aria-pressed={active}
+                        onClick={() => sim.updateModularDesign({ hemline: opt.id })}
+                        className={`h-6 px-1.5 rounded-xs border text-[10px] font-medium cursor-pointer transition-colors ${
+                          active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <label className="flex items-center gap-1.5">
+                  <span className={`text-[9.5px] font-mono uppercase tracking-wide ${mutedCls}`}>
+                    Slit
+                  </span>
+                  <input
+                    type="range"
+                    data-testid="sim3d-mod-slit-slider"
+                    min={0}
+                    max={0.75}
+                    step={0.05}
+                    value={modular.sideSlitRatio}
+                    onChange={e => sim.updateModularDesign({ sideSlitRatio: Number(e.target.value) })}
+                    className="w-20 h-1 accent-[#C2593F] cursor-pointer"
+                  />
+                  <span className="text-[9.5px] font-mono tabular-nums w-8">
+                    {Math.round(modular.sideSlitRatio * 100)}%
+                  </span>
+                </label>
+              </div>
+
+              {/* Row 3: Saved Design Look Variants + 1-Click 3D/UV Export */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-neutral-200/20">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="sim3d-save-look-btn"
+                    onClick={() => sim.saveCurrentLook()}
+                    className="h-6 px-2 rounded-xs bg-[#C2593F] hover:bg-[#AA4A33] text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <BookmarkPlus className="w-3 h-3" />
+                    <span>Save Look</span>
+                  </button>
+
+                  {sim.savedLooks.length === 0 ? (
+                    <span className={`text-[10px] font-mono ${mutedCls}`}>
+                      Mix neckline, back, waist & skirt cuts, then save variants
+                    </span>
+                  ) : (
+                    sim.savedLooks.map(look => (
+                      <div
+                        key={look.id}
+                        className={`h-6 rounded-xs border inline-flex items-center overflow-hidden ${tileIdleCls}`}
+                      >
+                        <button
+                          type="button"
+                          data-testid={`sim3d-saved-look-${look.id}`}
+                          onClick={() => sim.applySavedLook(look.id)}
+                          className="h-full px-2 text-[10px] font-mono hover:text-[#C2593F] cursor-pointer"
+                        >
+                          {look.name}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${look.name}`}
+                          onClick={() => sim.deleteSavedLook(look.id)}
+                          className="h-full px-1 opacity-60 hover:opacity-100 cursor-pointer"
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="sim3d-reset-modular-btn"
+                    title="Reset Modular Garment Builder"
+                    onClick={sim.resetModularDesign}
+                    className={`h-6 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Reset</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sim3d-create-export-obj"
+                    onClick={sim.downloadGarmentObj}
+                    className={`h-6 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>.OBJ</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sim3d-create-export-glb"
+                    onClick={sim.downloadGarmentGlb}
+                    className={`h-6 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>.GLB</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sim3d-create-export-uv"
+                    onClick={sim.downloadTexturePng}
+                    className={`h-6 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
+                  >
+                    <ImageDown className="w-3 h-3" />
+                    <span>UV .PNG</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* 1. GARMENT SILHOUETTES, LIVE 3D SEWING, PLEATS & PUFFER PRESSURE */}
           {activeTab === 'garment' && (
             <div className="flex flex-col gap-2">
@@ -958,8 +1245,24 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                 </label>
               </div>
 
-              {/* Active Counters & Clear Actions */}
-              <div className="flex items-center gap-1.5">
+              {/* Active Counters, Auto-Place Rows & Clear Actions */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="sim3d-trim-row-placket"
+                  onClick={() => sim.placeAutoTrimRow('button-placket')}
+                  className="h-7 px-2 rounded-xs bg-[#C2593F] hover:bg-[#AA4A33] text-white text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span>+ Placket (6)</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="sim3d-trim-row-waist"
+                  onClick={() => sim.placeAutoTrimRow('waist-studs')}
+                  className="h-7 px-2 rounded-xs bg-neutral-900 hover:bg-neutral-800 text-white text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span>+ Waist Studs (12)</span>
+                </button>
                 <button
                   type="button"
                   disabled={sim.trims.length === 0}

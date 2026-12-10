@@ -465,3 +465,193 @@ test('New 3D couture tools (Dart Pinch-Tailor, Hemline Sculpt, Smocking Relief, 
   assert.ok(autoFitFrame, 'Expected non-null frame from runAutoFitSettle');
   assertAllFinite(autoFitFrame.positions);
 });
+
+test('Tapered anatomical capsules (radiusB) resolve deep penetration without 5cm clamp', () => {
+  const profile = buildSyntheticSlenderProfile(1.0);
+  const kernel = new ClothSimKernel();
+  kernel.setAvatarBodyProfile(profile);
+  const init = kernel.initialize(
+    makeConfig({
+      construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'atelier-dress' }
+    }),
+    []
+  );
+
+  // Pick a mid-thigh vertex on the front-left quadrant
+  const vertCount = init.positions.length / 3;
+  let targetIdx = -1;
+  for (let i = 0; i < vertCount; i++) {
+    const x = init.positions[i * 3];
+    const y = init.positions[i * 3 + 1];
+    const z = init.positions[i * 3 + 2];
+    if (y > 0.52 && y < 0.72 && x > 0.03 && z > 0.04) {
+      targetIdx = i;
+      break;
+    }
+  }
+  assert.ok(targetIdx >= 0, 'Expected a free mid-thigh dress vertex');
+
+  const vx = init.positions[targetIdx * 3];
+  const vy = init.positions[targetIdx * 3 + 1];
+  const vz = init.positions[targetIdx * 3 + 2];
+
+  // Place a tapered leg capsule whose center is 7.5cm behind the vertex but whose tapered radius is 15cm
+  // (deep penetration of >7.5cm — previously missed by any 5cm clamp!)
+  const capsuleA = { x: vx, y: vy + 0.12, z: vz - 0.055 };
+  const capsuleB = { x: vx, y: vy - 0.12, z: vz - 0.055 };
+  const rA = 0.16;
+  const rB = 0.12; // midpoint radius = 0.14m -> vertex is ~8.5cm INSIDE the capsule!
+
+  kernel.setSkeletonColliders({
+    hipsDelta: [0, 0, 0],
+    hipsYawRad: 0,
+    capsules: [
+      {
+        ax: capsuleA.x,
+        ay: capsuleA.y,
+        az: capsuleA.z,
+        bx: capsuleB.x,
+        by: capsuleB.y,
+        bz: capsuleB.z,
+        radius: rA,
+        radiusB: rB,
+        kind: 'leg'
+      }
+    ]
+  });
+
+  const stepped = stepRequired(kernel, 2);
+  assertAllFinite(stepped.positions);
+
+  const nx = stepped.positions[targetIdx * 3];
+  const ny = stepped.positions[targetIdx * 3 + 1];
+  const nz = stepped.positions[targetIdx * 3 + 2];
+  // Compute exact distance from tapered capsule axis at vertex height
+  const abY = capsuleB.y - capsuleA.y;
+  const t = Math.max(0, Math.min(1, (ny - capsuleA.y) / abY));
+  const expectedR = rA + (rB - rA) * t;
+  const distToAxis = Math.hypot(nx - capsuleA.x, nz - capsuleA.z);
+  assert.ok(
+    distToAxis >= expectedR - 0.002,
+    `Expected deeply penetrated vertex pushed outside tapered capsule (dist=${distToAxis.toFixed(4)} >= r=${expectedR.toFixed(4)})`
+  );
+});
+
+test('Closed-loop syncedPositions + pelvisFrameDelta prevents poke-through and strain explosion during vigorous walking', () => {
+  const profile = buildSyntheticSlenderProfile(1.0);
+  const kernel = new ClothSimKernel();
+  kernel.setAvatarBodyProfile(profile);
+  const init = kernel.initialize(
+    makeConfig({
+      fabric: ENHANCED_PRESET_FABRICS.find(f => f.id === 'selvedge-denim') ?? ENHANCED_PRESET_FABRICS[0],
+      construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'atelier-dress' }
+    }),
+    []
+  );
+
+  let prevPositions = new Float32Array(init.positions);
+  let lastFrame = init;
+
+  // Simulate 16 vigorous walking frames with pelvis sway, yaw, alternating leg capsules, and closed-loop sync
+  for (let f = 0; f < 16; f++) {
+    const phase = (f / 16) * Math.PI * 2;
+    const dx = Math.sin(phase) * 0.008;
+    const dy = Math.cos(phase * 2) * 0.004;
+    const dz = 0;
+    const yawDelta = Math.cos(phase) * 0.015;
+    const strideZ = Math.sin(phase) * 0.16;
+
+    const synced = new Float32Array(prevPositions);
+    kernel.setSkeletonColliders({
+      hipsDelta: [Math.sin(phase) * 0.03, Math.cos(phase * 2) * 0.015, 0],
+      hipsYawRad: Math.sin(phase) * 0.12,
+      pelvisFrameDelta: [dx, dy, dz],
+      pelvisYawDelta: yawDelta,
+      syncedPositions: synced,
+      capsules: [
+        { ax: -0.075, ay: 0.88, az: 0, bx: 0.075, by: 0.88, bz: 0, radius: 0.105, radiusB: 0.105, kind: 'torso' },
+        { ax: -0.08, ay: 0.82, az: 0, bx: -0.09, by: 0.45, bz: strideZ, radius: 0.095, radiusB: 0.068, kind: 'leg' },
+        { ax: 0.08, ay: 0.82, az: 0, bx: 0.09, by: 0.45, bz: -strideZ, radius: 0.095, radiusB: 0.068, kind: 'leg' }
+      ]
+    });
+
+    lastFrame = stepRequired(kernel, 1);
+    assertAllFinite(lastFrame.positions);
+    prevPositions = new Float32Array(lastFrame.positions);
+  }
+
+  assert.ok(
+    lastFrame.metrics.minEaseCm >= -1.0,
+    `Expected healthy walking minEaseCm >= -1.0cm, got ${lastFrame.metrics.minEaseCm.toFixed(2)}cm`
+  );
+  assert.ok(
+    lastFrame.metrics.maxStrainPct < 120,
+    `Expected bounded walking strain (<120%), got ${lastFrame.metrics.maxStrainPct.toFixed(1)}%`
+  );
+});
+
+test('Modular Couture Garment Builder generates real neckline, open-back cutout, mermaid skirt, high-low hem, and side slit', () => {
+  const profile = buildSyntheticSlenderProfile(1.0);
+  const kernel = new ClothSimKernel();
+  kernel.setAvatarBodyProfile(profile);
+  const init = kernel.initialize(
+    makeConfig({
+      construction: {
+        ...DEFAULT_GARMENT_CONSTRUCTION,
+        archetype: 'atelier-dress',
+        modularDesign: {
+          enabled: true,
+          neckline: 'v-neck',
+          backCut: 'open-keyhole',
+          waistline: 'corset-cinch',
+          skirtCut: 'mermaid',
+          hemline: 'high-low',
+          sideSlitRatio: 0.5
+        }
+      }
+    }),
+    []
+  );
+
+  assertAllFinite(init.positions);
+  assert.ok(
+    init.metrics.cutTriangleCount > 0,
+    `Expected open-keyhole back + 50% side slit to carve real cloth openings (got ${init.metrics.cutTriangleCount} cut triangles)`
+  );
+
+  const stepped = stepRequired(kernel, 10);
+  assertAllFinite(stepped.positions);
+  assert.ok(stepped.metrics.cutTriangleCount > 0);
+});
+
+test('3D Couture Cutout Punch severs oval, diamond, keyhole, and slash apertures cleanly with bilateral symmetry', () => {
+  const profile = buildSyntheticSlenderProfile(1.0);
+  const shapes = ['oval', 'diamond', 'keyhole', 'slash'] as const;
+
+  for (const shape of shapes) {
+    const kernel = new ClothSimKernel();
+    kernel.setAvatarBodyProfile(profile);
+    const init = kernel.initialize(
+      makeConfig({
+        construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'atelier-dress' }
+      }),
+      []
+    );
+    assert.equal(init.metrics.cutTriangleCount, 0);
+
+    kernel.applyCutoutStroke({
+      center: [0.04, profile.waistY, 0.11],
+      radiusM: 0.07,
+      shape,
+      mirrorX: true
+    });
+
+    const stepped = stepRequired(kernel, 4);
+    assertAllFinite(stepped.positions);
+    assert.ok(
+      stepped.metrics.cutTriangleCount > 0,
+      `Expected ${shape} cutout punch to sever triangles (got ${stepped.metrics.cutTriangleCount})`
+    );
+  }
+});
+
