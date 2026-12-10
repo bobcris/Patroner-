@@ -1,0 +1,467 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ENHANCED_PRESET_FABRICS } from '../../../engine/fabric/fabric-presets';
+import { ClothSimKernel } from '../worker/cloth-sim-kernel';
+import {
+  evaluateProfileSurfacePoint,
+  rotateDirectionByBoneAnchor,
+  sampleAvatarBodyProfile,
+  transformPointByBoneAnchor
+} from '../runtime/avatar-body-profile';
+import {
+  DEFAULT_FABRIC_PHYSICS_OVERRIDE,
+  DEFAULT_GARMENT_CONSTRUCTION,
+  DEFAULT_PHYSICS_ENVIRONMENT,
+  DEFAULT_WIND_CONFIG,
+  type AvatarBodyProfile,
+  type AvatarBoneAnchorTransform,
+  type GarmentArchetypeId,
+  type SimulationConfig,
+  type SimulationFrameOutput
+} from '../ports/simulation-ports';
+import type { BodyMeasurements } from '../../../types';
+
+const BASE_MEASUREMENTS: BodyMeasurements = {
+  unit: 'cm',
+  bust: 90,
+  waist: 72,
+  highHip: 90,
+  lowHip: 98,
+  waistToHip: 20,
+  skirtLength: 60,
+  acrossBack: 37
+};
+
+/**
+ * Builds a realistic slender female anatomical AvatarBodyProfile (matching Aria's ~1.70m proportions)
+ * with an elliptical torso (wider along X than Z) and realistic waist/hip/bust taper.
+ */
+function buildSyntheticSlenderProfile(scale = 1.0): AvatarBodyProfile {
+  const sliceCount = 32;
+  const angleCount = 36;
+  const yMin = 0.08;
+  const yMax = 1.48;
+  const radii = new Float32Array(sliceCount * angleCount);
+  const centerX = new Float32Array(sliceCount);
+  const centerZ = new Float32Array(sliceCount);
+
+  for (let s = 0; s < sliceCount; s++) {
+    const t = s / (sliceCount - 1);
+    const y = yMin + t * (yMax - yMin);
+    centerX[s] = 0;
+    centerZ[s] = 0.005 * Math.sin(t * Math.PI);
+
+    // Anatomical half-width (rx) and half-depth (rz) along height
+    let rx = 0.11;
+    let rz = 0.085;
+    if (y > 1.32) {
+      // Shoulder/collar taper
+      rx = 0.155;
+      rz = 0.095;
+    } else if (y > 1.14) {
+      // Bust
+      rx = 0.142;
+      rz = 0.112;
+    } else if (y > 0.96) {
+      // Waist (slender 64cm circumference ~ r=0.102m)
+      rx = 0.108;
+      rz = 0.086;
+    } else if (y > 0.78) {
+      // High/low hip
+      rx = 0.156;
+      rz = 0.114;
+    } else {
+      // Legs envelope
+      rx = 0.125;
+      rz = 0.082;
+    }
+
+    rx *= scale;
+    rz *= scale;
+
+    for (let a = 0; a < angleCount; a++) {
+      const theta = (a / angleCount) * Math.PI * 2;
+      const sx = Math.sin(theta);
+      const cz = Math.cos(theta);
+      // Exact ellipse radial distance along azimuth theta
+      const r = (rx * rz) / Math.hypot(rz * sx, rx * cz);
+      radii[s * angleCount + a] = r;
+    }
+  }
+
+  return {
+    avatarKey: `synthetic-aria-${scale.toFixed(2)}`,
+    sliceCount,
+    angleCount,
+    yMin,
+    yMax,
+    radii,
+    centerX,
+    centerZ,
+    collarY: 1.41,
+    bustY: 1.24,
+    waistY: 1.03,
+    hipY: 0.87,
+    crotchY: 0.77,
+    kneeY: 0.45,
+    ankleY: 0.09,
+    shoulderHalfWidthM: 0.165 * scale,
+    waistRadiusM: 0.098 * scale,
+    hipRadiusM: 0.135 * scale,
+    bustRadiusM: 0.128 * scale
+  };
+}
+
+function makeConfig(overrides: Partial<SimulationConfig> = {}): SimulationConfig {
+  return {
+    revisionId: 1,
+    garmentCategory: 'skirt',
+    silhouette: 'a-line',
+    measurements: BASE_MEASUREMENTS,
+    poseId: 'CANONICAL_A_POSE',
+    fabric: ENHANCED_PRESET_FABRICS[0],
+    pieces: [],
+    gravityY: -9.81,
+    substeps: 4,
+    meshSource: 'baseline',
+    particleDistanceMm: 20,
+    physicsOverride: DEFAULT_FABRIC_PHYSICS_OVERRIDE,
+    construction: { ...DEFAULT_GARMENT_CONSTRUCTION },
+    physicsEnv: DEFAULT_PHYSICS_ENVIRONMENT,
+    wind: DEFAULT_WIND_CONFIG,
+    ...overrides
+  };
+}
+
+function stepRequired(kernel: ClothSimKernel, steps = 1): SimulationFrameOutput {
+  let out: SimulationFrameOutput | null = null;
+  for (let i = 0; i < steps; i++) {
+    out = kernel.step(1, 1 / 60);
+  }
+  assert.ok(out, 'Expected non-null SimulationFrameOutput');
+  return out;
+}
+
+function assertAllFinite(arr: Float32Array): void {
+  for (let i = 0; i < arr.length; i++) {
+    assert.ok(Number.isFinite(arr[i]), `Expected finite float at index ${i}, got ${arr[i]}`);
+  }
+}
+
+function meanRadiusInYBand(positions: Float32Array, yMin: number, yMax: number): number {
+  const n = positions.length / 3;
+  let sum = 0;
+  let count = 0;
+  for (let i = 0; i < n; i++) {
+    const y = positions[i * 3 + 1];
+    if (y >= yMin && y <= yMax) {
+      sum += Math.hypot(positions[i * 3], positions[i * 3 + 2]);
+      count++;
+    }
+  }
+  return count > 0 ? sum / count : 0;
+}
+
+function minY(positions: Float32Array): number {
+  let m = Infinity;
+  for (let i = 1; i < positions.length; i += 3) {
+    if (positions[i] < m) m = positions[i];
+  }
+  return m;
+}
+
+test('sampleAvatarBodyProfile bilinearly interpolates height & azimuth with seamless 2pi wrap-around', () => {
+  const profile = buildSyntheticSlenderProfile(1.0);
+
+  // Seamless azimuth wrap at 0, 2*PI, and -2*PI
+  const s0 = sampleAvatarBodyProfile(profile, profile.waistY, 0);
+  const s2pi = sampleAvatarBodyProfile(profile, profile.waistY, Math.PI * 2);
+  const sNeg = sampleAvatarBodyProfile(profile, profile.waistY, -Math.PI * 2);
+  assert.ok(Math.abs(s0.radius - s2pi.radius) < 1e-6);
+  assert.ok(Math.abs(s0.radius - sNeg.radius) < 1e-6);
+
+  // Side (+X, theta=PI/2) must be wider than front (+Z, theta=0) on anatomical torso
+  const frontWaist = sampleAvatarBodyProfile(profile, profile.waistY, 0);
+  const sideWaist = sampleAvatarBodyProfile(profile, profile.waistY, Math.PI / 2);
+  assert.ok(
+    sideWaist.radius > frontWaist.radius + 0.015,
+    `Expected side waist radius (${sideWaist.radius.toFixed(4)}) > front waist radius (${frontWaist.radius.toFixed(4)})`
+  );
+
+  // Surface point adds exact outward ease offset
+  const pt0 = evaluateProfileSurfacePoint(profile, profile.waistY, 0, 0.0);
+  const ptEase = evaluateProfileSurfacePoint(profile, profile.waistY, 0, 0.006);
+  assert.ok(Math.abs((ptEase.z - pt0.z) - 0.006) < 1e-5);
+});
+
+test('transformPointByBoneAnchor preserves rest points at identity and rotates/translates accurately in 3D', () => {
+  const identityAnchor: AvatarBoneAnchorTransform = {
+    restPos: [0, 1.0, 0],
+    restQuat: [0, 0, 0, 1],
+    livePos: [0, 1.0, 0],
+    liveQuat: [0, 0, 0, 1]
+  };
+  const out: [number, number, number] = [0, 0, 0];
+  transformPointByBoneAnchor(0.12, 1.05, 0.09, identityAnchor, out);
+  assert.ok(Math.abs(out[0] - 0.12) < 1e-6);
+  assert.ok(Math.abs(out[1] - 1.05) < 1e-6);
+  assert.ok(Math.abs(out[2] - 0.09) < 1e-6);
+
+  // Rotate +90 deg around Y and shift (+0.05, +0.02, -0.03)
+  const halfAngle = Math.PI / 4;
+  const yaw90Anchor: AvatarBoneAnchorTransform = {
+    restPos: [0, 1.0, 0],
+    restQuat: [0, 0, 0, 1],
+    livePos: [0.05, 1.02, -0.03],
+    liveQuat: [0, Math.sin(halfAngle), 0, Math.cos(halfAngle)]
+  };
+  // Local offset (0, 0, 0.1) rotated +90 deg around Y -> (+0.1, 0, 0)
+  transformPointByBoneAnchor(0, 1.0, 0.1, yaw90Anchor, out);
+  assert.ok(Math.abs(out[0] - 0.15) < 1e-5, `Expected x=0.15, got ${out[0]}`);
+  assert.ok(Math.abs(out[1] - 1.02) < 1e-5, `Expected y=1.02, got ${out[1]}`);
+  assert.ok(Math.abs(out[2] - -0.03) < 1e-5, `Expected z=-0.03, got ${out[2]}`);
+
+  const dirOut: [number, number, number] = [0, 0, 0];
+  rotateDirectionByBoneAnchor(0, 0, 1, yaw90Anchor, dirOut);
+  assert.ok(Math.abs(dirOut[0] - 1) < 1e-5);
+  assert.ok(Math.abs(dirOut[2]) < 1e-5);
+});
+
+test('All 10 couture garment blocks draft snugly onto AvatarBodyProfile with millimeter tailoring and Fit Ease control', () => {
+  const profile = buildSyntheticSlenderProfile(1.0);
+  const archetypes: GarmentArchetypeId[] = [
+    'midi-skirt',
+    'pencil-skirt',
+    'knife-pleat',
+    'atelier-dress',
+    'cropped-top',
+    'corset-peplum',
+    'draped-tunic',
+    'couture-cape',
+    'wrap-gown',
+    'ballgown'
+  ];
+
+  const hemHeights = new Map<GarmentArchetypeId, number>();
+  const hemRadii = new Map<GarmentArchetypeId, number>();
+
+  for (const archetype of archetypes) {
+    const kernel = new ClothSimKernel();
+    kernel.setAvatarBodyProfile(profile);
+    const frame = kernel.initialize(
+      makeConfig({
+        construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype, fitEaseCm: 0 }
+      }),
+      []
+    );
+    assertAllFinite(frame.positions);
+    assert.ok(frame.metrics.vertexCount > 200, `Expected substantial mesh for ${archetype}`);
+
+    // Verify snug waist fit on waist-bearing blocks (no bloated +5cm floating halo!)
+    if (archetype === 'pencil-skirt' || archetype === 'midi-skirt' || archetype === 'atelier-dress') {
+      const waistR = meanRadiusInYBand(frame.positions, profile.waistY - 0.03, profile.waistY + 0.03);
+      assert.ok(
+        waistR > profile.waistRadiusM && waistR < profile.waistRadiusM + 0.025,
+        `Expected snug millimeter waist tailoring for ${archetype} (waistR=${waistR.toFixed(4)} vs body=${profile.waistRadiusM.toFixed(4)})`
+      );
+    }
+
+    const lowY = minY(frame.positions);
+    hemHeights.set(archetype, lowY);
+    hemRadii.set(archetype, meanRadiusInYBand(frame.positions, lowY, lowY + 0.08));
+
+    // Step simulation to verify complete stability with dihedral bending + Rayleigh damping
+    const stepped = stepRequired(kernel, 6);
+    assertAllFinite(stepped.positions);
+  }
+
+  // Distinct silhouette checks for the 4 new blocks
+  assert.ok(
+    (hemHeights.get('cropped-top') ?? 0) > (hemHeights.get('atelier-dress') ?? 1) + 0.25,
+    'Cropped top hem must sit well above full dress hem'
+  );
+  assert.ok(
+    (hemRadii.get('ballgown') ?? 0) > (hemRadii.get('pencil-skirt') ?? 1) + 0.09,
+    'Ballgown hem must flare far wider than tailored pencil skirt'
+  );
+
+  // Live Fit Ease slider (+4cm vs 0cm) expands radial fit cleanly
+  const snugKernel = new ClothSimKernel();
+  snugKernel.setAvatarBodyProfile(profile);
+  const snugFrame = snugKernel.initialize(
+    makeConfig({
+      construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'pencil-skirt', fitEaseCm: 0 }
+    }),
+    []
+  );
+  const relaxedKernel = new ClothSimKernel();
+  relaxedKernel.setAvatarBodyProfile(profile);
+  const relaxedFrame = relaxedKernel.initialize(
+    makeConfig({
+      construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'pencil-skirt', fitEaseCm: 4 }
+    }),
+    []
+  );
+  const snugHipR = meanRadiusInYBand(snugFrame.positions, profile.hipY - 0.04, profile.hipY + 0.04);
+  const relaxedHipR = meanRadiusInYBand(relaxedFrame.positions, profile.hipY - 0.04, profile.hipY + 0.04);
+  assert.ok(
+    relaxedHipR > snugHipR + 0.005,
+    `Expected +4cm circumference Fit Ease to expand hip radius by ~6.4mm (${relaxedHipR.toFixed(4)} > ${snugHipR.toFixed(4)})`
+  );
+});
+
+test('Exact BVH surfaceContacts push cloth outside skin plane and transfer tangential Coulomb skin friction', () => {
+  const profile = buildSyntheticSlenderProfile(1.0);
+  const kernel = new ClothSimKernel();
+  kernel.setAvatarBodyProfile(profile);
+  const init = kernel.initialize(
+    makeConfig({
+      construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'pencil-skirt' }
+    }),
+    []
+  );
+
+  const vertCount = init.positions.length / 3;
+  // Find a free mid-skirt vertex (not pinned at waist) on the front (+Z) face
+  let targetIdx = -1;
+  for (let i = 0; i < vertCount; i++) {
+    const y = init.positions[i * 3 + 1];
+    const z = init.positions[i * 3 + 2];
+    if (y > profile.hipY - 0.05 && y < profile.hipY + 0.05 && z > 0.08) {
+      targetIdx = i;
+      break;
+    }
+  }
+  assert.ok(targetIdx >= 0, 'Expected to locate a free front-hip cloth vertex');
+
+  const vx0 = init.positions[targetIdx * 3];
+  const vy0 = init.positions[targetIdx * 3 + 1];
+  const vz0 = init.positions[targetIdx * 3 + 2];
+
+  // Construct a BVH surface contact plane sitting 18mm IN FRONT of the vertex (+Z normal) with +X skin motion
+  const contacts = new Float32Array(vertCount * 8);
+  const base = targetIdx * 8;
+  contacts[base] = vx0;
+  contacts[base + 1] = vy0;
+  contacts[base + 2] = vz0 + 0.018; // surface penetrated 18mm outward past vertex
+  contacts[base + 3] = 0; // nx
+  contacts[base + 4] = 0; // ny
+  contacts[base + 5] = 1; // nz (+Z outward normal)
+  contacts[base + 6] = 0.012; // skin dx
+  contacts[base + 7] = 0; // skin dz
+
+  kernel.setSkeletonColliders({
+    hipsDelta: [0, 0, 0],
+    hipsYawRad: 0,
+    capsules: [],
+    surfaceContacts: contacts
+  });
+
+  const stepped = stepRequired(kernel, 2);
+  assertAllFinite(stepped.positions);
+
+  const vz1 = stepped.positions[targetIdx * 3 + 2];
+  const vx1 = stepped.positions[targetIdx * 3];
+  assert.ok(
+    vz1 > vz0 + 0.014,
+    `Expected BVH contact plane to push vertex outward along +Z (${vz1.toFixed(4)} > ${(vz0 + 0.014).toFixed(4)})`
+  );
+  assert.ok(
+    vx1 > vx0 + 0.001,
+    `Expected Coulomb skin friction to drag contacted cloth along +X skin displacement (${vx1.toFixed(4)} > ${vx0.toFixed(4)})`
+  );
+});
+
+test('New 3D couture tools (Dart Pinch-Tailor, Hemline Sculpt, Smocking Relief, and Auto-Fit) sculpt cloth cleanly', () => {
+  const profile = buildSyntheticSlenderProfile(1.0);
+  const cfg = makeConfig({
+    construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'atelier-dress' }
+  });
+
+  const baseKernel = new ClothSimKernel();
+  const dartKernel = new ClothSimKernel();
+  const hemLiftKernel = new ClothSimKernel();
+  const hemTrainKernel = new ClothSimKernel();
+  const smockKernel = new ClothSimKernel();
+
+  for (const k of [baseKernel, dartKernel, hemLiftKernel, hemTrainKernel, smockKernel]) {
+    k.setAvatarBodyProfile(profile);
+    k.initialize(cfg, []);
+  }
+
+  // 1. Couture Dart / Pinch-Tailor at front waist/hip
+  dartKernel.applyDartStroke({
+    center: [0.04, profile.waistY - 0.06, 0.11],
+    radiusM: 0.14,
+    depth: 0.75,
+    mirrorX: true
+  });
+
+  // 2. Interactive Hemline Sculpt: Lift (+0.16m) vs Train Drop (-0.14m)
+  const initPos = baseKernel.step(0, 1 / 60)?.positions ?? new Float32Array();
+  const hemY = minY(initPos);
+  hemLiftKernel.applyHemSculptStroke({
+    center: [0, hemY + 0.03, 0.18],
+    radiusM: 0.22,
+    deltaY: 0.14,
+    mirrorX: true
+  });
+  hemTrainKernel.applyHemSculptStroke({
+    center: [0, hemY + 0.03, -0.18],
+    radiusM: 0.22,
+    deltaY: -0.14,
+    mirrorX: true
+  });
+
+  // 3. Smocking / Origami Pleat Relief (honeycomb)
+  smockKernel.applySmockStroke({
+    center: [0, profile.hipY, 0.14],
+    radiusM: 0.18,
+    pattern: 'honeycomb',
+    intensity: 0.9,
+    mirrorX: true
+  });
+
+  const baseFrame = stepRequired(baseKernel, 18);
+  const dartFrame = stepRequired(dartKernel, 18);
+  const hemLiftFrame = stepRequired(hemLiftKernel, 18);
+  const hemTrainFrame = stepRequired(hemTrainKernel, 18);
+  const smockFrame = stepRequired(smockKernel, 18);
+
+  for (const f of [baseFrame, dartFrame, hemLiftFrame, hemTrainFrame, smockFrame]) {
+    assertAllFinite(f.positions);
+  }
+
+  const rmsDiff = (a: Float32Array, b: Float32Array): number => {
+    let sum = 0;
+    for (let i = 0; i < a.length; i++) {
+      const d = a[i] - b[i];
+      sum += d * d;
+    }
+    return Math.sqrt(sum / Math.max(1, a.length));
+  };
+
+  assert.ok(rmsDiff(baseFrame.positions, dartFrame.positions) > 0.001, 'Dart stroke must visibly tailor mesh');
+  assert.ok(
+    minY(hemTrainFrame.positions) < minY(baseFrame.positions) - 0.02,
+    `Hemline train drop must extend hem lower (${minY(hemTrainFrame.positions).toFixed(4)} < ${minY(baseFrame.positions).toFixed(4)})`
+  );
+  assert.ok(
+    rmsDiff(baseFrame.positions, hemLiftFrame.positions) > 0.004,
+    'Hemline lift must visibly shorten front hem'
+  );
+  assert.ok(
+    rmsDiff(baseFrame.positions, smockFrame.positions) > 0.001,
+    'Smocking relief stroke must visibly sculpt dihedral folds'
+  );
+
+  // 4. Auto-Fit Settle runs cleanly and returns finite frame
+  const autoFitFrame = baseKernel.runAutoFitSettle(10);
+  assert.ok(autoFitFrame, 'Expected non-null frame from runAutoFitSettle');
+  assertAllFinite(autoFitFrame.positions);
+});

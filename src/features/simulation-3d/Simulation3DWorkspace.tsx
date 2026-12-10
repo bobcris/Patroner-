@@ -21,7 +21,7 @@ export interface Simulation3DWorkspaceProps {
   readonly compactSplitMode?: boolean;
 }
 
-type SculptBrushTool = 'steam' | 'elastic' | 'fold' | 'ruffle' | 'puff' | 'wet';
+type SculptBrushTool = 'steam' | 'elastic' | 'fold' | 'ruffle' | 'puff' | 'wet' | 'dart' | 'hem' | 'smock';
 
 function isSculptBrushTool(tool: SimulationStudioTool): tool is SculptBrushTool {
   return (
@@ -30,7 +30,10 @@ function isSculptBrushTool(tool: SimulationStudioTool): tool is SculptBrushTool 
     tool === 'fold' ||
     tool === 'ruffle' ||
     tool === 'puff' ||
-    tool === 'wet'
+    tool === 'wet' ||
+    tool === 'dart' ||
+    tool === 'hem' ||
+    tool === 'smock'
   );
 }
 
@@ -52,6 +55,12 @@ function getBrushRingColor(tool: SimulationStudioTool): string {
       return '#10B981';
     case 'cinch':
       return '#EAB308';
+    case 'dart':
+      return '#0D9488';
+    case 'hem':
+      return '#4F46E5';
+    case 'smock':
+      return '#7C3AED';
     case 'elastic':
       return '#0EA5E9';
     case 'fold':
@@ -198,6 +207,12 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           sim.setStudioTool('cinch');
         } else if (k === 'o') {
           sim.setStudioTool('blower');
+        } else if (k === 'h') {
+          sim.setStudioTool('dart');
+        } else if (k === 'y') {
+          sim.setStudioTool('hem');
+        } else if (k === 'q') {
+          sim.setStudioTool('smock');
         } else if (k === 'p') {
           sim.setStudioTool('pin');
         } else if (k === 't') {
@@ -271,6 +286,28 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           center: worldPoint,
           radiusM: r,
           wetnessDelta: shiftKey ? -0.45 : 0.45,
+          mirrorX: mirror
+        });
+      } else if (tool === 'dart') {
+        sim.applyDartStroke({
+          center: worldPoint,
+          radiusM: r,
+          depth: sim.dartDepth,
+          mirrorX: mirror
+        });
+      } else if (tool === 'hem') {
+        sim.applyHemSculptStroke({
+          center: worldPoint,
+          radiusM: r,
+          deltaY: shiftKey ? -sim.hemSculptDelta : sim.hemSculptDelta,
+          mirrorX: mirror
+        });
+      } else if (tool === 'smock') {
+        sim.applySmockStroke({
+          center: worldPoint,
+          radiusM: r,
+          intensity: 0.72,
+          pattern: sim.smockPattern,
           mirrorX: mirror
         });
       }

@@ -7,6 +7,8 @@ import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
   DEFAULT_AVATAR_RIG_JOINTS,
+  type AvatarBodyProfile,
+  type AvatarBoneAnchorTransform,
   type AvatarMotionClipId,
   type AvatarRigJointOverrides,
   type AvatarStudioFinishId,
@@ -28,6 +30,7 @@ import {
   retargetAnimationClipForSkeleton,
   type BoneRestFrame
 } from './avatar-rig-math';
+import { AvatarSurfaceBVH } from './AvatarSurfaceBVH';
 
 // Module-scope reusable scratch math objects (ZERO GC allocations in update loop)
 const _vecA = new THREE.Vector3();
@@ -38,6 +41,8 @@ const _chestWorld = new THREE.Vector3();
 const _neckWorld = new THREE.Vector3();
 const _hipsQuat = new THREE.Quaternion();
 const _chestQuat = new THREE.Quaternion();
+const _anchorLivePos = new THREE.Vector3();
+const _anchorLiveQuat = new THREE.Quaternion();
 const _hipsEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _chestEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _jointQuat = new THREE.Quaternion();
@@ -47,6 +52,12 @@ const _invParentWorldQuat = new THREE.Quaternion();
 const _worldDeltaQuat = new THREE.Quaternion();
 const _box3 = new THREE.Box3();
 const _boxCenter = new THREE.Vector3();
+
+interface RestBoneAnchor {
+  readonly bone: THREE.Bone;
+  readonly restPos: THREE.Vector3;
+  readonly restQuat: THREE.Quaternion;
+}
 
 interface DonorClipBank {
   readonly clips: Map<AvatarMotionClipId, THREE.AnimationClip>;
@@ -165,6 +176,13 @@ export class RiggedAvatarEngine {
   private restChestYaw = 0;
   private hasRestHips = false;
 
+  private surfaceBvh: AvatarSurfaceBVH | null = null;
+  private bodyProfile: AvatarBodyProfile | null = null;
+  private surfaceDirty = true;
+  private restWaistAnchor: RestBoneAnchor | null = null;
+  private restBustAnchor: RestBoneAnchor | null = null;
+  private restCollarAnchor: RestBoneAnchor | null = null;
+
   private presetId: RiggedAvatarPresetId = 'rpm-female';
   private studioFinish: AvatarStudioFinishId = 'alabaster';
   private loadedModelName = 'Aria';
@@ -186,6 +204,20 @@ export class RiggedAvatarEngine {
 
   public isActiveRiggedAvatar(): boolean {
     return this.presetId !== 'dress-form' && this.currentRoot !== null;
+  }
+
+  public getBodyProfile(): AvatarBodyProfile | null {
+    return this.bodyProfile;
+  }
+
+  public projectClothOutsideSurface(positions: Float32Array, clearanceM = 0.0045): number {
+    if (!this.surfaceBvh || !this.currentRoot || this.presetId === 'dress-form') return 0;
+    if (this.surfaceDirty) {
+      this.currentRoot.updateMatrixWorld(true);
+      this.surfaceBvh.updateAnimatedSurface();
+      this.surfaceDirty = false;
+    }
+    return this.surfaceBvh.projectClothOutsideSurface(positions, clearanceM);
   }
 
   public getStatus(): RiggedAvatarRuntimeStatus {
@@ -262,6 +294,16 @@ export class RiggedAvatarEngine {
     this.targetTPoseFrames.clear();
     this.studioBodyMeshes = [];
     this.hasRestHips = false;
+
+    if (this.surfaceBvh) {
+      this.surfaceBvh.dispose();
+      this.surfaceBvh = null;
+    }
+    this.bodyProfile = null;
+    this.surfaceDirty = true;
+    this.restWaistAnchor = null;
+    this.restBustAnchor = null;
+    this.restCollarAnchor = null;
 
     if (this.skeletonHelper) {
       this.container.remove(this.skeletonHelper);
@@ -583,6 +625,56 @@ export class RiggedAvatarEngine {
         this.restChestYaw = this.restHipsYaw;
       }
 
+      // 7. Capture exact 3D rest bone anchors + build three-mesh-bvh surface scanner & body profile
+      const captureAnchor = (bone: THREE.Bone | undefined): RestBoneAnchor | null => {
+        if (!bone) return null;
+        const restPos = new THREE.Vector3();
+        const restQuat = new THREE.Quaternion();
+        bone.getWorldPosition(restPos);
+        bone.getWorldQuaternion(restQuat);
+        return { bone, restPos, restQuat: restQuat.normalize() };
+      };
+      this.restWaistAnchor = captureAnchor(hipsBone ?? this.boneByCanonical.get('Spine'));
+      this.restBustAnchor = captureAnchor(chestBone ?? hipsBone);
+      this.restCollarAnchor = captureAnchor(this.boneByCanonical.get('Neck') ?? chestBone ?? hipsBone);
+
+      try {
+        // Temporarily lift arms outward (+54 deg) during the 4ms anatomical body scan so hanging
+        // hands/forearms beside the waist and hips NEVER contaminate the garment contour profile.
+        const armBones = ['LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm']
+          .map(name => this.boneByCanonical.get(name))
+          .filter((b): b is THREE.Bone => Boolean(b));
+        const savedArmQuats = armBones.map(b => b.quaternion.clone());
+        const deg = Math.PI / 180;
+        const leftArm = this.boneByCanonical.get('LeftArm');
+        const rightArm = this.boneByCanonical.get('RightArm');
+        if (leftArm) this.applyWorldSpaceJointOffset(leftArm, 0, 0, 54 * deg);
+        if (rightArm) this.applyWorldSpaceJointOffset(rightArm, 0, 0, -54 * deg);
+        wrapper.updateMatrixWorld(true);
+
+        this.surfaceBvh = new AvatarSurfaceBVH(wrapper);
+        this.bodyProfile = this.surfaceBvh.scanBodyProfile(
+          `${this.presetId}:${label}`,
+          this.boneByCanonical
+        );
+
+        // Immediately restore exact animated Idle pose and refit the live BVH surface
+        for (let i = 0; i < armBones.length; i++) {
+          armBones[i].quaternion.copy(savedArmQuats[i]);
+        }
+        wrapper.updateMatrixWorld(true);
+        this.surfaceBvh.updateAnimatedSurface(
+          this.hasRestHips
+            ? [this.restHipsWorld.x, this.restHipsWorld.y, this.restHipsWorld.z]
+            : undefined
+        );
+        this.surfaceBvh.resetVelocityHistory();
+        this.surfaceDirty = false;
+      } catch {
+        this.surfaceBvh = null;
+        this.bodyProfile = null;
+      }
+
       return this.getStatus();
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : 'Failed to load rigged GLB avatar';
@@ -611,6 +703,8 @@ export class RiggedAvatarEngine {
     if (!this.motionPlaying) {
       this.mixer.update(0.016);
     }
+    this.surfaceDirty = true;
+    this.surfaceBvh?.resetVelocityHistory();
   }
 
   public setMotionPlaying(playing: boolean): void {
@@ -632,6 +726,8 @@ export class RiggedAvatarEngine {
     this.activeAction.time = clamped * dur;
     this.mixer.update(0);
     this.applyJointOverrides();
+    this.surfaceDirty = true;
+    this.surfaceBvh?.resetVelocityHistory();
   }
 
   public setShowSkeleton(show: boolean): void {
@@ -647,6 +743,7 @@ export class RiggedAvatarEngine {
       this.mixer.update(0);
       this.applyJointOverrides();
     }
+    this.surfaceDirty = true;
   }
 
   public setVisible(visible: boolean): void {
@@ -660,6 +757,7 @@ export class RiggedAvatarEngine {
     const clampedDt = Math.min(0.05, Math.max(0.001, dtSec));
     if (this.motionPlaying && dtSec > 0) {
       this.mixer.update(clampedDt * this.motionSpeed);
+      this.surfaceDirty = true;
     } else {
       this.mixer.update(0);
     }
@@ -738,12 +836,24 @@ export class RiggedAvatarEngine {
     }
   }
 
+  private buildLiveBoneAnchor(rest: RestBoneAnchor | null): AvatarBoneAnchorTransform | undefined {
+    if (!rest) return undefined;
+    rest.bone.getWorldPosition(_anchorLivePos);
+    rest.bone.getWorldQuaternion(_anchorLiveQuat);
+    _anchorLiveQuat.normalize();
+    return {
+      restPos: [rest.restPos.x, rest.restPos.y, rest.restPos.z],
+      restQuat: [rest.restQuat.x, rest.restQuat.y, rest.restQuat.z, rest.restQuat.w],
+      livePos: [_anchorLivePos.x, _anchorLivePos.y, _anchorLivePos.z],
+      liveQuat: [_anchorLiveQuat.x, _anchorLiveQuat.y, _anchorLiveQuat.z, _anchorLiveQuat.w]
+    };
+  }
+
   /**
-   * Extracts live world-space bone collision capsules, dual-zone waist & chest alignment,
-   * and body fit scales from the animated skeleton so EVERY garment (skirts, dresses, capes)
-   * drapes smoothly with zero poke-through or tearing.
+   * Extracts live world-space bone collision capsules, exact 3D quaternion bone-delta anchors,
+   * and per-vertex `three-mesh-bvh` animated skin contact planes + velocities.
    */
-  public extractSkeletonColliders(): SkeletonColliderFrame | null {
+  public extractSkeletonColliders(clothPositions?: Float32Array | null): SkeletonColliderFrame | null {
     if (!this.currentRoot || this.presetId === 'dress-form' || !this.container.visible) {
       return null;
     }
@@ -775,7 +885,6 @@ export class RiggedAvatarEngine {
       hipsDy = Math.max(-0.14, Math.min(0.14, _hipsWorld.y - this.restHipsWorld.y));
       hipsDz = Math.max(-0.18, Math.min(0.18, _hipsWorld.z - this.restHipsWorld.z));
 
-      // Align garment nominal waist (1.04m) cleanly onto the avatar's real anatomical waist
       let anatomicalWaistY = _hipsWorld.y + 0.08;
       if (spineBone) {
         spineBone.getWorldPosition(_spineWorld);
@@ -783,7 +892,6 @@ export class RiggedAvatarEngine {
       }
       waistOffsetY = Math.max(-0.12, Math.min(0.10, anatomicalWaistY - 1.04));
 
-      // Compute hip fit scale from LeftUpLeg <-> RightUpLeg spacing
       const lHip = this.boneByCanonical.get('LeftUpLeg');
       const rHip = this.boneByCanonical.get('RightUpLeg');
       if (lHip && rHip) {
@@ -818,7 +926,6 @@ export class RiggedAvatarEngine {
       while (dcyaw < -Math.PI) dcyaw += Math.PI * 2;
       chestYaw = dcyaw;
 
-      // Spinal bones sit ~4.5cm behind the geometric sculpted chest centerline; shift forward along torso facing
       const forwardOffsetM = 0.046;
       const fwdX = Math.sin(chestYaw) * forwardOffsetM;
       const fwdZ = Math.cos(chestYaw) * forwardOffsetM;
@@ -862,6 +969,18 @@ export class RiggedAvatarEngine {
       }
     }
 
+    // Refit animated three-mesh-bvh surface when skeleton moved & extract per-vertex contact planes
+    let surfaceContacts: Float32Array | undefined;
+    if (this.surfaceBvh) {
+      if (this.surfaceDirty) {
+        this.surfaceBvh.updateAnimatedSurface(pelvisCenter);
+        this.surfaceDirty = false;
+      }
+      if (clothPositions && clothPositions.length > 0) {
+        surfaceContacts = this.surfaceBvh.extractClothSurfaceContacts(clothPositions, 0.085);
+      }
+    }
+
     return {
       hipsDelta: [hipsDx, hipsDy, hipsDz],
       hipsYawRad: hipsYaw,
@@ -872,7 +991,11 @@ export class RiggedAvatarEngine {
       chestCenter,
       chestOffsetY,
       chestFitScale,
-      chestYawRad: chestYaw
+      chestYawRad: chestYaw,
+      waistAnchor: this.buildLiveBoneAnchor(this.restWaistAnchor),
+      bustAnchor: this.buildLiveBoneAnchor(this.restBustAnchor),
+      collarAnchor: this.buildLiveBoneAnchor(this.restCollarAnchor),
+      surfaceContacts
     };
   }
 

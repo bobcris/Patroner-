@@ -24,11 +24,14 @@ import {
   DEFAULT_GARMENT_CONSTRUCTION,
   DEFAULT_PHYSICS_ENVIRONMENT,
   DEFAULT_WIND_CONFIG,
+  type AvatarBodyProfile,
+  type AvatarBoneAnchorTransform,
   type BlowerForcePulse,
   type CinchBeltConstraint,
   type ClothCutStroke,
   type ClothPin,
   type ClothTack,
+  type DartPinchStroke,
   type ElasticGatherStroke,
   type ExtendedAvatarPoseId,
   type FabricPhysicsOverride,
@@ -36,6 +39,7 @@ import {
   type GarmentArchetypeId,
   type GarmentConstructionOverride,
   type GarmentPanelDescriptor,
+  type HemSculptStroke,
   type ParticleDistanceMm,
   type PhysicsEnvironmentConfig,
   type PuffInflateStroke,
@@ -45,10 +49,15 @@ import {
   type SimulationGrabHandle,
   type SimulationMetrics,
   type SkeletonColliderFrame,
+  type SmockSculptStroke,
   type SteamBrushStroke,
   type WetBrushStroke,
   type WindVectorConfig
 } from '../ports/simulation-ports';
+import {
+  sampleAvatarBodyProfile,
+  transformPointByBoneAnchor
+} from '../runtime/avatar-body-profile';
 
 interface SpringConstraint {
   readonly a: number;
@@ -60,11 +69,24 @@ interface SpringConstraint {
   severed?: boolean;
 }
 
+interface DihedralBendConstraint {
+  readonly p1: number;
+  readonly p2: number;
+  readonly p3: number;
+  readonly p4: number;
+  restAngle: number;
+  readonly baseRestAngle: number;
+  compliance: number;
+  readonly orientation: 'weft' | 'warp';
+}
+
 interface SewingPair {
   readonly a: number;
   readonly b: number;
   readonly initialGap: number;
 }
+
+const _anchorOut: [number, number, number] = [0, 0, 0];
 
 const PANEL_SWATCH_PALETTE = [
   '#d8d0c3',
@@ -243,6 +265,7 @@ export class ClothSimKernel {
   private walkPhaseRad = 0;
   private activeTwirlOmega = 0; // rad/s decaying centrifugal twirl impulse
   private skeletonColliders: SkeletonColliderFrame | null = null;
+  private avatarBodyProfile: AvatarBodyProfile | null = null;
 
   private positions = new Float32Array(0);
   private restPositions = new Float32Array(0);
@@ -264,7 +287,9 @@ export class ClothSimKernel {
   private invMass = new Float32Array(0);
   private baseInvMass = new Float32Array(0);
   private tetherTopVertex = new Int32Array(0);
+  private tetherScale = new Float32Array(0);
   private springs: SpringConstraint[] = [];
+  private dihedralConstraints: DihedralBendConstraint[] = [];
   private sewingPairs: SewingPair[] = [];
   private panels: GarmentPanelDescriptor[] = [];
   private pins: ClothPin[] = [];
@@ -392,6 +417,25 @@ export class ClothSimKernel {
     this.wind = { ...wind };
   }
 
+  public setAvatarBodyProfile(profile: AvatarBodyProfile | null): SimulationFrameOutput | null {
+    this.avatarBodyProfile = profile;
+    if (!this.config) return null;
+    this.iterationCount = 0;
+    this.grabHandle = null;
+    if (this.arrangedExploded) {
+      this.buildSplitPanelGarmentMesh(this.config);
+    } else {
+      this.buildGarmentMesh(this.config);
+    }
+    if (this.skeletonColliders && !this.isSplitPanelTopology) {
+      this.alignMeshToSkeletonFrame(this.skeletonColliders);
+    }
+    this.applyPins();
+    this.recomputeNormals();
+    this.computeFitFieldMaps();
+    return this.buildFrameOutput(true, 0);
+  }
+
   public setSkeletonColliders(frame: SkeletonColliderFrame | null): void {
     const hadPrev = this.skeletonColliders !== null;
     this.skeletonColliders = frame;
@@ -402,6 +446,21 @@ export class ClothSimKernel {
     }
   }
 
+  private selectBoneAnchor(skel: SkeletonColliderFrame): AvatarBoneAnchorTransform | null {
+    const archetype = this.config ? this.resolveArchetype(this.config) : 'midi-skirt';
+    if (archetype === 'couture-cape') {
+      return skel.collarAnchor ?? skel.bustAnchor ?? skel.waistAnchor ?? null;
+    }
+    if (
+      archetype === 'midi-skirt' ||
+      archetype === 'pencil-skirt' ||
+      archetype === 'knife-pleat'
+    ) {
+      return skel.waistAnchor ?? skel.bustAnchor ?? null;
+    }
+    return skel.bustAnchor ?? skel.waistAnchor ?? null;
+  }
+
   /**
    * Aligns the entire garment mesh cleanly onto a newly loaded rigged avatar's anatomical
    * waist/chest frame at rest so Step #0/#1 never suffers a snap crease or initial body intersection.
@@ -410,7 +469,35 @@ export class ClothSimKernel {
     const nVerts = this.positions.length / 3;
     if (nVerts === 0) return;
 
-    // Determine whether this garment is waist-anchored (skirts) or upper-torso/shoulder-anchored (dresses/capes)
+    // When drafted directly onto the scanned `AvatarBodyProfile`, restPositions already live
+    // in exact avatar rest space — apply pure rigid 3D bone-delta transform with zero artificial bloat!
+    if (this.avatarBodyProfile) {
+      const anchor = this.selectBoneAnchor(skel);
+      if (anchor) {
+        for (let i = 0; i < nVerts; i++) {
+          const i3 = i * 3;
+          transformPointByBoneAnchor(
+            this.restPositions[i3],
+            this.restPositions[i3 + 1],
+            this.restPositions[i3 + 2],
+            anchor,
+            _anchorOut
+          );
+          const nx = _anchorOut[0];
+          const ny = Math.max(0.03, _anchorOut[1]);
+          const nz = _anchorOut[2];
+          this.positions[i3] = nx;
+          this.positions[i3 + 1] = ny;
+          this.positions[i3 + 2] = nz;
+          this.prevPositions[i3] = nx;
+          this.prevPositions[i3 + 1] = ny;
+          this.prevPositions[i3 + 2] = nz;
+        }
+      }
+      return;
+    }
+
+    // Legacy heuristic alignment when no AvatarBodyProfile is loaded
     let topMaxY = 0;
     for (let i = 0; i < nVerts; i++) {
       if (this.baseInvMass[i] === 0) {
@@ -1092,6 +1179,254 @@ export class ClothSimKernel {
     }
   }
 
+  /**
+   * 3D Couture Dart / Pinch-Tailor Tool:
+   * Pinches a diamond-shaped tailoring dart directly in 3D to contour waist, bust, or back ease.
+   */
+  public applyDartStroke(stroke: DartPinchStroke): void {
+    const nVerts = this.positions.length / 3;
+    if (nVerts === 0) return;
+
+    const halfW = Math.max(0.032, stroke.radiusM * 0.65);
+    const halfH = Math.max(0.06, stroke.radiusM * 1.45);
+    const depth = Math.max(0.08, Math.min(0.55, stroke.depth));
+    const centers: Array<readonly [number, number, number]> = [stroke.center];
+    if (stroke.mirrorX) {
+      centers.push([-stroke.center[0], stroke.center[1], stroke.center[2]]);
+    }
+
+    for (const [cx, cy, cz] of centers) {
+      for (let c = 0; c < this.springs.length; c++) {
+        const sp = this.springs[c];
+        if (sp.severed || (sp.kind !== 'weft' && sp.kind !== 'seam' && sp.kind !== 'bend-weft')) continue;
+        const a3 = sp.a * 3;
+        const b3 = sp.b * 3;
+        const mx = (this.positions[a3] + this.positions[b3]) * 0.5;
+        const my = (this.positions[a3 + 1] + this.positions[b3 + 1]) * 0.5;
+        const mz = (this.positions[a3 + 2] + this.positions[b3 + 2]) * 0.5;
+        const horizDist = Math.hypot(mx - cx, mz - cz);
+        const vertDist = Math.abs(my - cy);
+        const diamond = horizDist / halfW + vertDist / halfH;
+        if (diamond >= 1.0) continue;
+
+        const w = 1 - diamond;
+        const target = sp.restLength * (1 - depth * w * 0.55);
+        sp.restLength = Math.max(sp.baseRestLength * 0.44, Math.min(sp.restLength, target));
+        if (sp.kind === 'weft') {
+          sp.compliance = Math.min(sp.compliance, 0.0000025);
+        }
+      }
+
+      // Immediate sculptural tailoring contour feedback along the dart diamond
+      for (let i = 0; i < nVerts; i++) {
+        if (this.invMass[i] <= 0) continue;
+        const i3 = i * 3;
+        const horizDist = Math.hypot(this.positions[i3] - cx, this.positions[i3 + 2] - cz);
+        const vertDist = Math.abs(this.positions[i3 + 1] - cy);
+        const diamond = horizDist / halfW + vertDist / halfH;
+        if (diamond >= 1.0) continue;
+        const w = (1 - diamond) * depth;
+        // Pull edges slightly toward dart vertical centerline and snug inward
+        this.positions[i3] += (cx - this.positions[i3]) * w * 0.24 - this.normals[i3] * 0.003 * w;
+        this.positions[i3 + 2] += (cz - this.positions[i3 + 2]) * w * 0.24 - this.normals[i3 + 2] * 0.003 * w;
+      }
+    }
+
+    this.recomputeNormals();
+    this.computeFitFieldMaps();
+  }
+
+  /**
+   * 3D Interactive Hemline Sculpt Tool:
+   * Lifts (deltaY > 0) or drops (deltaY < 0) vertical warp column lengths for asymmetric,
+   * high-low, scalloped, or train couture hemlines while keeping waistband anchored.
+   */
+  public applyHemSculptStroke(stroke: HemSculptStroke): void {
+    const nVerts = this.positions.length / 3;
+    if (nVerts === 0) return;
+
+    const r = Math.max(0.05, stroke.radiusM);
+    const deltaY = Math.max(-0.22, Math.min(0.22, stroke.deltaY));
+    if (Math.abs(deltaY) < 1e-4) return;
+
+    const centers: Array<readonly [number, number, number]> = [stroke.center];
+    if (stroke.mirrorX) {
+      centers.push([-stroke.center[0], stroke.center[1], stroke.center[2]]);
+    }
+
+    // Measure garment vertical span so warp scaling stays proportional across mini skirts & ballgowns
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < nVerts; i++) {
+      const y = this.positions[i * 3 + 1];
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    const spanY = Math.max(0.25, maxY - minY);
+
+    for (const [cx, , cz] of centers) {
+      // Scale vertical warp springs in columns near the brush azimuth/XZ
+      for (let c = 0; c < this.springs.length; c++) {
+        const sp = this.springs[c];
+        if (sp.severed || (sp.kind !== 'warp' && sp.kind !== 'seam' && sp.kind !== 'bend-warp')) continue;
+        const a3 = sp.a * 3;
+        const b3 = sp.b * 3;
+        // Skip horizontal waist/hem seam springs
+        if (Math.abs(this.restPositions[b3 + 1] - this.restPositions[a3 + 1]) < 0.003) continue;
+        const mx = (this.positions[a3] + this.positions[b3]) * 0.5;
+        const mz = (this.positions[a3 + 2] + this.positions[b3 + 2]) * 0.5;
+        const hd = Math.hypot(mx - cx, mz - cz);
+        if (hd >= r) continue;
+        const w = 1 - hd / r;
+        const factor = Math.max(0.55, Math.min(1.55, 1 - (deltaY / spanY) * w * 0.85));
+        sp.restLength = Math.max(
+          sp.baseRestLength * 0.45,
+          Math.min(sp.baseRestLength * 1.65, sp.restLength * factor)
+        );
+      }
+
+      for (let i = 0; i < nVerts; i++) {
+        if (this.invMass[i] <= 0) continue;
+        const i3 = i * 3;
+        const hd = Math.hypot(this.positions[i3] - cx, this.positions[i3 + 2] - cz);
+        if (hd >= r) continue;
+        const w = 1 - hd / r;
+        const vFrac = Math.max(0, Math.min(1, (maxY - this.positions[i3 + 1]) / spanY));
+        const shift = deltaY * w * vFrac * 0.65;
+        const nextY = Math.max(0.03, this.positions[i3 + 1] + shift);
+        this.positions[i3 + 1] = nextY;
+        this.prevPositions[i3 + 1] = nextY;
+
+        const scaleMult = Math.max(0.55, Math.min(1.55, 1 - (deltaY / spanY) * w * 0.85));
+        if (i < this.tetherScale.length) {
+          this.tetherScale[i] = Math.max(0.45, Math.min(1.65, this.tetherScale[i] * scaleMult));
+        }
+      }
+    }
+
+    this.recomputeNormals();
+    this.computeFitFieldMaps();
+  }
+
+  /**
+   * 3D Smocking / Origami Pleat Relief Sculptor:
+   * Locally programs 4-vertex dihedral rest angles into architectural honeycomb, accordion,
+   * or box-pleat reliefs and contracts weft threads so sculpted 3D textures hold under motion.
+   */
+  public applySmockStroke(stroke: SmockSculptStroke): void {
+    const nVerts = this.positions.length / 3;
+    if (nVerts === 0) return;
+
+    const r = Math.max(0.04, stroke.radiusM);
+    const rSq = r * r;
+    const strength = Math.max(0.1, Math.min(1.0, stroke.intensity));
+    const centers: Array<readonly [number, number, number]> = [stroke.center];
+    if (stroke.mirrorX) {
+      centers.push([-stroke.center[0], stroke.center[1], stroke.center[2]]);
+    }
+
+    for (const [cx, cy, cz] of centers) {
+      for (let k = 0; k < this.dihedralConstraints.length; k++) {
+        const dc = this.dihedralConstraints[k];
+        const a3 = dc.p1 * 3;
+        const b3 = dc.p2 * 3;
+        const mx = (this.positions[a3] + this.positions[b3]) * 0.5 - cx;
+        const my = (this.positions[a3 + 1] + this.positions[b3 + 1]) * 0.5 - cy;
+        const mz = (this.positions[a3 + 2] + this.positions[b3 + 2]) * 0.5 - cz;
+        const dSq = mx * mx + my * my + mz * mz;
+        if (dSq >= rSq) continue;
+
+        const w = 1 - Math.sqrt(dSq) / r;
+        let sign = 1;
+        if (stroke.pattern === 'honeycomb') {
+          sign = ((dc.p1 + Math.floor(dc.p1 / Math.max(1, this.gridCols))) % 2 === 0 ? 1 : -1);
+        } else if (stroke.pattern === 'box-pleat') {
+          sign = Math.floor((dc.p1 % Math.max(1, this.gridCols)) / 2) % 2 === 0 ? 1 : -1;
+        } else {
+          // accordion
+          sign = (dc.p1 % 2 === 0 ? 1 : -1);
+        }
+
+        const amp = stroke.pattern === 'honeycomb' ? 0.95 : stroke.pattern === 'box-pleat' ? 1.1 : 1.2;
+        if (stroke.pattern === 'honeycomb' || dc.orientation === 'weft') {
+          dc.restAngle = sign * amp * strength * w;
+          dc.compliance = Math.min(dc.compliance, 0.00022);
+        }
+      }
+
+      // Gently gather weft springs so smocking gathers fabric realistically
+      for (let c = 0; c < this.springs.length; c++) {
+        const sp = this.springs[c];
+        if (sp.severed || sp.kind !== 'weft') continue;
+        const a3 = sp.a * 3;
+        const b3 = sp.b * 3;
+        const mx = (this.positions[a3] + this.positions[b3]) * 0.5 - cx;
+        const my = (this.positions[a3 + 1] + this.positions[b3 + 1]) * 0.5 - cy;
+        const mz = (this.positions[a3 + 2] + this.positions[b3 + 2]) * 0.5 - cz;
+        const dSq = mx * mx + my * my + mz * mz;
+        if (dSq >= rSq) continue;
+        const w = 1 - Math.sqrt(dSq) / r;
+        const target = sp.baseRestLength * (1 - 0.16 * strength * w);
+        sp.restLength = Math.max(sp.baseRestLength * 0.74, Math.min(sp.restLength, target));
+      }
+
+      // Immediate sculptural 3D surface relief wave under the brush
+      for (let i = 0; i < nVerts; i++) {
+        if (this.invMass[i] <= 0) continue;
+        const i3 = i * 3;
+        const dx = this.positions[i3] - cx;
+        const dy = this.positions[i3 + 1] - cy;
+        const dz = this.positions[i3 + 2] - cz;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq >= rSq) continue;
+        const w = (1 - Math.sqrt(dSq) / r) * strength;
+        const theta = Math.atan2(this.positions[i3], this.positions[i3 + 2]);
+        let relief = 0;
+        if (stroke.pattern === 'honeycomb') {
+          relief = Math.sin(theta * 24) * Math.sin(this.positions[i3 + 1] * 48) * 0.0075 * w;
+        } else if (stroke.pattern === 'box-pleat') {
+          relief = Math.sign(Math.sin(theta * 14)) * 0.007 * w;
+        } else {
+          relief = Math.sin(theta * 26) * 0.0085 * w;
+        }
+        this.positions[i3] += this.normals[i3] * relief;
+        this.positions[i3 + 2] += this.normals[i3 + 2] * relief;
+      }
+    }
+
+    this.recomputeNormals();
+    this.computeFitFieldMaps();
+  }
+
+  /**
+   * Smart Auto-Fit Damped Pre-Drape Settle:
+   * Runs damped XPBD + dihedral + BVH contact iterations so any newly tailored garment settles
+   * smoothly onto the exact avatar contours with low strain and zero clipping.
+   */
+  public runAutoFitSettle(iterations = 12): SimulationFrameOutput | null {
+    if (!this.config || !this.fabric || this.positions.length === 0) return null;
+    const prevStrengthen = this.strengthenActive;
+    const prevFrozen = this.frozenActive;
+    this.strengthenActive = true;
+    this.frozenActive = false;
+    this.recomputeSpringCompliances();
+
+    const count = Math.max(1, Math.min(24, Math.round(iterations)));
+    let lastFrame: SimulationFrameOutput | null = null;
+    for (let i = 0; i < count; i++) {
+      lastFrame = this.step(this.revisionId, 1 / 60);
+    }
+
+    // Damp residual settling velocity so garment rests calmly right after Auto-Fit
+    this.prevPositions.set(this.positions);
+    this.strengthenActive = prevStrengthen;
+    this.frozenActive = prevFrozen;
+    this.recomputeSpringCompliances();
+    this.recomputeNormals();
+    this.computeFitFieldMaps();
+    return lastFrame ? this.buildFrameOutput(false, lastFrame.metrics.stepTimeMs) : this.buildFrameOutput(false, 0);
+  }
+
   public reset(): SimulationFrameOutput | null {
     if (!this.config) return null;
     this.positions.set(this.restPositions);
@@ -1099,6 +1434,12 @@ export class ClothSimKernel {
     for (let c = 0; c < this.springs.length; c++) {
       this.springs[c].restLength = this.springs[c].baseRestLength;
       this.springs[c].severed = false;
+    }
+    for (let k = 0; k < this.dihedralConstraints.length; k++) {
+      this.dihedralConstraints[k].restAngle = this.dihedralConstraints[k].baseRestAngle;
+    }
+    if (this.tetherScale.length > 0) {
+      this.tetherScale.fill(1.0);
     }
     this.cutTriangleMask.fill(0);
     this.cutTriangleCount = 0;
@@ -1135,7 +1476,12 @@ export class ClothSimKernel {
     const bendScale = Math.min(4.0, Math.max(0.25, (drapeCoeff / 0.45) * ov.bendingStiffness));
 
     const archetype = this.resolveArchetype(this.config!);
-    const pleatStiffMult = archetype === 'knife-pleat' ? 2.1 : archetype === 'corset-peplum' ? 2.4 : 1.0;
+    const pleatStiffMult =
+      archetype === 'knife-pleat'
+        ? 2.1
+        : archetype === 'corset-peplum' || archetype === 'ballgown'
+          ? 2.4
+          : 1.0;
     const strengthenMult = this.strengthenActive ? 4.5 : 1.0;
 
     for (let i = 0; i < this.springs.length; i++) {
@@ -1154,6 +1500,11 @@ export class ClothSimKernel {
       } else {
         sp.compliance = 0.0022 / (bendScale * strengthenMult * pleatStiffMult);
       }
+    }
+
+    const dihedralBase = 0.0016 / (bendScale * strengthenMult * pleatStiffMult);
+    for (let k = 0; k < this.dihedralConstraints.length; k++) {
+      this.dihedralConstraints[k].compliance = dihedralBase;
     }
   }
 
@@ -1260,46 +1611,67 @@ export class ClothSimKernel {
     const skel = this.skeletonColliders;
 
     for (let s = 0; s < substeps; s++) {
-      // 0. Pre-integration Dual-Zone Live Rigged Skeleton Anchor Sync (Waist vs Chest/Shoulders)
+      // 0. Pre-integration Live Rigged Skeleton Anchor Sync
       if (skel && !this.isSplitPanelTopology) {
-        const waistFitScale = skel.bodyFitScale ?? 1.06;
-        const waistShiftY = skel.waistOffsetY ?? 0;
-        const wCx = skel.pelvisCenter ? skel.pelvisCenter[0] : skel.hipsDelta[0];
-        const wCz = skel.pelvisCenter ? skel.pelvisCenter[2] : skel.hipsDelta[2];
-        const wCos = Math.cos(skel.hipsYawRad);
-        const wSin = Math.sin(skel.hipsYawRad);
-
-        const chestFitScale = skel.chestFitScale ?? waistFitScale * 1.05;
-        const chestShiftY = skel.chestOffsetY ?? waistShiftY;
-        const cCx = skel.chestCenter ? skel.chestCenter[0] : wCx;
-        const cCz = skel.chestCenter ? skel.chestCenter[2] : wCz;
-        const cYaw = skel.chestYawRad ?? skel.hipsYawRad;
-        const cCos = Math.cos(cYaw);
-        const cSin = Math.sin(cYaw);
-
         const rest = this.restPositions;
-        for (let i = 0; i < nVerts; i++) {
-          if (this.baseInvMass[i] === 0 && invM[i] === 0) {
-            const i3 = i * 3;
-            const isUpper = rest[i3 + 1] >= 1.24;
-            const fitX = isUpper ? Math.min(1.04, chestFitScale * 0.78) : waistFitScale;
-            const fitZ = isUpper ? chestFitScale : waistFitScale;
-            const sy = isUpper ? chestShiftY : waistShiftY;
-            const cx = isUpper ? cCx : wCx;
-            const cz = isUpper ? cCz : wCz;
-            const cosY = isUpper ? cCos : wCos;
-            const sinY = isUpper ? cSin : wSin;
-            const rx = rest[i3] * fitX;
-            const ry = rest[i3 + 1] + sy;
-            const rz = rest[i3 + 2] * fitZ;
-            const nx = rx * cosY + rz * sinY + cx;
-            const nz = -rx * sinY + rz * cosY + cz;
-            pos[i3] = nx;
-            pos[i3 + 1] = ry;
-            pos[i3 + 2] = nz;
-            prev[i3] = nx;
-            prev[i3 + 1] = ry;
-            prev[i3 + 2] = nz;
+        const exactAnchor = this.avatarBodyProfile ? this.selectBoneAnchor(skel) : null;
+        if (exactAnchor) {
+          // Exact 3D Quaternion Bone-Delta Anchor Lock (sub-millimeter pitch/yaw/roll tracking)
+          for (let i = 0; i < nVerts; i++) {
+            if (this.baseInvMass[i] === 0 && invM[i] === 0) {
+              const i3 = i * 3;
+              transformPointByBoneAnchor(rest[i3], rest[i3 + 1], rest[i3 + 2], exactAnchor, _anchorOut);
+              const nx = _anchorOut[0];
+              const ny = Math.max(0.03, _anchorOut[1]);
+              const nz = _anchorOut[2];
+              pos[i3] = nx;
+              pos[i3 + 1] = ny;
+              pos[i3 + 2] = nz;
+              prev[i3] = nx;
+              prev[i3 + 1] = ny;
+              prev[i3 + 2] = nz;
+            }
+          }
+        } else {
+          // Legacy Dual-Zone Anchor Sync when running without scanned AvatarBodyProfile
+          const waistFitScale = skel.bodyFitScale ?? 1.06;
+          const waistShiftY = skel.waistOffsetY ?? 0;
+          const wCx = skel.pelvisCenter ? skel.pelvisCenter[0] : skel.hipsDelta[0];
+          const wCz = skel.pelvisCenter ? skel.pelvisCenter[2] : skel.hipsDelta[2];
+          const wCos = Math.cos(skel.hipsYawRad);
+          const wSin = Math.sin(skel.hipsYawRad);
+
+          const chestFitScale = skel.chestFitScale ?? waistFitScale * 1.05;
+          const chestShiftY = skel.chestOffsetY ?? waistShiftY;
+          const cCx = skel.chestCenter ? skel.chestCenter[0] : wCx;
+          const cCz = skel.chestCenter ? skel.chestCenter[2] : wCz;
+          const cYaw = skel.chestYawRad ?? skel.hipsYawRad;
+          const cCos = Math.cos(cYaw);
+          const cSin = Math.sin(cYaw);
+
+          for (let i = 0; i < nVerts; i++) {
+            if (this.baseInvMass[i] === 0 && invM[i] === 0) {
+              const i3 = i * 3;
+              const isUpper = rest[i3 + 1] >= 1.24;
+              const fitX = isUpper ? Math.min(1.04, chestFitScale * 0.78) : waistFitScale;
+              const fitZ = isUpper ? chestFitScale : waistFitScale;
+              const sy = isUpper ? chestShiftY : waistShiftY;
+              const cx = isUpper ? cCx : wCx;
+              const cz = isUpper ? cCz : wCz;
+              const cosY = isUpper ? cCos : wCos;
+              const sinY = isUpper ? cSin : wSin;
+              const rx = rest[i3] * fitX;
+              const ry = rest[i3 + 1] + sy;
+              const rz = rest[i3 + 2] * fitZ;
+              const nx = rx * cosY + rz * sinY + cx;
+              const nz = -rx * sinY + rz * cosY + cz;
+              pos[i3] = nx;
+              pos[i3 + 1] = ry;
+              pos[i3 + 2] = nz;
+              prev[i3] = nx;
+              prev[i3 + 1] = ry;
+              prev[i3 + 2] = nz;
+            }
           }
         }
       }
@@ -1422,12 +1794,24 @@ export class ClothSimKernel {
 
           const diff = dist - sp.restLength;
           const alpha = sp.compliance / Math.max(1e-7, subDtSq);
-          const lambda = diff / (wSum + alpha);
           const invDist = 1 / dist;
+          const nx = dx * invDist;
+          const ny = dy * invDist;
+          const nz = dz * invDist;
 
-          const cx = dx * invDist * lambda;
-          const cy = dy * invDist * lambda;
-          const cz = dz * invDist * lambda;
+          // Anisotropic Rayleigh strain-rate damping along structural warp/weft threads (kills buzz/jitter)
+          let rayleigh = 0;
+          if (iter === 0 && (sp.kind === 'warp' || sp.kind === 'weft' || sp.kind === 'seam')) {
+            const relVx = (pos[b3] - prev[b3]) - (pos[a3] - prev[a3]);
+            const relVy = (pos[b3 + 1] - prev[b3 + 1]) - (pos[a3 + 1] - prev[a3 + 1]);
+            const relVz = (pos[b3 + 2] - prev[b3 + 2]) - (pos[a3 + 2] - prev[a3 + 2]);
+            rayleigh = (relVx * nx + relVy * ny + relVz * nz) * 0.065;
+          }
+
+          const lambda = (diff + rayleigh) / (wSum + alpha);
+          const cx = nx * lambda;
+          const cy = ny * lambda;
+          const cz = nz * lambda;
 
           if (wa > 0) {
             pos[a3] += cx * wa;
@@ -1479,7 +1863,83 @@ export class ClothSimKernel {
         }
       }
 
-      // 2a. Long-range inextensible warp tether pass (prevents vertical rubber-band sag)
+      // 2-bend. True 4-Vertex Isometric / Dihedral Bending Constraints (architectural folds & 3D smocking)
+      if (this.dihedralConstraints.length > 0 && (s === 0 || s === substeps - 1)) {
+        const bendGain = Math.min(0.42, 0.14 * ov.bendingStiffness * (0.75 + 0.25 * gsmFactor));
+        for (let k = 0; k < this.dihedralConstraints.length; k++) {
+          const dc = this.dihedralConstraints[k];
+          const w3 = invM[dc.p3];
+          const w4 = invM[dc.p4];
+          const wSum = w3 + w4;
+          if (wSum <= 0) continue;
+
+          const i1 = dc.p1 * 3;
+          const i2 = dc.p2 * 3;
+          const i3 = dc.p3 * 3;
+          const i4 = dc.p4 * 3;
+
+          const ex = pos[i2] - pos[i1];
+          const ey = pos[i2 + 1] - pos[i1 + 1];
+          const ez = pos[i2 + 2] - pos[i1 + 2];
+          const eLen = Math.sqrt(ex * ex + ey * ey + ez * ez);
+          if (eLen < 1e-5) continue;
+
+          const a1x = pos[i3] - pos[i1];
+          const a1y = pos[i3 + 1] - pos[i1 + 1];
+          const a1z = pos[i3 + 2] - pos[i1 + 2];
+          // n1 = a1 x e
+          let n1x = a1y * ez - a1z * ey;
+          let n1y = a1z * ex - a1x * ez;
+          let n1z = a1x * ey - a1y * ex;
+          const n1Len = Math.sqrt(n1x * n1x + n1y * n1y + n1z * n1z);
+          if (n1Len < 1e-7) continue;
+          n1x /= n1Len;
+          n1y /= n1Len;
+          n1z /= n1Len;
+
+          const a2x = pos[i4] - pos[i1];
+          const a2y = pos[i4 + 1] - pos[i1 + 1];
+          const a2z = pos[i4 + 2] - pos[i1 + 2];
+          // n2 = e x a2
+          let n2x = ey * a2z - ez * a2y;
+          let n2y = ez * a2x - ex * a2z;
+          let n2z = ex * a2y - ey * a2x;
+          const n2Len = Math.sqrt(n2x * n2x + n2y * n2y + n2z * n2z);
+          if (n2Len < 1e-7) continue;
+          n2x /= n2Len;
+          n2y /= n2Len;
+          n2z /= n2Len;
+
+          const dot = Math.max(-1, Math.min(1, n1x * n2x + n1y * n2y + n1z * n2z));
+          // Signed dihedral angle via (n1 x n2) . eHat
+          const cx = n1y * n2z - n1z * n2y;
+          const cy = n1z * n2x - n1x * n2z;
+          const cz = n1x * n2y - n1y * n2x;
+          const sinTerm = (cx * ex + cy * ey + cz * ez) / eLen;
+          const phi = Math.atan2(sinTerm, dot);
+          const err = phi - dc.restAngle;
+          if (Math.abs(err) < 0.004) continue;
+
+          const alpha = dc.compliance / Math.max(1e-7, subDtSq);
+          const disp = Math.max(
+            -0.0055,
+            Math.min(0.0055, (err * eLen * bendGain) / (wSum + alpha * 0.08))
+          );
+
+          if (w3 > 0) {
+            pos[i3] -= n1x * disp * (w3 / wSum);
+            pos[i3 + 1] -= n1y * disp * (w3 / wSum);
+            pos[i3 + 2] -= n1z * disp * (w3 / wSum);
+          }
+          if (w4 > 0) {
+            pos[i4] -= n2x * disp * (w4 / wSum);
+            pos[i4 + 1] -= n2y * disp * (w4 / wSum);
+            pos[i4 + 2] -= n2z * disp * (w4 / wSum);
+          }
+        }
+      }
+
+      // 2a. Long-range inextensible warp tether pass (prevents vertical rubber-band sag, respects hem sculpt)
       const maxWarpStretchRatio =
         this.strengthenActive ? 1.015 : 1.0 + Math.min(0.06, 0.028 / Math.max(0.4, ov.warpStretch));
       for (let idx = 0; idx < nVerts; idx++) {
@@ -1492,7 +1952,8 @@ export class ClothSimKernel {
           this.restPositions[i3 + 1] - this.restPositions[top3 + 1],
           this.restPositions[i3 + 2] - this.restPositions[top3 + 2]
         );
-        const maxDist = restDrop * maxWarpStretchRatio;
+        const sculptScale = idx < this.tetherScale.length ? this.tetherScale[idx] : 1.0;
+        const maxDist = restDrop * sculptScale * maxWarpStretchRatio;
         const dx = pos[i3] - pos[top3];
         const dy = pos[i3 + 1] - pos[top3 + 1];
         const dz = pos[i3 + 2] - pos[top3 + 2];
@@ -1582,21 +2043,87 @@ export class ClothSimKernel {
         }
       }
 
-      // 3. Pose-aware & Rigged-Skeleton-aware avatar collision + fabric friction + wet cling
+      // 3. Exact three-mesh-bvh Triangle-Surface Contact Solver + Coulomb Stick-Slip Skin Friction
       const minClearanceM = 0.008 + (ov.thicknessMm - 1.4) * 0.0012;
+      const surfContacts = skel?.surfaceContacts;
+      const hasBvhContacts = Boolean(surfContacts && surfContacts.length >= nVerts * 8);
+      const bvhClearance = 0.0065 + Math.max(0, ov.thicknessMm - 1.4) * 0.0008;
       const skelCapsules = skel && skel.capsules.length > 0 ? skel.capsules : null;
-      const skelClearance = 0.019 + Math.max(0, ov.thicknessMm - 1.4) * 0.0012;
+      // When BVH skin contacts are active, capsules act purely as tight inner bone anti-tunneling backup
+      const skelClearance = hasBvhContacts
+        ? 0.006
+        : 0.014 + Math.max(0, ov.thicknessMm - 1.4) * 0.001;
       const skelFit = skel?.bodyFitScale ?? 1.06;
       const pelvisX = skel?.pelvisCenter ? skel.pelvisCenter[0] : (skel?.hipsDelta[0] ?? 0);
       const pelvisY = skel?.pelvisCenter ? skel.pelvisCenter[1] : 0.94;
       const pelvisZ = skel?.pelvisCenter ? skel.pelvisCenter[2] : (skel?.hipsDelta[2] ?? 0);
       const chestX = skel?.chestCenter ? skel.chestCenter[0] : pelvisX;
       const chestZ = skel?.chestCenter ? skel.chestCenter[2] : pelvisZ;
-
       const hipsYawNow = skel?.hipsYawRad ?? 0;
       const chestYawNow = skel?.chestYawRad ?? hipsYawNow;
 
+      const resolveBvhContactForVertex = (
+        i: number,
+        i3: number,
+        wet: number,
+        applyFriction: boolean
+      ): boolean => {
+        if (!surfContacts) return false;
+        const o = i * 8;
+        const nx = surfContacts[o + 3];
+        const ny = surfContacts[o + 4];
+        const nz = surfContacts[o + 5];
+        if (nx * nx + ny * ny + nz * nz < 0.25) return false;
+
+        const hx = surfContacts[o];
+        const hy = surfContacts[o + 1];
+        const hz = surfContacts[o + 2];
+        let x = pos[i3];
+        let y = pos[i3 + 1];
+        let z = pos[i3 + 2];
+
+        const signedDist = (x - hx) * nx + (y - hy) * ny + (z - hz) * nz;
+        if (signedDist < bvhClearance) {
+          const pen = bvhClearance - signedDist;
+          x += nx * pen;
+          y = Math.max(0.02, y + ny * pen * 0.65);
+          z += nz * pen;
+          pos[i3] = x;
+          pos[i3 + 1] = y;
+          pos[i3 + 2] = z;
+
+          if (applyFriction) {
+            // Coulomb stick-slip friction coupled to live moving skin displacement
+            const sdx = surfContacts[o + 6] / substeps;
+            const sdz = surfContacts[o + 7] / substeps;
+            const rvx = (x - prev[i3]) - sdx;
+            const rvy = y - prev[i3 + 1];
+            const rvz = (z - prev[i3 + 2]) - sdz;
+            const slipSpeed = Math.hypot(rvx, rvz);
+            const staticThreshold = 0.0012 * (0.6 + ov.friction * 0.9);
+            const slipRetain =
+              slipSpeed < staticThreshold
+                ? 0.08 // Static stick!
+                : wet > 0.1
+                  ? frictionRetain * (1 - wet * 0.55)
+                  : frictionRetain * 0.72;
+            prev[i3] = x - (sdx + rvx * slipRetain);
+            prev[i3 + 1] = y - rvy * Math.max(0.18, slipRetain);
+            prev[i3 + 2] = z - (sdz + rvz * slipRetain);
+          }
+          return true;
+        } else if (wet > 0.2 && signedDist < 0.026) {
+          // Wet-cloth capillary cling toward exact skin triangle
+          const cling = (signedDist - bvhClearance) * wet * 0.06;
+          pos[i3] = x - nx * cling;
+          pos[i3 + 2] = z - nz * cling;
+        }
+        return false;
+      };
+
       const resolveCoreEnvelopeForVertex = (i3: number, wet: number) => {
+        // NEVER apply the bloated legacy dress-form envelope when exact AvatarBodyProfile + BVH is active!
+        if (this.avatarBodyProfile) return;
         let x = pos[i3];
         const y = pos[i3 + 1];
         let z = pos[i3 + 2];
@@ -1613,7 +2140,6 @@ export class ClothSimKernel {
         const lz = z - envCz;
         const normSq = (lx * lx) / (envRx * envRx) + (lz * lz) / (envRz * envRz);
 
-        // Compute side-preserving anatomical outward direction in the torso's live twisted frame
         const yawHere = hipsYawNow + (chestYawNow - hipsYawNow) * upperBlend;
         const cYaw = Math.cos(yawHere);
         const sYaw = Math.sin(yawHere);
@@ -1628,7 +2154,6 @@ export class ClothSimKernel {
 
         if (normSq < 1.0 || sideDot < -0.015) {
           if (sideDot < 0.02 || normSq < 1e-6) {
-            // Front/back panel vertex crossed behind torso centerline: snap cleanly to its anatomical exterior
             x = envCx + outDirX * envRx;
             z = envCz + outDirZ * envRz;
           } else {
@@ -1687,8 +2212,6 @@ export class ClothSimKernel {
             let ny = dy / dist;
             let nz = dz / dist;
 
-            // Side-preserving guard: if a front/back/side panel vertex crosses past a torso or leg
-            // bone centerline, always push it back out to its anatomical garment side (zero inversion!)
             const sideDot = nx * outDirX + nz * outDirZ;
             if ((cap.kind === 'torso' || cap.kind === 'leg') && sideDot < 0.15) {
               if (strictHardPush && sideDot < -0.1) {
@@ -1712,7 +2235,7 @@ export class ClothSimKernel {
             }
 
             const rawPen = minR - dist;
-            const pen = strictHardPush ? rawPen : Math.min(0.06, rawPen);
+            const pen = strictHardPush ? rawPen : Math.min(0.05, rawPen);
             x += nx * pen;
             py = Math.max(0.02, py + ny * pen * 0.28);
             z += nz * pen;
@@ -1740,11 +2263,16 @@ export class ClothSimKernel {
 
         const wet = Math.min(1, Math.max(this.vertexWetness[i], rainWet));
 
-        if (skelCapsules) {
-          // 3a. Smooth live dual-zone pelvis/chest core envelope
-          resolveCoreEnvelopeForVertex(i3, wet);
-          // 3b. Live World-Space Animated Skeleton Bone Capsules
-          resolveSkeletonCapsulesForVertex(i3, false);
+        if (hasBvhContacts || skelCapsules) {
+          if (hasBvhContacts) {
+            resolveBvhContactForVertex(i, i3, wet, true);
+          }
+          if (!this.avatarBodyProfile) {
+            resolveCoreEnvelopeForVertex(i3, wet);
+          }
+          if (skelCapsules) {
+            resolveSkeletonCapsulesForVertex(i3, false);
+          }
         } else {
           // Parametric Dress Form analytical elliptical collision
           const { rx, rz } = evaluateAvatarRadiusAtY(y, measurements);
@@ -1768,7 +2296,6 @@ export class ClothSimKernel {
             prev[i3 + 1] = pos[i3 + 1] - (pos[i3 + 1] - prev[i3 + 1]) * localFric;
             prev[i3 + 2] = z - (z - prev[i3 + 2]) * localFric;
           } else if (wet > 0.2 && normSq < 1.35) {
-            // Wet-cloth capillary cling pulls nearby damp fabric gently toward the body
             const cling = wet * 0.045;
             x = cx + lx * (1 - cling);
             z = cz + lz * (1 - cling);
@@ -1778,8 +2305,8 @@ export class ClothSimKernel {
         }
       }
 
-      // 3c. Post-collision 2-pass interleaved over-stretch limiter + strict zero-poke-through projection
-      if (skelCapsules) {
+      // 3c. Post-collision 2-pass over-stretch limiter + exact BVH zero-poke-through projection
+      if (hasBvhContacts || skelCapsules) {
         for (let pass = 0; pass < 2; pass++) {
           for (let c = 0; c < this.springs.length; c++) {
             const sp = this.springs[c];
@@ -1812,12 +2339,18 @@ export class ClothSimKernel {
               pos[b3 + 2] -= cz * wb;
             }
           }
-          // Strict unclamped capsule & core envelope push-out so ZERO vertices remain inside limbs/knees/chest
           for (let i = 0; i < nVerts; i++) {
             if (invM[i] > 0) {
               const i3 = i * 3;
-              resolveCoreEnvelopeForVertex(i3, 0);
-              resolveSkeletonCapsulesForVertex(i3, true);
+              if (hasBvhContacts) {
+                resolveBvhContactForVertex(i, i3, 0, false);
+              }
+              if (!this.avatarBodyProfile) {
+                resolveCoreEnvelopeForVertex(i3, 0);
+              }
+              if (skelCapsules) {
+                resolveSkeletonCapsulesForVertex(i3, true);
+              }
             }
           }
         }
@@ -1920,7 +2453,8 @@ export class ClothSimKernel {
   }
 
   /**
-   * Evaluates sculpted silhouette vertex position (x, y, z) for any of the 6 couture archetypes.
+   * Evaluates sculpted silhouette vertex position (x, y, z) for ALL 10 couture archetypes,
+   * tailoring directly onto the exact scanned `AvatarBodyProfile` when a rigged avatar is loaded.
    */
   private evaluateSilhouettePoint(
     config: SimulationConfig,
@@ -1928,21 +2462,28 @@ export class ClothSimKernel {
     uFrac: number,
     vFrac: number
   ): { readonly x: number; readonly y: number; readonly z: number } {
+    const profile = this.avatarBodyProfile;
+    const fitEaseCm = this.construction.fitEaseCm ?? 0;
     const isAutoBaseline =
+      !profile &&
       this.construction.archetype === 'auto' &&
       Math.abs(this.construction.hemDeltaCm) < 1e-4 &&
       Math.abs(this.construction.flareScale - 1) < 1e-4 &&
-      Math.abs(this.construction.pleatDepth - 1) < 1e-4;
+      Math.abs(this.construction.pleatDepth - 1) < 1e-4 &&
+      Math.abs(fitEaseCm) < 1e-4;
 
     const proposalPerturb =
       config.meshSource === 'proposal-preview' ? (config.proposalScaleDelta ?? 0.045) : 0;
     const fabricEaseM = (config.fabric.recommendedEaseCm.hip || 4.0) / (100 * 2 * Math.PI);
+    const fitEaseM = fitEaseCm / (100 * 2 * Math.PI);
     const theta = uFrac * Math.PI * 2;
+    const sinT = Math.sin(theta);
+    const cosT = Math.cos(theta);
     const hemDeltaM = this.construction.hemDeltaCm / 100;
     const flareScale = this.construction.flareScale;
     const pleatDepth = this.construction.pleatDepth;
 
-    // Exact NP2-W3 backward-compatible path when using untouched default 'auto'
+    // Exact NP2-W3 backward-compatible path when using untouched default 'auto' on Dress Form
     if (isAutoBaseline) {
       const isSkirt = config.garmentCategory === 'skirt';
       const yTop = isSkirt ? 1.04 : 1.38;
@@ -1963,102 +2504,268 @@ export class ClothSimKernel {
           : Math.sin(theta * 4) * 0.003 * vFrac;
       const rx = avatar.rx + easeM + pleatWave;
       const rz = avatar.rz + easeM + pleatWave;
-      return { x: Math.sin(theta) * rx, y, z: Math.cos(theta) * rz };
+      return { x: sinT * rx, y, z: cosT * rz };
+    }
+
+    // Helper: projects a radial offset directly onto the scanned AvatarBodyProfile (or Dress Form ellipse)
+    const projectSurface = (
+      y: number,
+      radialEaseM: number,
+      zEaseScale = 1.0
+    ): { readonly x: number; readonly y: number; readonly z: number } => {
+      const safeEase = Math.max(0.0045, radialEaseM);
+      if (profile) {
+        const sample = sampleAvatarBodyProfile(profile, y, theta);
+        const r = Math.max(0.042, sample.radius + safeEase);
+        const rZ = Math.max(0.042, sample.radius + safeEase * zEaseScale);
+        return {
+          x: sample.cx + sinT * r,
+          y,
+          z: sample.cz + cosT * rZ
+        };
+      }
+      const avatar = evaluateAvatarRadiusAtY(y, config.measurements);
+      return {
+        x: sinT * (avatar.rx + safeEase),
+        y,
+        z: cosT * (avatar.rz + safeEase * zEaseScale)
+      };
+    };
+
+    const waistY = profile ? profile.waistY : 1.04;
+    const bustY = profile ? profile.bustY : 1.24;
+    const collarY = profile ? profile.collarY : 1.42;
+    const hipY = profile ? profile.hipY : 0.86;
+    const kneeY = profile ? profile.kneeY : 0.50;
+    const ankleY = profile ? profile.ankleY : 0.14;
+    // Snug couture tailoring base ease when using exact BVH AvatarBodyProfile (8.5mm!)
+    const snugEase = profile ? 0.0085 : 0.013;
+
+    if (archetype === 'pencil-skirt') {
+      const yTop = waistY;
+      const lenM = Math.min(0.74, Math.max(0.36, (config.measurements.skirtLength || 58) / 100 + hemDeltaM));
+      const yBottom = Math.max(kneeY - 0.08, yTop - lenM);
+      const y = yTop + (yBottom - yTop) * vFrac;
+      const hipContourEase = 0.003 * Math.sin(Math.min(1, vFrac * 1.4) * Math.PI);
+      const subtleHemEase = 0.011 * flareScale * Math.pow(vFrac, 1.6);
+      const easeM = snugEase + fitEaseM + hipContourEase + subtleHemEase + proposalPerturb * vFrac;
+      return projectSurface(y, easeM);
     }
 
     if (archetype === 'knife-pleat') {
-      const yTop = 1.04;
+      const yTop = waistY;
       const lenM = Math.min(0.84, Math.max(0.32, (config.measurements.skirtLength || 64) / 100 + hemDeltaM));
-      const yBottom = Math.max(0.18, yTop - lenM);
+      const yBottom = Math.max(ankleY + 0.06, yTop - lenM);
       const y = yTop + (yBottom - yTop) * vFrac;
-      const avatar = evaluateAvatarRadiusAtY(y, config.measurements);
-      const flareM = 0.125 * flareScale * Math.pow(vFrac, 1.25);
-      // 18 sharp accordion knife pleats deepening smoothly below the waistband
+      const flareM = 0.115 * flareScale * Math.pow(vFrac, 1.25);
       const saw = Math.sin(theta * 18) + 0.35 * Math.sin(theta * 36);
-      const pleatAmp = 0.019 * pleatDepth * Math.pow(Math.max(0, vFrac - 0.06), 1.1);
-      const easeM = 0.012 + fabricEaseM * 0.5 + flareM + proposalPerturb * vFrac;
-      const rx = avatar.rx + easeM + saw * pleatAmp;
-      const rz = avatar.rz + easeM + saw * pleatAmp;
-      return { x: Math.sin(theta) * rx, y, z: Math.cos(theta) * rz };
+      const pleatAmp = 0.017 * pleatDepth * Math.pow(Math.max(0, vFrac - 0.06), 1.1);
+      const easeM = snugEase + fitEaseM + fabricEaseM * 0.25 + flareM + saw * pleatAmp + proposalPerturb * vFrac;
+      return projectSurface(y, easeM);
+    }
+
+    if (archetype === 'cropped-top') {
+      const yTop = profile ? bustY + 0.065 : 1.35;
+      const yBottom = Math.max(hipY + 0.02, waistY + 0.025 - hemDeltaM * 0.35);
+      const scoop = vFrac < 0.18 ? Math.max(0, Math.cos(theta)) * 0.024 * (1 - vFrac / 0.18) : 0;
+      const y = yTop + (yBottom - yTop) * vFrac - scoop;
+      const hemRelax = 0.006 * flareScale * Math.pow(vFrac, 1.4);
+      const easeM = snugEase + 0.001 + fitEaseM + hemRelax + proposalPerturb * vFrac;
+      return projectSurface(y, easeM);
     }
 
     if (archetype === 'atelier-dress') {
-      const yTop = 1.37;
-      const yBottom = Math.max(0.22, 0.44 - hemDeltaM);
-      // Sculpted boat neckline scoop at center front & back
-      const neckScoop = vFrac < 0.14 ? Math.cos(theta * 2) * 0.022 * (1 - vFrac / 0.14) : 0;
+      const yTop = profile ? bustY + 0.055 : 1.36;
+      const yBottom = Math.max(ankleY + 0.08, kneeY - 0.06 - hemDeltaM);
+      const neckScoop = vFrac < 0.16 ? Math.cos(theta * 2) * 0.020 * (1 - vFrac / 0.16) : 0;
       const y = yTop + (yBottom - yTop) * vFrac - neckScoop;
-      const avatar = evaluateAvatarRadiusAtY(y, config.measurements);
-      const waistFrac = Math.max(0, (yTop - 1.04) / (yTop - yBottom));
+      const waistFrac = Math.max(0.12, Math.min(0.55, (yTop - waistY) / Math.max(0.25, yTop - yBottom)));
       const belowWaist = Math.max(0, (vFrac - waistFrac) / Math.max(0.1, 1 - waistFrac));
-      const skirtFlare = 0.135 * flareScale * Math.pow(belowWaist, 1.3);
-      const bodiceEase = 0.015 + fabricEaseM * 0.4;
+      const skirtFlare = 0.125 * flareScale * Math.pow(belowWaist, 1.32);
       const wave =
-        belowWaist > 0.15
-          ? Math.sin(theta * 8) * 0.011 * pleatDepth * Math.pow(belowWaist, 1.4)
+        belowWaist > 0.14
+          ? Math.sin(theta * 8) * 0.010 * pleatDepth * Math.pow(belowWaist, 1.4)
           : 0;
-      const rx = avatar.rx + bodiceEase + skirtFlare + wave + proposalPerturb * vFrac;
-      const rz = avatar.rz + bodiceEase + skirtFlare + wave + proposalPerturb * vFrac;
-      return { x: Math.sin(theta) * rx, y, z: Math.cos(theta) * rz };
+      const easeM = snugEase + 0.001 + fitEaseM + skirtFlare + wave + proposalPerturb * vFrac;
+      return projectSurface(y, easeM);
     }
 
     if (archetype === 'corset-peplum') {
-      const yTop = 1.29;
-      const yBottom = Math.max(0.60, 0.80 - hemDeltaM * 0.5);
-      // Sweetheart neckline curve at top edge
+      const yTop = profile ? bustY + 0.032 : 1.29;
+      const yBottom = Math.max(hipY - 0.16, hipY - 0.05 - hemDeltaM * 0.5);
       const sweetheart = vFrac < 0.18 ? Math.cos(theta) * 0.024 * (1 - vFrac / 0.18) : 0;
       const y = yTop + (yBottom - yTop) * vFrac - Math.max(0, sweetheart);
-      const avatar = evaluateAvatarRadiusAtY(y, config.measurements);
       const peplumStart = 0.54;
       const peplumT = Math.max(0, (vFrac - peplumStart) / (1 - peplumStart));
-      const cinch = vFrac < peplumStart ? 0.009 : 0.012 + 0.125 * flareScale * Math.pow(peplumT, 1.2);
-      const ruffle = peplumT > 0 ? Math.sin(theta * 10) * 0.022 * pleatDepth * peplumT : 0;
-      const rx = avatar.rx + cinch + ruffle;
-      const rz = avatar.rz + cinch + ruffle;
-      return { x: Math.sin(theta) * rx, y, z: Math.cos(theta) * rz };
+      const cinch =
+        vFrac < peplumStart
+          ? snugEase + fitEaseM * 0.7
+          : snugEase + fitEaseM + 0.118 * flareScale * Math.pow(peplumT, 1.18);
+      const ruffle = peplumT > 0 ? Math.sin(theta * 10) * 0.021 * pleatDepth * peplumT : 0;
+      return projectSurface(y, cinch + ruffle);
+    }
+
+    if (archetype === 'draped-tunic') {
+      const yTop = profile ? bustY + 0.05 : 1.35;
+      const yBottom = Math.max(kneeY - 0.08, hipY - 0.22 - hemDeltaM * 0.55);
+      // Asymmetric Grecian one-shoulder rise on left shoulder (+X)
+      const oneShoulderRise =
+        vFrac < 0.22 ? Math.max(0, sinT - 0.25) * 0.095 * (1 - vFrac / 0.22) : 0;
+      const asymHem = vFrac > 0.65 ? sinT * 0.045 * ((vFrac - 0.65) / 0.35) : 0;
+      const y = Math.min(collarY, yTop + oneShoulderRise) * (1 - vFrac) + (yBottom + asymHem) * vFrac;
+      const drapeSweep = 0.048 * flareScale * Math.pow(vFrac, 1.15);
+      const grecianFolds = Math.sin(theta * 6 + vFrac * 5.0) * 0.011 * pleatDepth * Math.pow(vFrac, 1.1);
+      const easeM = snugEase + 0.004 + fitEaseM + drapeSweep + grecianFolds;
+      return projectSurface(y, easeM);
     }
 
     if (archetype === 'couture-cape') {
-      const yTop = 1.42;
-      const yBottom = Math.max(0.45, 0.72 - hemDeltaM);
+      const yTop = profile ? collarY - 0.01 : 1.42;
+      const yBottom = Math.max(kneeY - 0.05, hipY - 0.16 - hemDeltaM);
       const y = yTop + (yBottom - yTop) * vFrac;
-      const avatar = evaluateAvatarRadiusAtY(y, config.measurements);
-      // Dramatic circular-cut shoulder cape sweeping outward over arms
-      const shoulderSweep = 0.025 + (0.28 * flareScale) * Math.pow(vFrac, 0.92);
-      const billows = Math.sin(theta * 9) * 0.026 * pleatDepth * Math.pow(vFrac, 1.35);
-      const rx = avatar.rx + shoulderSweep + billows;
-      const rz = avatar.rz + shoulderSweep * 0.88 + billows;
-      return { x: Math.sin(theta) * rx, y, z: Math.cos(theta) * rz };
+      const shoulderSweep = 0.012 + fitEaseM + 0.26 * flareScale * Math.pow(vFrac, 0.88);
+      const billows = Math.sin(theta * 9) * 0.024 * pleatDepth * Math.pow(vFrac, 1.35);
+      return projectSurface(y, shoulderSweep + billows, 0.88);
     }
 
     if (archetype === 'wrap-gown') {
-      const yTop = 1.36;
-      const yBottom = Math.max(0.14, 0.20 - hemDeltaM * 0.5);
-      const asymV = vFrac < 0.12 ? Math.sin(theta) * 0.028 * (1 - vFrac / 0.12) : 0;
+      const yTop = profile ? bustY + 0.05 : 1.36;
+      const yBottom = Math.max(ankleY + 0.02, ankleY + 0.06 - hemDeltaM * 0.45);
+      const asymV = vFrac < 0.14 ? Math.sin(theta) * 0.025 * (1 - vFrac / 0.14) : 0;
       const y = yTop + (yBottom - yTop) * vFrac - asymV;
-      const avatar = evaluateAvatarRadiusAtY(y, config.measurements);
-      const belowWaist = Math.max(0, (vFrac - 0.30) / 0.70);
-      const gownSweep = 0.016 + 0.19 * flareScale * Math.pow(belowWaist, 1.35);
-      // Diagonal couture bias wrap drape folds
-      const biasFolds = Math.sin(theta * 7 + vFrac * 5.2) * 0.014 * pleatDepth * Math.pow(belowWaist, 1.2);
-      const rx = avatar.rx + gownSweep + biasFolds;
-      const rz = avatar.rz + gownSweep + biasFolds;
-      return { x: Math.sin(theta) * rx, y, z: Math.cos(theta) * rz };
+      const waistFrac = Math.max(0.14, Math.min(0.42, (yTop - waistY) / Math.max(0.3, yTop - yBottom)));
+      const belowWaist = Math.max(0, (vFrac - waistFrac) / Math.max(0.1, 1 - waistFrac));
+      const gownSweep = snugEase + 0.002 + fitEaseM + 0.18 * flareScale * Math.pow(belowWaist, 1.32);
+      const biasFolds = Math.sin(theta * 7 + vFrac * 5.2) * 0.013 * pleatDepth * Math.pow(belowWaist, 1.2);
+      return projectSurface(y, gownSweep + biasFolds);
     }
 
-    // Default tailored 'midi-skirt' with construction overrides
-    const yTop = 1.04;
+    if (archetype === 'ballgown') {
+      const yTop = profile ? bustY + 0.036 : 1.31;
+      const yBottom = Math.max(ankleY + 0.01, ankleY + 0.04 - hemDeltaM * 0.4);
+      const sweetheart = vFrac < 0.18 ? Math.max(0, Math.cos(theta)) * 0.026 * (1 - vFrac / 0.18) : 0;
+      const y = yTop + (yBottom - yTop) * vFrac - sweetheart;
+      const waistFrac = Math.max(0.14, Math.min(0.38, (yTop - waistY) / Math.max(0.3, yTop - yBottom)));
+      const belowWaist = Math.max(0, (vFrac - waistFrac) / Math.max(0.1, 1 - waistFrac));
+      // Dramatic royal crinoline bell volume flaring gracefully from sculpted waist
+      const crinoline = 0.33 * flareScale * Math.pow(belowWaist, 0.92);
+      const boxWaves = Math.sin(theta * 12) * 0.018 * pleatDepth * Math.pow(belowWaist, 1.15);
+      const easeM = snugEase + fitEaseM + crinoline + boxWaves;
+      return projectSurface(y, easeM);
+    }
+
+    // Default tailored 'midi-skirt'
+    const yTop = waistY;
     const lenM = Math.min(0.84, Math.max(0.32, (config.measurements.skirtLength || 60) / 100 + hemDeltaM));
-    const yBottom = Math.max(0.18, yTop - lenM);
+    const yBottom = Math.max(ankleY + 0.06, yTop - lenM);
     const y = yTop + (yBottom - yTop) * vFrac;
-    const avatar = evaluateAvatarRadiusAtY(y, config.measurements);
-    const flareM = 0.095 * flareScale * Math.pow(vFrac, 1.35);
-    const easeM = 0.014 + fabricEaseM * 0.55 + flareM + proposalPerturb * (0.35 + 0.65 * vFrac);
+    const flareM = 0.088 * flareScale * Math.pow(vFrac, 1.42);
+    const easeM = snugEase + fitEaseM + fabricEaseM * 0.25 + flareM + proposalPerturb * (0.35 + 0.65 * vFrac);
     const pleatWave =
-      vFrac > 0.25 ? Math.sin(theta * 6) * 0.008 * pleatDepth * Math.pow(vFrac, 1.5) : 0;
-    const rx = avatar.rx + easeM + pleatWave;
-    const rz = avatar.rz + easeM + pleatWave;
-    return { x: Math.sin(theta) * rx, y, z: Math.cos(theta) * rz };
+      vFrac > 0.26 ? Math.sin(theta * 6) * 0.008 * pleatDepth * Math.pow(vFrac, 1.5) : 0;
+    return projectSurface(y, easeM + pleatWave);
+  }
+
+  private buildDihedralConstraintsFromGrid(
+    rings: number,
+    cols: number,
+    wrapCols: boolean,
+    vOffset = 0
+  ): DihedralBendConstraint[] {
+    const list: DihedralBendConstraint[] = [];
+    const stride = wrapCols ? cols : cols + 1;
+
+    const computeRestDihedral = (p1: number, p2: number, p3: number, p4: number): number => {
+      const i1 = p1 * 3;
+      const i2 = p2 * 3;
+      const i3 = p3 * 3;
+      const i4 = p4 * 3;
+      const ex = this.restPositions[i2] - this.restPositions[i1];
+      const ey = this.restPositions[i2 + 1] - this.restPositions[i1 + 1];
+      const ez = this.restPositions[i2 + 2] - this.restPositions[i1 + 2];
+      const eLen = Math.hypot(ex, ey, ez);
+      if (eLen < 1e-5) return 0;
+
+      const a1x = this.restPositions[i3] - this.restPositions[i1];
+      const a1y = this.restPositions[i3 + 1] - this.restPositions[i1 + 1];
+      const a1z = this.restPositions[i3 + 2] - this.restPositions[i1 + 2];
+      let n1x = a1y * ez - a1z * ey;
+      let n1y = a1z * ex - a1x * ez;
+      let n1z = a1x * ey - a1y * ex;
+      const n1Len = Math.hypot(n1x, n1y, n1z);
+      if (n1Len < 1e-7) return 0;
+      n1x /= n1Len;
+      n1y /= n1Len;
+      n1z /= n1Len;
+
+      const a2x = this.restPositions[i4] - this.restPositions[i1];
+      const a2y = this.restPositions[i4 + 1] - this.restPositions[i1 + 1];
+      const a2z = this.restPositions[i4 + 2] - this.restPositions[i1 + 2];
+      let n2x = ey * a2z - ez * a2y;
+      let n2y = ez * a2x - ex * a2z;
+      let n2z = ex * a2y - ey * a2x;
+      const n2Len = Math.hypot(n2x, n2y, n2z);
+      if (n2Len < 1e-7) return 0;
+      n2x /= n2Len;
+      n2y /= n2Len;
+      n2z /= n2Len;
+
+      const dot = Math.max(-1, Math.min(1, n1x * n2x + n1y * n2y + n1z * n2z));
+      const cx = n1y * n2z - n1z * n2y;
+      const cy = n1z * n2x - n1x * n2z;
+      const cz = n1x * n2y - n1y * n2x;
+      return Math.atan2((cx * ex + cy * ey + cz * ez) / eLen, dot);
+    };
+
+    const colLimit = wrapCols ? cols : cols - 1;
+    // Vertical hinge edges (governs circumferential pleat/drape bending)
+    for (let r = 0; r < rings; r++) {
+      for (let c = 0; c < colLimit; c++) {
+        const cLeft = wrapCols ? (c - 1 + cols) % cols : c - 1;
+        const cRight = wrapCols ? (c + 1) % cols : c + 1;
+        if (cLeft < 0 || cRight >= stride) continue;
+        const p1 = vOffset + r * stride + c;
+        const p2 = vOffset + (r + 1) * stride + c;
+        const p3 = vOffset + r * stride + cLeft;
+        const p4 = vOffset + r * stride + cRight;
+        const restAngle = computeRestDihedral(p1, p2, p3, p4);
+        list.push({
+          p1,
+          p2,
+          p3,
+          p4,
+          restAngle,
+          baseRestAngle: restAngle,
+          compliance: 0.0016,
+          orientation: 'weft'
+        });
+      }
+    }
+
+    // Horizontal hinge edges (governs vertical drape wave & horizontal folding)
+    for (let r = 1; r < rings; r++) {
+      for (let c = 0; c < (wrapCols ? cols : cols); c += 2) {
+        const cNext = wrapCols ? (c + 1) % cols : c + 1;
+        if (cNext >= stride) continue;
+        const p1 = vOffset + r * stride + c;
+        const p2 = vOffset + r * stride + cNext;
+        const p3 = vOffset + (r - 1) * stride + c;
+        const p4 = vOffset + (r + 1) * stride + c;
+        const restAngle = computeRestDihedral(p1, p2, p3, p4);
+        list.push({
+          p1,
+          p2,
+          p3,
+          p4,
+          restAngle,
+          baseRestAngle: restAngle,
+          compliance: 0.0018,
+          orientation: 'warp'
+        });
+      }
+    }
+
+    return list;
   }
 
   private buildGarmentMesh(config: SimulationConfig): void {
@@ -2067,8 +2774,12 @@ export class ClothSimKernel {
     this.sewingThreadEdges = new Uint32Array(0);
 
     const archetype = this.resolveArchetype(config);
-    const isSkirt = archetype === 'midi-skirt' || archetype === 'knife-pleat';
-    const { rings, cols } = meshGridForParticleDistance(isSkirt, this.particleDistanceMm);
+    const isShortBlock =
+      archetype === 'midi-skirt' ||
+      archetype === 'pencil-skirt' ||
+      archetype === 'knife-pleat' ||
+      archetype === 'cropped-top';
+    const { rings, cols } = meshGridForParticleDistance(isShortBlock, this.particleDistanceMm);
     this.gridRings = rings;
     this.gridCols = cols;
 
@@ -2087,6 +2798,8 @@ export class ClothSimKernel {
     this.baseInvMass = new Float32Array(vCount);
     this.invMass = new Float32Array(vCount);
     this.tetherTopVertex = new Int32Array(vCount);
+    this.tetherScale = new Float32Array(vCount);
+    this.tetherScale.fill(1.0);
 
     for (let r = 0; r <= rings; r++) {
       const vFrac = r / rings;
@@ -2189,6 +2902,7 @@ export class ClothSimKernel {
       }
     }
     this.springs = springs;
+    this.dihedralConstraints = this.buildDihedralConstraintsFromGrid(rings, cols, true, 0);
     this.seamEdges = new Uint32Array(seamEdgeList);
     this.recomputeSpringCompliances();
 
@@ -2202,8 +2916,12 @@ export class ClothSimKernel {
   private buildSplitPanelGarmentMesh(config: SimulationConfig): void {
     this.isSplitPanelTopology = true;
     const archetype = this.resolveArchetype(config);
-    const isSkirt = archetype === 'midi-skirt' || archetype === 'knife-pleat';
-    const baseGrid = meshGridForParticleDistance(isSkirt, this.particleDistanceMm);
+    const isShortBlock =
+      archetype === 'midi-skirt' ||
+      archetype === 'pencil-skirt' ||
+      archetype === 'knife-pleat' ||
+      archetype === 'cropped-top';
+    const baseGrid = meshGridForParticleDistance(isShortBlock, this.particleDistanceMm);
     const rings = baseGrid.rings;
     const panelCount = 4;
     const colsPerPanel = Math.max(8, Math.floor(baseGrid.cols / panelCount));
@@ -2224,11 +2942,14 @@ export class ClothSimKernel {
     this.baseInvMass = new Float32Array(vCount);
     this.invMass = new Float32Array(vCount);
     this.tetherTopVertex = new Int32Array(vCount);
+    this.tetherScale = new Float32Array(vCount);
+    this.tetherScale.fill(1.0);
 
     const explodeRadialOffsetM = 0.22;
     const triIndices: number[] = [];
     const seamEdgeList: number[] = [];
     const springs: SpringConstraint[] = [];
+    const allDihedrals: DihedralBendConstraint[] = [];
 
     const addSpring = (a: number, b: number, kind: SpringConstraint['kind']) => {
       const a3 = a * 3;
@@ -2263,7 +2984,6 @@ export class ClothSimKernel {
           const idx = vOffset + r * (colsPerPanel + 1) + c;
           const i3 = idx * 3;
 
-          // Rest positions store the un-exploded panel metric shape (shifted cleanly as a rigid panel)
           this.restPositions[i3] = pt.x + offX;
           this.restPositions[i3 + 1] = pt.y;
           this.restPositions[i3 + 2] = pt.z + offZ;
@@ -2320,9 +3040,11 @@ export class ClothSimKernel {
           }
         }
       }
+
+      const panelDihedrals = this.buildDihedralConstraintsFromGrid(rings, colsPerPanel, false, vOffset);
+      for (let k = 0; k < panelDihedrals.length; k++) allDihedrals.push(panelDihedrals[k]);
     }
 
-    // Build virtual sewing pairs bridging right edge of panel p to left edge of panel (p+1)%4
     const sewingPairs: SewingPair[] = [];
     const threadEdges: number[] = [];
     for (let p = 0; p < panelCount; p++) {
@@ -2354,6 +3076,7 @@ export class ClothSimKernel {
     this.sewingPairs = sewingPairs;
     this.sewingThreadEdges = new Uint32Array(threadEdges);
     this.springs = springs;
+    this.dihedralConstraints = allDihedrals;
     this.recomputeSpringCompliances();
 
     this.buildPanelDescriptors(config, vCount, this.indices.length / 3);
@@ -2488,6 +3211,8 @@ export class ClothSimKernel {
     }
 
     const skel = this.skeletonColliders;
+    const surf = skel?.surfaceContacts;
+    const hasBvhSurf = Boolean(surf && surf.length >= nVerts * 8);
     const skelCaps = skel && skel.capsules.length > 0 ? skel.capsules : null;
     for (let i = 0; i < nVerts; i++) {
       if (counts[i] > 0) {
@@ -2500,8 +3225,26 @@ export class ClothSimKernel {
       const z = pos[i3 + 2];
       let radialGapCm = 0;
 
-      if (skelCaps) {
-        // Compute true signed surface gap against the live rigged skeleton capsules
+      if (hasBvhSurf && surf) {
+        const o = i * 8;
+        const nx = surf[o + 3];
+        const ny = surf[o + 4];
+        const nz = surf[o + 5];
+        if (nx * nx + ny * ny + nz * nz > 0.25) {
+          const signedM = (x - surf[o]) * nx + (y - surf[o + 1]) * ny + (z - surf[o + 2]) * nz;
+          radialGapCm = signedM * 100;
+        } else if (this.avatarBodyProfile) {
+          const theta = Math.atan2(x, z);
+          const sProf = sampleAvatarBodyProfile(this.avatarBodyProfile, y, theta);
+          radialGapCm = (Math.hypot(x - sProf.cx, z - sProf.cz) - sProf.radius) * 100;
+        } else {
+          radialGapCm = 2.0;
+        }
+      } else if (this.avatarBodyProfile) {
+        const theta = Math.atan2(x, z);
+        const sProf = sampleAvatarBodyProfile(this.avatarBodyProfile, y, theta);
+        radialGapCm = (Math.hypot(x - sProf.cx, z - sProf.cz) - sProf.radius) * 100;
+      } else if (skelCaps) {
         let minSignedGapM = Infinity;
         for (let c = 0; c < skelCaps.length; c++) {
           const cap = skelCaps[c];

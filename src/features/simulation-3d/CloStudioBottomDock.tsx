@@ -75,11 +75,15 @@ const GARMENT_ARCHETYPES: ReadonlyArray<{
   readonly svgPath: string;
 }> = [
   { id: 'midi-skirt', label: 'Midi', svgPath: 'M11 8h10l4 18H7z' },
+  { id: 'pencil-skirt', label: 'Pencil', svgPath: 'M11 8h10l1 9-1.5 9h-9L10 17z' },
   { id: 'knife-pleat', label: 'Pleated', svgPath: 'M11 8h10l5 18H6zM13 8l-2 18M16 8v18M19 8l2 18' },
   { id: 'atelier-dress', label: 'Dress', svgPath: 'M12 5h8l2 6-2 4 5 11H7l5-11-2-4z' },
+  { id: 'cropped-top', label: 'Crop', svgPath: 'M11 7c2 3 8 3 10 0l2 6-2 7H11l-2-7z' },
   { id: 'corset-peplum', label: 'Corset', svgPath: 'M11 7c2 2 8 2 10 0l-1 8 5 6H7l5-6z' },
+  { id: 'draped-tunic', label: 'Tunic', svgPath: 'M10 6l11 4-1 7 4 8H8l3-9z' },
   { id: 'couture-cape', label: 'Cape', svgPath: 'M13 5h6l9 18c-5 2-19 2-24 0z' },
-  { id: 'wrap-gown', label: 'Gown', svgPath: 'M12 4h8l1 8 6 15H5l6-15zM13 12l8 11' }
+  { id: 'wrap-gown', label: 'Gown', svgPath: 'M12 4h8l1 8 6 15H5l6-15zM13 12l8 11' },
+  { id: 'ballgown', label: 'Ball', svgPath: 'M12 6c2 2 6 2 8 0l-1 6c7 4 9 10 9 15H4c0-5 2-11 9-15z' }
 ];
 
 const FABRIC_SWATCH_META: Readonly<
@@ -410,9 +414,9 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
         >
           {/* 1. GARMENT SILHOUETTES, LIVE 3D SEWING, PLEATS & PUFFER PRESSURE */}
           {activeTab === 'garment' && (
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              {/* 6 Architectural SVG Silhouette Cards */}
-              <div className="flex items-center gap-1.5">
+            <div className="flex flex-col gap-2">
+              {/* 10 Architectural Avatar-Tailored Couture Block Cards */}
+              <div className="flex flex-wrap items-center gap-1">
                 {GARMENT_ARCHETYPES.map(arch => {
                   const active =
                     sim.construction.archetype === arch.id ||
@@ -423,13 +427,13 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       type="button"
                       data-testid={`sim3d-archetype-${arch.id}`}
                       onClick={() => sim.updateConstruction({ archetype: arch.id })}
-                      className={`w-14 py-1.5 rounded-xs border flex flex-col items-center gap-1 cursor-pointer transition-colors ${
+                      className={`w-[54px] py-1 rounded-xs border flex flex-col items-center gap-0.5 cursor-pointer transition-colors ${
                         active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
                       }`}
                     >
                       <svg
                         viewBox="0 0 32 32"
-                        className="w-6 h-6"
+                        className="w-5 h-5"
                         fill="none"
                         stroke="currentColor"
                         strokeWidth="1.8"
@@ -438,87 +442,110 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       >
                         <path d={arch.svgPath} />
                       </svg>
-                      <span className="text-[9px] font-medium leading-none">{arch.label}</span>
+                      <span className="text-[8.5px] font-medium leading-none">{arch.label}</span>
                     </button>
                   );
                 })}
               </div>
 
-              {/* Live Sculptural Pattern Cut & Inflation Sliders */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 flex-1 min-w-[260px]">
-                <label className="flex flex-col gap-0.5">
-                  <div className="flex justify-between text-[10px] font-mono">
-                    <span className={mutedCls}>Hem</span>
-                    <span className="tabular-nums">
-                      {sim.construction.hemDeltaCm > 0
-                        ? `+${sim.construction.hemDeltaCm}`
-                        : sim.construction.hemDeltaCm}
-                      cm
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={-16}
-                    max={22}
-                    step={2}
-                    value={sim.construction.hemDeltaCm}
-                    onChange={e => sim.updateConstruction({ hemDeltaCm: Number(e.target.value) })}
-                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                  />
-                </label>
+              {/* Row 2: Live Tailoring Fit Ease + Cut Sliders + Arrange/Sew */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 flex-1 min-w-[300px]">
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex justify-between text-[10px] font-mono">
+                      <span className={mutedCls}>Fit Ease</span>
+                      <span className="tabular-nums">
+                        {(sim.construction.fitEaseCm ?? 0) > 0
+                          ? `+${(sim.construction.fitEaseCm ?? 0).toFixed(1)}`
+                          : (sim.construction.fitEaseCm ?? 0).toFixed(1)}
+                        cm
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="sim3d-fit-ease-slider"
+                      min={-2.5}
+                      max={8.0}
+                      step={0.5}
+                      value={sim.construction.fitEaseCm ?? 0}
+                      onChange={e => sim.updateConstruction({ fitEaseCm: Number(e.target.value) })}
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                    />
+                  </label>
 
-                <label className="flex flex-col gap-0.5">
-                  <div className="flex justify-between text-[10px] font-mono">
-                    <span className={mutedCls}>Flare</span>
-                    <span className="tabular-nums">{Math.round(sim.construction.flareScale * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.5}
-                    max={1.9}
-                    step={0.1}
-                    value={sim.construction.flareScale}
-                    onChange={e => sim.updateConstruction({ flareScale: Number(e.target.value) })}
-                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                  />
-                </label>
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex justify-between text-[10px] font-mono">
+                      <span className={mutedCls}>Hem</span>
+                      <span className="tabular-nums">
+                        {sim.construction.hemDeltaCm > 0
+                          ? `+${sim.construction.hemDeltaCm}`
+                          : sim.construction.hemDeltaCm}
+                        cm
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-16}
+                      max={22}
+                      step={2}
+                      value={sim.construction.hemDeltaCm}
+                      onChange={e => sim.updateConstruction({ hemDeltaCm: Number(e.target.value) })}
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                    />
+                  </label>
 
-                <label className="flex flex-col gap-0.5">
-                  <div className="flex justify-between text-[10px] font-mono">
-                    <span className={mutedCls}>Pleats</span>
-                    <span className="tabular-nums">{Math.round(sim.construction.pleatDepth * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={2.0}
-                    step={0.1}
-                    value={sim.construction.pleatDepth}
-                    onChange={e => sim.updateConstruction({ pleatDepth: Number(e.target.value) })}
-                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                  />
-                </label>
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex justify-between text-[10px] font-mono">
+                      <span className={mutedCls}>Flare</span>
+                      <span className="tabular-nums">{Math.round(sim.construction.flareScale * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={1.9}
+                      step={0.1}
+                      value={sim.construction.flareScale}
+                      onChange={e => sim.updateConstruction({ flareScale: Number(e.target.value) })}
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                    />
+                  </label>
 
-                <label className="flex flex-col gap-0.5">
-                  <div className="flex justify-between text-[10px] font-mono">
-                    <span className={mutedCls}>Puffer</span>
-                    <span className="tabular-nums">{sim.construction.internalPressureKpa.toFixed(1)} kPa</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={2.2}
-                    step={0.1}
-                    value={sim.construction.internalPressureKpa}
-                    onChange={e => {
-                      const val = Number(e.target.value);
-                      sim.updateConstruction({ internalPressureKpa: val });
-                      if (val > 0 && !sim.isRunning) sim.setIsRunning(true);
-                    }}
-                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                  />
-                </label>
-              </div>
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex justify-between text-[10px] font-mono">
+                      <span className={mutedCls}>Pleats</span>
+                      <span className="tabular-nums">{Math.round(sim.construction.pleatDepth * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2.0}
+                      step={0.1}
+                      value={sim.construction.pleatDepth}
+                      onChange={e => sim.updateConstruction({ pleatDepth: Number(e.target.value) })}
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex justify-between text-[10px] font-mono">
+                      <span className={mutedCls}>Puffer</span>
+                      <span className="tabular-nums">{sim.construction.internalPressureKpa.toFixed(1)} kPa</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2.2}
+                      step={0.1}
+                      value={sim.construction.internalPressureKpa}
+                      onChange={e => {
+                        const val = Number(e.target.value);
+                        sim.updateConstruction({ internalPressureKpa: val });
+                        if (val > 0 && !sim.isRunning) sim.setIsRunning(true);
+                      }}
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                    />
+                  </label>
+                </div>
 
               {/* Explode / Live Sew Controls */}
               <div className="flex items-center gap-1.5">
@@ -550,6 +577,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </button>
+              </div>
               </div>
             </div>
           )}

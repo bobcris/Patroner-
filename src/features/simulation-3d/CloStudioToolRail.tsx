@@ -28,7 +28,10 @@ import {
   Snowflake,
   GitCommitHorizontal,
   Crosshair,
-  Wind
+  Wind,
+  Minimize2,
+  ArrowUpDown,
+  Grid3x3
 } from 'lucide-react';
 import type { SimulationStudioTool } from './ports/simulation-ports';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
@@ -52,6 +55,9 @@ const CREATIVE_STUDIO_TOOLS: readonly ToolBtnSpec[] = [
   { id: 'cinch', label: '3D Cinch / Corset Belt', hotkey: 'N', Icon: CircleDot, accent: 'bg-yellow-600 text-white' },
   { id: 'blower', label: '3D Wind Blower / Vortex Wand', hotkey: 'O', Icon: Tornado, accent: 'bg-emerald-600 text-white' },
   { id: 'wet', label: '3D Wet / Rain Soak Brush', hotkey: 'I', Icon: Droplets, accent: 'bg-blue-600 text-white' },
+  { id: 'dart', label: '3D Couture Dart / Pinch-Tailor', hotkey: 'H', Icon: Minimize2, accent: 'bg-teal-600 text-white' },
+  { id: 'hem', label: '3D Interactive Hemline Sculpt', hotkey: 'Y', Icon: ArrowUpDown, accent: 'bg-indigo-600 text-white' },
+  { id: 'smock', label: '3D Smocking / Origami Pleat', hotkey: 'Q', Icon: Grid3x3, accent: 'bg-violet-600 text-white' },
   { id: 'elastic', label: 'Elastic Gather / Ruche', hotkey: 'E', Icon: Shrink },
   { id: 'fold', label: 'Fold / Knife Crease', hotkey: 'C', Icon: FoldVertical },
   { id: 'steam', label: 'Steam / Iron Brush', hotkey: 'S', Icon: Flame },

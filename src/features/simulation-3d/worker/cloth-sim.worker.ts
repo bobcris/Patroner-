@@ -13,15 +13,18 @@
 import { ClothSimKernel } from './cloth-sim-kernel';
 import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types';
 import type {
+  AvatarBodyProfile,
   BlowerForcePulse,
   CinchBeltConstraint,
   ClothCutStroke,
   ClothPin,
   ClothTack,
+  DartPinchStroke,
   ElasticGatherStroke,
   FabricPhysicsOverride,
   FoldCreaseStroke,
   GarmentConstructionOverride,
+  HemSculptStroke,
   PhysicsEnvironmentConfig,
   PuffInflateStroke,
   RuffleGrowStroke,
@@ -29,6 +32,7 @@ import type {
   SimulationFrameOutput,
   SimulationGrabHandle,
   SkeletonColliderFrame,
+  SmockSculptStroke,
   SteamBrushStroke,
   WetBrushStroke,
   WindVectorConfig
@@ -59,10 +63,15 @@ export type ClothWorkerRequest =
   | { type: 'PUFF_STROKE'; stroke: PuffInflateStroke }
   | { type: 'WET_STROKE'; stroke: WetBrushStroke }
   | { type: 'BLOWER_PULSE'; pulse: BlowerForcePulse }
+  | { type: 'DART_STROKE'; stroke: DartPinchStroke }
+  | { type: 'HEM_SCULPT_STROKE'; stroke: HemSculptStroke }
+  | { type: 'SMOCK_STROKE'; stroke: SmockSculptStroke }
   | { type: 'SET_STRENGTHEN'; active: boolean }
   | { type: 'SET_FROZEN'; active: boolean }
   | { type: 'SET_WIND'; wind: WindVectorConfig }
   | { type: 'SET_SKELETON_COLLIDERS'; frame: SkeletonColliderFrame | null }
+  | { type: 'SET_AVATAR_BODY_PROFILE'; requestId: number; profile: AvatarBodyProfile | null }
+  | { type: 'AUTO_FIT_SETTLE'; requestId: number; iterations?: number }
   | { type: 'RESET'; requestId: number };
 
 export type ClothWorkerResponse = {
@@ -206,6 +215,18 @@ self.onmessage = (event: MessageEvent<ClothWorkerRequest>) => {
       kernel.applyBlowerPulse(msg.pulse);
       break;
     }
+    case 'DART_STROKE': {
+      kernel.applyDartStroke(msg.stroke);
+      break;
+    }
+    case 'HEM_SCULPT_STROKE': {
+      kernel.applyHemSculptStroke(msg.stroke);
+      break;
+    }
+    case 'SMOCK_STROKE': {
+      kernel.applySmockStroke(msg.stroke);
+      break;
+    }
     case 'SET_STRENGTHEN': {
       kernel.setStrengthen(msg.active);
       break;
@@ -220,6 +241,14 @@ self.onmessage = (event: MessageEvent<ClothWorkerRequest>) => {
     }
     case 'SET_SKELETON_COLLIDERS': {
       kernel.setSkeletonColliders(msg.frame);
+      break;
+    }
+    case 'SET_AVATAR_BODY_PROFILE': {
+      postFrame(msg.requestId, kernel.setAvatarBodyProfile(msg.profile));
+      break;
+    }
+    case 'AUTO_FIT_SETTLE': {
+      postFrame(msg.requestId, kernel.runAutoFitSettle(msg.iterations));
       break;
     }
     case 'RESET': {

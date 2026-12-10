@@ -35,6 +35,7 @@ import {
   type ClothPin,
   type ClothTack,
   type ClothTrimAttachment,
+  type DartPinchStroke,
   type ElasticGatherStroke,
   type ExtendedAvatarPoseId,
   type FabricPhysicsOverride,
@@ -42,6 +43,7 @@ import {
   type GarmentAppearanceOptions,
   type GarmentConstructionOverride,
   type GarmentPanelDescriptor,
+  type HemSculptStroke,
   type PaintBrushMode,
   type PaintUvStroke,
   type ParticleDistanceMm,
@@ -62,6 +64,7 @@ import {
   type SimulationMetrics,
   type SimulationStudioTool,
   type SimulationVisualizationMode,
+  type SmockSculptStroke,
   type SteamBrushStroke,
   type SurfaceTapeMeasure,
   type TrimHardwareKind,
@@ -110,6 +113,9 @@ export interface SimulationRuntimeContextValue {
   readonly puffDelta: number;
   readonly blowerVortex: boolean;
   readonly cinchTightness: number;
+  readonly dartDepth: number;
+  readonly hemSculptDelta: number;
+  readonly smockPattern: 'honeycomb' | 'accordion' | 'box-pleat';
   readonly avatarMorph: AvatarMorphOverride;
   readonly poseId: ExtendedAvatarPoseId;
   readonly riggedAvatarPreset: RiggedAvatarPresetId;
@@ -178,6 +184,9 @@ export interface SimulationRuntimeContextValue {
   readonly setPuffDelta: (delta: number) => void;
   readonly toggleBlowerVortex: () => void;
   readonly setCinchTightness: (scale: number) => void;
+  readonly setDartDepth: (depth: number) => void;
+  readonly setHemSculptDelta: (deltaM: number) => void;
+  readonly setSmockPattern: (pattern: 'honeycomb' | 'accordion' | 'box-pleat') => void;
   readonly updateAvatarMorph: (patch: Partial<AvatarMorphOverride>) => void;
   readonly resetAvatarMorph: () => void;
   readonly setPoseId: (poseId: ExtendedAvatarPoseId) => void;
@@ -217,6 +226,10 @@ export interface SimulationRuntimeContextValue {
   readonly applyPuffStroke: (stroke: PuffInflateStroke) => void;
   readonly applyWetStroke: (stroke: WetBrushStroke) => void;
   readonly applyBlowerPulse: (pulse: BlowerForcePulse) => void;
+  readonly applyDartStroke: (stroke: DartPinchStroke) => void;
+  readonly applyHemSculptStroke: (stroke: HemSculptStroke) => void;
+  readonly applySmockStroke: (stroke: SmockSculptStroke) => void;
+  readonly autoFitGarment: () => void;
   readonly applyPaintUvStroke: (stroke: PaintUvStroke) => void;
   readonly clearPaintLayer: () => void;
   readonly saveVisualSnapshot: () => void;
@@ -292,6 +305,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const isRunningRef = useRef(false);
   const lastStepTimestampRef = useRef<number>(0);
   const frameSamplesRef = useRef<number[]>([]);
+  const latestPositionsRef = useRef<Float32Array | null>(null);
+  const riggedAvatarPresetRef = useRef<RiggedAvatarPresetId>('rpm-female');
 
   const [isRunning, setIsRunningState] = useState(false);
   const [studioTool, setStudioToolState] = useState<SimulationStudioTool>('select');
@@ -335,12 +350,16 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const [puffDelta, setPuffDelta] = useState<number>(1.2);
   const [blowerVortex, setBlowerVortex] = useState<boolean>(true);
   const [cinchTightness, setCinchTightness] = useState<number>(0.92);
+  const [dartDepth, setDartDepth] = useState<number>(0.24);
+  const [hemSculptDelta, setHemSculptDelta] = useState<number>(0.08);
+  const [smockPattern, setSmockPattern] = useState<'honeycomb' | 'accordion' | 'box-pleat'>('honeycomb');
   const [avatarMorph, setAvatarMorph] = useState<AvatarMorphOverride>({
     ...DEFAULT_AVATAR_MORPH_OVERRIDE
   });
 
   const [poseId, setPoseIdState] = useState<ExtendedAvatarPoseId>('CANONICAL_A_POSE');
   const [riggedAvatarPreset, setRiggedAvatarPresetState] = useState<RiggedAvatarPresetId>('rpm-female');
+  riggedAvatarPresetRef.current = riggedAvatarPreset;
   const [avatarStudioFinish, setAvatarStudioFinishState] = useState<AvatarStudioFinishId>('alabaster');
   const [riggedAvatarStatus, setRiggedAvatarStatus] = useState<RiggedAvatarRuntimeStatus>({
     presetId: 'rpm-female',
@@ -436,7 +455,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
   const currentSpecRev = currentSpec.specificationRevisionId ?? `v${currentSpec.version}`;
   const currentMeasSig = `${effectiveMeasurements.bust}-${effectiveMeasurements.waist}-${effectiveMeasurements.lowHip}-${effectiveMeasurements.skirtLength}`;
-  const constructionGeoSig = `${construction.archetype}:${construction.hemDeltaCm}:${construction.flareScale}:${construction.pleatDepth}`;
+  const constructionGeoSig = `${construction.archetype}:${construction.hemDeltaCm}:${construction.flareScale}:${construction.pleatDepth}:${construction.fitEaseCm ?? 0}`;
   const currentProposalKey = proposalSummary?.summary
     ? `${proposalSummary.summary.totalActiveOps}:${proposalSummary.summary.editedPieceCodes.join(',')}`
     : 'none';
@@ -531,22 +550,38 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     solver.setTacks(tacks);
     solver.setCinchBelts(cinchBelts);
     solver.setWalkCycle(walkCycleActive || poseId === 'CATWALK_WALK');
-    setLatestFrame(initialFrame);
-    setMetrics(initialFrame.metrics);
-    if (initialFrame.panels) {
-      setPanels(initialFrame.panels);
+
+    let readyFrame = initialFrame;
+    const renderer = rendererRef.current;
+    if (renderer && riggedAvatarPresetRef.current !== 'dress-form' && !arrangedExploded) {
+      const skelFrame = renderer.getSkeletonColliderFrame(readyFrame.positions);
+      if (skelFrame) {
+        solver.setSkeletonColliders(skelFrame);
+        const settled = await solver.runAutoFitSettle(6);
+        if (settled && activeRevisionRef.current === revId) {
+          readyFrame = { ...readyFrame, ...settled, indices: readyFrame.indices, uvs: readyFrame.uvs, seamEdges: readyFrame.seamEdges, sewingThreadEdges: readyFrame.sewingThreadEdges, panels: readyFrame.panels };
+        }
+      }
+      renderer.projectClothOutsideAvatarSurface(readyFrame.positions, 0.0065);
     }
 
-    if (rendererRef.current) {
-      rendererRef.current.updateAvatarMeasurements(effectiveMeasurements, poseId, avatarStyle, 0);
-      rendererRef.current.updateGarmentMesh(initialFrame, selectedFabric, appearanceRef.current);
-      rendererRef.current.setPins(pins);
-      rendererRef.current.setTacks(tacks, initialFrame.positions);
-      rendererRef.current.setTrims(trims, initialFrame.positions, initialFrame.normals);
-      rendererRef.current.setTapeMeasures(tapeMeasures, initialFrame.positions);
-      rendererRef.current.setChalkStrokes(chalkStrokes, initialFrame.positions);
-      rendererRef.current.setCinchBelts(cinchBelts, effectiveMeasurements);
-      rendererRef.current.setWindVisual(wind);
+    latestPositionsRef.current = readyFrame.positions;
+    setLatestFrame(readyFrame);
+    setMetrics(readyFrame.metrics);
+    if (readyFrame.panels) {
+      setPanels(readyFrame.panels);
+    }
+
+    if (renderer) {
+      renderer.updateAvatarMeasurements(effectiveMeasurements, poseId, avatarStyle, 0);
+      renderer.updateGarmentMesh(readyFrame, selectedFabric, appearanceRef.current);
+      renderer.setPins(pins);
+      renderer.setTacks(tacks, readyFrame.positions);
+      renderer.setTrims(trims, readyFrame.positions, readyFrame.normals);
+      renderer.setTapeMeasures(tapeMeasures, readyFrame.positions);
+      renderer.setChalkStrokes(chalkStrokes, readyFrame.positions);
+      renderer.setCinchBelts(cinchBelts, effectiveMeasurements);
+      renderer.setWindVisual(wind);
     }
   }, [
     currentSpec.garmentCategory,
@@ -671,13 +706,19 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         : 1 / 60;
     lastStepTimestampRef.current = now;
 
-    // Stream live world-space rigged skeleton bone capsules & pelvis delta into XPBD cloth solver
-    const skelFrame = rendererRef.current?.getSkeletonColliderFrame() ?? null;
+    // Stream exact live three-mesh-bvh surface contacts, 3D bone anchors & inner capsules into Worker
+    const skelFrame = rendererRef.current?.getSkeletonColliderFrame(latestPositionsRef.current) ?? null;
     solver.setSkeletonColliders(skelFrame);
 
     void solver.step(revId, dtSec).then(frame => {
       stepInFlightRef.current = false;
       if (!frame || activeRevisionRef.current !== revId) return;
+
+      const renderer = rendererRef.current;
+      if (renderer && riggedAvatarPresetRef.current !== 'dress-form') {
+        renderer.projectClothOutsideAvatarSurface(frame.positions, 0.0065);
+      }
+      latestPositionsRef.current = frame.positions;
 
       const tDone = performance.now();
       frameSamplesRef.current.push(tDone);
@@ -688,7 +729,6 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setLatestFrame(frame);
       setMetrics(frame.metrics);
 
-      const renderer = rendererRef.current;
       if (renderer) {
         renderer.updateGarmentMesh(frame, selectedFabric, appearanceRef.current);
         if (isRunningRef.current) {
@@ -823,7 +863,18 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       solverRef.current?.setGrabHandle(null);
       rendererRef.current?.setOrbitEnabled(true);
     }
-    if (tool !== 'steam' && tool !== 'elastic' && tool !== 'fold') {
+    if (
+      tool !== 'steam' &&
+      tool !== 'elastic' &&
+      tool !== 'fold' &&
+      tool !== 'dart' &&
+      tool !== 'hem' &&
+      tool !== 'smock' &&
+      tool !== 'ruffle' &&
+      tool !== 'puff' &&
+      tool !== 'wet' &&
+      tool !== 'blower'
+    ) {
       rendererRef.current?.setBrushPreview(null);
     }
   }, []);
@@ -917,61 +968,99 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     rendererRef.current?.setAvatarStudioFinish(finish);
   }, []);
 
-  const setRiggedAvatarPreset = useCallback((presetId: RiggedAvatarPresetId) => {
-    setRiggedAvatarPresetState(presetId);
-    setRiggedAvatarStatus(prev => ({
-      ...prev,
-      presetId,
-      loading: presetId !== 'dress-form',
-      error: null
-    }));
-    if (presetId === 'dress-form') {
-      solverRef.current?.setSkeletonColliders(null);
-    }
-    const renderer = rendererRef.current;
-    if (renderer) {
-      void renderer.setRiggedAvatarPreset(presetId).then(status => {
-        setRiggedAvatarStatus(status);
-        if (presetId !== 'dress-form') {
-          renderer.setAvatarMotionClip(avatarMotionClip);
-          // Sync garment cleanly to the newly loaded avatar's anatomical waist & capsules
-          const skelFrame = renderer.getSkeletonColliderFrame();
-          solverRef.current?.setSkeletonColliders(skelFrame);
-          void solverRef.current?.reset().then(async resetFrame => {
-            if (!resetFrame) return;
-            const settled = await solverRef.current?.step(activeRevisionRef.current, 1 / 60);
-            const finalFrame = settled ?? resetFrame;
-            setLatestFrame(finalFrame);
-            setMetrics(finalFrame.metrics);
-            renderer.updateGarmentMesh(finalFrame, selectedFabric, appearanceRef.current);
-          });
-        }
-      });
-    }
-  }, [avatarMotionClip, selectedFabric]);
+  const syncRiggedBodyProfileAndFit = useCallback(
+    async (renderer: RendererPort) => {
+      const solver = solverRef.current;
+      if (!solver) return;
+      const profile = renderer.getAvatarBodyProfile();
+      const draftedFrame = await solver.setAvatarBodyProfile(profile);
+      if (!draftedFrame) return;
+      const skelFrame = renderer.getSkeletonColliderFrame(draftedFrame.positions);
+      solver.setSkeletonColliders(skelFrame);
+      const settled = await solver.runAutoFitSettle(8);
+      const finalFrame: SimulationFrameOutput = settled
+        ? {
+            ...draftedFrame,
+            ...settled,
+            indices: draftedFrame.indices,
+            uvs: draftedFrame.uvs,
+            seamEdges: draftedFrame.seamEdges,
+            sewingThreadEdges: draftedFrame.sewingThreadEdges,
+            panels: draftedFrame.panels
+          }
+        : draftedFrame;
+      renderer.projectClothOutsideAvatarSurface(finalFrame.positions, 0.0065);
+      latestPositionsRef.current = finalFrame.positions;
+      setLatestFrame(finalFrame);
+      setMetrics(finalFrame.metrics);
+      if (finalFrame.panels) setPanels(finalFrame.panels);
+      renderer.updateGarmentMesh(finalFrame, selectedFabric, appearanceRef.current);
+    },
+    [selectedFabric]
+  );
 
-  const uploadCustomAvatarFile = useCallback((file: File) => {
-    if (customAvatarBlobUrlRef.current) {
-      URL.revokeObjectURL(customAvatarBlobUrlRef.current);
-    }
-    const blobUrl = URL.createObjectURL(file);
-    customAvatarBlobUrlRef.current = blobUrl;
-    const cleanLabel = file.name.replace(/\.(glb|gltf)$/i, '').slice(0, 22) || 'Custom Rig';
-    setRiggedAvatarPresetState('custom-glb');
-    setRiggedAvatarStatus(prev => ({
-      ...prev,
-      presetId: 'custom-glb',
-      loading: true,
-      loadedModelName: cleanLabel,
-      error: null
-    }));
-    const renderer = rendererRef.current;
-    if (renderer) {
-      void renderer.loadCustomRiggedAvatar(blobUrl, cleanLabel).then(status => {
-        setRiggedAvatarStatus(status);
-      });
-    }
-  }, []);
+  const setRiggedAvatarPreset = useCallback(
+    (presetId: RiggedAvatarPresetId) => {
+      riggedAvatarPresetRef.current = presetId;
+      setRiggedAvatarPresetState(presetId);
+      setRiggedAvatarStatus(prev => ({
+        ...prev,
+        presetId,
+        loading: presetId !== 'dress-form',
+        error: null
+      }));
+      if (presetId === 'dress-form') {
+        solverRef.current?.setSkeletonColliders(null);
+        void solverRef.current?.setAvatarBodyProfile(null).then(frame => {
+          if (!frame) return;
+          latestPositionsRef.current = frame.positions;
+          setLatestFrame(frame);
+          setMetrics(frame.metrics);
+          if (frame.panels) setPanels(frame.panels);
+          rendererRef.current?.updateGarmentMesh(frame, selectedFabric, appearanceRef.current);
+        });
+      }
+      const renderer = rendererRef.current;
+      if (renderer) {
+        void renderer.setRiggedAvatarPreset(presetId).then(status => {
+          setRiggedAvatarStatus(status);
+          if (presetId !== 'dress-form') {
+            renderer.setAvatarMotionClip(avatarMotionClip);
+            void syncRiggedBodyProfileAndFit(renderer);
+          }
+        });
+      }
+    },
+    [avatarMotionClip, selectedFabric, syncRiggedBodyProfileAndFit]
+  );
+
+  const uploadCustomAvatarFile = useCallback(
+    (file: File) => {
+      if (customAvatarBlobUrlRef.current) {
+        URL.revokeObjectURL(customAvatarBlobUrlRef.current);
+      }
+      const blobUrl = URL.createObjectURL(file);
+      customAvatarBlobUrlRef.current = blobUrl;
+      const cleanLabel = file.name.replace(/\.(glb|gltf)$/i, '').slice(0, 22) || 'Custom Rig';
+      riggedAvatarPresetRef.current = 'custom-glb';
+      setRiggedAvatarPresetState('custom-glb');
+      setRiggedAvatarStatus(prev => ({
+        ...prev,
+        presetId: 'custom-glb',
+        loading: true,
+        loadedModelName: cleanLabel,
+        error: null
+      }));
+      const renderer = rendererRef.current;
+      if (renderer) {
+        void renderer.loadCustomRiggedAvatar(blobUrl, cleanLabel).then(status => {
+          setRiggedAvatarStatus(status);
+          void syncRiggedBodyProfileAndFit(renderer);
+        });
+      }
+    },
+    [syncRiggedBodyProfileAndFit]
+  );
 
   const setAvatarMotionClip = useCallback(
     (clipId: AvatarMotionClipId) => {
@@ -1312,6 +1401,47 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     [setIsRunning]
   );
 
+  const applyDartStroke = useCallback(
+    (stroke: DartPinchStroke) => {
+      solverRef.current?.applyDartStroke(stroke);
+      triggerPausedStepFeedback();
+    },
+    [triggerPausedStepFeedback]
+  );
+
+  const applyHemSculptStroke = useCallback(
+    (stroke: HemSculptStroke) => {
+      solverRef.current?.applyHemSculptStroke(stroke);
+      triggerPausedStepFeedback();
+    },
+    [triggerPausedStepFeedback]
+  );
+
+  const applySmockStroke = useCallback(
+    (stroke: SmockSculptStroke) => {
+      solverRef.current?.applySmockStroke(stroke);
+      triggerPausedStepFeedback();
+    },
+    [triggerPausedStepFeedback]
+  );
+
+  const autoFitGarment = useCallback(() => {
+    const renderer = rendererRef.current;
+    const solver = solverRef.current;
+    if (!solver) return;
+    if (renderer && riggedAvatarPresetRef.current !== 'dress-form') {
+      void syncRiggedBodyProfileAndFit(renderer);
+      return;
+    }
+    void solver.runAutoFitSettle(12).then(frame => {
+      if (!frame) return;
+      latestPositionsRef.current = frame.positions;
+      setLatestFrame(frame);
+      setMetrics(frame.metrics);
+      renderer?.updateGarmentMesh(frame, selectedFabric, appearanceRef.current);
+    });
+  }, [selectedFabric, syncRiggedBodyProfileAndFit]);
+
   const applyPaintUvStroke = useCallback((stroke: PaintUvStroke) => {
     rendererRef.current?.applyPaintUvStroke(stroke);
   }, []);
@@ -1502,15 +1632,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
             setRiggedAvatarStatus(status);
             if (riggedAvatarPreset !== 'dress-form') {
               renderer.setAvatarMotionClip(avatarMotionClip);
-              const skelFrame = renderer.getSkeletonColliderFrame();
-              solverRef.current?.setSkeletonColliders(skelFrame);
-              void solverRef.current?.step(activeRevisionRef.current, 1 / 60).then(settled => {
-                if (settled) {
-                  setLatestFrame(settled);
-                  setMetrics(settled.metrics);
-                  renderer.updateGarmentMesh(settled, selectedFabric, appearanceRef.current);
-                }
-              });
+              void syncRiggedBodyProfileAndFit(renderer);
             }
           });
         }
@@ -1596,6 +1718,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       puffDelta,
       blowerVortex,
       cinchTightness,
+      dartDepth,
+      hemSculptDelta,
+      smockPattern,
       avatarMorph,
       poseId,
       riggedAvatarPreset,
@@ -1663,6 +1788,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setPuffDelta,
       toggleBlowerVortex,
       setCinchTightness,
+      setDartDepth,
+      setHemSculptDelta,
+      setSmockPattern,
       updateAvatarMorph,
       resetAvatarMorph,
       setPoseId,
@@ -1702,6 +1830,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       applyPuffStroke,
       applyWetStroke,
       applyBlowerPulse,
+      applyDartStroke,
+      applyHemSculptStroke,
+      applySmockStroke,
+      autoFitGarment,
       applyPaintUvStroke,
       clearPaintLayer,
       saveVisualSnapshot,
@@ -1751,6 +1883,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       puffDelta,
       blowerVortex,
       cinchTightness,
+      dartDepth,
+      hemSculptDelta,
+      smockPattern,
       avatarMorph,
       poseId,
       riggedAvatarPreset,
@@ -1844,6 +1979,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       applyPuffStroke,
       applyWetStroke,
       applyBlowerPulse,
+      applyDartStroke,
+      applyHemSculptStroke,
+      applySmockStroke,
+      autoFitGarment,
       applyPaintUvStroke,
       clearPaintLayer,
       saveVisualSnapshot,

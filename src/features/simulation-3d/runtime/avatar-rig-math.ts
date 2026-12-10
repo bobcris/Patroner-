@@ -670,19 +670,20 @@ export interface BoneCapsuleSpec {
 }
 
 /**
- * Anatomical capsule pairs extracted from live animated humanoid skeletons
- * with generous knee & thigh radii to guarantee 100% poke-free cloth drape even at full sprint.
+ * Inner-core anatomical bone capsules used alongside exact `three-mesh-bvh` triangle-mesh
+ * surface collision. Radii are calibrated to the true interior skeletal core so garments
+ * fit tightly onto the real 3D skin surface without inflated balloon gaps.
  */
 export const HUMANOID_COLLIDER_BONE_PAIRS: readonly BoneCapsuleSpec[] = [
-  { boneA: 'Hips', boneB: 'Spine1', radius: 0.148, kind: 'torso' },
-  { boneA: 'Spine1', boneB: 'Spine2', radius: 0.146, kind: 'torso' },
-  { boneA: 'Spine2', boneB: 'Neck', radius: 0.114, kind: 'torso' },
-  { boneA: 'Hips', boneB: 'LeftUpLeg', radius: 0.128, kind: 'torso' },
-  { boneA: 'Hips', boneB: 'RightUpLeg', radius: 0.128, kind: 'torso' },
-  { boneA: 'LeftUpLeg', boneB: 'LeftLeg', radius: 0.118, kind: 'leg' },
-  { boneA: 'LeftLeg', boneB: 'LeftFoot', radius: 0.096, kind: 'leg' },
-  { boneA: 'RightUpLeg', boneB: 'RightLeg', radius: 0.118, kind: 'leg' },
-  { boneA: 'RightLeg', boneB: 'RightFoot', radius: 0.096, kind: 'leg' },
-  { boneA: 'LeftArm', boneB: 'LeftForeArm', radius: 0.058, kind: 'arm' },
-  { boneA: 'RightArm', boneB: 'RightForeArm', radius: 0.058, kind: 'arm' }
+  { boneA: 'Hips', boneB: 'Spine1', radius: 0.088, kind: 'torso' },
+  { boneA: 'Spine1', boneB: 'Spine2', radius: 0.094, kind: 'torso' },
+  { boneA: 'Spine2', boneB: 'Neck', radius: 0.068, kind: 'torso' },
+  { boneA: 'Hips', boneB: 'LeftUpLeg', radius: 0.082, kind: 'torso' },
+  { boneA: 'Hips', boneB: 'RightUpLeg', radius: 0.082, kind: 'torso' },
+  { boneA: 'LeftUpLeg', boneB: 'LeftLeg', radius: 0.068, kind: 'leg' },
+  { boneA: 'LeftLeg', boneB: 'LeftFoot', radius: 0.048, kind: 'leg' },
+  { boneA: 'RightUpLeg', boneB: 'RightLeg', radius: 0.068, kind: 'leg' },
+  { boneA: 'RightLeg', boneB: 'RightFoot', radius: 0.048, kind: 'leg' },
+  { boneA: 'LeftArm', boneB: 'LeftForeArm', radius: 0.042, kind: 'arm' },
+  { boneA: 'RightArm', boneB: 'RightForeArm', radius: 0.042, kind: 'arm' }
 ];

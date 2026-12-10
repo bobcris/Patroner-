@@ -12,6 +12,7 @@ import type { BodyMeasurements } from '../../../types';
 import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types';
 import {
   DEFAULT_WIND_CONFIG,
+  type AvatarBodyProfile,
   type AvatarDisplayStyle,
   type AvatarMotionClipId,
   type AvatarRigJointOverrides,
@@ -2065,8 +2066,16 @@ export class ThreeRendererAdapter implements RendererPort {
     this.avatarMotionTimeCb = cb;
   }
 
-  public getSkeletonColliderFrame(): SkeletonColliderFrame | null {
-    return this.riggedAvatar.extractSkeletonColliders();
+  public getSkeletonColliderFrame(clothPositions?: Float32Array | null): SkeletonColliderFrame | null {
+    return this.riggedAvatar.extractSkeletonColliders(clothPositions);
+  }
+
+  public getAvatarBodyProfile(): AvatarBodyProfile | null {
+    return this.riggedAvatar.getBodyProfile();
+  }
+
+  public projectClothOutsideAvatarSurface(positions: Float32Array, clearanceM = 0.0045): number {
+    return this.riggedAvatar.projectClothOutsideSurface(positions, clearanceM);
   }
 
   public setCameraPreset(preset: SimulationCameraPreset): void {

@@ -22,7 +22,8 @@ import {
   LayoutGrid,
   RefreshCcw,
   Camera,
-  Bone
+  Bone,
+  Sparkles
 } from 'lucide-react';
 import type { SimulationVisualizationMode } from './ports/simulation-ports';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
@@ -87,6 +88,18 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
         >
           {sim.isRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
           <span>{sim.isRunning ? 'Pause' : 'Drape'}</span>
+        </button>
+
+        {/* One-Click Exact Avatar Auto-Fit & Damped Settle */}
+        <button
+          type="button"
+          data-testid="sim3d-autofit-btn"
+          onClick={sim.autoFitGarment}
+          title="Auto-Fit & Tailor Garment to Active Avatar Surface"
+          className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${idleBtnCls}`}
+        >
+          <Sparkles className="w-3 h-3 text-[#C2593F]" />
+          <span className="hidden xl:inline">Auto-Fit</span>
         </button>
 
         {/* CLO3D Live 3D Panel Sewing Trigger */}

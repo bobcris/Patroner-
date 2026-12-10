@@ -56,6 +56,9 @@ const CREATIVE_BRUSH_TOOLS = new Set<SimulationStudioTool>([
   'wet',
   'cinch',
   'blower',
+  'dart',
+  'hem',
+  'smock',
   'elastic',
   'fold',
   'steam'
@@ -90,6 +93,9 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
     tool === 'ruffle' ||
     tool === 'puff' ||
     tool === 'wet' ||
+    tool === 'dart' ||
+    tool === 'hem' ||
+    tool === 'smock' ||
     tool === 'elastic' ||
     tool === 'fold' ||
     tool === 'steam';
@@ -101,6 +107,9 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
     tool === 'puff' ||
     tool === 'wet' ||
     tool === 'blower' ||
+    tool === 'dart' ||
+    tool === 'hem' ||
+    tool === 'smock' ||
     tool === 'elastic' ||
     tool === 'fold' ||
     tool === 'steam';
@@ -445,6 +454,97 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
             {Math.round(sim.foldStrength * 100)}%
           </span>
         </label>
+      )}
+
+      {/* 3D COUTURE DART / PINCH-TAILOR CONTROLS */}
+      {tool === 'dart' && (
+        <label className="flex items-center gap-2">
+          <span className={`text-[10px] font-mono ${mutedCls}`}>Dart Pinch</span>
+          <input
+            type="range"
+            data-testid="sim3d-dart-depth-slider"
+            min={0.14}
+            max={0.5}
+            step={0.02}
+            value={sim.dartDepth}
+            onChange={e => sim.setDartDepth(Number(e.target.value))}
+            className="w-20 h-1 accent-teal-600 cursor-pointer"
+          />
+          <span className="text-[10px] font-mono tabular-nums">
+            {Math.round(sim.dartDepth * 100)}%
+          </span>
+        </label>
+      )}
+
+      {/* 3D INTERACTIVE HEMLINE SCULPT CONTROLS */}
+      {tool === 'hem' && (
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="sim3d-hem-lift-btn"
+            onClick={() => sim.setHemSculptDelta(Math.abs(sim.hemSculptDelta) || 0.08)}
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${
+              sim.hemSculptDelta >= 0 ? 'bg-indigo-600 text-white border-indigo-600' : tileIdleCls
+            }`}
+          >
+            ↑ Lift
+          </button>
+          <button
+            type="button"
+            data-testid="sim3d-hem-drop-btn"
+            onClick={() => sim.setHemSculptDelta(-(Math.abs(sim.hemSculptDelta) || 0.08))}
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${
+              sim.hemSculptDelta < 0 ? 'bg-indigo-600 text-white border-indigo-600' : tileIdleCls
+            }`}
+          >
+            ↓ Train
+          </button>
+          <input
+            type="range"
+            data-testid="sim3d-hem-delta-slider"
+            min={0.03}
+            max={0.16}
+            step={0.01}
+            value={Math.abs(sim.hemSculptDelta)}
+            onChange={e =>
+              sim.setHemSculptDelta((sim.hemSculptDelta < 0 ? -1 : 1) * Number(e.target.value))
+            }
+            className="w-16 h-1 accent-indigo-600 cursor-pointer"
+          />
+          <span className="text-[10px] font-mono tabular-nums">
+            {sim.hemSculptDelta >= 0 ? '+' : '-'}
+            {Math.round(Math.abs(sim.hemSculptDelta) * 100)}cm
+          </span>
+        </div>
+      )}
+
+      {/* 3D SMOCKING / ORIGAMI PLEAT RELIEF CONTROLS */}
+      {tool === 'smock' && (
+        <div className="flex items-center gap-1">
+          {(
+            [
+              ['honeycomb', 'Honeycomb'],
+              ['accordion', 'Accordion'],
+              ['box-pleat', 'Box Pleat']
+            ] as const
+          ).map(([patternId, label]) => {
+            const active = sim.smockPattern === patternId;
+            return (
+              <button
+                key={patternId}
+                type="button"
+                data-testid={`sim3d-smock-${patternId}`}
+                aria-pressed={active}
+                onClick={() => sim.setSmockPattern(patternId)}
+                className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${
+                  active ? 'bg-violet-600 text-white border-violet-600' : tileIdleCls
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
       )}
 
       {tool === 'steam' && (

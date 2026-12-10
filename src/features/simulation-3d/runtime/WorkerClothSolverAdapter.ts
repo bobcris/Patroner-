@@ -5,16 +5,19 @@
 
 import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types';
 import type {
+  AvatarBodyProfile,
   BlowerForcePulse,
   CinchBeltConstraint,
   ClothCutStroke,
   ClothPin,
   ClothSolverPort,
   ClothTack,
+  DartPinchStroke,
   ElasticGatherStroke,
   FabricPhysicsOverride,
   FoldCreaseStroke,
   GarmentConstructionOverride,
+  HemSculptStroke,
   PhysicsEnvironmentConfig,
   PuffInflateStroke,
   RuffleGrowStroke,
@@ -22,6 +25,7 @@ import type {
   SimulationFrameOutput,
   SimulationGrabHandle,
   SkeletonColliderFrame,
+  SmockSculptStroke,
   SteamBrushStroke,
   WetBrushStroke,
   WindVectorConfig
@@ -259,6 +263,18 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
     this.postOneWay({ type: 'BLOWER_PULSE', pulse }, k => k.applyBlowerPulse(pulse));
   }
 
+  public applyDartStroke(stroke: DartPinchStroke): void {
+    this.postOneWay({ type: 'DART_STROKE', stroke }, k => k.applyDartStroke(stroke));
+  }
+
+  public applyHemSculptStroke(stroke: HemSculptStroke): void {
+    this.postOneWay({ type: 'HEM_SCULPT_STROKE', stroke }, k => k.applyHemSculptStroke(stroke));
+  }
+
+  public applySmockStroke(stroke: SmockSculptStroke): void {
+    this.postOneWay({ type: 'SMOCK_STROKE', stroke }, k => k.applySmockStroke(stroke));
+  }
+
   public setStrengthen(active: boolean): void {
     this.postOneWay({ type: 'SET_STRENGTHEN', active }, k => k.setStrengthen(active));
   }
@@ -272,9 +288,32 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
   }
 
   public setSkeletonColliders(frame: SkeletonColliderFrame | null): void {
-    this.postOneWay(
-      { type: 'SET_SKELETON_COLLIDERS', frame },
-      k => k.setSkeletonColliders(frame)
+    if (this.disposed) return;
+    if (this.worker) {
+      if (frame?.surfaceContacts) {
+        this.worker.postMessage(
+          { type: 'SET_SKELETON_COLLIDERS', frame },
+          [frame.surfaceContacts.buffer as ArrayBuffer]
+        );
+      } else {
+        this.worker.postMessage({ type: 'SET_SKELETON_COLLIDERS', frame });
+      }
+    } else if (this.fallbackKernel) {
+      this.fallbackKernel.setSkeletonColliders(frame);
+    }
+  }
+
+  public setAvatarBodyProfile(profile: AvatarBodyProfile | null): Promise<SimulationFrameOutput | null> {
+    return this.requestFrame(
+      requestId => ({ type: 'SET_AVATAR_BODY_PROFILE', requestId, profile }),
+      k => k.setAvatarBodyProfile(profile)
+    );
+  }
+
+  public runAutoFitSettle(iterations = 14): Promise<SimulationFrameOutput | null> {
+    return this.requestFrame(
+      requestId => ({ type: 'AUTO_FIT_SETTLE', requestId, iterations }),
+      k => k.runAutoFitSettle(iterations)
     );
   }
 

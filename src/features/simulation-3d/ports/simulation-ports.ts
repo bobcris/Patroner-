@@ -43,6 +43,9 @@ export type SimulationStudioTool =
   | 'wet'
   | 'cinch'
   | 'blower'
+  | 'dart'
+  | 'hem'
+  | 'smock'
   | 'trim'
   | 'measure';
 
@@ -53,11 +56,15 @@ export type GravityEnvironmentId = 'earth' | 'moon' | 'zero-g' | 'heavy' | 'unde
 export type GarmentArchetypeId =
   | 'auto'
   | 'midi-skirt'
+  | 'pencil-skirt'
   | 'knife-pleat'
   | 'atelier-dress'
+  | 'cropped-top'
   | 'corset-peplum'
+  | 'draped-tunic'
   | 'couture-cape'
-  | 'wrap-gown';
+  | 'wrap-gown'
+  | 'ballgown';
 
 export type TextilePrintFinishId =
   | 'solid'
@@ -137,6 +144,47 @@ export interface SkeletonColliderCapsule {
   readonly kind?: 'torso' | 'leg' | 'arm';
 }
 
+export interface AvatarBoneAnchorTransform {
+  /** World-space bone position at rest scan pose */
+  readonly restPos: readonly [number, number, number];
+  /** World-space bone quaternion [x,y,z,w] at rest scan pose */
+  readonly restQuat: readonly [number, number, number, number];
+  /** Live animated world-space bone position */
+  readonly livePos: readonly [number, number, number];
+  /** Live animated world-space bone quaternion [x,y,z,w] */
+  readonly liveQuat: readonly [number, number, number, number];
+}
+
+/**
+ * High-resolution 360-degree anatomical body contour scanned directly from the active avatar's
+ * 3D mesh via open-source `three-mesh-bvh` (`MeshBVH.raycastFirst`).
+ * Used by the cloth solver to draft and tailor every garment directly onto the avatar's exact body.
+ */
+export interface AvatarBodyProfile {
+  readonly avatarKey: string;
+  readonly sliceCount: number;
+  readonly angleCount: number;
+  readonly yMin: number;
+  readonly yMax: number;
+  /** Row-major [slice * angleCount + angle] radial distance (meters) from slice center */
+  readonly radii: Float32Array;
+  /** Per-slice anatomical torso centerline X (meters) */
+  readonly centerX: Float32Array;
+  /** Per-slice anatomical torso centerline Z (meters) */
+  readonly centerZ: Float32Array;
+  readonly collarY: number;
+  readonly bustY: number;
+  readonly waistY: number;
+  readonly hipY: number;
+  readonly crotchY: number;
+  readonly kneeY: number;
+  readonly ankleY: number;
+  readonly shoulderHalfWidthM: number;
+  readonly waistRadiusM: number;
+  readonly hipRadiusM: number;
+  readonly bustRadiusM: number;
+}
+
 export interface SkeletonColliderFrame {
   /** Live delta of avatar pelvis/hips relative to rest pose (meters) */
   readonly hipsDelta: readonly [number, number, number];
@@ -158,6 +206,18 @@ export interface SkeletonColliderFrame {
   readonly chestFitScale?: number;
   /** Live yaw rotation of upper chest / shoulders around vertical Y axis (radians) */
   readonly chestYawRad?: number;
+  /** Exact 3D rigid bone anchor transform for waist-anchored garments (Hips/Spine) */
+  readonly waistAnchor?: AvatarBoneAnchorTransform;
+  /** Exact 3D rigid bone anchor transform for bust/bodice garments (Spine2) */
+  readonly bustAnchor?: AvatarBoneAnchorTransform;
+  /** Exact 3D rigid bone anchor transform for collar/cape garments (Neck/Spine2) */
+  readonly collarAnchor?: AvatarBoneAnchorTransform;
+  /**
+   * Live per-vertex exact `three-mesh-bvh` triangle surface contact field (stride 8 floats/vertex):
+   * [hitX, hitY, hitZ, normalX, normalY, normalZ, skinVelX, skinVelZ].
+   * When normal length is 0, no avatar triangle is within proximity search radius.
+   */
+  readonly surfaceContacts?: Float32Array;
 }
 
 export interface RiggedAvatarRuntimeStatus {
@@ -333,6 +393,31 @@ export interface WindVectorConfig {
   readonly turbulence: number;
 }
 
+export interface DartPinchStroke {
+  readonly center: readonly [number, number, number];
+  readonly radiusM: number;
+  /** Contraction depth (0.15..0.55) pinching a tailored diamond couture dart */
+  readonly depth: number;
+  readonly mirrorX?: boolean;
+}
+
+export interface HemSculptStroke {
+  readonly center: readonly [number, number, number];
+  readonly radiusM: number;
+  /** Vertical hem lift (+) or drop (-) in meters (-0.14..+0.14) */
+  readonly deltaY: number;
+  readonly mirrorX?: boolean;
+}
+
+export interface SmockSculptStroke {
+  readonly center: readonly [number, number, number];
+  readonly radiusM: number;
+  /** Smocking / honeycomb origami pleat intensity (0.2..1.0) */
+  readonly intensity: number;
+  readonly pattern: 'honeycomb' | 'accordion' | 'box-pleat';
+  readonly mirrorX?: boolean;
+}
+
 export interface GarmentConstructionOverride {
   readonly archetype: GarmentArchetypeId;
   /** Hem length offset in cm (-18..+24) */
@@ -345,6 +430,8 @@ export interface GarmentConstructionOverride {
   readonly internalPressureKpa: number;
   /** Enable spatial-hash cloth self-collision repulsion */
   readonly selfCollision: boolean;
+  /** Live tailoring ease adjustment in cm (-2.5 tight bodycon .. +8.0 relaxed drape) */
+  readonly fitEaseCm?: number;
 }
 
 export interface FabricPhysicsOverride {
@@ -530,12 +617,17 @@ export interface ClothSolverPort {
   applyPuffStroke(stroke: PuffInflateStroke): void;
   applyWetStroke(stroke: WetBrushStroke): void;
   applyBlowerPulse(pulse: BlowerForcePulse): void;
+  applyDartStroke(stroke: DartPinchStroke): void;
+  applyHemSculptStroke(stroke: HemSculptStroke): void;
+  applySmockStroke(stroke: SmockSculptStroke): void;
   cutAlongVertices(vertexIndices: readonly number[], radiusM?: number): Promise<SimulationFrameOutput | null>;
   gatherAlongVertices(vertexIndices: readonly number[], ratio?: number): void;
   setStrengthen(active: boolean): void;
   setFrozen(active: boolean): void;
   setWind(wind: WindVectorConfig): void;
   setSkeletonColliders(frame: SkeletonColliderFrame | null): void;
+  setAvatarBodyProfile(profile: AvatarBodyProfile | null): Promise<SimulationFrameOutput | null>;
+  runAutoFitSettle(iterations?: number): Promise<SimulationFrameOutput | null>;
   reset(): Promise<SimulationFrameOutput | null>;
   dispose(): void;
 }
@@ -599,7 +691,9 @@ export interface RendererPort {
   setAvatarStudioFinish(finish: AvatarStudioFinishId): void;
   setAvatarJointOverrides(joints: AvatarRigJointOverrides): void;
   setAvatarMotionTimeCallback(cb: ((normTime: number) => void) | null): void;
-  getSkeletonColliderFrame(): SkeletonColliderFrame | null;
+  getSkeletonColliderFrame(clothPositions?: Float32Array | null): SkeletonColliderFrame | null;
+  getAvatarBodyProfile(): AvatarBodyProfile | null;
+  projectClothOutsideAvatarSurface(positions: Float32Array, clearanceM?: number): void;
   setVisualizationMode(mode: SimulationVisualizationMode): void;
   setLightingPreset(preset: SimulationLightingPreset): void;
   setTurntableEnabled(enabled: boolean): void;
