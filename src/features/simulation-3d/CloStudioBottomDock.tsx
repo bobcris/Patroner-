@@ -983,14 +983,14 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                 <div className="grid grid-cols-3 sm:grid-cols-6 gap-x-3 gap-y-1 flex-1 min-w-[300px]">
                   {(
                     [
-                      ['Weight', 'weightScale', 0.5, 1.8, `${Math.round(sim.selectedFabric.gsm * sim.physicsOverride.weightScale)}g`],
-                      ['Warp', 'warpStretch', 0.4, 2.2, `${Math.round(sim.physicsOverride.warpStretch * 100)}%`],
-                      ['Weft', 'weftStretch', 0.4, 2.2, `${Math.round(sim.physicsOverride.weftStretch * 100)}%`],
-                      ['Bend', 'bendingStiffness', 0.3, 2.5, `${Math.round(sim.physicsOverride.bendingStiffness * 100)}%`],
-                      ['Shear', 'shearStiffness', 0.4, 2.2, `${Math.round(sim.physicsOverride.shearStiffness * 100)}%`],
-                      ['Seam', 'seamTension', 0.78, 1.15, `${Math.round(sim.physicsOverride.seamTension * 100)}%`]
+                      ['Weight', 'weightScale', 0.5, 1.8, 0.05, sim.physicsOverride.weightScale, `${Math.round(sim.selectedFabric.gsm * sim.physicsOverride.weightScale)}g`],
+                      ['Warp', 'warpStretch', 0.4, 2.2, 0.05, sim.physicsOverride.warpStretch, `${Math.round(sim.physicsOverride.warpStretch * 100)}%`],
+                      ['Weft', 'weftStretch', 0.4, 2.2, 0.05, sim.physicsOverride.weftStretch, `${Math.round(sim.physicsOverride.weftStretch * 100)}%`],
+                      ['Bend', 'bendingStiffness', 0.3, 2.5, 0.05, sim.physicsOverride.bendingStiffness, `${Math.round(sim.physicsOverride.bendingStiffness * 100)}%`],
+                      ['Shear', 'shearStiffness', 0.4, 2.2, 0.05, sim.physicsOverride.shearStiffness, `${Math.round(sim.physicsOverride.shearStiffness * 100)}%`],
+                      ['Seam', 'seamTension', 0.78, 1.15, 0.02, sim.physicsOverride.seamTension, `${Math.round(sim.physicsOverride.seamTension * 100)}%`]
                     ] as const
-                  ).map(([label, key, min, max, readout]) => (
+                  ).map(([label, key, min, max, step, val, readout]) => (
                     <label key={key} className="flex flex-col gap-0.5">
                       <div className="flex items-center justify-between text-[9.5px] font-mono">
                         <span className={mutedCls}>{label}</span>
@@ -1000,8 +1000,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                         type="range"
                         min={min}
                         max={max}
-                        step={0.05}
-                        value={sim.physicsOverride[key]}
+                        step={step}
+                        value={val}
                         onChange={e => sim.updatePhysicsOverride({ [key]: Number(e.target.value) })}
                         className="w-full h-1 accent-[#C2593F] cursor-pointer"
                       />
@@ -1017,6 +1017,36 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </button>
+              </div>
+
+              {/* CLO3D Deep Textile Mechanics Row: Buckling Ratio, Buckling Stiffness, Internal Damping, Skin Friction & Collision Offset */}
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-x-3 gap-y-1 pt-1 border-t border-neutral-200/15">
+                {(
+                  [
+                    ['Buckling', 'bucklingRatio', 0.08, 0.92, 0.02, sim.physicsOverride.bucklingRatio ?? 0.48, `${Math.round((sim.physicsOverride.bucklingRatio ?? 0.48) * 100)}%`],
+                    ['Crease Hold', 'bucklingStiffness', 0.08, 0.92, 0.02, sim.physicsOverride.bucklingStiffness ?? 0.48, `${Math.round((sim.physicsOverride.bucklingStiffness ?? 0.48) * 100)}%`],
+                    ['Damping', 'damping', 0.55, 1.65, 0.05, sim.physicsOverride.damping, `${Math.round(sim.physicsOverride.damping * 100)}%`],
+                    ['Friction', 'friction', 0.1, 0.9, 0.02, sim.physicsOverride.friction, `${Math.round(sim.physicsOverride.friction * 100)}%`],
+                    ['Collision Off', 'collisionThicknessMm', 4.0, 16.0, 0.5, sim.physicsOverride.collisionThicknessMm ?? 9.5, `${(sim.physicsOverride.collisionThicknessMm ?? 9.5).toFixed(1)}mm`]
+                  ] as const
+                ).map(([label, key, min, max, step, val, readout]) => (
+                  <label key={key} className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[9.5px] font-mono">
+                      <span className={mutedCls}>{label}</span>
+                      <span className="tabular-nums">{readout}</span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid={`sim3d-fabric-${key}`}
+                      min={min}
+                      max={max}
+                      step={step}
+                      value={val}
+                      onChange={e => sim.updatePhysicsOverride({ [key]: Number(e.target.value) })}
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                    />
+                  </label>
+                ))}
               </div>
             </div>
           )}

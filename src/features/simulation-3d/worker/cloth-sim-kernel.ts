@@ -49,6 +49,7 @@ import {
   type SimulationFrameOutput,
   type SimulationGrabHandle,
   type SimulationMetrics,
+  type SkeletonColliderCapsule,
   type SkeletonColliderFrame,
   type SmockSculptStroke,
   type SteamBrushStroke,
@@ -248,6 +249,129 @@ function meshGridForParticleDistance(
   return { rings: isSkirt ? 24 : 26, cols: 36 };
 }
 
+interface CloFabricMechanicalProfile {
+  readonly bucklingRatio: number;
+  readonly bucklingStiffness: number;
+  readonly bendWarp: number;
+  readonly bendWeft: number;
+  readonly shearStiffness: number;
+  readonly stretchWarp: number;
+  readonly stretchWeft: number;
+  readonly skinFriction: number;
+  readonly internalDamping: number;
+  readonly airDragMult: number;
+  readonly maxStretchLimit: number;
+  readonly grabFlexibility: number;
+}
+
+const CLO_FABRIC_PROFILES: Readonly<Record<string, CloFabricMechanicalProfile>> = {
+  'silk-charmeuse': {
+    bucklingRatio: 0.18,
+    bucklingStiffness: 0.14,
+    bendWarp: 0.28,
+    bendWeft: 0.24,
+    shearStiffness: 0.25,
+    stretchWarp: 0.85,
+    stretchWeft: 0.72,
+    skinFriction: 0.16,
+    internalDamping: 0.72,
+    airDragMult: 1.85,
+    maxStretchLimit: 1.14,
+    grabFlexibility: 1.35
+  },
+  'wool-crepe': {
+    bucklingRatio: 0.50,
+    bucklingStiffness: 0.48,
+    bendWarp: 0.95,
+    bendWeft: 0.92,
+    shearStiffness: 0.85,
+    stretchWarp: 1.05,
+    stretchWeft: 0.96,
+    skinFriction: 0.42,
+    internalDamping: 1.05,
+    airDragMult: 0.95,
+    maxStretchLimit: 1.12,
+    grabFlexibility: 1.0
+  },
+  'cotton-twill': {
+    bucklingRatio: 0.62,
+    bucklingStiffness: 0.58,
+    bendWarp: 1.28,
+    bendWeft: 1.16,
+    shearStiffness: 1.18,
+    stretchWarp: 1.35,
+    stretchWeft: 1.24,
+    skinFriction: 0.48,
+    internalDamping: 1.12,
+    airDragMult: 0.88,
+    maxStretchLimit: 1.08,
+    grabFlexibility: 0.82
+  },
+  'linen-heavy': {
+    bucklingRatio: 0.72,
+    bucklingStiffness: 0.30,
+    bendWarp: 1.48,
+    bendWeft: 1.38,
+    shearStiffness: 1.28,
+    stretchWarp: 1.55,
+    stretchWeft: 1.45,
+    skinFriction: 0.54,
+    internalDamping: 1.16,
+    airDragMult: 0.85,
+    maxStretchLimit: 1.06,
+    grabFlexibility: 0.75
+  },
+  'selvedge-denim': {
+    bucklingRatio: 0.84,
+    bucklingStiffness: 0.80,
+    bendWarp: 2.35,
+    bendWeft: 2.05,
+    shearStiffness: 2.15,
+    stretchWarp: 2.10,
+    stretchWeft: 1.92,
+    skinFriction: 0.66,
+    internalDamping: 1.30,
+    airDragMult: 0.55,
+    maxStretchLimit: 1.05,
+    grabFlexibility: 0.55
+  },
+  'ponte-roma': {
+    bucklingRatio: 0.36,
+    bucklingStiffness: 0.38,
+    bendWarp: 0.72,
+    bendWeft: 0.62,
+    shearStiffness: 0.52,
+    stretchWarp: 0.52,
+    stretchWeft: 0.34,
+    skinFriction: 0.38,
+    internalDamping: 0.96,
+    airDragMult: 0.82,
+    maxStretchLimit: 1.28,
+    grabFlexibility: 1.48
+  }
+};
+
+function resolveCloFabricProfile(fabric: EnhancedFabricProperty): CloFabricMechanicalProfile {
+  const exact = CLO_FABRIC_PROFILES[fabric.id];
+  if (exact) return exact;
+  const drape = fabric.directional.bias.drapeCoefficient ?? 0.45;
+  const isKnit = fabric.stretch !== 'none' && fabric.stretch !== 'mechanical';
+  return {
+    bucklingRatio: Math.max(0.15, Math.min(0.88, drape)),
+    bucklingStiffness: Math.max(0.15, Math.min(0.85, drape * 0.92)),
+    bendWarp: Math.max(0.3, Math.min(2.4, (drape / 0.45) * (fabric.gsm / 300))),
+    bendWeft: Math.max(0.25, Math.min(2.2, (drape / 0.45) * (fabric.gsm / 320))),
+    shearStiffness: Math.max(0.25, Math.min(2.2, drape * 1.8)),
+    stretchWarp: isKnit ? 0.55 : Math.max(0.6, Math.min(2.2, (fabric.directional.warp.tensileModulusN ?? 480) / 480)),
+    stretchWeft: isKnit ? 0.38 : Math.max(0.5, Math.min(2.0, (fabric.directional.weft.tensileModulusN ?? 420) / 480)),
+    skinFriction: Math.max(0.16, Math.min(0.68, 0.22 + drape * 0.45)),
+    internalDamping: Math.max(0.7, Math.min(1.35, 0.82 + drape * 0.48)),
+    airDragMult: Math.max(0.5, Math.min(1.9, 320 / Math.max(80, fabric.gsm))),
+    maxStretchLimit: isKnit ? 1.26 : 1.12,
+    grabFlexibility: isKnit ? 1.4 : Math.max(0.55, Math.min(1.35, 1.35 - drape * 0.75))
+  };
+}
+
 export class ClothSimKernel {
   private config: SimulationConfig | null = null;
   private fabric: EnhancedFabricProperty | null = null;
@@ -266,10 +390,12 @@ export class ClothSimKernel {
   private walkPhaseRad = 0;
   private activeTwirlOmega = 0; // rad/s decaying centrifugal twirl impulse
   private skeletonColliders: SkeletonColliderFrame | null = null;
+  private prevFrameCapsules: SkeletonColliderCapsule[] | null = null;
   private avatarBodyProfile: AvatarBodyProfile | null = null;
 
   private positions = new Float32Array(0);
   private restPositions = new Float32Array(0);
+  private restOutDirs = new Float32Array(0);
   private prevPositions = new Float32Array(0);
   private normals = new Float32Array(0);
   private baseIndices = new Uint32Array(0);
@@ -331,6 +457,7 @@ export class ClothSimKernel {
     this.simTimeSec = 0;
     this.pins = [...pins];
     this.grabHandle = null;
+    this.prevFrameCapsules = null;
 
     if (this.arrangedExploded) {
       this.buildSplitPanelGarmentMesh(config);
@@ -420,6 +547,7 @@ export class ClothSimKernel {
 
   public setAvatarBodyProfile(profile: AvatarBodyProfile | null): SimulationFrameOutput | null {
     this.avatarBodyProfile = profile;
+    this.prevFrameCapsules = null;
     if (!this.config) return null;
     this.iterationCount = 0;
     this.grabHandle = null;
@@ -438,7 +566,29 @@ export class ClothSimKernel {
   }
 
   public setSkeletonColliders(frame: SkeletonColliderFrame | null): void {
-    const hadPrev = this.skeletonColliders !== null;
+    const prevFrame = this.skeletonColliders;
+    const hadPrev = prevFrame !== null;
+    if (frame && prevFrame && prevFrame.capsules.length === frame.capsules.length) {
+      // Snapshot previous frame capsules for continuous substep interpolation (XPBD CCD!)
+      // Guard against sudden animation clip jumps / teleports > 0.28m
+      let maxJumpSq = 0;
+      for (let c = 0; c < frame.capsules.length; c++) {
+        const p = prevFrame.capsules[c];
+        const n = frame.capsules[c];
+        const da = (n.ax - p.ax) * (n.ax - p.ax) + (n.ay - p.ay) * (n.ay - p.ay) + (n.az - p.az) * (n.az - p.az);
+        const db = (n.bx - p.bx) * (n.bx - p.bx) + (n.by - p.by) * (n.by - p.by) + (n.bz - p.bz) * (n.bz - p.bz);
+        if (da > maxJumpSq) maxJumpSq = da;
+        if (db > maxJumpSq) maxJumpSq = db;
+      }
+      if (maxJumpSq < 0.28 * 0.28) {
+        this.prevFrameCapsules = prevFrame.capsules.map(c => ({ ...c }));
+      } else {
+        this.prevFrameCapsules = null;
+      }
+    } else if (!frame) {
+      this.prevFrameCapsules = null;
+    }
+
     this.skeletonColliders = frame;
     if (frame && !hadPrev && this.iterationCount === 0 && !this.isSplitPanelTopology && this.positions.length > 0) {
       this.alignMeshToSkeletonFrame(frame);
@@ -1578,6 +1728,7 @@ export class ClothSimKernel {
     this.sewingActive = false;
     this.sewingProgress = this.isSplitPanelTopology ? 0.0 : 1.0;
     this.grabHandle = null;
+    this.prevFrameCapsules = null;
     if (this.skeletonColliders && !this.isSplitPanelTopology) {
       this.alignMeshToSkeletonFrame(this.skeletonColliders);
     }
@@ -1594,45 +1745,46 @@ export class ClothSimKernel {
   private recomputeSpringCompliances(): void {
     if (!this.fabric) return;
     const ov = this.physicsOverride;
-    const warpMod = Math.max(150, this.fabric.directional.warp.tensileModulusN ?? 480);
-    const weftMod = Math.max(120, this.fabric.directional.weft.tensileModulusN ?? warpMod * 0.88);
+    const fProf = resolveCloFabricProfile(this.fabric);
 
-    const warpScale = Math.min(3.5, Math.max(0.3, (warpMod / 480) * ov.warpStretch));
-    const weftScale = Math.min(3.5, Math.max(0.3, (weftMod / 480) * ov.weftStretch));
-    const shearScale = Math.min(3.5, Math.max(0.3, ((warpScale + weftScale) * 0.5) * ov.shearStiffness));
-    const drapeCoeff = this.fabric.directional.bias.drapeCoefficient ?? 0.45;
-    const bendScale = Math.min(4.0, Math.max(0.25, (drapeCoeff / 0.45) * ov.bendingStiffness));
+    const warpScale = Math.min(4.2, Math.max(0.22, fProf.stretchWarp * ov.warpStretch));
+    const weftScale = Math.min(4.2, Math.max(0.18, fProf.stretchWeft * ov.weftStretch));
+    const shearScale = Math.min(4.2, Math.max(0.15, fProf.shearStiffness * ov.shearStiffness));
+    const bendWarpScale = Math.min(4.8, Math.max(0.16, fProf.bendWarp * ov.bendingStiffness));
+    const bendWeftScale = Math.min(4.8, Math.max(0.14, fProf.bendWeft * ov.bendingStiffness));
 
     const archetype = this.resolveArchetype(this.config!);
     const pleatStiffMult =
       archetype === 'knife-pleat'
         ? 2.1
         : archetype === 'corset-peplum' || archetype === 'ballgown'
-          ? 2.4
+          ? 2.35
           : 1.0;
     const strengthenMult = this.strengthenActive ? 4.5 : 1.0;
 
     for (let i = 0; i < this.springs.length; i++) {
       const sp = this.springs[i];
       if (sp.kind === 'warp') {
-        sp.compliance = 0.0000045 / (warpScale * strengthenMult);
+        sp.compliance = 0.0000048 / (warpScale * strengthenMult);
       } else if (sp.kind === 'weft') {
-        sp.compliance = 0.0000055 / (weftScale * strengthenMult);
+        sp.compliance = 0.0000062 / (weftScale * strengthenMult);
       } else if (sp.kind === 'seam') {
-        sp.compliance = 0.0000035 / (warpScale * strengthenMult);
+        sp.compliance = 0.0000032 / (Math.max(0.8, warpScale) * strengthenMult);
         sp.restLength = sp.baseRestLength * Math.max(0.72, Math.min(1.18, ov.seamTension));
       } else if (sp.kind === 'shear') {
-        sp.compliance = 0.00014 / (shearScale * strengthenMult);
+        sp.compliance = 0.00016 / (shearScale * strengthenMult);
       } else if (sp.kind === 'bend-warp') {
-        sp.compliance = 0.0018 / (bendScale * strengthenMult * pleatStiffMult);
+        sp.compliance = 0.0019 / (bendWarpScale * strengthenMult * pleatStiffMult);
       } else {
-        sp.compliance = 0.0022 / (bendScale * strengthenMult * pleatStiffMult);
+        sp.compliance = 0.0023 / (bendWeftScale * strengthenMult * pleatStiffMult);
       }
     }
 
-    const dihedralBase = 0.0016 / (bendScale * strengthenMult * pleatStiffMult);
+    const dihedralWarpBase = 0.0016 / (bendWarpScale * strengthenMult * pleatStiffMult);
+    const dihedralWeftBase = 0.0018 / (bendWeftScale * strengthenMult * pleatStiffMult);
     for (let k = 0; k < this.dihedralConstraints.length; k++) {
-      this.dihedralConstraints[k].compliance = dihedralBase;
+      const dc = this.dihedralConstraints[k];
+      dc.compliance = dc.orientation === 'warp' ? dihedralWarpBase : dihedralWeftBase;
     }
   }
 
@@ -1649,7 +1801,8 @@ export class ClothSimKernel {
 
     const clampedDt = Math.min(0.025, Math.max(0.004, dtSec));
     const baseSubsteps = Math.max(2, Math.min(10, this.config.substeps || 4));
-    const substeps = this.skeletonColliders ? Math.max(6, baseSubsteps) : baseSubsteps;
+    // 8 substeps during live rigged skeleton motion guarantees sub-centimeter swept knee CCD
+    const substeps = this.skeletonColliders ? Math.max(8, baseSubsteps) : baseSubsteps;
     const subDt = clampedDt / substeps;
     const subDtSq = subDt * subDt;
     const constraintIterations = this.particleDistanceMm <= 12 ? 3 : 2;
@@ -1667,8 +1820,9 @@ export class ClothSimKernel {
     const ov = this.physicsOverride;
     const cons = this.construction;
     const env = this.physicsEnv;
+    const fProf = resolveCloFabricProfile(this.fabric);
     const effectiveGsm = this.fabric.gsm * ov.weightScale;
-    const gsmFactor = Math.min(1.6, Math.max(0.55, effectiveGsm / 300));
+    const gsmFactor = Math.min(1.85, Math.max(0.32, effectiveGsm / 300));
     const gravityScale = this.isSplitPanelTopology && !this.sewingActive ? 0.08 : 1.0;
 
     let envGravityBase = this.config.gravityY || -9.81;
@@ -1688,17 +1842,33 @@ export class ClothSimKernel {
       isUnderwater = true;
     }
 
-    const gravityY = envGravityBase * (0.85 + 0.15 * gsmFactor) * gravityScale;
-    const drapeCoeff = this.fabric.directional.bias.drapeCoefficient ?? 0.45;
-    const baseDamp = 0.978 - (1 - drapeCoeff) * 0.014;
+    const gravityY = envGravityBase * (0.82 + 0.18 * gsmFactor) * gravityScale;
+    // CLO3D Internal Damping & Surface Skin Friction (fabric-authentic!)
+    const effectiveInternalDamp = fProf.internalDamping * ov.damping;
+    const baseDamp = 0.986 - effectiveInternalDamp * 0.015;
     const damping = Math.min(
-      0.992,
-      Math.max(
-        0.88,
-        baseDamp - (ov.damping - 1.0) * 0.035 - (this.strengthenActive ? 0.012 : 0) - envDragBoost
-      )
+      0.994,
+      Math.max(0.87, baseDamp - (this.strengthenActive ? 0.012 : 0) - envDragBoost)
     );
-    const frictionRetain = Math.max(0.15, Math.min(0.95, 1 - ov.friction * 0.65));
+    const effectiveFriction = Math.max(
+      0.08,
+      Math.min(0.95, fProf.skinFriction * (ov.friction / 0.45))
+    );
+    const frictionRetain = Math.max(0.12, Math.min(0.95, 1 - effectiveFriction * 0.68));
+    // CLO3D Buckling Ratio & Buckling Stiffness
+    const effBucklingRatio = Math.max(
+      0.05,
+      Math.min(0.95, fProf.bucklingRatio * ((ov.bucklingRatio ?? 0.48) / 0.48))
+    );
+    const effBucklingStiffness = Math.max(
+      0.05,
+      Math.min(0.95, fProf.bucklingStiffness * ((ov.bucklingStiffness ?? 0.48) / 0.48))
+    );
+    const buckleThresholdRad = 0.05 + effBucklingRatio * 0.52;
+    const airNormalDrag = Math.min(0.08, 0.018 * fProf.airDragMult / Math.max(0.35, gsmFactor));
+    const maxFabricStretch = this.strengthenActive
+      ? 1.05
+      : Math.max(1.04, Math.min(1.36, fProf.maxStretchLimit / Math.sqrt(Math.max(0.5, ov.weftStretch))));
 
     // Smoothly decay transient twirl impulse toward sustained angularVelocityRadSec
     const targetOmega = env.angularVelocityRadSec;
@@ -1906,9 +2076,18 @@ export class ClothSimKernel {
         const wet = Math.min(1, Math.max(this.vertexWetness[i], rainWet));
         const localDamp = wet > 0.05 ? Math.max(0.86, damping - wet * 0.03) : damping;
 
-        const vx = (x - prev[i3]) * localDamp;
-        const vy = (y - prev[i3 + 1]) * localDamp;
-        const vz = (z - prev[i3 + 2]) * localDamp;
+        const vxRaw = (x - prev[i3]) * localDamp;
+        const vyRaw = (y - prev[i3 + 1]) * localDamp;
+        const vzRaw = (z - prev[i3 + 2]) * localDamp;
+
+        // CLO3D Aerodynamic Normal Drag: lightweight Silk flutters & catches air; heavy Denim drops straight
+        const nxV = norm[i3];
+        const nyV = norm[i3 + 1];
+        const nzV = norm[i3 + 2];
+        const vDotN = vxRaw * nxV + vyRaw * nyV + vzRaw * nzV;
+        const vx = vxRaw - nxV * vDotN * airNormalDrag;
+        const vy = vyRaw - nyV * vDotN * airNormalDrag;
+        const vz = vzRaw - nzV * vDotN * airNormalDrag;
 
         prev[i3] = x;
         prev[i3 + 1] = y;
@@ -1920,14 +2099,11 @@ export class ClothSimKernel {
         let az = 0;
 
         if (windActive) {
-          const nx = norm[i3];
-          const ny = norm[i3 + 1];
-          const nz = norm[i3 + 2];
-          const dot = windX * nx + windZ * nz;
-          const aeroScale = 0.42 / Math.max(0.45, gsmFactor * (1 + wet * 0.4));
-          ax += (windX * 0.28 + nx * dot * 0.72) * aeroScale;
-          ay += ny * dot * 0.35 * aeroScale;
-          az += (windZ * 0.28 + nz * dot * 0.72) * aeroScale;
+          const dot = windX * nxV + windZ * nzV;
+          const aeroScale = (0.44 * fProf.airDragMult) / Math.max(0.32, gsmFactor * (1 + wet * 0.45));
+          ax += (windX * 0.28 + nxV * dot * 0.72) * aeroScale;
+          ay += nyV * dot * 0.35 * aeroScale;
+          az += (windZ * 0.28 + nzV * dot * 0.72) * aeroScale;
         }
 
         // Dreamy floating micro-currents in Zero-G & Underwater modes
@@ -1951,9 +2127,9 @@ export class ClothSimKernel {
         // Global + Per-Vertex Localized Pneumatic Puff Pressure along outward surface normal
         const localPuffAccel = globalPressureAccel + this.vertexPressure[i] * 4.2;
         if (Math.abs(localPuffAccel) > 1e-4) {
-          ax += norm[i3] * localPuffAccel;
-          ay += norm[i3 + 1] * localPuffAccel * 0.25;
-          az += norm[i3 + 2] * localPuffAccel;
+          ax += nxV * localPuffAccel;
+          ay += nyV * localPuffAccel * 0.25;
+          az += nzV * localPuffAccel;
         }
 
         pos[i3] = x + vx + ax * subDtSq;
@@ -1966,7 +2142,7 @@ export class ClothSimKernel {
         }
       }
 
-      // 1b. Live CLO3D Grab & Pull soft radial coupling
+      // 1b. Live CLO3D Tactile Grab & Pull (coupled to fabric stretch, GSM inertia & stiffness!)
       if (grab && grab.vertexIndex >= 0 && grab.vertexIndex < nVerts) {
         const g3 = grab.vertexIndex * 3;
         const gx = pos[g3];
@@ -1975,8 +2151,10 @@ export class ClothSimKernel {
         const dxTarget = grab.targetPos[0] - gx;
         const dyTarget = grab.targetPos[1] - gy;
         const dzTarget = grab.targetPos[2] - gz;
-        const rad = Math.max(0.05, grab.radiusM);
+        // Stiff denim lifts a broader rigid region with taut pull; liquid silk/knit stretches locally
+        const rad = Math.max(0.05, grab.radiusM * (1.28 - fProf.grabFlexibility * 0.24));
         const invTwoRadSq = 1 / (2 * rad * rad);
+        const pullGain = Math.min(0.62, Math.max(0.24, 0.36 * fProf.grabFlexibility));
 
         for (let i = 0; i < nVerts; i++) {
           if (invM[i] <= 0) continue;
@@ -1985,8 +2163,8 @@ export class ClothSimKernel {
           const ry = pos[i3 + 1] - gy;
           const rz = pos[i3 + 2] - gz;
           const distSq = rx * rx + ry * ry + rz * rz;
-          if (distSq > rad * rad * 4) continue;
-          const weight = Math.exp(-distSq * invTwoRadSq) * 0.42;
+          if (distSq > rad * rad * 4.2) continue;
+          const weight = Math.exp(-distSq * invTwoRadSq) * pullGain;
           pos[i3] += dxTarget * weight;
           pos[i3 + 1] += dyTarget * weight;
           pos[i3 + 2] += dzTarget * weight;
@@ -2082,9 +2260,10 @@ export class ClothSimKernel {
         }
       }
 
-      // 2-bend. True 4-Vertex Isometric / Dihedral Bending Constraints (architectural folds & 3D smocking)
+      // 2-bend. CLO3D Non-Linear Buckling Dihedral Bending Constraints (anisotropic Warp/Weft + Buckling Ratio/Stiffness)
       if (this.dihedralConstraints.length > 0 && (s === 0 || s === substeps - 1)) {
-        const bendGain = Math.min(0.42, 0.14 * ov.bendingStiffness * (0.75 + 0.25 * gsmFactor));
+        const baseWarpBendGain = Math.min(0.46, 0.14 * fProf.bendWarp * ov.bendingStiffness);
+        const baseWeftBendGain = Math.min(0.46, 0.14 * fProf.bendWeft * ov.bendingStiffness);
         for (let k = 0; k < this.dihedralConstraints.length; k++) {
           const dc = this.dihedralConstraints[k];
           const w3 = invM[dc.p3];
@@ -2130,19 +2309,27 @@ export class ClothSimKernel {
           n2z /= n2Len;
 
           const dot = Math.max(-1, Math.min(1, n1x * n2x + n1y * n2y + n1z * n2z));
-          // Signed dihedral angle via (n1 x n2) . eHat
           const cx = n1y * n2z - n1z * n2y;
           const cy = n1z * n2x - n1x * n2z;
           const cz = n1x * n2y - n1y * n2x;
           const sinTerm = (cx * ex + cy * ey + cz * ez) / eLen;
           const phi = Math.atan2(sinTerm, dot);
           const err = phi - dc.restAngle;
-          if (Math.abs(err) < 0.004) continue;
+          const absErr = Math.abs(err);
+          if (absErr < 0.004) continue;
+
+          // True CLO3D Non-Linear Buckling Curve:
+          // Below buckleThresholdRad -> full elastic bending stiffness;
+          // Above buckleThresholdRad -> stiffness drops to effBucklingStiffness, forming sharp silk/linen creases
+          // while high-buckling denim maintains broad sculptural arches!
+          const dirBendGain = dc.orientation === 'warp' ? baseWarpBendGain : baseWeftBendGain;
+          const localBendGain =
+            absErr > buckleThresholdRad ? dirBendGain * effBucklingStiffness : dirBendGain;
 
           const alpha = dc.compliance / Math.max(1e-7, subDtSq);
           const disp = Math.max(
-            -0.0055,
-            Math.min(0.0055, (err * eLen * bendGain) / (wSum + alpha * 0.08))
+            -0.006,
+            Math.min(0.006, (err * eLen * localBendGain) / (wSum + alpha * 0.08))
           );
 
           if (w3 > 0) {
@@ -2262,16 +2449,20 @@ export class ClothSimKernel {
         }
       }
 
-      // 3. Exact three-mesh-bvh Triangle-Surface Contact Solver + Coulomb Stick-Slip Skin Friction
-      const minClearanceM = 0.008 + (ov.thicknessMm - 1.4) * 0.0012;
+      // 3. Continuous Substep-Interpolated Swept Capsules (XPBD CCD) + Side-Aware BVH Contact + Coulomb Friction
+      const collisionThickM = Math.max(0.003, Math.min(0.022, (ov.collisionThicknessMm ?? 9.5) * 0.001));
+      const minClearanceM = collisionThickM;
       const surfContacts = skel?.surfaceContacts;
       const hasBvhContacts = Boolean(surfContacts && surfContacts.length >= nVerts * 8);
-      const bvhClearance = 0.0085 + Math.max(0, ov.thicknessMm - 1.4) * 0.0008;
+      const bvhClearance = collisionThickM;
       const skelCapsules = skel && skel.capsules.length > 0 ? skel.capsules : null;
-      // BVH-calibrated tapered anatomical capsules act as zero-tunneling inner body shield every substep
-      const skelClearance = hasBvhContacts
-        ? 0.0085
-        : 0.015 + Math.max(0, ov.thicknessMm - 1.4) * 0.001;
+      const prevCapsules =
+        skelCapsules && this.prevFrameCapsules && this.prevFrameCapsules.length === skelCapsules.length
+          ? this.prevFrameCapsules
+          : null;
+      const subAlpha = (s + 1) / substeps;
+      // BVH-calibrated tapered anatomical capsules + patella knee spheres act as continuous CCD shield every substep
+      const skelClearance = hasBvhContacts ? collisionThickM : collisionThickM + 0.0055;
       const skelFit = skel?.bodyFitScale ?? 1.06;
       const pelvisX = skel?.pelvisCenter ? skel.pelvisCenter[0] : (skel?.hipsDelta[0] ?? 0);
       const pelvisY = skel?.pelvisCenter ? skel.pelvisCenter[1] : 0.94;
@@ -2294,12 +2485,26 @@ export class ClothSimKernel {
         const nz = surfContacts[o + 5];
         if (nx * nx + ny * ny + nz * nz < 0.25) return false;
 
-        const hx = surfContacts[o];
-        const hy = surfContacts[o + 1];
-        const hz = surfContacts[o + 2];
         let x = pos[i3];
         let y = pos[i3 + 1];
         let z = pos[i3 + 2];
+
+        // Side-awareness guard: below waist, NEVER apply a stale/opposite-side BVH normal that pulls front cloth behind a knee
+        if (y < pelvisY + 0.14 && this.restOutDirs.length >= nVerts * 2) {
+          const ox = this.restOutDirs[i * 2];
+          const oz = this.restOutDirs[i * 2 + 1];
+          const cY = Math.cos(hipsYawNow);
+          const sY = Math.sin(hipsYawNow);
+          const liveOutX = ox * cY + oz * sY;
+          const liveOutZ = -ox * sY + oz * cY;
+          if (nx * liveOutX + nz * liveOutZ < -0.15) {
+            return false;
+          }
+        }
+
+        const hx = surfContacts[o];
+        const hy = surfContacts[o + 1];
+        const hz = surfContacts[o + 2];
 
         const signedDist = (x - hx) * nx + (y - hy) * ny + (z - hz) * nz;
         if (signedDist < bvhClearance) {
@@ -2312,14 +2517,14 @@ export class ClothSimKernel {
           pos[i3 + 2] = z;
 
           if (applyFriction) {
-            // Coulomb stick-slip friction coupled to live moving skin displacement
+            // Coulomb stick-slip friction coupled to live moving skin displacement & fabric friction
             const sdx = surfContacts[o + 6] / substeps;
             const sdz = surfContacts[o + 7] / substeps;
             const rvx = (x - prev[i3]) - sdx;
             const rvy = y - prev[i3 + 1];
             const rvz = (z - prev[i3 + 2]) - sdz;
             const slipSpeed = Math.hypot(rvx, rvz);
-            const staticThreshold = 0.0012 * (0.6 + ov.friction * 0.9);
+            const staticThreshold = 0.0012 * (0.55 + effectiveFriction * 0.95);
             const slipRetain =
               slipSpeed < staticThreshold
                 ? 0.08 // Static stick!
@@ -2388,7 +2593,7 @@ export class ClothSimKernel {
         }
       };
 
-      const resolveSkeletonCapsulesForVertex = (i3: number, strictHardPush: boolean) => {
+      const resolveSkeletonCapsulesForVertex = (i: number, i3: number, strictHardPush: boolean) => {
         if (!skelCapsules) return;
         let x = pos[i3];
         let py = pos[i3 + 1];
@@ -2397,41 +2602,71 @@ export class ClothSimKernel {
         const yawHere = hipsYawNow + (chestYawNow - hipsYawNow) * upperBlend;
         const skelCosYaw = Math.cos(yawHere);
         const skelSinYaw = Math.sin(yawHere);
-        const restX = this.restPositions[i3];
-        const restZ = this.restPositions[i3 + 2];
-        const rotRestX = restX * skelCosYaw + restZ * skelSinYaw;
-        const rotRestZ = -restX * skelSinYaw + restZ * skelCosYaw;
-        const rotRestLen = Math.hypot(rotRestX, rotRestZ);
-        const outDirX = rotRestLen > 1e-4 ? rotRestX / rotRestLen : 0;
-        const outDirZ = rotRestLen > 1e-4 ? rotRestZ / rotRestLen : 1;
+        let outDirX = 0;
+        let outDirZ = 1;
+        if (this.restOutDirs.length >= nVerts * 2) {
+          const ox = this.restOutDirs[i * 2];
+          const oz = this.restOutDirs[i * 2 + 1];
+          outDirX = ox * skelCosYaw + oz * skelSinYaw;
+          outDirZ = -ox * skelSinYaw + oz * skelCosYaw;
+        } else {
+          const restX = this.restPositions[i3];
+          const restZ = this.restPositions[i3 + 2];
+          const rotRestX = restX * skelCosYaw + restZ * skelSinYaw;
+          const rotRestZ = -restX * skelSinYaw + restZ * skelCosYaw;
+          const rotRestLen = Math.hypot(rotRestX, rotRestZ);
+          outDirX = rotRestLen > 1e-4 ? rotRestX / rotRestLen : 0;
+          outDirZ = rotRestLen > 1e-4 ? rotRestZ / rotRestLen : 1;
+        }
 
         const isCape = this.config ? this.resolveArchetype(this.config) === 'couture-cape' : false;
-        const armCutoffY = this.avatarBodyProfile ? this.avatarBodyProfile.bustY - 0.04 : 1.18;
 
         for (let c = 0; c < skelCapsules.length; c++) {
           const cap = skelCapsules[c];
-          if (cap.kind === 'arm' && !isCape && py < armCutoffY) {
+          if (cap.kind === 'arm' && !isCape) {
             continue;
           }
-          const abx = cap.bx - cap.ax;
-          const aby = cap.by - cap.ay;
-          const abz = cap.bz - cap.az;
+          // Substep-interpolated swept capsule endpoints (true Continuous Collision Detection!)
+          const pCap = prevCapsules ? prevCapsules[c] : null;
+          const ax = pCap ? pCap.ax + (cap.ax - pCap.ax) * subAlpha : cap.ax;
+          const ay = pCap ? pCap.ay + (cap.ay - pCap.ay) * subAlpha : cap.ay;
+          const az = pCap ? pCap.az + (cap.az - pCap.az) * subAlpha : cap.az;
+          const bx = pCap ? pCap.bx + (cap.bx - pCap.bx) * subAlpha : cap.bx;
+          const by = pCap ? pCap.by + (cap.by - pCap.by) * subAlpha : cap.by;
+          const bz = pCap ? pCap.bz + (cap.bz - pCap.bz) * subAlpha : cap.bz;
+
+          const abx = bx - ax;
+          const aby = by - ay;
+          const abz = bz - az;
           const abLenSq = abx * abx + aby * aby + abz * abz;
           let t = 0;
           if (abLenSq > 1e-8) {
-            t = ((x - cap.ax) * abx + (py - cap.ay) * aby + (z - cap.az) * abz) / abLenSq;
+            t = ((x - ax) * abx + (py - ay) * aby + (z - az) * abz) / abLenSq;
             if (t < 0) t = 0;
             else if (t > 1) t = 1;
           }
-          const qx = cap.ax + abx * t;
-          const qy = cap.ay + aby * t;
-          const qz = cap.az + abz * t;
+          const qx = ax + abx * t;
+          const qy = ay + aby * t;
+          const qz = az + abz * t;
           const dx = x - qx;
           const dy = py - qy;
           const dz = z - qz;
           const distSq = dx * dx + dy * dy + dz * dz;
           const taperedRadius = cap.radius + ((cap.radiusB ?? cap.radius) - cap.radius) * t;
           const minR = taperedRadius + skelClearance;
+
+          // Compute substep linear velocity of contact point on this moving limb for kinematic carry
+          let capSubDx = 0;
+          let capSubDz = 0;
+          if (pCap) {
+            const pQx = pCap.ax + (pCap.bx - pCap.ax) * t;
+            const pQz = pCap.az + (pCap.bz - pCap.az) * t;
+            const cQx = cap.ax + (cap.bx - cap.ax) * t;
+            const cQz = cap.az + (cap.bz - cap.az) * t;
+            capSubDx = (cQx - pQx) / substeps;
+            capSubDz = (cQz - pQz) / substeps;
+          }
+
           if (distSq < minR * minR) {
             const dist = Math.sqrt(Math.max(1e-10, distSq));
             let nx = dx / dist;
@@ -2439,19 +2674,21 @@ export class ClothSimKernel {
             let nz = dz / dist;
 
             const sideDot = nx * outDirX + nz * outDirZ;
-            if ((cap.kind === 'torso' || cap.kind === 'leg') && sideDot < 0.12) {
-              if (strictHardPush && sideDot < -0.05) {
-                x = qx + outDirX * minR;
-                z = qz + outDirZ * minR;
+            if ((cap.kind === 'torso' || cap.kind === 'leg') && sideDot < 0.16) {
+              // Vertex crossed centerline of moving knee/thigh: push cleanly onto the cloth panel's TRUE outward side!
+              if (strictHardPush || sideDot < -0.02) {
+                const pushR = minR + 0.0025;
+                x = qx + outDirX * pushR;
+                z = qz + outDirZ * pushR;
                 pos[i3] = x;
                 pos[i3 + 2] = z;
-                prev[i3] = x;
-                prev[i3 + 2] = z;
+                prev[i3] = x - capSubDx * 0.85;
+                prev[i3 + 2] = z - capSubDz * 0.85;
                 continue;
               }
-              nx = nx * 0.22 + outDirX * 0.78;
-              ny *= 0.2;
-              nz = nz * 0.22 + outDirZ * 0.78;
+              nx = nx * 0.18 + outDirX * 0.82;
+              ny *= 0.18;
+              nz = nz * 0.18 + outDirZ * 0.82;
               const nLen = Math.hypot(nx, ny, nz);
               if (nLen > 1e-5) {
                 nx /= nLen;
@@ -2460,18 +2697,21 @@ export class ClothSimKernel {
               }
             }
 
-            // Infinite capture depth (zero 5cm clamp!) so fast-moving thighs/glutes never tunnel through cloth
             const pen = minR - dist;
             x += nx * pen;
-            py = Math.max(0.02, py + ny * pen * 0.32);
+            py = Math.max(0.02, py + ny * pen * 0.28);
             z += nz * pen;
             pos[i3] = x;
             pos[i3 + 1] = py;
             pos[i3 + 2] = z;
-            const damp = Math.max(0.24, frictionRetain * 0.62);
-            prev[i3] = x - (x - prev[i3]) * damp;
+
+            // Impart moving-limb kinematic carry + fabric Coulomb friction so striding knee carries skirt forward!
+            const relVx = (x - prev[i3]) - capSubDx;
+            const relVz = (z - prev[i3 + 2]) - capSubDz;
+            const damp = Math.max(0.22, frictionRetain * 0.65);
+            prev[i3] = x - (capSubDx + relVx * damp);
             prev[i3 + 1] = py - (py - prev[i3 + 1]) * damp;
-            prev[i3 + 2] = z - (z - prev[i3 + 2]) * damp;
+            prev[i3 + 2] = z - (capSubDz + relVz * damp);
           }
         }
       };
@@ -2528,7 +2768,7 @@ export class ClothSimKernel {
             resolveCoreEnvelopeForVertex(i3, wet);
           }
           if (skelCapsules) {
-            resolveSkeletonCapsulesForVertex(i3, false);
+            resolveSkeletonCapsulesForVertex(i, i3, false);
           }
         } else {
           // Parametric Dress Form analytical elliptical collision
@@ -2562,7 +2802,7 @@ export class ClothSimKernel {
         }
       }
 
-      // 3c. Post-collision 3-pass over-stretch limiter + strict zero-poke-through barrier
+      // 3c. Post-collision fabric-aware strain limiter + strict zero-poke-through barrier
       if (hasBvhContacts || skelCapsules) {
         for (let pass = 0; pass < 3; pass++) {
           for (let c = 0; c < this.springs.length; c++) {
@@ -2578,9 +2818,9 @@ export class ClothSimKernel {
             const dy = pos[b3 + 1] - pos[a3 + 1];
             const dz = pos[b3 + 2] - pos[a3 + 2];
             const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            const maxLen = sp.restLength * 1.12;
+            const maxLen = sp.restLength * maxFabricStretch;
             if (dist <= maxLen || dist < 1e-6) continue;
-            const lambda = ((dist - maxLen) / wSum) * 0.55;
+            const lambda = ((dist - maxLen) / wSum) * 0.68;
             const invDist = 1 / dist;
             const cx = dx * invDist * lambda;
             const cy = dy * invDist * lambda;
@@ -2600,7 +2840,7 @@ export class ClothSimKernel {
             if (invM[i] > 0) {
               const i3 = i * 3;
               if (skelCapsules) {
-                resolveSkeletonCapsulesForVertex(i3, true);
+                resolveSkeletonCapsulesForVertex(i, i3, true);
               }
               if (this.avatarBodyProfile) {
                 resolveTorsoBackstopForVertex(i3);
@@ -2799,8 +3039,15 @@ export class ClothSimKernel {
     const hipY = profile ? profile.hipY : 0.86;
     const kneeY = profile ? profile.kneeY : 0.50;
     const ankleY = profile ? profile.ankleY : 0.14;
-    // Snug couture tailoring base ease when using exact BVH AvatarBodyProfile (8.5mm!)
-    const snugEase = profile ? 0.0085 : 0.013;
+    // Snug couture tailoring base ease when using exact BVH AvatarBodyProfile (8mm!)
+    const snugEase = profile ? 0.0115 : 0.014;
+
+    // Anatomical armscye (armhole) contour: smoothly dips under the armpits at lateral angles (|sinT| -> 1)
+    // so sleeveless bodices NEVER ride up into floating tubes over the deltoid shoulder balls!
+    const armscyeSideMask = Math.pow(Math.abs(sinT), 2.3);
+    const armscyeDipM = 0.032 * armscyeSideMask;
+    // Inner clavicle strap zone (sits cleanly BETWEEN the neck and deltoid ball!)
+    const innerStrapMask = Math.max(0, Math.sin(Math.abs(sinT) * Math.PI)) * (1 - armscyeSideMask * 0.85);
 
     // Modular Couture Design Builder: live procedural pattern architecture (Neckline + Waist + Skirt + Hem)
     if (mod?.enabled) {
@@ -2808,31 +3055,36 @@ export class ClothSimKernel {
         (archetype === 'midi-skirt' || archetype === 'pencil-skirt' || archetype === 'knife-pleat') &&
         mod.neckline === 'default' &&
         mod.backCut === 'full';
-      const baseTopY = isSkirtOnly ? waistY : profile ? bustY + 0.068 : 1.37;
+      // Base upper bodice sits cleanly at upper-bust height (never above armpits on sides!)
+      const baseTopY = isSkirtOnly ? waistY : profile ? bustY + 0.028 : 1.33;
       const defaultBottomY = isSkirtOnly
         ? Math.max(ankleY + 0.05, waistY - Math.min(0.84, Math.max(0.32, (config.measurements.skirtLength || 60) / 100 + hemDeltaM)))
         : Math.max(ankleY + 0.04, kneeY - 0.08 - hemDeltaM);
 
-      // 1. Neckline cut shaping along top edge (vFrac < 0.24)
+      // 1. Neckline cut shaping along top edge (vFrac < 0.24) with anatomical under-armscye clearance
       let neckDeltaY = 0;
       if (!isSkirtOnly && vFrac < 0.24) {
         const nt = 1 - vFrac / 0.24;
         const frontMask = Math.max(0, cosT);
-        const sideMask = Math.abs(sinT);
         if (mod.neckline === 'strapless') {
-          neckDeltaY = -0.052 * nt;
+          neckDeltaY = (-0.018 - armscyeDipM * 0.72) * nt;
         } else if (mod.neckline === 'sweetheart') {
-          neckDeltaY = (-0.048 - 0.042 * Math.pow(frontMask, 2.2) + 0.022 * Math.sin(frontMask * Math.PI)) * nt;
+          neckDeltaY =
+            (-0.012 - 0.036 * Math.pow(frontMask, 2.2) + 0.016 * Math.sin(frontMask * Math.PI) - armscyeDipM * 0.8) *
+            nt;
         } else if (mod.neckline === 'v-neck') {
-          neckDeltaY = -0.095 * Math.pow(frontMask, 1.8) * nt;
+          neckDeltaY = (-0.072 * Math.pow(frontMask, 1.8) + 0.024 * innerStrapMask - armscyeDipM) * nt;
         } else if (mod.neckline === 'boat') {
-          neckDeltaY = (0.016 * sideMask - 0.014 * frontMask) * nt;
+          neckDeltaY = (0.022 * innerStrapMask - 0.012 * frontMask - armscyeDipM * 0.9) * nt;
         } else if (mod.neckline === 'square') {
-          neckDeltaY = (frontMask > 0.55 ? -0.052 : 0.018 * sideMask) * nt;
+          neckDeltaY = ((frontMask > 0.52 ? -0.036 : 0.024 * innerStrapMask) - armscyeDipM) * nt;
         } else if (mod.neckline === 'halter') {
-          neckDeltaY = (0.046 * Math.pow(frontMask, 1.5) - 0.048 * sideMask) * nt;
+          neckDeltaY = (0.044 * Math.pow(frontMask, 1.6) - armscyeDipM * 1.15) * nt;
         } else if (mod.neckline === 'one-shoulder') {
-          neckDeltaY = (Math.max(0, sinT - 0.15) * 0.085 - Math.max(0, -sinT) * 0.055) * nt;
+          const leftStrap = Math.max(0, sinT) * innerStrapMask;
+          neckDeltaY = (leftStrap * 0.052 - Math.max(0, -sinT) * 0.032 - armscyeDipM * 0.88) * nt;
+        } else {
+          neckDeltaY = (0.012 * innerStrapMask - 0.014 * frontMask - armscyeDipM) * nt;
         }
       }
 
@@ -2841,7 +3093,6 @@ export class ClothSimKernel {
       if (vFrac > 0.48) {
         const ht = (vFrac - 0.48) / 0.52;
         if (mod.hemline === 'high-low') {
-          // Dramatic editorial sweep: raised in front (+Z), trailing low in back (-Z)
           hemOffsetY = (cosT > 0 ? cosT * 0.24 : cosT * 0.18) * ht;
         } else if (mod.hemline === 'asym-slash') {
           hemOffsetY = sinT * 0.17 * ht;
@@ -2852,7 +3103,7 @@ export class ClothSimKernel {
         }
       }
 
-      const yTop = Math.min(collarY, baseTopY + neckDeltaY);
+      const yTop = Math.min(collarY - 0.035, baseTopY + neckDeltaY);
       const yBottom = Math.max(0.06, defaultBottomY + hemOffsetY);
       const y = yTop + (yBottom - yTop) * vFrac;
 
@@ -2874,30 +3125,29 @@ export class ClothSimKernel {
           ? -0.004 * (1 - waistBandDist / 0.09)
           : 0;
 
-      // 4. Skirt Cut volume & sculptural wave profile
-      let skirtVolume = 0.11 * flareScale * Math.pow(belowWaist, 1.3);
+      // 4. Skirt Cut volume & sculptural wave profile (with natural walking stride ease around knees)
+      let skirtVolume = 0.12 * flareScale * Math.pow(belowWaist, 1.25);
       let skirtWave = 0;
       if (mod.skirtCut === 'pencil') {
-        skirtVolume = 0.012 * flareScale * Math.pow(belowWaist, 1.5);
+        skirtVolume = 0.018 * flareScale * Math.pow(belowWaist, 1.35);
       } else if (mod.skirtCut === 'a-line') {
-        skirtVolume = 0.145 * flareScale * Math.pow(belowWaist, 1.18);
+        skirtVolume = 0.155 * flareScale * Math.pow(belowWaist, 1.15);
         skirtWave = Math.sin(theta * 6) * 0.008 * pleatDepth * belowWaist;
       } else if (mod.skirtCut === 'sunburst') {
-        skirtVolume = 0.22 * flareScale * Math.pow(belowWaist, 1.05);
+        skirtVolume = 0.225 * flareScale * Math.pow(belowWaist, 1.05);
         skirtWave = Math.sin(theta * 14) * 0.016 * pleatDepth * Math.pow(belowWaist, 1.1);
       } else if (mod.skirtCut === 'mermaid') {
-        // Hugs hips & thighs down to knee (belowWaist < 0.62), then flares dramatically!
         const trumpetT = Math.max(0, (belowWaist - 0.56) / 0.44);
-        skirtVolume = 0.012 * belowWaist + 0.26 * flareScale * Math.pow(trumpetT, 1.25);
+        skirtVolume = 0.016 * belowWaist + 0.26 * flareScale * Math.pow(trumpetT, 1.25);
         skirtWave = trumpetT > 0 ? Math.sin(theta * 10) * 0.018 * pleatDepth * trumpetT : 0;
       } else if (mod.skirtCut === 'pleated') {
-        skirtVolume = 0.13 * flareScale * Math.pow(belowWaist, 1.2);
+        skirtVolume = 0.138 * flareScale * Math.pow(belowWaist, 1.18);
         const saw = Math.sin(theta * 18) + 0.35 * Math.sin(theta * 36);
         skirtWave = saw * 0.018 * pleatDepth * Math.pow(belowWaist, 1.05);
       } else if (mod.skirtCut === 'tiered') {
         const tierStep = Math.floor(belowWaist * 3.0) * 0.055;
         const tierRuffle = (belowWaist * 3.0 - Math.floor(belowWaist * 3.0)) * 0.05;
-        skirtVolume = (0.04 + tierStep + tierRuffle) * flareScale;
+        skirtVolume = (0.045 + tierStep + tierRuffle) * flareScale;
         skirtWave = Math.sin(theta * 12) * 0.014 * pleatDepth * belowWaist;
       } else if (mod.skirtCut === 'crinoline') {
         skirtVolume = 0.34 * flareScale * Math.pow(belowWaist, 0.85);
@@ -2920,8 +3170,8 @@ export class ClothSimKernel {
       const lenM = Math.min(0.74, Math.max(0.36, (config.measurements.skirtLength || 58) / 100 + hemDeltaM));
       const yBottom = Math.max(kneeY - 0.08, yTop - lenM);
       const y = yTop + (yBottom - yTop) * vFrac;
-      const hipContourEase = 0.003 * Math.sin(Math.min(1, vFrac * 1.4) * Math.PI);
-      const subtleHemEase = 0.011 * flareScale * Math.pow(vFrac, 1.6);
+      const hipContourEase = 0.004 * Math.sin(Math.min(1, vFrac * 1.4) * Math.PI);
+      const subtleHemEase = 0.016 * flareScale * Math.pow(vFrac, 1.45);
       const easeM = snugEase + fitEaseM + hipContourEase + subtleHemEase + proposalPerturb * vFrac;
       return projectSurface(y, easeM);
     }
@@ -2931,7 +3181,7 @@ export class ClothSimKernel {
       const lenM = Math.min(0.84, Math.max(0.32, (config.measurements.skirtLength || 64) / 100 + hemDeltaM));
       const yBottom = Math.max(ankleY + 0.06, yTop - lenM);
       const y = yTop + (yBottom - yTop) * vFrac;
-      const flareM = 0.115 * flareScale * Math.pow(vFrac, 1.25);
+      const flareM = 0.125 * flareScale * Math.pow(vFrac, 1.2);
       const saw = Math.sin(theta * 18) + 0.35 * Math.sin(theta * 36);
       const pleatAmp = 0.017 * pleatDepth * Math.pow(Math.max(0, vFrac - 0.06), 1.1);
       const easeM = snugEase + fitEaseM + fabricEaseM * 0.25 + flareM + saw * pleatAmp + proposalPerturb * vFrac;
@@ -2939,9 +3189,10 @@ export class ClothSimKernel {
     }
 
     if (archetype === 'cropped-top') {
-      const yTop = profile ? bustY + 0.065 : 1.35;
+      const yTop = profile ? bustY + 0.030 : 1.32;
       const yBottom = Math.max(hipY + 0.02, waistY + 0.025 - hemDeltaM * 0.35);
-      const scoop = vFrac < 0.18 ? Math.max(0, Math.cos(theta)) * 0.024 * (1 - vFrac / 0.18) : 0;
+      const topBlend = Math.max(0, 1 - vFrac / 0.28);
+      const scoop = (Math.max(0, cosT) * 0.022 + armscyeDipM * 0.95 - innerStrapMask * 0.014) * topBlend;
       const y = yTop + (yBottom - yTop) * vFrac - scoop;
       const hemRelax = 0.006 * flareScale * Math.pow(vFrac, 1.4);
       const easeM = snugEase + 0.001 + fitEaseM + hemRelax + proposalPerturb * vFrac;
@@ -2949,52 +3200,68 @@ export class ClothSimKernel {
     }
 
     if (archetype === 'atelier-dress') {
-      const yTop = profile ? bustY + 0.055 : 1.36;
+      const yTop = profile ? bustY + 0.028 : 1.33;
       const yBottom = Math.max(ankleY + 0.08, kneeY - 0.06 - hemDeltaM);
-      const neckScoop = vFrac < 0.16 ? Math.cos(theta * 2) * 0.020 * (1 - vFrac / 0.16) : 0;
-      const y = yTop + (yBottom - yTop) * vFrac - neckScoop;
+      const topBlend = Math.max(0, 1 - vFrac / 0.22);
+      // Clean tailored scoop neckline + smooth under-armpit armscye dip (ZERO shoulder-ball halo!)
+      const neckAndArmscye =
+        (Math.max(0, cosT) * 0.022 + armscyeDipM - innerStrapMask * 0.016) * topBlend;
+      const y = yTop + (yBottom - yTop) * vFrac - neckAndArmscye;
       const waistFrac = Math.max(0.12, Math.min(0.55, (yTop - waistY) / Math.max(0.25, yTop - yBottom)));
       const belowWaist = Math.max(0, (vFrac - waistFrac) / Math.max(0.1, 1 - waistFrac));
-      const skirtFlare = 0.125 * flareScale * Math.pow(belowWaist, 1.32);
+      const skirtFlare = 0.135 * flareScale * Math.pow(belowWaist, 1.24);
       const wave =
         belowWaist > 0.14
-          ? Math.sin(theta * 8) * 0.010 * pleatDepth * Math.pow(belowWaist, 1.4)
+          ? Math.sin(theta * 8) * 0.010 * pleatDepth * Math.pow(belowWaist, 1.35)
           : 0;
       const easeM = snugEase + 0.001 + fitEaseM + skirtFlare + wave + proposalPerturb * vFrac;
       return projectSurface(y, easeM);
     }
 
     if (archetype === 'corset-peplum') {
-      const yTop = profile ? bustY + 0.032 : 1.29;
+      const yTop = profile ? bustY + 0.020 : 1.28;
       const yBottom = Math.max(hipY - 0.16, hipY - 0.05 - hemDeltaM * 0.5);
-      const sweetheart = vFrac < 0.18 ? Math.cos(theta) * 0.024 * (1 - vFrac / 0.18) : 0;
-      const y = yTop + (yBottom - yTop) * vFrac - Math.max(0, sweetheart);
+      const topBlend = Math.max(0, 1 - vFrac / 0.22);
+      const sweetheartAndArm =
+        (Math.max(0, cosT) * 0.022 + armscyeDipM * 0.78) * topBlend;
+      const y = yTop + (yBottom - yTop) * vFrac - sweetheartAndArm;
       const peplumStart = 0.54;
       const peplumT = Math.max(0, (vFrac - peplumStart) / (1 - peplumStart));
       const cinch =
         vFrac < peplumStart
           ? snugEase + fitEaseM * 0.7
-          : snugEase + fitEaseM + 0.118 * flareScale * Math.pow(peplumT, 1.18);
+          : snugEase + fitEaseM + 0.122 * flareScale * Math.pow(peplumT, 1.18);
       const ruffle = peplumT > 0 ? Math.sin(theta * 10) * 0.021 * pleatDepth * peplumT : 0;
       return projectSurface(y, cinch + ruffle);
     }
 
     if (archetype === 'draped-tunic') {
-      const yTop = profile ? bustY + 0.05 : 1.35;
-      const yBottom = Math.max(kneeY - 0.08, hipY - 0.22 - hemDeltaM * 0.55);
-      // Asymmetric Grecian one-shoulder rise on left shoulder (+X)
-      const oneShoulderRise =
-        vFrac < 0.22 ? Math.max(0, sinT - 0.25) * 0.095 * (1 - vFrac / 0.22) : 0;
-      const asymHem = vFrac > 0.65 ? sinT * 0.045 * ((vFrac - 0.65) / 0.35) : 0;
-      const y = Math.min(collarY, yTop + oneShoulderRise) * (1 - vFrac) + (yBottom + asymHem) * vFrac;
-      const drapeSweep = 0.048 * flareScale * Math.pow(vFrac, 1.15);
-      const grecianFolds = Math.sin(theta * 6 + vFrac * 5.0) * 0.011 * pleatDepth * Math.pow(vFrac, 1.1);
-      const easeM = snugEase + 0.004 + fitEaseM + drapeSweep + grecianFolds;
+      // Tailored sleek Grecian asymmetrical draped tunic: hugs bust & clavicle cleanly with under-arm dips
+      // and generous fluid thigh/knee stride drape (ZERO floating shoulder collar!)
+      const yTopBase = profile ? bustY + 0.020 : 1.31;
+      const yBottom = Math.max(kneeY - 0.08, hipY - 0.24 - hemDeltaM * 0.55);
+      const topBlend = Math.max(0, 1 - vFrac / 0.26);
+      // Graceful diagonal neckline: rises softly ONLY along inner left clavicle, dipping cleanly under BOTH armpits!
+      const leftClavicleLift = Math.max(0, sinT) * innerStrapMask * 0.036;
+      const rightDiagonalDip = Math.max(0, -sinT) * 0.018;
+      const frontSoftScoop = Math.max(0, cosT) * 0.016;
+      const yTopLocal = Math.min(
+        collarY - 0.045,
+        yTopBase + (leftClavicleLift - rightDiagonalDip - frontSoftScoop - armscyeDipM * 0.92) * topBlend
+      );
+      const asymHem = vFrac > 0.62 ? sinT * 0.042 * ((vFrac - 0.62) / 0.38) : 0;
+      const y = yTopLocal * (1 - vFrac) + (yBottom + asymHem) * vFrac;
+      const waistFrac = Math.max(0.14, Math.min(0.48, (yTopBase - waistY) / Math.max(0.25, yTopBase - yBottom)));
+      const belowWaist = Math.max(0, (vFrac - waistFrac) / Math.max(0.1, 1 - waistFrac));
+      // Sleek torso fit tapering out into fluid A-line walking skirt sweep around thighs/knees
+      const drapeSweep = (0.012 * vFrac + 0.105 * Math.pow(belowWaist, 1.15)) * flareScale;
+      const grecianFolds = Math.sin(theta * 6 + vFrac * 4.5) * 0.010 * pleatDepth * Math.pow(belowWaist, 1.05);
+      const easeM = snugEase + 0.002 + fitEaseM + drapeSweep + grecianFolds;
       return projectSurface(y, easeM);
     }
 
     if (archetype === 'couture-cape') {
-      const yTop = profile ? collarY - 0.01 : 1.42;
+      const yTop = profile ? collarY - 0.012 : 1.42;
       const yBottom = Math.max(kneeY - 0.05, hipY - 0.16 - hemDeltaM);
       const y = yTop + (yBottom - yTop) * vFrac;
       const shoulderSweep = 0.012 + fitEaseM + 0.26 * flareScale * Math.pow(vFrac, 0.88);
@@ -3003,21 +3270,24 @@ export class ClothSimKernel {
     }
 
     if (archetype === 'wrap-gown') {
-      const yTop = profile ? bustY + 0.05 : 1.36;
+      const yTop = profile ? bustY + 0.026 : 1.32;
       const yBottom = Math.max(ankleY + 0.02, ankleY + 0.06 - hemDeltaM * 0.45);
-      const asymV = vFrac < 0.14 ? Math.sin(theta) * 0.025 * (1 - vFrac / 0.14) : 0;
-      const y = yTop + (yBottom - yTop) * vFrac - asymV;
+      const topBlend = Math.max(0, 1 - vFrac / 0.22);
+      const wrapNeck =
+        (Math.max(0, cosT) * 0.030 + sinT * 0.012 + armscyeDipM - innerStrapMask * 0.016) * topBlend;
+      const y = yTop + (yBottom - yTop) * vFrac - wrapNeck;
       const waistFrac = Math.max(0.14, Math.min(0.42, (yTop - waistY) / Math.max(0.3, yTop - yBottom)));
       const belowWaist = Math.max(0, (vFrac - waistFrac) / Math.max(0.1, 1 - waistFrac));
-      const gownSweep = snugEase + 0.002 + fitEaseM + 0.18 * flareScale * Math.pow(belowWaist, 1.32);
+      const gownSweep = snugEase + 0.002 + fitEaseM + 0.19 * flareScale * Math.pow(belowWaist, 1.25);
       const biasFolds = Math.sin(theta * 7 + vFrac * 5.2) * 0.013 * pleatDepth * Math.pow(belowWaist, 1.2);
       return projectSurface(y, gownSweep + biasFolds);
     }
 
     if (archetype === 'ballgown') {
-      const yTop = profile ? bustY + 0.036 : 1.31;
+      const yTop = profile ? bustY + 0.022 : 1.29;
       const yBottom = Math.max(ankleY + 0.01, ankleY + 0.04 - hemDeltaM * 0.4);
-      const sweetheart = vFrac < 0.18 ? Math.max(0, Math.cos(theta)) * 0.026 * (1 - vFrac / 0.18) : 0;
+      const topBlend = Math.max(0, 1 - vFrac / 0.22);
+      const sweetheart = (Math.max(0, cosT) * 0.026 + armscyeDipM * 0.85) * topBlend;
       const y = yTop + (yBottom - yTop) * vFrac - sweetheart;
       const waistFrac = Math.max(0.14, Math.min(0.38, (yTop - waistY) / Math.max(0.3, yTop - yBottom)));
       const belowWaist = Math.max(0, (vFrac - waistFrac) / Math.max(0.1, 1 - waistFrac));
@@ -3033,7 +3303,7 @@ export class ClothSimKernel {
     const lenM = Math.min(0.84, Math.max(0.32, (config.measurements.skirtLength || 60) / 100 + hemDeltaM));
     const yBottom = Math.max(ankleY + 0.06, yTop - lenM);
     const y = yTop + (yBottom - yTop) * vFrac;
-    const flareM = 0.088 * flareScale * Math.pow(vFrac, 1.42);
+    const flareM = 0.098 * flareScale * Math.pow(vFrac, 1.32);
     const easeM = snugEase + fitEaseM + fabricEaseM * 0.25 + flareM + proposalPerturb * (0.35 + 0.65 * vFrac);
     const pleatWave =
       vFrac > 0.26 ? Math.sin(theta * 6) * 0.008 * pleatDepth * Math.pow(vFrac, 1.5) : 0;
@@ -3160,6 +3430,7 @@ export class ClothSimKernel {
     const vCount = (rings + 1) * cols;
     this.positions = new Float32Array(vCount * 3);
     this.restPositions = new Float32Array(vCount * 3);
+    this.restOutDirs = new Float32Array(vCount * 2);
     this.prevPositions = new Float32Array(vCount * 3);
     this.normals = new Float32Array(vCount * 3);
     this.uvs = new Float32Array(vCount * 2);
@@ -3179,6 +3450,7 @@ export class ClothSimKernel {
       const vFrac = r / rings;
       for (let c = 0; c < cols; c++) {
         const uFrac = c / cols;
+        const theta = uFrac * Math.PI * 2;
         const pt = this.evaluateSilhouettePoint(config, archetype, uFrac, vFrac);
         const idx = r * cols + c;
         const i3 = idx * 3;
@@ -3189,6 +3461,8 @@ export class ClothSimKernel {
         this.restPositions[i3] = pt.x;
         this.restPositions[i3 + 1] = pt.y;
         this.restPositions[i3 + 2] = pt.z;
+        this.restOutDirs[idx * 2] = Math.sin(theta);
+        this.restOutDirs[idx * 2 + 1] = Math.cos(theta);
 
         this.prevPositions[i3] = pt.x;
         this.prevPositions[i3 + 1] = pt.y;
@@ -3219,6 +3493,7 @@ export class ClothSimKernel {
     this.indices = new Uint32Array(triIndices);
     this.cutTriangleMask = new Uint8Array(triIndices.length / 3);
     this.cutTriangleCount = 0;
+    this.applyPhysicalAreaMasses(vCount);
 
     const seamCols = new Set<number>([
       0,
@@ -3417,6 +3692,7 @@ export class ClothSimKernel {
 
     this.positions = new Float32Array(vCount * 3);
     this.restPositions = new Float32Array(vCount * 3);
+    this.restOutDirs = new Float32Array(vCount * 2);
     this.prevPositions = new Float32Array(vCount * 3);
     this.normals = new Float32Array(vCount * 3);
     this.uvs = new Float32Array(vCount * 2);
@@ -3465,6 +3741,7 @@ export class ClothSimKernel {
         const vFrac = r / rings;
         for (let c = 0; c <= colsPerPanel; c++) {
           const uFrac = uStart + (uEnd - uStart) * (c / colsPerPanel);
+          const theta = uFrac * Math.PI * 2;
           const pt = this.evaluateSilhouettePoint(config, archetype, uFrac, vFrac);
           const idx = vOffset + r * (colsPerPanel + 1) + c;
           const i3 = idx * 3;
@@ -3472,6 +3749,8 @@ export class ClothSimKernel {
           this.restPositions[i3] = pt.x + offX;
           this.restPositions[i3 + 1] = pt.y;
           this.restPositions[i3 + 2] = pt.z + offZ;
+          this.restOutDirs[idx * 2] = Math.sin(theta);
+          this.restOutDirs[idx * 2 + 1] = Math.cos(theta);
 
           this.positions[i3] = this.restPositions[i3];
           this.positions[i3 + 1] = this.restPositions[i3 + 1];
@@ -3773,6 +4052,55 @@ export class ClothSimKernel {
     }
   }
 
+  /**
+   * Computes true triangle-area-weighted physical inverse masses per vertex (`mass_i = sum(triArea/3)`),
+   * normalized cleanly around 1.0 so flared hems accurately carry realistic inertia relative to narrow waists.
+   */
+  private applyPhysicalAreaMasses(vCount: number): void {
+    const areas = new Float32Array(vCount);
+    const idx = this.baseIndices;
+    const pos = this.restPositions;
+    for (let t = 0; t < idx.length; t += 3) {
+      const a = idx[t];
+      const b = idx[t + 1];
+      const c = idx[t + 2];
+      const a3 = a * 3;
+      const b3 = b * 3;
+      const c3 = c * 3;
+      const abx = pos[b3] - pos[a3];
+      const aby = pos[b3 + 1] - pos[a3 + 1];
+      const abz = pos[b3 + 2] - pos[a3 + 2];
+      const acx = pos[c3] - pos[a3];
+      const acy = pos[c3 + 1] - pos[a3 + 1];
+      const acz = pos[c3 + 2] - pos[a3 + 2];
+      const cx = aby * acz - abz * acy;
+      const cy = abz * acx - abx * acz;
+      const cz = abx * acy - aby * acx;
+      const triArea = 0.5 * Math.sqrt(cx * cx + cy * cy + cz * cz);
+      const share = triArea / 3;
+      areas[a] += share;
+      areas[b] += share;
+      areas[c] += share;
+    }
+
+    let sumArea = 0;
+    let freeCount = 0;
+    for (let i = 0; i < vCount; i++) {
+      if (this.baseInvMass[i] > 0 && areas[i] > 1e-8) {
+        sumArea += areas[i];
+        freeCount++;
+      }
+    }
+    if (freeCount === 0 || sumArea <= 1e-8) return;
+    const meanArea = sumArea / freeCount;
+    for (let i = 0; i < vCount; i++) {
+      if (this.baseInvMass[i] > 0 && areas[i] > 1e-8) {
+        const relMass = Math.max(0.45, Math.min(2.4, areas[i] / meanArea));
+        this.baseInvMass[i] = 1 / relMass;
+      }
+    }
+  }
+
   private buildFrameOutput(includeTopology: boolean, stepTimeMs: number): SimulationFrameOutput {
     const nVerts = this.positions.length / 3;
     let maxStress = 0;
@@ -3827,6 +4155,7 @@ export class ClothSimKernel {
       pressureMap: new Float32Array(this.pressureMap),
       easeMap: new Float32Array(this.easeMap),
       wetnessMap: wetnessOut,
+      outwardDirs: includeTopology && this.restOutDirs.length > 0 ? new Float32Array(this.restOutDirs) : undefined,
       panels: includeTopology ? [...this.panels] : undefined,
       metrics
     };

@@ -2324,8 +2324,11 @@ export class ThreeRendererAdapter implements RendererPort {
     this.avatarMotionTimeCb = cb;
   }
 
-  public getSkeletonColliderFrame(clothPositions?: Float32Array | null): SkeletonColliderFrame | null {
-    const skel = this.riggedAvatar.extractSkeletonColliders(clothPositions);
+  public getSkeletonColliderFrame(
+    clothPositions?: Float32Array | null,
+    outwardDirs?: Float32Array | null
+  ): SkeletonColliderFrame | null {
+    const skel = this.riggedAvatar.extractSkeletonColliders(clothPositions, outwardDirs);
     // Keep floating Arrangement Points locked to the live walking avatar pelvis & yaw
     if (skel && this.arrangementGroup) {
       if (skel.pelvisCenter) {
@@ -2342,15 +2345,16 @@ export class ThreeRendererAdapter implements RendererPort {
 
   public projectClothOutsideAvatarSurface(
     positions: Float32Array,
-    clearanceM = 0.0085,
-    indices?: Uint32Array | null
+    clearanceM = 0.0095,
+    indices?: Uint32Array | null,
+    outwardDirs?: Float32Array | null
   ): number {
     const triIndices =
       indices ??
       (this.garmentGeo?.index?.array instanceof Uint32Array
         ? this.garmentGeo.index.array
         : null);
-    return this.riggedAvatar.projectClothOutsideSurface(positions, clearanceM, triIndices);
+    return this.riggedAvatar.projectClothOutsideSurface(positions, clearanceM, triIndices, outwardDirs);
   }
 
   public setCameraPreset(preset: SimulationCameraPreset): void {

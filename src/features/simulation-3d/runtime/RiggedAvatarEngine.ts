@@ -216,8 +216,9 @@ export class RiggedAvatarEngine {
 
   public projectClothOutsideSurface(
     positions: Float32Array,
-    clearanceM = 0.0085,
-    indices?: Uint32Array | null
+    clearanceM = 0.0095,
+    indices?: Uint32Array | null,
+    outwardDirs?: Float32Array | null
   ): number {
     if (!this.surfaceBvh || !this.currentRoot || this.presetId === 'dress-form') return 0;
     if (this.surfaceDirty) {
@@ -225,7 +226,13 @@ export class RiggedAvatarEngine {
       this.surfaceBvh.updateAnimatedSurface();
       this.surfaceDirty = false;
     }
-    return this.surfaceBvh.projectClothOutsideSurface(positions, clearanceM, indices);
+    return this.surfaceBvh.projectClothOutsideSurface(
+      positions,
+      clearanceM,
+      indices,
+      outwardDirs,
+      this.prevHipsYaw
+    );
   }
 
   public getStatus(): RiggedAvatarRuntimeStatus {
@@ -864,7 +871,10 @@ export class RiggedAvatarEngine {
    * Extracts live world-space bone collision capsules, exact 3D quaternion bone-delta anchors,
    * and per-vertex `three-mesh-bvh` animated skin contact planes + velocities.
    */
-  public extractSkeletonColliders(clothPositions?: Float32Array | null): SkeletonColliderFrame | null {
+  public extractSkeletonColliders(
+    clothPositions?: Float32Array | null,
+    outwardDirs?: Float32Array | null
+  ): SkeletonColliderFrame | null {
     if (!this.currentRoot || this.presetId === 'dress-form' || !this.container.visible) {
       return null;
     }
@@ -964,9 +974,10 @@ export class RiggedAvatarEngine {
         bA.getWorldPosition(_vecA);
         bB.getWorldPosition(_vecB);
         if (!Number.isFinite(_vecA.x) || !Number.isFinite(_vecB.x)) continue;
-        if (_vecA.distanceToSquared(_vecB) <= 0.0004) continue;
+        const isJointSphere = spec.boneA === spec.boneB;
+        if (!isJointSphere && _vecA.distanceToSquared(_vecB) <= 0.0004) continue;
 
-        // Apply live yaw-rotated back/vertical offset for pelvis/glute & upper-back/shoulder-blade bars
+        // Apply live yaw-rotated front/back/vertical offset for pelvis/glute, upper-back & knee patella spheres
         if (spec.backOffsetM || spec.yOffsetM) {
           const refYaw = spec.anchorBone === 'Spine2' ? chestYaw : hipsYaw;
           const offX = Math.sin(refYaw) * (spec.backOffsetM ?? 0);
@@ -1046,7 +1057,12 @@ export class RiggedAvatarEngine {
         this.surfaceDirty = false;
       }
       if (clothPositions && clothPositions.length > 0) {
-        surfaceContacts = this.surfaceBvh.extractClothSurfaceContacts(clothPositions, 0.13);
+        surfaceContacts = this.surfaceBvh.extractClothSurfaceContacts(
+          clothPositions,
+          0.14,
+          outwardDirs,
+          hipsYaw
+        );
       }
     }
 

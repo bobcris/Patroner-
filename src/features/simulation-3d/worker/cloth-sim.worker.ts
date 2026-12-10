@@ -103,6 +103,7 @@ function postFrame(requestId: number, frame: SimulationFrameOutput | null): void
     frame.easeMap.buffer as ArrayBuffer
   ];
   if (frame.wetnessMap) transferables.push(frame.wetnessMap.buffer as ArrayBuffer);
+  if (frame.outwardDirs) transferables.push(frame.outwardDirs.buffer as ArrayBuffer);
   if (frame.indices) transferables.push(frame.indices.buffer as ArrayBuffer);
   if (frame.uvs) transferables.push(frame.uvs.buffer as ArrayBuffer);
   if (frame.seamEdges) transferables.push(frame.seamEdges.buffer as ArrayBuffer);

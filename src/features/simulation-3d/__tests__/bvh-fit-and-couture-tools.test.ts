@@ -655,3 +655,191 @@ test('3D Couture Cutout Punch severs oval, diamond, keyhole, and slash apertures
   }
 });
 
+test('Swept substep knee capsule + patella sphere pushes front skirt cleanly forward without trapping behind the knee', () => {
+  const profile = buildSyntheticSlenderProfile(1.0);
+  const kernel = new ClothSimKernel();
+  kernel.setAvatarBodyProfile(profile);
+  const init = kernel.initialize(
+    makeConfig({
+      fabric: ENHANCED_PRESET_FABRICS.find(f => f.id === 'wool-crepe') ?? ENHANCED_PRESET_FABRICS[0],
+      construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'atelier-dress' }
+    }),
+    []
+  );
+
+  // Verify outwardDirs is emitted on topology frames with unit-length XZ vectors
+  assert.ok(init.outwardDirs, 'Expected outwardDirs to be emitted on topology frame');
+  const vertCount = init.positions.length / 3;
+  assert.equal(init.outwardDirs.length, vertCount * 2);
+  for (let i = 0; i < vertCount; i++) {
+    const len = Math.hypot(init.outwardDirs[i * 2], init.outwardDirs[i * 2 + 1]);
+    assert.ok(Math.abs(len - 1) < 1e-3, `Expected unit outwardDir at v=${i}, got len=${len}`);
+  }
+
+  // Frame 1: Left thigh + patella sphere starting behind front skirt (z = -0.02)
+  kernel.setSkeletonColliders({
+    hipsDelta: [0, 0, 0],
+    hipsYawRad: 0,
+    capsules: [
+      { ax: -0.08, ay: 0.78, az: 0.0, bx: -0.08, by: 0.48, bz: -0.02, radius: 0.088, radiusB: 0.068, kind: 'leg' },
+      { ax: -0.08, ay: 0.50, az: -0.005, bx: -0.08, by: 0.50, bz: -0.005, radius: 0.068, radiusB: 0.068, kind: 'leg' }
+    ]
+  });
+  stepRequired(kernel, 2);
+
+  // Frame 2: Rapid 18cm forward stride sweep across the front skirt in a single frame!
+  const kneeCenterZ = 0.16;
+  const kneeR = 0.068;
+  kernel.setSkeletonColliders({
+    hipsDelta: [0, 0, 0],
+    hipsYawRad: 0,
+    capsules: [
+      { ax: -0.08, ay: 0.78, az: 0.02, bx: -0.08, by: 0.48, bz: kneeCenterZ, radius: 0.088, radiusB: kneeR, kind: 'leg' },
+      { ax: -0.08, ay: 0.50, az: kneeCenterZ + 0.014, bx: -0.08, by: 0.50, bz: kneeCenterZ + 0.014, radius: kneeR, radiusB: kneeR, kind: 'leg' }
+    ]
+  });
+
+  const afterSweep = stepRequired(kernel, 2);
+  assertAllFinite(afterSweep.positions);
+
+  // Every front-left knee-zone vertex (outwardDirZ > 0.45, x near -0.08, y near 0.46..0.58)
+  // must stay strictly IN FRONT of the swept patella sphere — NEVER trapped behind it!
+  let checkedKneeVerts = 0;
+  for (let i = 0; i < vertCount; i++) {
+    const ox = init.outwardDirs[i * 2];
+    const oz = init.outwardDirs[i * 2 + 1];
+    const x = afterSweep.positions[i * 3];
+    const y = afterSweep.positions[i * 3 + 1];
+    const z = afterSweep.positions[i * 3 + 2];
+    if (oz > 0.45 && Math.abs(x - -0.08) < 0.07 && y > 0.44 && y < 0.58 && Math.abs(ox) < 0.75) {
+      checkedKneeVerts++;
+      const dx = x - -0.08;
+      const dy = y - 0.50;
+      const dz = z - (kneeCenterZ + 0.014);
+      const dist = Math.hypot(dx, dy, dz);
+      assert.ok(
+        dist >= kneeR - 0.004 && z > kneeCenterZ - 0.015,
+        `Front skirt vertex ${i} poked/trapped behind striding knee (pos=[${x.toFixed(3)},${y.toFixed(3)},${z.toFixed(3)}], dist=${dist.toFixed(4)} < ${kneeR})`
+      );
+    }
+  }
+  assert.ok(checkedKneeVerts >= 1, 'Expected at least 1 front-left knee-zone skirt vertex');
+  assert.ok(
+    afterSweep.metrics.maxStrainPct < 75,
+    `Expected healthy strain after rapid knee sweep (<75%), got ${afterSweep.metrics.maxStrainPct.toFixed(1)}%`
+  );
+});
+
+test('CLO3D fabric profiles produce measurably distinct Silk Charmeuse, Selvedge Denim, and Ponte Roma mechanics', () => {
+  const profile = buildSyntheticSlenderProfile(1.0);
+  const silk = ENHANCED_PRESET_FABRICS.find(f => f.id === 'silk-charmeuse')!;
+  const denim = ENHANCED_PRESET_FABRICS.find(f => f.id === 'selvedge-denim')!;
+  const ponte = ENHANCED_PRESET_FABRICS.find(f => f.id === 'ponte-roma')!;
+  assert.ok(silk && denim && ponte, 'Expected silk-charmeuse, selvedge-denim, and ponte-roma presets');
+
+  const runFabricTest = (fabric: typeof silk) => {
+    const k = new ClothSimKernel();
+    k.setAvatarBodyProfile(profile);
+    const init = k.initialize(
+      makeConfig({
+        fabric,
+        construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'midi-skirt' },
+        wind: { ...DEFAULT_WIND_CONFIG, enabled: true, speedMps: 4.5, azimuthDeg: 65, turbulence: 0.25 }
+      }),
+      []
+    );
+    // Apply identical interactive grab-pull on lower front skirt
+    const vertCount = init.positions.length / 3;
+    let grabIdx = -1;
+    for (let i = 0; i < vertCount; i++) {
+      if (init.positions[i * 3 + 1] < profile.hipY - 0.18 && init.positions[i * 3 + 2] > 0.1) {
+        grabIdx = i;
+        break;
+      }
+    }
+    assert.ok(grabIdx >= 0);
+    const gx = init.positions[grabIdx * 3];
+    const gy = init.positions[grabIdx * 3 + 1];
+    const gz = init.positions[grabIdx * 3 + 2];
+    k.setGrabHandle({ vertexIndex: grabIdx, targetPos: [gx + 0.14, gy + 0.04, gz + 0.18], radiusM: 0.16 });
+    const f1 = stepRequired(k, 14);
+    k.setGrabHandle(null);
+    const f2 = stepRequired(k, 10);
+    assertAllFinite(f2.positions);
+    return { init, duringGrab: f1, settled: f2, grabIdx };
+  };
+
+  const silkRes = runFabricTest(silk);
+  const denimRes = runFabricTest(denim);
+  const ponteRes = runFabricTest(ponte);
+
+  const rmsDiff = (a: Float32Array, b: Float32Array): number => {
+    let s = 0;
+    for (let i = 0; i < a.length; i++) {
+      const d = a[i] - b[i];
+      s += d * d;
+    }
+    return Math.sqrt(s / Math.max(1, a.length));
+  };
+
+  // Silk vs Denim must drape and billow measurably differently under wind + grab
+  const silkVsDenim = rmsDiff(silkRes.settled.positions, denimRes.settled.positions);
+  assert.ok(
+    silkVsDenim > 0.004,
+    `Expected Silk Charmeuse vs Selvedge Denim to exhibit distinct drape (rms=${silkVsDenim.toFixed(5)})`
+  );
+  // Ponte knit vs rigid Denim must respond differently to grab tension
+  const ponteVsDenim = rmsDiff(ponteRes.duringGrab.positions, denimRes.duringGrab.positions);
+  assert.ok(
+    ponteVsDenim > 0.002,
+    `Expected Ponte Roma vs Selvedge Denim to exhibit distinct grab stretch (rms=${ponteVsDenim.toFixed(5)})`
+  );
+});
+
+test('Upper-body garments (Tunic & Dress) have anatomical under-armscye dip with ZERO floating shoulder collar and low strain', () => {
+  const profile = buildSyntheticSlenderProfile(1.0);
+  for (const archetype of ['draped-tunic', 'atelier-dress'] as const) {
+    const kernel = new ClothSimKernel();
+    kernel.setAvatarBodyProfile(profile);
+    const init = kernel.initialize(
+      makeConfig({
+        fabric: ENHANCED_PRESET_FABRICS.find(f => f.id === 'wool-crepe') ?? ENHANCED_PRESET_FABRICS[0],
+        construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype }
+      }),
+      []
+    );
+
+    // Check top edge lateral vertices (under armpits, |ox| > 0.9) vs front/back centerline (|oz| > 0.9)
+    assert.ok(init.outwardDirs);
+    const n = init.positions.length / 3;
+    let maxLateralTopY = -Infinity;
+    let maxCenterTopY = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const y = init.positions[i * 3 + 1];
+      const ox = Math.abs(init.outwardDirs[i * 2]);
+      const oz = Math.abs(init.outwardDirs[i * 2 + 1]);
+      if (ox > 0.92 && y > maxLateralTopY) maxLateralTopY = y;
+      if (oz > 0.92 && y > maxCenterTopY) maxCenterTopY = y;
+    }
+
+    // Lateral under-arm top edge must dip cleanly BELOW the front/back neckline and BELOW shoulder balls (bustY + 0.025)
+    assert.ok(
+      maxLateralTopY < maxCenterTopY - 0.015,
+      `Expected ${archetype} under-arm lateral edge (${maxLateralTopY.toFixed(3)}) to dip cleanly below center neckline (${maxCenterTopY.toFixed(3)})`
+    );
+    assert.ok(
+      maxLateralTopY < profile.bustY + 0.025,
+      `Expected ${archetype} lateral armscye (${maxLateralTopY.toFixed(3)}) well below shoulder sockets (bustY+0.025=${(profile.bustY + 0.025).toFixed(3)})`
+    );
+
+    const settled = kernel.runAutoFitSettle(8);
+    assert.ok(settled);
+    assertAllFinite(settled.positions);
+    assert.ok(
+      settled.metrics.maxStrainPct < 45,
+      `Expected healthy settled strain (<45%) for ${archetype}, got ${settled.metrics.maxStrainPct.toFixed(1)}%`
+    );
+  }
+});
+
+

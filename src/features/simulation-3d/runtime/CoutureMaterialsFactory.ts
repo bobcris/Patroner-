@@ -23,62 +23,62 @@ export interface FabricVisualStyle {
 export const FABRIC_VISUAL_STYLES: Readonly<Record<string, FabricVisualStyle>> = {
   'wool-crepe': {
     baseHex: '#3A3835',
-    weaveHex: '#504D48',
-    roughness: 0.84,
+    weaveHex: '#524F49',
+    roughness: 0.85,
     metalness: 0.0,
-    sheen: 0.36,
-    sheenRoughness: 0.72,
-    bumpScale: 0.0045,
+    sheen: 0.42,
+    sheenRoughness: 0.68,
+    bumpScale: 0.0052,
     pattern: 'plain'
   },
   'cotton-twill': {
     baseHex: '#C7B89E',
-    weaveHex: '#B2A084',
+    weaveHex: '#AD9A7C',
     roughness: 0.76,
     metalness: 0.0,
-    sheen: 0.2,
-    sheenRoughness: 0.78,
-    bumpScale: 0.004,
+    sheen: 0.22,
+    sheenRoughness: 0.76,
+    bumpScale: 0.0046,
     pattern: 'twill'
   },
   'silk-charmeuse': {
     baseHex: '#7D3C4A',
-    weaveHex: '#9C5262',
-    roughness: 0.32,
-    metalness: 0.08,
-    sheen: 0.88,
-    sheenRoughness: 0.28,
-    bumpScale: 0.0018,
+    weaveHex: '#B66A7A',
+    roughness: 0.24,
+    metalness: 0.10,
+    sheen: 0.96,
+    sheenRoughness: 0.20,
+    bumpScale: 0.0014,
     pattern: 'satin'
   },
   'linen-heavy': {
     baseHex: '#D8CEBC',
-    weaveHex: '#C0B29A',
-    roughness: 0.9,
+    weaveHex: '#B8A88E',
+    roughness: 0.92,
     metalness: 0.0,
     sheen: 0.14,
-    sheenRoughness: 0.86,
-    bumpScale: 0.006,
+    sheenRoughness: 0.88,
+    bumpScale: 0.0074,
     pattern: 'plain'
   },
   'selvedge-denim': {
-    baseHex: '#2C3D55',
-    weaveHex: '#4E6584',
-    roughness: 0.85,
+    baseHex: '#273A54',
+    weaveHex: '#637C9E',
+    roughness: 0.88,
     metalness: 0.0,
-    sheen: 0.22,
-    sheenRoughness: 0.82,
-    bumpScale: 0.0065,
+    sheen: 0.18,
+    sheenRoughness: 0.84,
+    bumpScale: 0.0085,
     pattern: 'denim'
   },
   'ponte-roma': {
     baseHex: '#25282E',
-    weaveHex: '#393E48',
-    roughness: 0.74,
+    weaveHex: '#3F4550',
+    roughness: 0.72,
     metalness: 0.0,
-    sheen: 0.32,
-    sheenRoughness: 0.68,
-    bumpScale: 0.0042,
+    sheen: 0.36,
+    sheenRoughness: 0.64,
+    bumpScale: 0.0046,
     pattern: 'knit'
   }
 };
@@ -121,8 +121,8 @@ export function createCoutureTextileMaps(
   let metalness = style.metalness;
   let sheen = style.sheen;
   let sheenRoughness = style.sheenRoughness;
-  let iridescence = 0;
-  let clearcoat = 0;
+  let iridescence = style.pattern === 'satin' ? 0.18 : 0;
+  let clearcoat = style.pattern === 'satin' ? 0.14 : 0;
   let bumpScale = style.bumpScale;
   let transparent = false;
   let opacity = 1.0;
@@ -135,15 +135,40 @@ export function createCoutureTextileMaps(
     bCtx.fillStyle = '#808080';
     bCtx.fillRect(0, 0, size, size);
 
-    // Base micro-weave
+    // Authentic CLO3D Fabric Micro-Weave Synthesis
     ctx.strokeStyle = style.weaveHex;
-    bCtx.strokeStyle = '#C4C4C4';
-    if (style.pattern === 'twill' || style.pattern === 'denim') {
-      ctx.lineWidth = style.pattern === 'denim' ? 3 : 2;
-      ctx.globalAlpha = style.pattern === 'denim' ? 0.36 : 0.25;
-      bCtx.lineWidth = 2.5;
-      bCtx.globalAlpha = 0.52;
-      for (let i = -size; i < size * 2; i += 8) {
+    bCtx.strokeStyle = '#C8C8C8';
+    if (style.pattern === 'denim') {
+      // 3x1 raw indigo selvedge twill with visible ecru weft slub peeks
+      ctx.lineWidth = 3.2;
+      ctx.globalAlpha = 0.44;
+      bCtx.lineWidth = 3.0;
+      bCtx.globalAlpha = 0.68;
+      for (let i = -size; i < size * 2; i += 7) {
+        ctx.beginPath();
+        ctx.moveTo(i, 0);
+        ctx.lineTo(i + size, size);
+        ctx.stroke();
+        bCtx.beginPath();
+        bCtx.moveTo(i, 0);
+        bCtx.lineTo(i + size, size);
+        bCtx.stroke();
+      }
+      ctx.strokeStyle = '#DCE2EA';
+      ctx.lineWidth = 1.1;
+      ctx.globalAlpha = 0.16;
+      for (let y = 0; y < size; y += 6) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(size, y);
+        ctx.stroke();
+      }
+    } else if (style.pattern === 'twill') {
+      ctx.lineWidth = 2.2;
+      ctx.globalAlpha = 0.28;
+      bCtx.lineWidth = 2.4;
+      bCtx.globalAlpha = 0.56;
+      for (let i = -size; i < size * 2; i += 7) {
         ctx.beginPath();
         ctx.moveTo(i, 0);
         ctx.lineTo(i + size, size);
@@ -154,11 +179,12 @@ export function createCoutureTextileMaps(
         bCtx.stroke();
       }
     } else if (style.pattern === 'satin') {
-      ctx.globalAlpha = 0.14;
-      ctx.lineWidth = 1.5;
-      bCtx.globalAlpha = 0.24;
-      bCtx.lineWidth = 1.5;
-      for (let x = 0; x < size; x += 6) {
+      // Liquid silk charmeuse micro-filament sheen streaks
+      ctx.globalAlpha = 0.16;
+      ctx.lineWidth = 1.2;
+      bCtx.globalAlpha = 0.18;
+      bCtx.lineWidth = 1.0;
+      for (let x = 0; x < size; x += 5) {
         ctx.beginPath();
         ctx.moveTo(x, 0);
         ctx.lineTo(x, size);
@@ -168,12 +194,38 @@ export function createCoutureTextileMaps(
         bCtx.lineTo(x, size);
         bCtx.stroke();
       }
+    } else if (style.pattern === 'knit') {
+      // Fine double-knit Ponte Roma vertical wales
+      ctx.globalAlpha = 0.26;
+      ctx.lineWidth = 1.6;
+      bCtx.globalAlpha = 0.50;
+      bCtx.lineWidth = 1.8;
+      for (let x = 0; x < size; x += 5) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, size);
+        ctx.stroke();
+        bCtx.beginPath();
+        bCtx.moveTo(x, 0);
+        bCtx.lineTo(x, size);
+        bCtx.stroke();
+      }
+      ctx.globalAlpha = 0.12;
+      for (let y = 0; y < size; y += 6) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(size, y);
+        ctx.stroke();
+      }
     } else {
-      ctx.globalAlpha = 0.2;
-      ctx.lineWidth = 1.4;
-      bCtx.globalAlpha = 0.4;
-      bCtx.lineWidth = 1.4;
-      for (let p = 0; p < size; p += 7) {
+      // Plain / Crepe / Organic Linen slub yarns
+      const isLinen = style.bumpScale > 0.006;
+      ctx.globalAlpha = isLinen ? 0.30 : 0.22;
+      ctx.lineWidth = isLinen ? 1.8 : 1.4;
+      bCtx.globalAlpha = isLinen ? 0.56 : 0.44;
+      bCtx.lineWidth = isLinen ? 1.8 : 1.4;
+      const step = isLinen ? 8 : 6;
+      for (let p = 0; p < size; p += step) {
         ctx.beginPath();
         ctx.moveTo(p, 0);
         ctx.lineTo(p, size);

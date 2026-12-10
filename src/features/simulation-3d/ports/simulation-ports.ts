@@ -548,6 +548,12 @@ export interface FabricPhysicsOverride {
   readonly weftStretch: number;
   readonly shearStiffness: number;
   readonly bendingStiffness: number;
+  /** CLO3D Buckling Ratio (0.05..0.95): threshold where compressed cloth transitions into sharp folds */
+  readonly bucklingRatio?: number;
+  /** CLO3D Buckling Stiffness (0.05..0.95): fraction of bending stiffness retained after buckling */
+  readonly bucklingStiffness?: number;
+  /** CLO3D Add'l Thickness - Collision (mm, 2.5..18.0): exact skin & self-collision clearance buffer */
+  readonly collisionThicknessMm?: number;
   readonly damping: number;
   readonly friction: number;
   readonly seamTension: number;
@@ -591,6 +597,9 @@ export const DEFAULT_FABRIC_PHYSICS_OVERRIDE: FabricPhysicsOverride = {
   weftStretch: 1.0,
   shearStiffness: 1.0,
   bendingStiffness: 1.0,
+  bucklingRatio: 0.48,
+  bucklingStiffness: 0.48,
+  collisionThicknessMm: 10.5,
   damping: 1.0,
   friction: 0.45,
   seamTension: 1.0,
@@ -691,6 +700,8 @@ export interface SimulationFrameOutput {
   readonly easeMap: Float32Array;
   /** Per-vertex moisture/rain soak field (0..1) driving weight, cling, and glossy darkening */
   readonly wetnessMap?: Float32Array;
+  /** Per-vertex unit XZ outward direction from rest garment topology (stride 2: [ox, oz]) for side-aware knee/limb collision */
+  readonly outwardDirs?: Float32Array;
   readonly panels?: readonly GarmentPanelDescriptor[];
   readonly metrics: SimulationMetrics;
 }
@@ -800,12 +811,16 @@ export interface RendererPort {
   setAvatarStudioFinish(finish: AvatarStudioFinishId): void;
   setAvatarJointOverrides(joints: AvatarRigJointOverrides): void;
   setAvatarMotionTimeCallback(cb: ((normTime: number) => void) | null): void;
-  getSkeletonColliderFrame(clothPositions?: Float32Array | null): SkeletonColliderFrame | null;
+  getSkeletonColliderFrame(
+    clothPositions?: Float32Array | null,
+    outwardDirs?: Float32Array | null
+  ): SkeletonColliderFrame | null;
   getAvatarBodyProfile(): AvatarBodyProfile | null;
   projectClothOutsideAvatarSurface(
     positions: Float32Array,
     clearanceM?: number,
-    indices?: Uint32Array | null
+    indices?: Uint32Array | null,
+    outwardDirs?: Float32Array | null
   ): number;
   setVisualizationMode(mode: SimulationVisualizationMode): void;
   setLightingPreset(preset: SimulationLightingPreset): void;

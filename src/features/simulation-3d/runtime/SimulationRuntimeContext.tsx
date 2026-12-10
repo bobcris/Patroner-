@@ -340,11 +340,16 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const activeRevisionRef = useRef(1);
   const stepInFlightRef = useRef(false);
   const isRunningRef = useRef(false);
+  const scheduleNextStepRef = useRef<() => void>(() => {});
   const lastStepTimestampRef = useRef<number>(0);
   const frameSamplesRef = useRef<number[]>([]);
   const latestPositionsRef = useRef<Float32Array | null>(null);
   const lastCorrectedPositionsRef = useRef<Float32Array | null>(null);
   const activeIndicesRef = useRef<Uint32Array | null>(null);
+  const activeOutwardDirsRef = useRef<Float32Array | null>(null);
+  const collisionClearanceMRef = useRef<number>(
+    ((DEFAULT_FABRIC_PHYSICS_OVERRIDE.collisionThicknessMm ?? 9.5) * 0.001)
+  );
   const riggedAvatarPresetRef = useRef<RiggedAvatarPresetId>('rpm-female');
 
   const [isRunning, setIsRunningState] = useState(false);
@@ -366,6 +371,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const [physicsOverride, setPhysicsOverride] = useState<FabricPhysicsOverride>({
     ...DEFAULT_FABRIC_PHYSICS_OVERRIDE
   });
+  collisionClearanceMRef.current = Math.max(
+    0.004,
+    Math.min(0.024, (physicsOverride.collisionThicknessMm ?? 9.5) * 0.001)
+  );
   const [construction, setConstruction] = useState<GarmentConstructionOverride>({
     ...DEFAULT_GARMENT_CONSTRUCTION
   });
@@ -466,6 +475,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       ENHANCED_PRESET_FABRICS.find(f => f.id === selectedFabricId) ?? ENHANCED_PRESET_FABRICS[0]
     );
   }, [selectedFabricId]);
+  const selectedFabricRef = useRef<EnhancedFabricProperty>(selectedFabric);
+  selectedFabricRef.current = selectedFabric;
 
   const effectiveMeasurements = useMemo(
     () => ({
@@ -605,21 +616,28 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     if (readyFrame.indices) {
       activeIndicesRef.current = readyFrame.indices;
     }
+    if (readyFrame.outwardDirs) {
+      activeOutwardDirsRef.current = readyFrame.outwardDirs;
+    }
     lastCorrectedPositionsRef.current = null;
     const renderer = rendererRef.current;
     if (renderer && riggedAvatarPresetRef.current !== 'dress-form' && !arrangedExploded) {
-      const skelFrame = renderer.getSkeletonColliderFrame(readyFrame.positions);
+      const skelFrame = renderer.getSkeletonColliderFrame(
+        readyFrame.positions,
+        activeOutwardDirsRef.current
+      );
       if (skelFrame) {
         solver.setSkeletonColliders(skelFrame);
         const settled = await solver.runAutoFitSettle(6);
         if (settled && activeRevisionRef.current === revId) {
-          readyFrame = { ...readyFrame, ...settled, indices: readyFrame.indices, uvs: readyFrame.uvs, seamEdges: readyFrame.seamEdges, sewingThreadEdges: readyFrame.sewingThreadEdges, panels: readyFrame.panels };
+          readyFrame = { ...readyFrame, ...settled, indices: readyFrame.indices, uvs: readyFrame.uvs, seamEdges: readyFrame.seamEdges, sewingThreadEdges: readyFrame.sewingThreadEdges, panels: readyFrame.panels, outwardDirs: readyFrame.outwardDirs };
         }
       }
       const nProj = renderer.projectClothOutsideAvatarSurface(
         readyFrame.positions,
-        0.0085,
-        activeIndicesRef.current
+        collisionClearanceMRef.current,
+        activeIndicesRef.current,
+        activeOutwardDirsRef.current
       );
       if (nProj > 0) {
         lastCorrectedPositionsRef.current = new Float32Array(readyFrame.positions);
@@ -643,6 +661,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       renderer.setChalkStrokes(chalkStrokes, readyFrame.positions);
       renderer.setCinchBelts(cinchBelts, effectiveMeasurements);
       renderer.setWindVisual(wind);
+    }
+
+    // If Play / Walk is currently active, immediately resume stepping the newly initialized garment
+    if (isRunningRef.current && !stepInFlightRef.current) {
+      lastStepTimestampRef.current = performance.now();
+      window.requestAnimationFrame(() => scheduleNextStepRef.current());
     }
   }, [
     currentSpec.garmentCategory,
@@ -687,7 +711,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       const next = ENHANCED_PRESET_FABRICS.find(f => f.id === fabricId);
       if (!next) return;
       setSelectedFabricIdState(next.id);
-      const nextOv: FabricPhysicsOverride = { ...physicsOverride, colorwayHex: null, printFinish: 'solid' };
+      const nextOv: FabricPhysicsOverride = {
+        ...DEFAULT_FABRIC_PHYSICS_OVERRIDE,
+        collisionThicknessMm: physicsOverride.collisionThicknessMm,
+        thicknessMm: physicsOverride.thicknessMm,
+        colorwayHex: null,
+        printFinish: 'solid'
+      };
       setPhysicsOverride(nextOv);
       solverRef.current?.updateFabric(next, nextOv);
       if (rendererRef.current && latestFrame) {
@@ -798,7 +828,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
     // Stream exact live three-mesh-bvh surface contacts, calibrated tapered capsules,
     // inertial pelvis frame delta, AND closed-loop BVH-corrected vertex positions into Worker
-    const rawSkel = rendererRef.current?.getSkeletonColliderFrame(latestPositionsRef.current) ?? null;
+    const rawSkel =
+      rendererRef.current?.getSkeletonColliderFrame(
+        latestPositionsRef.current,
+        activeOutwardDirsRef.current
+      ) ?? null;
     let skelFrame = rawSkel;
     if (rawSkel && lastCorrectedPositionsRef.current) {
       skelFrame = {
@@ -811,17 +845,26 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
     void solver.step(revId, dtSec).then(frame => {
       stepInFlightRef.current = false;
-      if (!frame || activeRevisionRef.current !== revId) return;
+      if (!frame || activeRevisionRef.current !== revId) {
+        if (isRunningRef.current && !stepInFlightRef.current) {
+          window.requestAnimationFrame(() => scheduleNextStepRef.current());
+        }
+        return;
+      }
 
       if (frame.indices) {
         activeIndicesRef.current = frame.indices;
+      }
+      if (frame.outwardDirs) {
+        activeOutwardDirsRef.current = frame.outwardDirs;
       }
       const renderer = rendererRef.current;
       if (renderer && riggedAvatarPresetRef.current !== 'dress-form') {
         const nProj = renderer.projectClothOutsideAvatarSurface(
           frame.positions,
-          0.0085,
-          activeIndicesRef.current
+          collisionClearanceMRef.current,
+          activeIndicesRef.current,
+          activeOutwardDirsRef.current
         );
         if (nProj > 0) {
           lastCorrectedPositionsRef.current = new Float32Array(frame.positions);
@@ -839,14 +882,14 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setMetrics(frame.metrics);
 
       if (renderer) {
-        renderer.updateGarmentMesh(frame, selectedFabric, appearanceRef.current);
+        renderer.updateGarmentMesh(frame, selectedFabricRef.current, appearanceRef.current);
         if (isRunningRef.current) {
           renderer.afterDraw(() => {
-            scheduleNextStep();
+            scheduleNextStepRef.current();
           });
         }
       } else if (isRunningRef.current) {
-        window.requestAnimationFrame(() => scheduleNextStep());
+        window.requestAnimationFrame(() => scheduleNextStepRef.current());
       }
     });
   }, [selectedFabric]);
@@ -1087,7 +1130,16 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       const profile = renderer.getAvatarBodyProfile();
       const draftedFrame = await solver.setAvatarBodyProfile(profile);
       if (!draftedFrame) return;
-      const skelFrame = renderer.getSkeletonColliderFrame(draftedFrame.positions);
+      if (draftedFrame.indices) {
+        activeIndicesRef.current = draftedFrame.indices;
+      }
+      if (draftedFrame.outwardDirs) {
+        activeOutwardDirsRef.current = draftedFrame.outwardDirs;
+      }
+      const skelFrame = renderer.getSkeletonColliderFrame(
+        draftedFrame.positions,
+        activeOutwardDirsRef.current
+      );
       solver.setSkeletonColliders(skelFrame);
       const settled = await solver.runAutoFitSettle(8);
       const finalFrame: SimulationFrameOutput = settled
@@ -1098,16 +1150,21 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
             uvs: draftedFrame.uvs,
             seamEdges: draftedFrame.seamEdges,
             sewingThreadEdges: draftedFrame.sewingThreadEdges,
-            panels: draftedFrame.panels
+            panels: draftedFrame.panels,
+            outwardDirs: draftedFrame.outwardDirs
           }
         : draftedFrame;
       if (finalFrame.indices) {
         activeIndicesRef.current = finalFrame.indices;
       }
+      if (finalFrame.outwardDirs) {
+        activeOutwardDirsRef.current = finalFrame.outwardDirs;
+      }
       const nProj = renderer.projectClothOutsideAvatarSurface(
         finalFrame.positions,
-        0.0085,
-        activeIndicesRef.current
+        collisionClearanceMRef.current,
+        activeIndicesRef.current,
+        activeOutwardDirsRef.current
       );
       lastCorrectedPositionsRef.current = nProj > 0 ? new Float32Array(finalFrame.positions) : null;
       latestPositionsRef.current = finalFrame.positions;
@@ -1118,6 +1175,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     },
     [selectedFabric]
   );
+
+  scheduleNextStepRef.current = scheduleNextStep;
 
   const setRiggedAvatarPreset = useCallback(
     (presetId: RiggedAvatarPresetId) => {
