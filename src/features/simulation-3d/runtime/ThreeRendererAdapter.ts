@@ -54,7 +54,7 @@ import {
   type ProceduralTextileTextures
 } from './CoutureMaterialsFactory';
 import { RiggedAvatarEngine } from './RiggedAvatarEngine';
-import { computeRollingFps } from './sim-params-math';
+import { computeRollingFps, resolveLockstepSyncState } from './sim-params-math';
 
 type BvhGeometry = THREE.BufferGeometry & { boundsTree?: MeshBVH };
 
@@ -335,9 +335,12 @@ export class ThreeRendererAdapter implements RendererPort {
   private avatarAnimTimer: number | null = null;
   private lastAvatarTickMs = 0;
   private lastAvatarTimeReportMs = 0;
+  private simLockstepActive = false;
 
   private garmentMesh: THREE.Mesh | null = null;
   private garmentGeo: BvhGeometry | null = null;
+  private garmentBvhDirty = false;
+  private vertexColorsDryWhite = false;
   private garmentInnerShellMesh: THREE.Mesh | null = null;
   private garmentInnerShellGeo: THREE.BufferGeometry | null = null;
   private garmentMaterial: THREE.MeshPhysicalMaterial | null = null;
@@ -472,7 +475,7 @@ export class ThreeRendererAdapter implements RendererPort {
       renderer = new THREE.WebGLRenderer({
         antialias: true,
         alpha: false,
-        preserveDrawingBuffer: true,
+        preserveDrawingBuffer: false,
         powerPreference: 'high-performance'
       });
     } catch (err) {
@@ -686,6 +689,7 @@ export class ThreeRendererAdapter implements RendererPort {
     garmentMesh.castShadow = !isSoftwareGl;
     garmentMesh.receiveShadow = !isSoftwareGl;
     garmentMesh.visible = this.visibility.showGarment;
+    garmentMesh.frustumCulled = false;
     garmentMesh.raycast = acceleratedRaycast;
     this.garmentMesh = garmentMesh;
     scene.add(garmentMesh);
@@ -1224,14 +1228,18 @@ export class ThreeRendererAdapter implements RendererPort {
         this.garmentGeo.setIndex(new THREE.BufferAttribute(frame.indices, 1));
       }
     }
-    this.garmentGeo.computeBoundingSphere();
+    if (topologyChanged) {
+      this.garmentGeo.computeBoundingSphere();
+      this.vertexColorsDryWhite = false;
+    }
 
-    // Build or refit open-source three-mesh-bvh tree for high-speed raycasting
+    // Build garment BVH on topology change; defer per-frame refit lazily until pickAtClientPoint()
     if (this.garmentGeo.index) {
       if (topologyChanged || !this.garmentGeo.boundsTree) {
         this.garmentGeo.boundsTree = new MeshBVH(this.garmentGeo);
+        this.garmentBvhDirty = false;
       } else {
-        this.garmentGeo.boundsTree.refit();
+        this.garmentBvhDirty = true;
       }
     }
 
@@ -1325,7 +1333,16 @@ export class ThreeRendererAdapter implements RendererPort {
   }
 
   private updateSeamLinesGeometry(positions: Float32Array): void {
-    if (!this.seamGeo || !this.seamLines || !this.seamEdgeIndices || this.seamEdgeIndices.length === 0) return;
+    if (
+      !this.visibility.showSeamLines ||
+      !this.visibility.showGarment ||
+      !this.seamGeo ||
+      !this.seamLines ||
+      !this.seamEdgeIndices ||
+      this.seamEdgeIndices.length === 0
+    ) {
+      return;
+    }
     const edgeVertCount = this.seamEdgeIndices.length;
     const nVerts = positions.length / 3;
     let attr = this.seamGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
@@ -1503,24 +1520,45 @@ export class ThreeRendererAdapter implements RendererPort {
           : this.garmentMaterial!;
       this.garmentMesh.material = mat;
 
-      // Update per-vertex wetness darkening (1.0 dry -> 0.56 rich soaked damp shade)
+      // Update per-vertex wetness darkening; skip VBO rewrite/upload when cloth is already dry white
       const vCount = this.lastFrame.positions.length / 3;
       let colorAttr = this.garmentGeo.getAttribute('color') as THREE.BufferAttribute | undefined;
+      let recreated = false;
       if (!colorAttr || colorAttr.count !== vCount) {
         colorAttr = new THREE.BufferAttribute(new Float32Array(vCount * 3), 3);
         this.garmentGeo.setAttribute('color', colorAttr);
+        recreated = true;
+        this.vertexColorsDryWhite = false;
       }
-      const arr = colorAttr.array as Float32Array;
       const wetMap = this.lastFrame.wetnessMap;
-      for (let i = 0; i < vCount; i++) {
-        const w = wetMap ? wetMap[i] : 0;
-        const shade = 1 - w * 0.44;
-        const blueTint = 1 - w * 0.36;
-        arr[i * 3] = shade;
-        arr[i * 3 + 1] = shade;
-        arr[i * 3 + 2] = blueTint;
+      let hasWet = false;
+      if (wetMap) {
+        const lim = Math.min(vCount, wetMap.length);
+        for (let i = 0; i < lim; i++) {
+          if (wetMap[i] > 0.001) {
+            hasWet = true;
+            break;
+          }
+        }
       }
-      colorAttr.needsUpdate = true;
+      if (hasWet || recreated || !this.vertexColorsDryWhite) {
+        const arr = colorAttr.array as Float32Array;
+        if (!hasWet) {
+          arr.fill(1);
+          this.vertexColorsDryWhite = true;
+        } else {
+          for (let i = 0; i < vCount; i++) {
+            const w = wetMap ? wetMap[i] : 0;
+            const shade = 1 - w * 0.44;
+            const blueTint = 1 - w * 0.36;
+            arr[i * 3] = shade;
+            arr[i * 3 + 1] = shade;
+            arr[i * 3 + 2] = blueTint;
+          }
+          this.vertexColorsDryWhite = false;
+        }
+        colorAttr.needsUpdate = true;
+      }
 
       if (this.appearance.frozenActive) {
         mat.color.set('#A5C8E4');
@@ -1567,6 +1605,7 @@ export class ThreeRendererAdapter implements RendererPort {
       arr[i * 3 + 2] = tmp.b;
     }
     colorAttr.needsUpdate = true;
+    this.vertexColorsDryWhite = false;
     this.garmentMesh.material = this.garmentHeatmapMaterial!;
   }
 
@@ -2251,7 +2290,12 @@ export class ThreeRendererAdapter implements RendererPort {
     }
     if (this.pinsGroup) this.pinsGroup.visible = flags.showPins;
     if (this.studioGrid) this.studioGrid.visible = flags.showStudioGrid;
-    if (this.seamLines) this.seamLines.visible = flags.showSeamLines && flags.showGarment;
+    if (this.seamLines) {
+      this.seamLines.visible = flags.showSeamLines && flags.showGarment;
+      if (this.seamLines.visible && this.lastFrame) {
+        this.updateSeamLinesGeometry(this.lastFrame.positions);
+      }
+    }
     if (this.arrangementGroup) this.arrangementGroup.visible = flags.showArrangementPoints;
     this.requestRender();
   }
@@ -2326,6 +2370,32 @@ export class ThreeRendererAdapter implements RendererPort {
 
   public setAvatarMotionTimeCallback(cb: ((normalizedTime: number) => void) | null): void {
     this.avatarMotionTimeCb = cb;
+  }
+
+  public setSimLockstepActive(active: boolean): void {
+    this.simLockstepActive = active;
+    if (active) {
+      if (this.avatarAnimTimer !== null) {
+        window.clearTimeout(this.avatarAnimTimer);
+        this.avatarAnimTimer = null;
+      }
+    } else {
+      this.lastAvatarTickMs = performance.now();
+      if (this.riggedAvatar.isActiveRiggedAvatar() && this.avatarMotionPlaying) {
+        this.requestRender();
+      }
+    }
+  }
+
+  public advanceAvatarForSimStep(dtSec: number): void {
+    if (this.disposed || !this.riggedAvatar.isActiveRiggedAvatar()) return;
+    const now = performance.now();
+    this.lastAvatarTickMs = now;
+    const normT = this.riggedAvatar.update(this.avatarMotionPlaying ? dtSec : 0);
+    if (this.avatarMotionTimeCb && now - this.lastAvatarTimeReportMs >= 160) {
+      this.lastAvatarTimeReportMs = now;
+      this.avatarMotionTimeCb(normT);
+    }
   }
 
   public getSkeletonColliderFrame(
@@ -2409,6 +2479,10 @@ export class ThreeRendererAdapter implements RendererPort {
     this.raycaster.firstHitOnly = true;
 
     if (this.garmentMesh && this.garmentMesh.visible) {
+      if (this.garmentBvhDirty && this.garmentGeo?.boundsTree) {
+        this.garmentGeo.boundsTree.refit();
+        this.garmentBvhDirty = false;
+      }
       const hits = this.raycaster.intersectObject(this.garmentMesh, false);
       if (hits.length > 0) {
         const hit = hits[0];
@@ -2570,16 +2644,23 @@ export class ThreeRendererAdapter implements RendererPort {
       if (this.disposed || !this.renderer || !this.scene || !this.camera) return;
 
       const riggedActive = this.riggedAvatar.isActiveRiggedAvatar();
-      if (riggedActive) {
-        const now = performance.now();
-        const dtSec =
-          this.lastAvatarTickMs > 0
-            ? Math.min(0.05, Math.max(0.008, (now - this.lastAvatarTickMs) / 1000))
-            : 1 / 60;
-        this.lastAvatarTickMs = now;
-        const normT = this.riggedAvatar.update(this.avatarMotionPlaying ? dtSec : 0);
-        if (this.avatarMotionTimeCb && now - this.lastAvatarTimeReportMs >= 125) {
-          this.lastAvatarTimeReportMs = now;
+      const nowTick = performance.now();
+      const rawElapsedMs = this.lastAvatarTickMs > 0 ? nowTick - this.lastAvatarTickMs : 16.67;
+      const lockstep = resolveLockstepSyncState({
+        simLockstepActive: this.simLockstepActive,
+        riggedAvatarActive: riggedActive,
+        avatarMotionPlaying: this.avatarMotionPlaying,
+        turntableEnabled: this.turntableEnabled,
+        rawElapsedMs
+      });
+
+      if (lockstep.rendererAdvancesAvatar) {
+        this.lastAvatarTickMs = nowTick;
+        const normT = this.riggedAvatar.update(
+          this.avatarMotionPlaying ? Math.min(0.05, Math.max(0.008, rawElapsedMs / 1000)) : 0
+        );
+        if (this.avatarMotionTimeCb && nowTick - this.lastAvatarTimeReportMs >= 160) {
+          this.lastAvatarTimeReportMs = nowTick;
           this.avatarMotionTimeCb(normT);
         }
       }
@@ -2600,12 +2681,22 @@ export class ThreeRendererAdapter implements RendererPort {
         this.renderFpsCb(stats.fps, stats.avgFrameMs);
       }
       const callbacks = this.afterDrawQueue.splice(0, this.afterDrawQueue.length);
-      for (const cb of callbacks) {
-        cb();
+      if (callbacks.length > 0) {
+        if (this.capabilities.isSoftwareGl) {
+          window.setTimeout(() => {
+            if (this.disposed) return;
+            for (const cb of callbacks) {
+              cb();
+            }
+          }, 40);
+        } else {
+          for (const cb of callbacks) {
+            cb();
+          }
+        }
       }
 
-      const needsContinuousRender =
-        this.turntableEnabled || (riggedActive && this.avatarMotionPlaying);
+      const needsContinuousRender = this.turntableEnabled || lockstep.rendererNeedsAvatarLoop;
       if (needsContinuousRender && !this.disposed) {
         if (this.capabilities.isSoftwareGl) {
           if (this.avatarAnimTimer !== null) {
@@ -2646,6 +2737,7 @@ export class ThreeRendererAdapter implements RendererPort {
 
   public dispose(): void {
     this.disposed = true;
+    this.simLockstepActive = false;
     this.turntableEnabled = false;
     this.avatarMotionPlaying = false;
     this.avatarMotionTimeCb = null;

@@ -67,6 +67,7 @@ import {
 } from '../runtime/sim-params-math';
 import {
   sampleAvatarBodyProfile,
+  sampleAvatarBodyProfileRadius,
   transformPointByBoneAnchor
 } from '../runtime/avatar-body-profile';
 
@@ -425,8 +426,61 @@ export class ClothSimKernel {
   private baseInvMass = new Float32Array(0);
   private tetherTopVertex = new Int32Array(0);
   private tetherScale = new Float32Array(0);
+  private tetherRestDrop = new Float32Array(0);
   private springs: SpringConstraint[] = [];
   private dihedralConstraints: DihedralBendConstraint[] = [];
+
+  // Structure-of-Arrays (SoA) TypedArray mirrors for cache-coherent hot-loop XPBD stepping
+  private soaDirty = true;
+  private springCount = 0;
+  private springA = new Int32Array(0);
+  private springB = new Int32Array(0);
+  private springRest = new Float32Array(0);
+  private springBaseRest = new Float32Array(0);
+  private springComp = new Float32Array(0);
+  // Bit 0: structural (warp|weft|seam), Bit 1: weft, Bit 2: severed
+  private springFlags = new Uint8Array(0);
+  private structuralSpringIndices = new Int32Array(0);
+  private structuralSpringCount = 0;
+
+  private dihCount = 0;
+  private dihP1 = new Int32Array(0);
+  private dihP2 = new Int32Array(0);
+  private dihP3 = new Int32Array(0);
+  private dihP4 = new Int32Array(0);
+  private dihRest = new Float32Array(0);
+  private dihComp = new Float32Array(0);
+  private dihIsWarp = new Uint8Array(0);
+
+  // Reusable per-substep swept-capsule scratch buffers (zero allocations in hot loop)
+  private readonly maxSubCaps = 32;
+  private capAx = new Float32Array(32);
+  private capAy = new Float32Array(32);
+  private capAz = new Float32Array(32);
+  private capAbx = new Float32Array(32);
+  private capAby = new Float32Array(32);
+  private capAbz = new Float32Array(32);
+  private capInvAbLenSq = new Float32Array(32);
+  private capRadA = new Float32Array(32);
+  private capRadDelta = new Float32Array(32);
+  private capSubDx = new Float32Array(32);
+  private capSubDz = new Float32Array(32);
+  private capMinY = new Float32Array(32);
+  private capMaxY = new Float32Array(32);
+  // 0 = torso, 1 = leg, 2 = arm
+  private capKindCode = new Uint8Array(32);
+
+  // Zero-alloc Müller counting-sort spatial hash tables for cloth self-collision
+  private readonly hashTableSize = 4096;
+  private hashCellCount = new Int32Array(4096);
+  private hashCellStart = new Int32Array(4096);
+  private hashCellFill = new Int32Array(4096);
+  private hashCellEntries = new Int32Array(0);
+  private hashVertKeys = new Int32Array(0);
+
+  // Reusable per-vertex accumulator for computeFitFieldMaps
+  private fitCounts = new Uint16Array(0);
+
   private sewingPairs: SewingPair[] = [];
   private panels: GarmentPanelDescriptor[] = [];
   private pins: ClothPin[] = [];
@@ -2088,6 +2142,95 @@ export class ClothSimKernel {
       const dc = this.dihedralConstraints[k];
       dc.compliance = dc.orientation === 'warp' ? dihedralWarpBase : dihedralWeftBase;
     }
+    this.soaDirty = true;
+    this.syncSoABuffers();
+  }
+
+  /**
+   * Synchronizes flat TypedArray Structure-of-Arrays mirrors from `springs`,
+   * `dihedralConstraints`, and `tetherTopVertex` so the inner XPBD loop runs
+   * with zero object-property chasing or string comparisons.
+   */
+  private syncSoABuffers(): void {
+    const nSprings = this.springs.length;
+    this.springCount = nSprings;
+    if (this.springA.length < nSprings) {
+      this.springA = new Int32Array(nSprings);
+      this.springB = new Int32Array(nSprings);
+      this.springRest = new Float32Array(nSprings);
+      this.springBaseRest = new Float32Array(nSprings);
+      this.springComp = new Float32Array(nSprings);
+      this.springFlags = new Uint8Array(nSprings);
+      this.structuralSpringIndices = new Int32Array(nSprings);
+    }
+
+    let structCount = 0;
+    for (let i = 0; i < nSprings; i++) {
+      const sp = this.springs[i];
+      this.springA[i] = sp.a;
+      this.springB[i] = sp.b;
+      this.springRest[i] = sp.restLength;
+      this.springBaseRest[i] = sp.baseRestLength;
+      this.springComp[i] = sp.compliance;
+      const isStruct = sp.kind === 'warp' || sp.kind === 'weft' || sp.kind === 'seam';
+      const isWeft = sp.kind === 'weft';
+      const isSevered = Boolean(sp.severed);
+      this.springFlags[i] = (isStruct ? 1 : 0) | (isWeft ? 2 : 0) | (isSevered ? 4 : 0);
+      if (isStruct && !isSevered) {
+        this.structuralSpringIndices[structCount++] = i;
+      }
+    }
+    this.structuralSpringCount = structCount;
+
+    const nDih = this.dihedralConstraints.length;
+    this.dihCount = nDih;
+    if (this.dihP1.length < nDih) {
+      this.dihP1 = new Int32Array(nDih);
+      this.dihP2 = new Int32Array(nDih);
+      this.dihP3 = new Int32Array(nDih);
+      this.dihP4 = new Int32Array(nDih);
+      this.dihRest = new Float32Array(nDih);
+      this.dihComp = new Float32Array(nDih);
+      this.dihIsWarp = new Uint8Array(nDih);
+    }
+    for (let k = 0; k < nDih; k++) {
+      const dc = this.dihedralConstraints[k];
+      this.dihP1[k] = dc.p1;
+      this.dihP2[k] = dc.p2;
+      this.dihP3[k] = dc.p3;
+      this.dihP4[k] = dc.p4;
+      this.dihRest[k] = dc.restAngle;
+      this.dihComp[k] = dc.compliance;
+      this.dihIsWarp[k] = dc.orientation === 'warp' ? 1 : 0;
+    }
+
+    const nVerts = this.positions.length / 3;
+    if (this.tetherRestDrop.length !== nVerts) {
+      this.tetherRestDrop = new Float32Array(nVerts);
+    }
+    const rest = this.restPositions;
+    for (let idx = 0; idx < nVerts; idx++) {
+      const topIdx = idx < this.tetherTopVertex.length ? this.tetherTopVertex[idx] : -1;
+      if (topIdx >= 0) {
+        const top3 = topIdx * 3;
+        const i3 = idx * 3;
+        this.tetherRestDrop[idx] = Math.hypot(
+          rest[i3] - rest[top3],
+          rest[i3 + 1] - rest[top3 + 1],
+          rest[i3 + 2] - rest[top3 + 2]
+        );
+      } else {
+        this.tetherRestDrop[idx] = 0;
+      }
+    }
+    if (this.fitCounts.length !== nVerts) {
+      this.fitCounts = new Uint16Array(nVerts);
+    }
+    if (this.hashCellEntries.length < nVerts) {
+      this.hashCellEntries = new Int32Array(nVerts);
+      this.hashVertKeys = new Int32Array(nVerts);
+    }
+    this.soaDirty = false;
   }
 
   public step(revisionId: number, dtSec: number): SimulationFrameOutput | null {
@@ -2095,9 +2238,12 @@ export class ClothSimKernel {
     if (revisionId !== this.revisionId) return null;
 
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (this.soaDirty) {
+      this.syncSoABuffers();
+    }
     if (this.frozenActive) {
       this.recomputeNormals();
-      this.computeFitFieldMaps();
+      this.computeFitFieldMaps(true);
       return this.buildFrameOutput(false, 0);
     }
 
@@ -2474,26 +2620,37 @@ export class ClothSimKernel {
         }
       }
 
-      // 2. Multi-iteration Anisotropic XPBD Gauss-Seidel projection
+      // 2. Multi-iteration Anisotropic XPBD Gauss-Seidel projection (cache-coherent SoA TypedArrays)
+      const invSubDtSq = 1 / Math.max(1e-7, subDtSq);
+      const nSprings = this.springCount;
+      const spA = this.springA;
+      const spB = this.springB;
+      const spRest = this.springRest;
+      const spComp = this.springComp;
+      const spFlags = this.springFlags;
+
       for (let iter = 0; iter < constraintIterations; iter++) {
-        for (let c = 0; c < this.springs.length; c++) {
-          const sp = this.springs[c];
-          if (sp.severed) continue;
-          const wa = invM[sp.a];
-          const wb = invM[sp.b];
+        const isFirstIter = iter === 0;
+        for (let c = 0; c < nSprings; c++) {
+          const flags = spFlags[c];
+          if ((flags & 4) !== 0) continue;
+          const idxA = spA[c];
+          const idxB = spB[c];
+          const wa = invM[idxA];
+          const wb = invM[idxB];
           const wSum = wa + wb;
           if (wSum <= 0) continue;
 
-          const a3 = sp.a * 3;
-          const b3 = sp.b * 3;
+          const a3 = idxA * 3;
+          const b3 = idxB * 3;
           const dx = pos[b3] - pos[a3];
           const dy = pos[b3 + 1] - pos[a3 + 1];
           const dz = pos[b3 + 2] - pos[a3 + 2];
           const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
           if (dist < 1e-6) continue;
 
-          const diff = dist - sp.restLength;
-          const alpha = sp.compliance / Math.max(1e-7, subDtSq);
+          const diff = dist - spRest[c];
+          const alpha = spComp[c] * invSubDtSq;
           const invDist = 1 / dist;
           const nx = dx * invDist;
           const ny = dy * invDist;
@@ -2501,7 +2658,7 @@ export class ClothSimKernel {
 
           // Anisotropic Rayleigh strain-rate damping along structural warp/weft threads (kills buzz/jitter)
           let rayleigh = 0;
-          if (iter === 0 && (sp.kind === 'warp' || sp.kind === 'weft' || sp.kind === 'seam')) {
+          if (isFirstIter && (flags & 1) !== 0) {
             const relVx = (pos[b3] - prev[b3]) - (pos[a3] - prev[a3]);
             const relVy = (pos[b3 + 1] - prev[b3 + 1]) - (pos[a3 + 1] - prev[a3 + 1]);
             const relVz = (pos[b3 + 2] - prev[b3 + 2]) - (pos[a3 + 2] - prev[a3 + 2]);
@@ -2528,7 +2685,7 @@ export class ClothSimKernel {
         // 2s. Live CLO3D Virtual Sewing Seam Springs (zips separated panels shut!)
         if (this.isSplitPanelTopology && this.sewingActive && this.sewingPairs.length > 0) {
           const openRatio = Math.max(0, 1 - this.sewingProgress);
-          const sewCompliance = 0.000018 / Math.max(1e-7, subDtSq);
+          const sewCompliance = 0.000018 * invSubDtSq;
           for (let k = 0; k < this.sewingPairs.length; k++) {
             const pair = this.sewingPairs[k];
             const wa = invM[pair.a];
@@ -2563,21 +2720,31 @@ export class ClothSimKernel {
         }
       }
 
-      // 2-bend. CLO3D Non-Linear Buckling Dihedral Bending Constraints (anisotropic Warp/Weft + Buckling Ratio/Stiffness)
-      if (this.dihedralConstraints.length > 0 && (s === 0 || s === substeps - 1)) {
+      // 2-bend. CLO3D Non-Linear Buckling Dihedral Bending Constraints (SoA TypedArrays)
+      if (this.dihCount > 0 && (s === 0 || s === substeps - 1)) {
         const baseWarpBendGain = Math.min(0.46, 0.14 * fProf.bendWarp * ov.bendingStiffness);
         const baseWeftBendGain = Math.min(0.46, 0.14 * fProf.bendWeft * ov.bendingStiffness);
-        for (let k = 0; k < this.dihedralConstraints.length; k++) {
-          const dc = this.dihedralConstraints[k];
-          const w3 = invM[dc.p3];
-          const w4 = invM[dc.p4];
+        const nDih = this.dihCount;
+        const dP1 = this.dihP1;
+        const dP2 = this.dihP2;
+        const dP3 = this.dihP3;
+        const dP4 = this.dihP4;
+        const dRest = this.dihRest;
+        const dComp = this.dihComp;
+        const dWarp = this.dihIsWarp;
+
+        for (let k = 0; k < nDih; k++) {
+          const p3 = dP3[k];
+          const p4 = dP4[k];
+          const w3 = invM[p3];
+          const w4 = invM[p4];
           const wSum = w3 + w4;
           if (wSum <= 0) continue;
 
-          const i1 = dc.p1 * 3;
-          const i2 = dc.p2 * 3;
-          const i3 = dc.p3 * 3;
-          const i4 = dc.p4 * 3;
+          const i1 = dP1[k] * 3;
+          const i2 = dP2[k] * 3;
+          const i3 = p3 * 3;
+          const i4 = p4 * 3;
 
           const ex = pos[i2] - pos[i1];
           const ey = pos[i2 + 1] - pos[i1 + 1];
@@ -2588,28 +2755,28 @@ export class ClothSimKernel {
           const a1x = pos[i3] - pos[i1];
           const a1y = pos[i3 + 1] - pos[i1 + 1];
           const a1z = pos[i3 + 2] - pos[i1 + 2];
-          // n1 = a1 x e
           let n1x = a1y * ez - a1z * ey;
           let n1y = a1z * ex - a1x * ez;
           let n1z = a1x * ey - a1y * ex;
           const n1Len = Math.sqrt(n1x * n1x + n1y * n1y + n1z * n1z);
           if (n1Len < 1e-7) continue;
-          n1x /= n1Len;
-          n1y /= n1Len;
-          n1z /= n1Len;
+          const invN1 = 1 / n1Len;
+          n1x *= invN1;
+          n1y *= invN1;
+          n1z *= invN1;
 
           const a2x = pos[i4] - pos[i1];
           const a2y = pos[i4 + 1] - pos[i1 + 1];
           const a2z = pos[i4 + 2] - pos[i1 + 2];
-          // n2 = e x a2
           let n2x = ey * a2z - ez * a2y;
           let n2y = ez * a2x - ex * a2z;
           let n2z = ex * a2y - ey * a2x;
           const n2Len = Math.sqrt(n2x * n2x + n2y * n2y + n2z * n2z);
           if (n2Len < 1e-7) continue;
-          n2x /= n2Len;
-          n2y /= n2Len;
-          n2z /= n2Len;
+          const invN2 = 1 / n2Len;
+          n2x *= invN2;
+          n2y *= invN2;
+          n2z *= invN2;
 
           const dot = Math.max(-1, Math.min(1, n1x * n2x + n1y * n2y + n1z * n2z));
           const cx = n1y * n2z - n1z * n2y;
@@ -2617,58 +2784,54 @@ export class ClothSimKernel {
           const cz = n1x * n2y - n1y * n2x;
           const sinTerm = (cx * ex + cy * ey + cz * ez) / eLen;
           const phi = Math.atan2(sinTerm, dot);
-          const err = phi - dc.restAngle;
+          const err = phi - dRest[k];
           const absErr = Math.abs(err);
           if (absErr < 0.004) continue;
 
-          // True CLO3D Non-Linear Buckling Curve:
-          // Below buckleThresholdRad -> full elastic bending stiffness;
-          // Above buckleThresholdRad -> stiffness drops to effBucklingStiffness, forming sharp silk/linen creases
-          // while high-buckling denim maintains broad sculptural arches!
-          const dirBendGain = dc.orientation === 'warp' ? baseWarpBendGain : baseWeftBendGain;
+          const dirBendGain = dWarp[k] === 1 ? baseWarpBendGain : baseWeftBendGain;
           const localBendGain =
             absErr > buckleThresholdRad ? dirBendGain * effBucklingStiffness : dirBendGain;
 
-          const alpha = dc.compliance / Math.max(1e-7, subDtSq);
+          const alpha = dComp[k] * invSubDtSq;
           const disp = Math.max(
             -0.006,
             Math.min(0.006, (err * eLen * localBendGain) / (wSum + alpha * 0.08))
           );
+          const invWSum = 1 / wSum;
 
           if (w3 > 0) {
-            pos[i3] -= n1x * disp * (w3 / wSum);
-            pos[i3 + 1] -= n1y * disp * (w3 / wSum);
-            pos[i3 + 2] -= n1z * disp * (w3 / wSum);
+            const s3 = disp * w3 * invWSum;
+            pos[i3] -= n1x * s3;
+            pos[i3 + 1] -= n1y * s3;
+            pos[i3 + 2] -= n1z * s3;
           }
           if (w4 > 0) {
-            pos[i4] -= n2x * disp * (w4 / wSum);
-            pos[i4 + 1] -= n2y * disp * (w4 / wSum);
-            pos[i4 + 2] -= n2z * disp * (w4 / wSum);
+            const s4 = disp * w4 * invWSum;
+            pos[i4] -= n2x * s4;
+            pos[i4 + 1] -= n2y * s4;
+            pos[i4 + 2] -= n2z * s4;
           }
         }
       }
 
-      // 2a. Long-range inextensible warp tether pass (prevents vertical rubber-band sag, respects hem sculpt)
+      // 2a. Long-range inextensible warp tether pass using precomputed rest-drops (zero Math.hypot!)
       const maxWarpStretchRatio =
         this.strengthenActive ? 1.015 : 1.0 + Math.min(0.06, 0.028 / Math.max(0.4, ov.warpStretch));
+      const tetherDrop = this.tetherRestDrop;
+      const tetherSc = this.tetherScale;
+      const hasTetherSc = tetherSc.length >= nVerts;
       for (let idx = 0; idx < nVerts; idx++) {
         const topIdx = this.tetherTopVertex[idx];
         if (topIdx < 0 || invM[idx] <= 0) continue;
         const top3 = topIdx * 3;
         const i3 = idx * 3;
-        const restDrop = Math.hypot(
-          this.restPositions[i3] - this.restPositions[top3],
-          this.restPositions[i3 + 1] - this.restPositions[top3 + 1],
-          this.restPositions[i3 + 2] - this.restPositions[top3 + 2]
-        );
-        const sculptScale = idx < this.tetherScale.length ? this.tetherScale[idx] : 1.0;
-        const maxDist = restDrop * sculptScale * maxWarpStretchRatio;
+        const maxDist = tetherDrop[idx] * (hasTetherSc ? tetherSc[idx] : 1.0) * maxWarpStretchRatio;
         const dx = pos[i3] - pos[top3];
         const dy = pos[i3 + 1] - pos[top3 + 1];
         const dz = pos[i3 + 2] - pos[top3 + 2];
-        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        if (dist > maxDist && dist > 1e-6) {
-          const scale = maxDist / dist;
+        const distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq > maxDist * maxDist && distSq > 1e-12) {
+          const scale = maxDist / Math.sqrt(distSq);
           pos[i3] = pos[top3] + dx * scale;
           pos[i3 + 1] = pos[top3 + 1] + dy * scale;
           pos[i3 + 2] = pos[top3 + 2] + dz * scale;
@@ -2700,7 +2863,7 @@ export class ClothSimKernel {
         if (dist <= tack.restLength || dist < 1e-6) continue;
 
         const diff = dist - tack.restLength;
-        const alpha = 0.00025 / Math.max(1e-7, subDtSq);
+        const alpha = 0.00025 * invSubDtSq;
         const lambda = diff / (wSum + alpha);
         const invDist = 1 / dist;
         const cx = dx * invDist * lambda;
@@ -2719,7 +2882,7 @@ export class ClothSimKernel {
         }
       }
 
-      // 2c. Fast Spatial-Hash Cloth Self-Collision (runs on final substep for speed & crisp folds)
+      // 2c. Zero-Alloc Spatial-Hash Cloth Self-Collision (runs on final substep for speed & crisp folds)
       if (cons.selfCollision && s === substeps - 1 && !this.isSplitPanelTopology) {
         this.resolveSelfCollision(spParams.selfCollisionOffsetMm * 0.001 + ov.thicknessMm * 0.0005);
       }
@@ -2764,7 +2927,7 @@ export class ClothSimKernel {
           ? this.prevFrameCapsules
           : null;
       const subAlpha = (s + 1) / substeps;
-      // BVH-calibrated tapered anatomical capsules + patella knee spheres act as continuous CCD shield every substep
+      const invSubsteps = 1 / substeps;
       const skelClearance = hasBvhContacts ? collisionThickM : collisionThickM + 0.0055;
       const skelFit = skel?.bodyFitScale ?? 1.06;
       const pelvisX = skel?.pelvisCenter ? skel.pelvisCenter[0] : (skel?.hipsDelta[0] ?? 0);
@@ -2774,6 +2937,54 @@ export class ClothSimKernel {
       const chestZ = skel?.chestCenter ? skel.chestCenter[2] : pelvisZ;
       const hipsYawNow = skel?.hipsYawRad ?? 0;
       const chestYawNow = skel?.chestYawRad ?? hipsYawNow;
+      const cosHipsYaw = Math.cos(hipsYawNow);
+      const sinHipsYaw = Math.sin(hipsYawNow);
+      const cosNegHipsYaw = Math.cos(-hipsYawNow);
+      const sinNegHipsYaw = Math.sin(-hipsYawNow);
+      const yawDiff = chestYawNow - hipsYawNow;
+      const hasYawTwist = Math.abs(yawDiff) > 1e-4;
+      const hasRestOutDirs = this.restOutDirs.length >= nVerts * 2;
+      const isCape = this.resolveArchetype(this.config) === 'couture-cape';
+
+      // Precompute interpolated swept capsules + Y-AABB bounds ONCE per substep (eliminates ~20,000 redundant lerps/substep!)
+      let activeCapCount = 0;
+      if (skelCapsules) {
+        const capLim = Math.min(this.maxSubCaps, skelCapsules.length);
+        for (let c = 0; c < capLim; c++) {
+          const cap = skelCapsules[c];
+          if (cap.kind === 'arm' && !isCape) continue;
+          const pCap = prevCapsules ? prevCapsules[c] : null;
+          const ax = pCap ? pCap.ax + (cap.ax - pCap.ax) * subAlpha : cap.ax;
+          const ay = pCap ? pCap.ay + (cap.ay - pCap.ay) * subAlpha : cap.ay;
+          const az = pCap ? pCap.az + (cap.az - pCap.az) * subAlpha : cap.az;
+          const bx = pCap ? pCap.bx + (cap.bx - pCap.bx) * subAlpha : cap.bx;
+          const by = pCap ? pCap.by + (cap.by - pCap.by) * subAlpha : cap.by;
+          const bz = pCap ? pCap.bz + (cap.bz - pCap.bz) * subAlpha : cap.bz;
+          const abx = bx - ax;
+          const aby = by - ay;
+          const abz = bz - az;
+          const abLenSq = abx * abx + aby * aby + abz * abz;
+          const radA = cap.radius;
+          const radB = cap.radiusB ?? cap.radius;
+          const maxR = Math.max(radA, radB) + skelClearance + (cap.kind === 'leg' ? 0.022 : 0.016);
+
+          const k = activeCapCount++;
+          this.capAx[k] = ax;
+          this.capAy[k] = ay;
+          this.capAz[k] = az;
+          this.capAbx[k] = abx;
+          this.capAby[k] = aby;
+          this.capAbz[k] = abz;
+          this.capInvAbLenSq[k] = abLenSq > 1e-8 ? 1 / abLenSq : 0;
+          this.capRadA[k] = radA;
+          this.capRadDelta[k] = radB - radA;
+          this.capSubDx[k] = pCap ? ((cap.ax + cap.bx) - (pCap.ax + pCap.bx)) * 0.5 * invSubsteps : 0;
+          this.capSubDz[k] = pCap ? ((cap.az + cap.bz) - (pCap.az + pCap.bz)) * 0.5 * invSubsteps : 0;
+          this.capMinY[k] = (ay < by ? ay : by) - maxR;
+          this.capMaxY[k] = (ay > by ? ay : by) + maxR;
+          this.capKindCode[k] = cap.kind === 'leg' ? 1 : cap.kind === 'arm' ? 2 : 0;
+        }
+      }
 
       const resolveBvhContactForVertex = (
         i: number,
@@ -2793,13 +3004,11 @@ export class ClothSimKernel {
         let z = pos[i3 + 2];
 
         // Side-awareness guard: below waist, NEVER apply a stale/opposite-side BVH normal that pulls front cloth behind a knee
-        if (y < pelvisY + 0.14 && this.restOutDirs.length >= nVerts * 2) {
+        if (y < pelvisY + 0.14 && hasRestOutDirs) {
           const ox = this.restOutDirs[i * 2];
           const oz = this.restOutDirs[i * 2 + 1];
-          const cY = Math.cos(hipsYawNow);
-          const sY = Math.sin(hipsYawNow);
-          const liveOutX = ox * cY + oz * sY;
-          const liveOutZ = -ox * sY + oz * cY;
+          const liveOutX = ox * cosHipsYaw + oz * sinHipsYaw;
+          const liveOutZ = -ox * sinHipsYaw + oz * cosHipsYaw;
           if (nx * liveOutX + nz * liveOutZ < -0.15) {
             return false;
           }
@@ -2820,17 +3029,16 @@ export class ClothSimKernel {
           pos[i3 + 2] = z;
 
           if (applyFriction) {
-            // Coulomb stick-slip friction coupled to live moving skin displacement & fabric friction
-            const sdx = surfContacts[o + 6] / substeps;
-            const sdz = surfContacts[o + 7] / substeps;
+            const sdx = surfContacts[o + 6] * invSubsteps;
+            const sdz = surfContacts[o + 7] * invSubsteps;
             const rvx = (x - prev[i3]) - sdx;
             const rvy = y - prev[i3 + 1];
             const rvz = (z - prev[i3 + 2]) - sdz;
-            const slipSpeed = Math.hypot(rvx, rvz);
+            const slipSpeedSq = rvx * rvx + rvz * rvz;
             const staticThreshold = 0.0012 * (0.55 + effectiveFriction * 0.95);
             const slipRetain =
-              slipSpeed < staticThreshold
-                ? 0.08 // Static stick!
+              slipSpeedSq < staticThreshold * staticThreshold
+                ? 0.08
                 : wet > 0.1
                   ? frictionRetain * (1 - wet * 0.55)
                   : frictionRetain * 0.72;
@@ -2840,7 +3048,6 @@ export class ClothSimKernel {
           }
           return true;
         } else if (wet > 0.2 && signedDist < 0.026) {
-          // Wet-cloth capillary cling toward exact skin triangle
           const cling = (signedDist - bvhClearance) * wet * 0.06;
           pos[i3] = x - nx * cling;
           pos[i3 + 2] = z - nz * cling;
@@ -2849,7 +3056,6 @@ export class ClothSimKernel {
       };
 
       const resolveCoreEnvelopeForVertex = (i3: number, wet: number) => {
-        // NEVER apply the bloated legacy dress-form envelope when exact AvatarBodyProfile + BVH is active!
         if (this.avatarBodyProfile) return;
         let x = pos[i3];
         const y = pos[i3 + 1];
@@ -2867,9 +3073,8 @@ export class ClothSimKernel {
         const lz = z - envCz;
         const normSq = (lx * lx) / (envRx * envRx) + (lz * lz) / (envRz * envRz);
 
-        const yawHere = hipsYawNow + (chestYawNow - hipsYawNow) * upperBlend;
-        const cYaw = Math.cos(yawHere);
-        const sYaw = Math.sin(yawHere);
+        const cYaw = hasYawTwist ? Math.cos(hipsYawNow + yawDiff * upperBlend) : cosHipsYaw;
+        const sYaw = hasYawTwist ? Math.sin(hipsYawNow + yawDiff * upperBlend) : sinHipsYaw;
         const restX = this.restPositions[i3];
         const restZ = this.restPositions[i3 + 2];
         const rotRestX = restX * cYaw + restZ * sYaw;
@@ -2897,54 +3102,29 @@ export class ClothSimKernel {
       };
 
       const resolveSkeletonCapsulesForVertex = (i: number, i3: number, strictHardPush: boolean) => {
-        if (!skelCapsules) return;
+        if (activeCapCount === 0) return;
         let x = pos[i3];
         let py = pos[i3 + 1];
         let z = pos[i3 + 2];
-        const upperBlend = Math.max(0, Math.min(1, (py - (pelvisY + 0.08)) / 0.30));
-        const yawHere = hipsYawNow + (chestYawNow - hipsYawNow) * upperBlend;
-        const skelCosYaw = Math.cos(yawHere);
-        const skelSinYaw = Math.sin(yawHere);
+
         let outDirX = 0;
         let outDirZ = 1;
-        if (this.restOutDirs.length >= nVerts * 2) {
-          const ox = this.restOutDirs[i * 2];
-          const oz = this.restOutDirs[i * 2 + 1];
-          outDirX = ox * skelCosYaw + oz * skelSinYaw;
-          outDirZ = -ox * skelSinYaw + oz * skelCosYaw;
-        } else {
-          const restX = this.restPositions[i3];
-          const restZ = this.restPositions[i3 + 2];
-          const rotRestX = restX * skelCosYaw + restZ * skelSinYaw;
-          const rotRestZ = -restX * skelSinYaw + restZ * skelCosYaw;
-          const rotRestLen = Math.hypot(rotRestX, rotRestZ);
-          outDirX = rotRestLen > 1e-4 ? rotRestX / rotRestLen : 0;
-          outDirZ = rotRestLen > 1e-4 ? rotRestZ / rotRestLen : 1;
-        }
+        let outDirComputed = false;
 
-        const isCape = this.config ? this.resolveArchetype(this.config) === 'couture-cape' : false;
+        for (let c = 0; c < activeCapCount; c++) {
+          // Fast Y-AABB rejection skips ~75% of body capsules per vertex!
+          if (py < this.capMinY[c] || py > this.capMaxY[c]) continue;
 
-        for (let c = 0; c < skelCapsules.length; c++) {
-          const cap = skelCapsules[c];
-          if (cap.kind === 'arm' && !isCape) {
-            continue;
-          }
-          // Substep-interpolated swept capsule endpoints (true Continuous Collision Detection!)
-          const pCap = prevCapsules ? prevCapsules[c] : null;
-          const ax = pCap ? pCap.ax + (cap.ax - pCap.ax) * subAlpha : cap.ax;
-          const ay = pCap ? pCap.ay + (cap.ay - pCap.ay) * subAlpha : cap.ay;
-          const az = pCap ? pCap.az + (cap.az - pCap.az) * subAlpha : cap.az;
-          const bx = pCap ? pCap.bx + (cap.bx - pCap.bx) * subAlpha : cap.bx;
-          const by = pCap ? pCap.by + (cap.by - pCap.by) * subAlpha : cap.by;
-          const bz = pCap ? pCap.bz + (cap.bz - pCap.bz) * subAlpha : cap.bz;
-
-          const abx = bx - ax;
-          const aby = by - ay;
-          const abz = bz - az;
-          const abLenSq = abx * abx + aby * aby + abz * abz;
+          const ax = this.capAx[c];
+          const ay = this.capAy[c];
+          const az = this.capAz[c];
+          const abx = this.capAbx[c];
+          const aby = this.capAby[c];
+          const abz = this.capAbz[c];
+          const invAbLenSq = this.capInvAbLenSq[c];
           let t = 0;
-          if (abLenSq > 1e-8) {
-            t = ((x - ax) * abx + (py - ay) * aby + (z - az) * abz) / abLenSq;
+          if (invAbLenSq > 0) {
+            t = ((x - ax) * abx + (py - ay) * aby + (z - az) * abz) * invAbLenSq;
             if (t < 0) t = 0;
             else if (t > 1) t = 1;
           }
@@ -2955,23 +3135,44 @@ export class ClothSimKernel {
           const dy = py - qy;
           const dz = z - qz;
           const distSq = dx * dx + dy * dy + dz * dz;
-          const taperedRadius = cap.radius + ((cap.radiusB ?? cap.radius) - cap.radius) * t;
+          const taperedRadius = this.capRadA[c] + this.capRadDelta[c] * t;
           const minR = taperedRadius + skelClearance;
-          // IPC-inspired C² Cubic Barrier Contact Potential (dHat = 16mm) for smooth pre-contact gliding
-          const ipcBarrierDHat = cap.kind === 'leg' ? 0.018 : 0.013;
+          const kindCode = this.capKindCode[c];
+          const ipcBarrierDHat = kindCode === 1 ? 0.018 : 0.013;
           const barrierR = minR + ipcBarrierDHat;
 
-          // Compute substep linear velocity of contact point on this moving limb for kinematic carry
-          let capSubDx = 0;
-          let capSubDz = 0;
-          if (pCap) {
-            const pQx = pCap.ax + (pCap.bx - pCap.ax) * t;
-            const pQz = pCap.az + (pCap.bz - pCap.az) * t;
-            const cQx = cap.ax + (cap.bx - cap.ax) * t;
-            const cQz = cap.az + (cap.bz - cap.az) * t;
-            capSubDx = (cQx - pQx) / substeps;
-            capSubDz = (cQz - pQz) / substeps;
+          if (distSq >= barrierR * barrierR) continue;
+          if (strictHardPush && distSq >= minR * minR) continue;
+
+          // Lazy outward panel direction computation (only on actual contact/barrier proximity!)
+          if (!outDirComputed) {
+            outDirComputed = true;
+            let skelCosYaw = cosHipsYaw;
+            let skelSinYaw = sinHipsYaw;
+            if (hasYawTwist && py > pelvisY + 0.08) {
+              const upperBlend = Math.min(1, (py - (pelvisY + 0.08)) / 0.30);
+              const yawHere = hipsYawNow + yawDiff * upperBlend;
+              skelCosYaw = Math.cos(yawHere);
+              skelSinYaw = Math.sin(yawHere);
+            }
+            if (hasRestOutDirs) {
+              const ox = this.restOutDirs[i * 2];
+              const oz = this.restOutDirs[i * 2 + 1];
+              outDirX = ox * skelCosYaw + oz * skelSinYaw;
+              outDirZ = -ox * skelSinYaw + oz * skelCosYaw;
+            } else {
+              const restX = this.restPositions[i3];
+              const restZ = this.restPositions[i3 + 2];
+              const rotRestX = restX * skelCosYaw + restZ * skelSinYaw;
+              const rotRestZ = -restX * skelSinYaw + restZ * skelCosYaw;
+              const rotRestLen = Math.hypot(rotRestX, rotRestZ);
+              outDirX = rotRestLen > 1e-4 ? rotRestX / rotRestLen : 0;
+              outDirZ = rotRestLen > 1e-4 ? rotRestZ / rotRestLen : 1;
+            }
           }
+
+          const capSubDx = this.capSubDx[c];
+          const capSubDz = this.capSubDz[c];
 
           if (distSq < minR * minR) {
             const dist = Math.sqrt(Math.max(1e-10, distSq));
@@ -2980,8 +3181,7 @@ export class ClothSimKernel {
             let nz = dz / dist;
 
             const sideDot = nx * outDirX + nz * outDirZ;
-            if ((cap.kind === 'torso' || cap.kind === 'leg') && sideDot < 0.16) {
-              // Vertex crossed centerline of moving knee/thigh: push cleanly onto the cloth panel's TRUE outward side!
+            if (kindCode !== 2 && sideDot < 0.16) {
               if (strictHardPush || sideDot < -0.02) {
                 const pushR = minR + 0.003;
                 x = qx + outDirX * pushR;
@@ -2995,7 +3195,7 @@ export class ClothSimKernel {
               nx = nx * 0.18 + outDirX * 0.82;
               ny *= 0.18;
               nz = nz * 0.18 + outDirZ * 0.82;
-              const nLen = Math.hypot(nx, ny, nz);
+              const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
               if (nLen > 1e-5) {
                 nx /= nLen;
                 ny /= nLen;
@@ -3011,15 +3211,14 @@ export class ClothSimKernel {
             pos[i3 + 1] = py;
             pos[i3 + 2] = z;
 
-            // Impart moving-limb kinematic carry + fabric Coulomb friction so striding knee carries skirt forward!
             const relVx = (x - prev[i3]) - capSubDx;
             const relVz = (z - prev[i3 + 2]) - capSubDz;
             const damp = Math.max(0.22, frictionRetain * 0.65);
             prev[i3] = x - (capSubDx + relVx * damp);
             prev[i3 + 1] = py - (py - prev[i3 + 1]) * damp;
             prev[i3 + 2] = z - (capSubDz + relVz * damp);
-          } else if (!strictHardPush && distSq < barrierR * barrierR) {
-            // Smooth C² Cubic IPC Barrier Repulsion: cloth glides effortlessly ahead of an approaching knee/thigh!
+          } else {
+            // Smooth C² Cubic IPC Barrier Repulsion
             const dist = Math.sqrt(Math.max(1e-10, distSq));
             const u = 1 - (dist - minR) / ipcBarrierDHat;
             if (u > 0) {
@@ -3029,18 +3228,17 @@ export class ClothSimKernel {
               if (sideDot < 0.22) {
                 nx = nx * 0.35 + outDirX * 0.65;
                 nz = nz * 0.35 + outDirZ * 0.65;
-                const nLen = Math.hypot(nx, nz);
+                const nLen = Math.sqrt(nx * nx + nz * nz);
                 if (nLen > 1e-5) {
                   nx /= nLen;
                   nz /= nLen;
                 }
               }
-              const barrierPush = (cap.kind === 'leg' ? 0.0032 : 0.0018) * u * u * u;
+              const barrierPush = (kindCode === 1 ? 0.0032 : 0.0018) * u * u * u;
               x += nx * barrierPush;
               z += nz * barrierPush;
               pos[i3] = x;
               pos[i3 + 2] = z;
-              // Soft pre-contact velocity anticipation so the skirt swings naturally with the striding thigh
               prev[i3] -= capSubDx * (0.18 * u * u);
               prev[i3 + 2] -= capSubDz * (0.18 * u * u);
             }
@@ -3048,28 +3246,36 @@ export class ClothSimKernel {
         }
       };
 
-      // Chaos-Cloth Torso Backstop: prevents upper-back/glute vertices from ever collapsing past torso profile
+      // Zero-Alloc Chaos-Cloth Torso Backstop: prevents upper-back/glute vertices collapsing past torso profile
+      const prof = this.avatarBodyProfile;
+      const profMinY = prof ? prof.hipY - 0.1 : 0;
+      const profMaxY = prof ? prof.bustY + 0.14 : 0;
+      const profInvSpanY = prof ? 1 / Math.max(0.12, prof.bustY - prof.waistY) : 1;
+      const torsoBackstopClearance = bvhClearance * 0.92;
+
       const resolveTorsoBackstopForVertex = (i3: number) => {
-        if (!this.avatarBodyProfile || !skel) return;
-        const prof = this.avatarBodyProfile;
+        if (!prof || !skel) return;
         const py = pos[i3 + 1];
-        if (py < prof.hipY - 0.1 || py > prof.bustY + 0.14) return;
-        const upperBlend = Math.max(0, Math.min(1, (py - prof.waistY) / Math.max(0.12, prof.bustY - prof.waistY)));
+        if (py < profMinY || py > profMaxY) return;
+        const upperBlend = Math.max(0, Math.min(1, (py - prof.waistY) * profInvSpanY));
         const cx = pelvisX + (chestX - pelvisX) * upperBlend;
         const cz = pelvisZ + (chestZ - pelvisZ) * upperBlend;
         const lx = pos[i3] - cx;
         const lz = pos[i3 + 2] - cz;
-        const yawHere = hipsYawNow + (chestYawNow - hipsYawNow) * upperBlend;
-        const cY = Math.cos(-yawHere);
-        const sY = Math.sin(-yawHere);
+        let cY = cosNegHipsYaw;
+        let sY = sinNegHipsYaw;
+        if (hasYawTwist && upperBlend > 0) {
+          const negYaw = -(hipsYawNow + yawDiff * upperBlend);
+          cY = Math.cos(negYaw);
+          sY = Math.sin(negYaw);
+        }
         const localX = lx * cY + lz * sY;
         const localZ = -lx * sY + lz * cY;
         const theta = Math.atan2(localX, localZ);
-        const sample = sampleAvatarBodyProfile(prof, py, theta);
-        const minR = sample.radius + bvhClearance * 0.92;
-        const rNow = Math.hypot(lx, lz);
-        if (rNow < minR && rNow > 1e-5) {
-          const sc = minR / rNow;
+        const minR = sampleAvatarBodyProfileRadius(prof, py, theta) + torsoBackstopClearance;
+        const rSq = lx * lx + lz * lz;
+        if (rSq < minR * minR && rSq > 1e-10) {
+          const sc = minR / Math.sqrt(rSq);
           pos[i3] = cx + lx * sc;
           pos[i3 + 2] = cz + lz * sc;
           prev[i3] = pos[i3] - (pos[i3] - prev[i3]) * 0.45;
@@ -3094,12 +3300,12 @@ export class ClothSimKernel {
           if (hasBvhContacts) {
             resolveBvhContactForVertex(i, i3, wet, true);
           }
-          if (this.avatarBodyProfile) {
+          if (prof) {
             resolveTorsoBackstopForVertex(i3);
           } else {
             resolveCoreEnvelopeForVertex(i3, wet);
           }
-          if (skelCapsules) {
+          if (activeCapCount > 0) {
             resolveSkeletonCapsulesForVertex(i, i3, false);
           }
         } else {
@@ -3134,74 +3340,74 @@ export class ClothSimKernel {
         }
       }
 
-      // 3b. Substepped Structural Edge-Midpoint Leg Capsule Repulsion (prevents fast knees slicing cloth edges!)
-      if (skelCapsules && s === substeps - 1) {
-        const legCapsules = skelCapsules.filter(cap => cap.kind === 'leg');
-        if (legCapsules.length > 0) {
-          const edgeClearance = skelClearance + 0.004;
-          const cYawL = Math.cos(hipsYawNow);
-          const sYawL = Math.sin(hipsYawNow);
-          for (let e = 0; e < this.springs.length; e++) {
-            const sp = this.springs[e];
-            if (sp.severed || (sp.kind !== 'warp' && sp.kind !== 'weft' && sp.kind !== 'seam')) {
-              continue;
-            }
-            const wa = invM[sp.a];
-            const wb = invM[sp.b];
-            if (wa <= 0 && wb <= 0) continue;
-            const a3 = sp.a * 3;
-            const b3 = sp.b * 3;
-            const my = (pos[a3 + 1] + pos[b3 + 1]) * 0.5;
-            if (my > pelvisY + 0.04) continue;
-            const mx = (pos[a3] + pos[b3]) * 0.5;
-            const mz = (pos[a3 + 2] + pos[b3 + 2]) * 0.5;
+      // 3b. Substepped Structural Edge-Midpoint Leg Capsule Repulsion (SoA structural springs only!)
+      if (activeCapCount > 0 && s === substeps - 1) {
+        const edgeClearance = skelClearance + 0.004;
+        const nStruct = this.structuralSpringCount;
+        const structIdx = this.structuralSpringIndices;
+        for (let e = 0; e < nStruct; e++) {
+          const spIdx = structIdx[e];
+          const idxA = spA[spIdx];
+          const idxB = spB[spIdx];
+          const wa = invM[idxA];
+          const wb = invM[idxB];
+          if (wa <= 0 && wb <= 0) continue;
+          const a3 = idxA * 3;
+          const b3 = idxB * 3;
+          const my = (pos[a3 + 1] + pos[b3 + 1]) * 0.5;
+          if (my > pelvisY + 0.04) continue;
+          const mx = (pos[a3] + pos[b3]) * 0.5;
+          const mz = (pos[a3 + 2] + pos[b3 + 2]) * 0.5;
 
-            for (let c = 0; c < legCapsules.length; c++) {
-              const cap = legCapsules[c];
-              const abx = cap.bx - cap.ax;
-              const aby = cap.by - cap.ay;
-              const abz = cap.bz - cap.az;
-              const abLenSq = abx * abx + aby * aby + abz * abz;
-              let t = 0;
-              if (abLenSq > 1e-8) {
-                t = ((mx - cap.ax) * abx + (my - cap.ay) * aby + (mz - cap.az) * abz) / abLenSq;
-                if (t < 0) t = 0;
-                else if (t > 1) t = 1;
+          for (let c = 0; c < activeCapCount; c++) {
+            if (this.capKindCode[c] !== 1) continue;
+            if (my < this.capMinY[c] || my > this.capMaxY[c]) continue;
+            const ax = this.capAx[c];
+            const ay = this.capAy[c];
+            const az = this.capAz[c];
+            const abx = this.capAbx[c];
+            const aby = this.capAby[c];
+            const abz = this.capAbz[c];
+            const invAbLenSq = this.capInvAbLenSq[c];
+            let t = 0;
+            if (invAbLenSq > 0) {
+              t = ((mx - ax) * abx + (my - ay) * aby + (mz - az) * abz) * invAbLenSq;
+              if (t < 0) t = 0;
+              else if (t > 1) t = 1;
+            }
+            const qx = ax + abx * t;
+            const qy = ay + aby * t;
+            const qz = az + abz * t;
+            const dx = mx - qx;
+            const dy = my - qy;
+            const dz = mz - qz;
+            const distSq = dx * dx + dy * dy + dz * dz;
+            const minR = this.capRadA[c] + this.capRadDelta[c] * t + edgeClearance;
+            if (distSq < minR * minR) {
+              const dist = Math.sqrt(Math.max(1e-10, distSq));
+              let nx = dx / dist;
+              let nz = dz / dist;
+              if (hasRestOutDirs) {
+                const ox = (this.restOutDirs[idxA * 2] + this.restOutDirs[idxB * 2]) * 0.5;
+                const oz = (this.restOutDirs[idxA * 2 + 1] + this.restOutDirs[idxB * 2 + 1]) * 0.5;
+                const liveOutX = ox * cosHipsYaw + oz * sinHipsYaw;
+                const liveOutZ = -ox * sinHipsYaw + oz * cosHipsYaw;
+                const oLen = Math.sqrt(liveOutX * liveOutX + liveOutZ * liveOutZ);
+                if (oLen > 1e-4 && nx * liveOutX + nz * liveOutZ < 0.25) {
+                  nx = liveOutX / oLen;
+                  nz = liveOutZ / oLen;
+                }
               }
-              const qx = cap.ax + abx * t;
-              const qy = cap.ay + aby * t;
-              const qz = cap.az + abz * t;
-              const dx = mx - qx;
-              const dy = my - qy;
-              const dz = mz - qz;
-              const distSq = dx * dx + dy * dy + dz * dz;
-              const minR = cap.radius + ((cap.radiusB ?? cap.radius) - cap.radius) * t + edgeClearance;
-              if (distSq < minR * minR) {
-                const dist = Math.sqrt(Math.max(1e-10, distSq));
-                let nx = dx / dist;
-                let nz = dz / dist;
-                if (this.restOutDirs.length >= nVerts * 2) {
-                  const ox = (this.restOutDirs[sp.a * 2] + this.restOutDirs[sp.b * 2]) * 0.5;
-                  const oz = (this.restOutDirs[sp.a * 2 + 1] + this.restOutDirs[sp.b * 2 + 1]) * 0.5;
-                  const liveOutX = ox * cYawL + oz * sYawL;
-                  const liveOutZ = -ox * sYawL + oz * cYawL;
-                  const oLen = Math.hypot(liveOutX, liveOutZ);
-                  if (oLen > 1e-4 && nx * liveOutX + nz * liveOutZ < 0.25) {
-                    nx = liveOutX / oLen;
-                    nz = liveOutZ / oLen;
-                  }
-                }
-                const lift = minR - dist;
-                const lx = nx * lift;
-                const lz = nz * lift;
-                if (wa > 0) {
-                  pos[a3] += lx;
-                  pos[a3 + 2] += lz;
-                }
-                if (wb > 0) {
-                  pos[b3] += lx;
-                  pos[b3 + 2] += lz;
-                }
+              const lift = minR - dist;
+              const lx = nx * lift;
+              const lz = nz * lift;
+              if (wa > 0) {
+                pos[a3] += lx;
+                pos[a3 + 2] += lz;
+              }
+              if (wb > 0) {
+                pos[b3] += lx;
+                pos[b3 + 2] += lz;
               }
             }
           }
@@ -3209,23 +3415,36 @@ export class ClothSimKernel {
       }
 
       // 3c. Post-collision fabric-aware strain limiter + strict zero-poke-through barrier
-      if (hasBvhContacts || skelCapsules) {
-        for (let pass = 0; pass < 3; pass++) {
-          for (let c = 0; c < this.springs.length; c++) {
-            const sp = this.springs[c];
-            if (sp.severed || (sp.kind !== 'warp' && sp.kind !== 'weft' && sp.kind !== 'seam')) continue;
-            const wa = invM[sp.a];
-            const wb = invM[sp.b];
+      // Runs 1 crisp pass on the midpoint substep + 2 strict passes on the final substep (eliminates 24x redundant inner passes!)
+      const postPasses =
+        hasBvhContacts || skelCapsules
+          ? s === substeps - 1
+            ? 2
+            : s === (substeps >> 1)
+              ? 1
+              : 0
+          : 0;
+      if (postPasses > 0) {
+        const nStruct = this.structuralSpringCount;
+        const structIdx = this.structuralSpringIndices;
+        for (let pass = 0; pass < postPasses; pass++) {
+          for (let e = 0; e < nStruct; e++) {
+            const spIdx = structIdx[e];
+            const idxA = spA[spIdx];
+            const idxB = spB[spIdx];
+            const wa = invM[idxA];
+            const wb = invM[idxB];
             const wSum = wa + wb;
             if (wSum <= 0) continue;
-            const a3 = sp.a * 3;
-            const b3 = sp.b * 3;
+            const a3 = idxA * 3;
+            const b3 = idxB * 3;
             const dx = pos[b3] - pos[a3];
             const dy = pos[b3 + 1] - pos[a3 + 1];
             const dz = pos[b3 + 2] - pos[a3 + 2];
-            const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            const maxLen = sp.restLength * maxFabricStretch;
-            if (dist <= maxLen || dist < 1e-6) continue;
+            const distSq = dx * dx + dy * dy + dz * dz;
+            const maxLen = spRest[spIdx] * maxFabricStretch;
+            if (distSq <= maxLen * maxLen || distSq < 1e-12) continue;
+            const dist = Math.sqrt(distSq);
             const lambda = ((dist - maxLen) / wSum) * 0.68;
             const invDist = 1 / dist;
             const cx = dx * invDist * lambda;
@@ -3245,10 +3464,10 @@ export class ClothSimKernel {
           for (let i = 0; i < nVerts; i++) {
             if (invM[i] > 0) {
               const i3 = i * 3;
-              if (skelCapsules) {
+              if (activeCapCount > 0) {
                 resolveSkeletonCapsulesForVertex(i, i3, true);
               }
-              if (this.avatarBodyProfile) {
+              if (prof) {
                 resolveTorsoBackstopForVertex(i3);
               } else {
                 resolveCoreEnvelopeForVertex(i3, 0);
@@ -3275,56 +3494,83 @@ export class ClothSimKernel {
 
     this.iterationCount += 1;
     this.recomputeNormals();
-    this.computeFitFieldMaps();
+    this.computeFitFieldMaps(true);
 
     const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     return this.buildFrameOutput(false, t1 - t0);
   }
 
   /**
-   * Lightweight grid-bucket spatial hash cloth self-collision repulsion (Müller Ten-Minute-Physics).
-   * Prevents adjacent folds or ruched layers from collapsing through one another.
+   * Zero-allocation Müller Ten-Minute-Physics counting-sort spatial hash cloth self-collision.
+   * Uses reusable flat Int32Arrays (no Map or array allocations per frame).
    */
   private resolveSelfCollision(minDist: number): void {
     const pos = this.positions;
     const invM = this.invMass;
     const nVerts = pos.length / 3;
+    if (nVerts < 2) return;
     const cellSize = minDist * 1.35;
     const invCell = 1 / cellSize;
     const minDistSq = minDist * minDist;
-    const buckets = new Map<number, number[]>();
+    const tableSize = this.hashTableSize;
+    const tableMask = tableSize - 1;
 
-    const hashKey = (gx: number, gy: number, gz: number) =>
-      ((gx * 73856093) ^ (gy * 19349663) ^ (gz * 83492791)) | 0;
+    if (this.hashCellEntries.length < nVerts) {
+      this.hashCellEntries = new Int32Array(nVerts);
+      this.hashVertKeys = new Int32Array(nVerts);
+    }
 
+    const cellCount = this.hashCellCount;
+    const cellStart = this.hashCellStart;
+    const cellFill = this.hashCellFill;
+    const entries = this.hashCellEntries;
+    const vertKeys = this.hashVertKeys;
+
+    cellCount.fill(0);
+
+    // Pass 1: count vertices per hashed cell
     for (let i = 0; i < nVerts; i++) {
-      if (invM[i] <= 0) continue;
+      if (invM[i] <= 0) {
+        vertKeys[i] = -1;
+        continue;
+      }
       const i3 = i * 3;
       const gx = Math.floor(pos[i3] * invCell);
       const gy = Math.floor(pos[i3 + 1] * invCell);
       const gz = Math.floor(pos[i3 + 2] * invCell);
-      const key = hashKey(gx, gy, gz);
-      let list = buckets.get(key);
-      if (!list) {
-        list = [];
-        buckets.set(key, list);
-      }
-      if (list.length < 10) {
-        list.push(i);
-      }
+      const key = ((gx * 73856093) ^ (gy * 19349663) ^ (gz * 83492791)) & tableMask;
+      vertKeys[i] = key;
+      cellCount[key] += 1;
     }
 
+    // Pass 2: prefix sum to compute compact cell ranges
+    let offset = 0;
+    for (let h = 0; h < tableSize; h++) {
+      cellStart[h] = offset;
+      cellFill[h] = offset;
+      offset += cellCount[h];
+    }
+
+    // Pass 3: scatter vertex indices into contiguous cell spans
+    for (let i = 0; i < nVerts; i++) {
+      const key = vertKeys[i];
+      if (key < 0) continue;
+      entries[cellFill[key]++] = i;
+    }
+
+    // Pass 4: resolve pairwise repulsion inside non-empty cells (capped at 10 per cell)
     const cols = this.gridCols;
-    for (const list of buckets.values()) {
-      const len = list.length;
-      if (len < 2) continue;
+    for (let h = 0; h < tableSize; h++) {
+      const cnt = cellCount[h];
+      if (cnt < 2) continue;
+      const start = cellStart[h];
+      const len = cnt > 10 ? 10 : cnt;
       for (let aIdx = 0; aIdx < len; aIdx++) {
-        const a = list[aIdx];
+        const a = entries[start + aIdx];
         const a3 = a * 3;
         for (let bIdx = aIdx + 1; bIdx < len; bIdx++) {
-          const b = list[bIdx];
-          // Skip immediate grid neighbors (handled by structural/shear springs)
-          const diffIdx = Math.abs(a - b);
+          const b = entries[start + bIdx];
+          const diffIdx = a > b ? a - b : b - a;
           if (diffIdx <= 2 || Math.abs(diffIdx - cols) <= 2) continue;
 
           const b3 = b * 3;
@@ -3334,7 +3580,7 @@ export class ClothSimKernel {
           const distSq = dx * dx + dy * dy + dz * dz;
           if (distSq < minDistSq && distSq > 1e-9) {
             const dist = Math.sqrt(distSq);
-            const push = (minDist - dist) * 0.35 / dist;
+            const push = ((minDist - dist) * 0.35) / dist;
             const px = dx * push;
             const py = dy * push;
             const pz = dz * push;
@@ -4071,6 +4317,7 @@ export class ClothSimKernel {
     }
 
     if (modified) {
+      this.soaDirty = true;
       this.rebuildActiveIndicesFromCutMask();
     }
   }
@@ -4344,8 +4591,11 @@ export class ClothSimKernel {
     }
   }
 
-  private computeFitFieldMaps(): void {
+  private computeFitFieldMaps(fromStep = false): void {
     if (!this.config || !this.fabric) return;
+    if (!fromStep || this.soaDirty) {
+      this.syncSoABuffers();
+    }
     const pos = this.positions;
     const nVerts = pos.length / 3;
     const measurements = this.config.measurements;
@@ -4356,28 +4606,42 @@ export class ClothSimKernel {
 
     this.strainMap.fill(0);
     this.stressMap.fill(0);
-    const counts = new Uint16Array(nVerts);
+    if (this.fitCounts.length !== nVerts) {
+      this.fitCounts = new Uint16Array(nVerts);
+    } else {
+      this.fitCounts.fill(0);
+    }
+    const counts = this.fitCounts;
+    const nStruct = this.structuralSpringCount;
+    const structIdx = this.structuralSpringIndices;
+    const spA = this.springA;
+    const spB = this.springB;
+    const spBaseRest = this.springBaseRest;
+    const spFlags = this.springFlags;
+    const invThick320 = 1 / (thicknessM * 320);
 
-    for (let c = 0; c < this.springs.length; c++) {
-      const sp = this.springs[c];
-      if (sp.severed || (sp.kind !== 'warp' && sp.kind !== 'weft' && sp.kind !== 'seam')) continue;
-      const a3 = sp.a * 3;
-      const b3 = sp.b * 3;
+    for (let e = 0; e < nStruct; e++) {
+      const spIdx = structIdx[e];
+      const idxA = spA[spIdx];
+      const idxB = spB[spIdx];
+      const a3 = idxA * 3;
+      const b3 = idxB * 3;
       const dx = pos[b3] - pos[a3];
       const dy = pos[b3 + 1] - pos[a3 + 1];
       const dz = pos[b3 + 2] - pos[a3 + 2];
       const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      const strainRatio = Math.abs(dist - sp.baseRestLength) / Math.max(1e-5, sp.baseRestLength);
+      const baseLen = spBaseRest[spIdx];
+      const strainRatio = Math.abs(dist - baseLen) / (baseLen > 1e-5 ? baseLen : 1e-5);
       const strainPct = strainRatio * 100;
-      const modulus = sp.kind === 'weft' ? weftMod : warpMod;
-      const stressKpa = Math.min(100, (strainRatio * modulus) / (thicknessM * 320));
+      const modulus = (spFlags[spIdx] & 2) !== 0 ? weftMod : warpMod;
+      const stressKpa = Math.min(100, strainRatio * modulus * invThick320);
 
-      this.strainMap[sp.a] += strainPct;
-      this.strainMap[sp.b] += strainPct;
-      this.stressMap[sp.a] += stressKpa;
-      this.stressMap[sp.b] += stressKpa;
-      counts[sp.a] += 1;
-      counts[sp.b] += 1;
+      this.strainMap[idxA] += strainPct;
+      this.strainMap[idxB] += strainPct;
+      this.stressMap[idxA] += stressKpa;
+      this.stressMap[idxB] += stressKpa;
+      counts[idxA] += 1;
+      counts[idxB] += 1;
     }
 
     const skel = this.skeletonColliders;

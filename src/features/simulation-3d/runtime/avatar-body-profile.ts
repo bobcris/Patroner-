@@ -70,6 +70,49 @@ export function sampleAvatarBodyProfile(
 }
 
 /**
+ * Zero-allocation variant of `sampleAvatarBodyProfile` returning only the interpolated
+ * radial distance at `(y, theta)` for hot per-substep XPBD collision backstop loops.
+ */
+export function sampleAvatarBodyProfileRadius(
+  profile: AvatarBodyProfile,
+  y: number,
+  theta: number
+): number {
+  const S = profile.sliceCount;
+  const A = profile.angleCount;
+  if (S < 2 || A < 4) return 0.12;
+
+  const ySpan = profile.yMax - profile.yMin;
+  const invSpan = ySpan > 1e-4 ? (S - 1) / ySpan : 0;
+  let sFloat = (y - profile.yMin) * invSpan;
+  if (sFloat < 0) sFloat = 0;
+  else if (sFloat > S - 1) sFloat = S - 1;
+  let s0 = sFloat | 0;
+  if (s0 > S - 2) s0 = S - 2;
+  const fs = sFloat - s0;
+
+  let normTheta = theta % TWO_PI;
+  if (normTheta < 0) normTheta += TWO_PI;
+  const aFloat = (normTheta / TWO_PI) * A;
+  const a0 = (aFloat | 0) % A;
+  const a1 = a0 + 1 < A ? a0 + 1 : 0;
+  const fa = aFloat - (aFloat | 0);
+
+  const row0 = s0 * A;
+  const row1 = row0 + A;
+  const radii = profile.radii;
+
+  const r00 = radii[row0 + a0];
+  const r01 = radii[row0 + a1];
+  const r10 = radii[row1 + a0];
+  const r11 = radii[row1 + a1];
+
+  const r0 = r00 + (r01 - r00) * fa;
+  const r1 = r10 + (r11 - r10) * fa;
+  return r0 + (r1 - r0) * fs;
+}
+
+/**
  * Evaluates a world-space point (x, y, z) on the scanned avatar's exact body contour
  * plus an optional outward radial ease offset `easeM` (meters).
  */

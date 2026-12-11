@@ -92,7 +92,8 @@ import {
   DEFAULT_CLOTH_SOLVER_PARAMS,
   clampClothSolverParams,
   computeRollingFps,
-  gravityPresetToGravityY
+  gravityPresetToGravityY,
+  resolveLockstepSyncState
 } from './sim-params-math';
 import { WorkerClothSolverAdapter } from './WorkerClothSolverAdapter';
 
@@ -506,7 +507,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const [simFps, setSimFps] = useState(0);
   const [renderFps, setRenderFps] = useState(0);
   const [renderFrameMs, setRenderFrameMs] = useState(0);
-  const [latestFrame, setLatestFrame] = useState<SimulationFrameOutput | null>(null);
+  const [latestFrame, setLatestFrameState] = useState<SimulationFrameOutput | null>(null);
+  const latestFrameRef = useRef<SimulationFrameOutput | null>(null);
+  const lastHudMetricsSyncMsRef = useRef<number>(0);
+  const setLatestFrame = useCallback((frame: SimulationFrameOutput | null) => {
+    latestFrameRef.current = frame;
+    setLatestFrameState(frame);
+  }, []);
   const fps = renderFps > 0 ? renderFps : simFps;
 
   const selectedFabric = useMemo<EnhancedFabricProperty>(() => {
@@ -760,15 +767,16 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       };
       setPhysicsOverride(nextOv);
       solverRef.current?.updateFabric(next, nextOv);
-      if (rendererRef.current && latestFrame) {
-        rendererRef.current.updateGarmentMesh(latestFrame, next, {
+      const curFrame = latestFrameRef.current;
+      if (rendererRef.current && curFrame) {
+        rendererRef.current.updateGarmentMesh(curFrame, next, {
           ...appearanceRef.current,
           colorwayHex: null,
           printFinish: 'solid'
         });
       }
     },
-    [latestFrame, physicsOverride]
+    [physicsOverride]
   );
 
   const updatePhysicsOverride = useCallback(
@@ -776,8 +784,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setPhysicsOverride(prev => {
         const next = { ...prev, ...patch };
         solverRef.current?.updateFabric(selectedFabric, next);
-        if (rendererRef.current && latestFrame) {
-          rendererRef.current.updateGarmentMesh(latestFrame, selectedFabric, {
+        const curFrame = latestFrameRef.current;
+        if (rendererRef.current && curFrame) {
+          rendererRef.current.updateGarmentMesh(curFrame, selectedFabric, {
             ...appearanceRef.current,
             colorwayHex: next.colorwayHex,
             printFinish: next.printFinish,
@@ -788,15 +797,16 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         return next;
       });
     },
-    [selectedFabric, latestFrame]
+    [selectedFabric]
   );
 
   const resetPhysicsOverride = useCallback(() => {
     const fresh = { ...DEFAULT_FABRIC_PHYSICS_OVERRIDE };
     setPhysicsOverride(fresh);
     solverRef.current?.updateFabric(selectedFabric, fresh);
-    if (rendererRef.current && latestFrame) {
-      rendererRef.current.updateGarmentMesh(latestFrame, selectedFabric, {
+    const curFrame = latestFrameRef.current;
+    if (rendererRef.current && curFrame) {
+      rendererRef.current.updateGarmentMesh(curFrame, selectedFabric, {
         ...appearanceRef.current,
         colorwayHex: null,
         printFinish: 'solid',
@@ -804,7 +814,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         thicknessMm: fresh.thicknessMm
       });
     }
-  }, [selectedFabric, latestFrame]);
+  }, [selectedFabric]);
 
   const updateConstruction = useCallback((patch: Partial<GarmentConstructionOverride>) => {
     setConstruction(prev => {
@@ -860,16 +870,28 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     const revId = activeRevisionRef.current;
     stepInFlightRef.current = true;
     const now = performance.now();
-    const dtSec =
-      lastStepTimestampRef.current > 0
-        ? Math.min(0.024, Math.max(0.008, (now - lastStepTimestampRef.current) / 1000))
-        : 1 / 60;
+    const rawElapsedMs =
+      lastStepTimestampRef.current > 0 ? now - lastStepTimestampRef.current : 16.67;
+    const dtSec = resolveLockstepSyncState({
+      simLockstepActive: true,
+      riggedAvatarActive: riggedAvatarPresetRef.current !== 'dress-form',
+      avatarMotionPlaying: true,
+      turntableEnabled: false,
+      rawElapsedMs
+    }).stepDtSec;
     lastStepTimestampRef.current = now;
+
+    // ZERO-LAG LOCKSTEP SYNC: advance rigged avatar by exact dtSec BEFORE extracting
+    // BVH skin contacts & capsules so avatar(t+dt) and cloth(t+dt) match on the exact same frame!
+    const activeRenderer = rendererRef.current;
+    if (activeRenderer && riggedAvatarPresetRef.current !== 'dress-form') {
+      activeRenderer.advanceAvatarForSimStep(dtSec);
+    }
 
     // Stream exact live three-mesh-bvh surface contacts, calibrated tapered capsules,
     // inertial pelvis frame delta, AND closed-loop BVH-corrected vertex positions into Worker
     const rawSkel =
-      rendererRef.current?.getSkeletonColliderFrame(
+      activeRenderer?.getSkeletonColliderFrame(
         latestPositionsRef.current,
         activeOutwardDirsRef.current
       ) ?? null;
@@ -911,15 +933,19 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         }
       }
       latestPositionsRef.current = frame.positions;
+      latestFrameRef.current = frame;
 
       const tDone = performance.now();
       frameSamplesRef.current.push(tDone);
       while (frameSamplesRef.current.length > 0 && tDone - frameSamplesRef.current[0] > 1000) {
         frameSamplesRef.current.shift();
       }
-      setSimFps(computeRollingFps(frameSamplesRef.current, tDone, 1000).fps);
-      setLatestFrame(frame);
-      setMetrics(frame.metrics);
+      // Throttle React HUD state updates to ~6Hz instead of 60Hz to eliminate root-context re-render stalls!
+      if (tDone - lastHudMetricsSyncMsRef.current >= 160) {
+        lastHudMetricsSyncMsRef.current = tDone;
+        setSimFps(computeRollingFps(frameSamplesRef.current, tDone, 1000).fps);
+        setMetrics(frame.metrics);
+      }
 
       if (renderer) {
         renderer.updateGarmentMesh(frame, selectedFabricRef.current, appearanceRef.current);
@@ -932,18 +958,23 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         window.requestAnimationFrame(() => scheduleNextStepRef.current());
       }
     });
-  }, [selectedFabric]);
+  }, []);
 
   const setIsRunning = useCallback(
     (running: boolean) => {
       isRunningRef.current = running;
       setIsRunningState(running);
+      rendererRef.current?.setSimLockstepActive(running);
       if (running) {
         lastStepTimestampRef.current = performance.now();
         scheduleNextStep();
       } else {
         frameSamplesRef.current.length = 0;
         setSimFps(0);
+        if (latestFrameRef.current) {
+          setLatestFrameState(latestFrameRef.current);
+          setMetrics(latestFrameRef.current.metrics);
+        }
       }
     },
     [scheduleNextStep]
@@ -1114,29 +1145,31 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     setStrengthenActive(prev => {
       const next = !prev;
       solverRef.current?.setStrengthen(next);
-      if (rendererRef.current && latestFrame) {
-        rendererRef.current.updateGarmentMesh(latestFrame, selectedFabric, {
+      const curFrame = latestFrameRef.current;
+      if (rendererRef.current && curFrame) {
+        rendererRef.current.updateGarmentMesh(curFrame, selectedFabric, {
           ...appearanceRef.current,
           strengthenActive: next
         });
       }
       return next;
     });
-  }, [latestFrame, selectedFabric]);
+  }, [selectedFabric]);
 
   const toggleFrozen = useCallback(() => {
     setFrozenActive(prev => {
       const next = !prev;
       solverRef.current?.setFrozen(next);
-      if (rendererRef.current && latestFrame) {
-        rendererRef.current.updateGarmentMesh(latestFrame, selectedFabric, {
+      const curFrame = latestFrameRef.current;
+      if (rendererRef.current && curFrame) {
+        rendererRef.current.updateGarmentMesh(curFrame, selectedFabric, {
           ...appearanceRef.current,
           frozenActive: next
         });
       }
       return next;
     });
-  }, [latestFrame, selectedFabric]);
+  }, [selectedFabric]);
 
   const updateAvatarMorph = useCallback((patch: Partial<AvatarMorphOverride>) => {
     setAvatarMorph(prev => ({ ...prev, ...patch }));
@@ -1408,7 +1441,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         };
         const next = [...prev, nextTack];
         solverRef.current?.setTacks(next);
-        rendererRef.current?.setTacks(next, latestFrame?.positions);
+        rendererRef.current?.setTacks(next, latestFrameRef.current?.positions);
         setMetrics(m => ({ ...m, activeTackCount: next.length }));
         return next;
       });
@@ -1416,7 +1449,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         setIsRunning(true);
       }
     },
-    [pendingTackVertex, latestFrame?.positions, setIsRunning]
+    [pendingTackVertex, setIsRunning]
   );
 
   const removeTack = useCallback(
@@ -1424,12 +1457,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setTacks(prev => {
         const next = prev.filter(t => t.id !== tackId);
         solverRef.current?.setTacks(next);
-        rendererRef.current?.setTacks(next, latestFrame?.positions);
+        rendererRef.current?.setTacks(next, latestFrameRef.current?.positions);
         setMetrics(m => ({ ...m, activeTackCount: next.length }));
         return next;
       });
     },
-    [latestFrame?.positions]
+    []
   );
 
   const clearTacks = useCallback(() => {
@@ -1452,16 +1485,20 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           label: `${activeTrimKind} #${prev.length + 1}`
         };
         const next = [...prev, nextTrim];
-        rendererRef.current?.setTrims(next, latestFrame?.positions, latestFrame?.normals);
+        rendererRef.current?.setTrims(
+          next,
+          latestFrameRef.current?.positions,
+          latestFrameRef.current?.normals
+        );
         return next;
       });
     },
-    [activeTrimKind, latestFrame?.positions, latestFrame?.normals]
+    [activeTrimKind]
   );
 
   const placeAutoTrimRow = useCallback(
     (kind: 'button-placket' | 'waist-studs') => {
-      const pos = latestFrame?.positions;
+      const pos = latestFrameRef.current?.positions;
       if (!pos || pos.length < 30) return;
       const nVerts = pos.length / 3;
       let minY = Infinity;
@@ -1535,11 +1572,15 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           label: `${kind === 'button-placket' ? 'Placket' : 'Waist Stud'} #${idx + 1}`
         }));
         const next = [...prev, ...added];
-        rendererRef.current?.setTrims(next, latestFrame?.positions, latestFrame?.normals);
+        rendererRef.current?.setTrims(
+          next,
+          latestFrameRef.current?.positions,
+          latestFrameRef.current?.normals
+        );
         return next;
       });
     },
-    [activeTrimKind, latestFrame?.positions, latestFrame?.normals]
+    [activeTrimKind]
   );
 
   const clearTrims = useCallback(() => {
@@ -1559,8 +1600,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       }
       const vA = pendingMeasureVertex;
       setPendingMeasureVertex(null);
-      const lengthCm = latestFrame
-        ? computeSurfaceArcDistanceCm(latestFrame.positions, vA, vertexIndex)
+      const curFrame = latestFrameRef.current;
+      const lengthCm = curFrame
+        ? computeSurfaceArcDistanceCm(curFrame.positions, vA, vertexIndex)
         : 0;
       setTapeMeasures(prev => {
         const nextMeasure: SurfaceTapeMeasure = {
@@ -1571,11 +1613,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           label: `${lengthCm.toFixed(1)} cm`
         };
         const next = [...prev, nextMeasure];
-        rendererRef.current?.setTapeMeasures(next, latestFrame?.positions);
+        rendererRef.current?.setTapeMeasures(next, latestFrameRef.current?.positions);
         return next;
       });
     },
-    [pendingMeasureVertex, latestFrame]
+    [pendingMeasureVertex]
   );
 
   const clearTapeMeasures = useCallback(() => {
@@ -1882,11 +1924,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       };
       setChalkStrokes(prev => {
         const next = [...prev, stroke];
-        rendererRef.current?.setChalkStrokes(next, latestFrame?.positions);
+        rendererRef.current?.setChalkStrokes(next, latestFrameRef.current?.positions);
         return next;
       });
     },
-    [chalkColorHex, latestFrame?.positions]
+    [chalkColorHex]
   );
 
   const cutAlongChalk = useCallback(() => {
@@ -2154,6 +2196,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         }
       }
 
+      renderer.setSimLockstepActive(isRunningRef.current);
       renderer.updateAvatarMeasurements(effectiveMeasurements, poseId, avatarStyle);
       renderer.setSceneVisibility(sceneVisibility);
       renderer.setVisualizationMode(visualizationMode);
@@ -2161,13 +2204,14 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       renderer.setTurntableEnabled(turntableEnabled);
       renderer.setWindVisual(wind);
       renderer.setPins(pins);
-      renderer.setTacks(tacks, latestFrame?.positions);
-      renderer.setTrims(trims, latestFrame?.positions, latestFrame?.normals);
-      renderer.setTapeMeasures(tapeMeasures, latestFrame?.positions);
-      renderer.setChalkStrokes(chalkStrokes, latestFrame?.positions);
+      const curFrame = latestFrameRef.current;
+      renderer.setTacks(tacks, curFrame?.positions);
+      renderer.setTrims(trims, curFrame?.positions, curFrame?.normals);
+      renderer.setTapeMeasures(tapeMeasures, curFrame?.positions);
+      renderer.setChalkStrokes(chalkStrokes, curFrame?.positions);
       renderer.setCinchBelts(cinchBelts, effectiveMeasurements);
-      if (latestFrame) {
-        renderer.updateGarmentMesh(latestFrame, selectedFabric, appearanceRef.current);
+      if (curFrame) {
+        renderer.updateGarmentMesh(curFrame, selectedFabric, appearanceRef.current);
       } else {
         void initializeSolverForCurrentState();
       }
@@ -2187,7 +2231,6 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       tapeMeasures,
       chalkStrokes,
       cinchBelts,
-      latestFrame,
       selectedFabric,
       initializeSolverForCurrentState,
       riggedAvatarPreset,

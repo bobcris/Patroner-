@@ -189,3 +189,43 @@ export function computeRollingFps(
   const band: RollingFpsStats['band'] = fps >= 30 ? 'good' : fps >= 15 ? 'warn' : 'low';
   return { fps, avgFrameMs, band };
 }
+
+export interface LockstepTickDecision {
+  /** Whether requestRender() should advance the avatar animation independently */
+  readonly rendererAdvancesAvatar: boolean;
+  /** Whether requestRender() should keep a competing continuous rAF loop alive for avatar motion */
+  readonly rendererNeedsAvatarLoop: boolean;
+  /** Clamped simulation & lockstep avatar delta time in seconds */
+  readonly stepDtSec: number;
+}
+
+/**
+ * Pure lockstep synchronization coordinator between the 3D avatar skeleton animation
+ * and the XPBD cloth solver.
+ *
+ * When cloth simulation is actively running (`simLockstepActive = true`), the cloth
+ * simulation step owns avatar pose advancement so the skeleton and cloth mesh are ALWAYS
+ * evaluated at the exact same timestamp `t + dt` with zero animation-to-cloth collision lag.
+ */
+export function resolveLockstepSyncState(params: {
+  readonly simLockstepActive: boolean;
+  readonly riggedAvatarActive: boolean;
+  readonly avatarMotionPlaying: boolean;
+  readonly turntableEnabled: boolean;
+  readonly rawElapsedMs: number;
+}): LockstepTickDecision {
+  const rendererAdvancesAvatar = params.riggedAvatarActive && !params.simLockstepActive;
+  const rendererNeedsAvatarLoop =
+    params.turntableEnabled ||
+    (params.riggedAvatarActive && params.avatarMotionPlaying && !params.simLockstepActive);
+  const rawSec = Number.isFinite(params.rawElapsedMs) && params.rawElapsedMs > 0
+    ? params.rawElapsedMs / 1000
+    : 1 / 60;
+  // Cap single-step dt at 25ms (40Hz minimum physics step) so sudden tab switches never tunnel cloth
+  const stepDtSec = Math.min(0.025, Math.max(0.008, rawSec));
+  return {
+    rendererAdvancesAvatar,
+    rendererNeedsAvatarLoop,
+    stepDtSec
+  };
+}

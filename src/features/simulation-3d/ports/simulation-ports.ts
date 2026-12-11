@@ -884,6 +884,10 @@ export interface RendererPort {
   setAvatarStudioFinish(finish: AvatarStudioFinishId): void;
   setAvatarJointOverrides(joints: AvatarRigJointOverrides): void;
   setAvatarMotionTimeCallback(cb: ((normTime: number) => void) | null): void;
+  /** Locks avatar animation advancement to the cloth simulation step to eliminate animation-vs-cloth lag. */
+  setSimLockstepActive(active: boolean): void;
+  /** Advances the rigged avatar skeleton by exact `dtSec` right before extracting colliders for a cloth step. */
+  advanceAvatarForSimStep(dtSec: number): void;
   getSkeletonColliderFrame(
     clothPositions?: Float32Array | null,
     outwardDirs?: Float32Array | null

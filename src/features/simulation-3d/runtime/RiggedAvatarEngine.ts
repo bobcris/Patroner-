@@ -1390,7 +1390,7 @@ export class RiggedAvatarEngine {
       if (clothPositions && clothPositions.length > 0) {
         surfaceContacts = this.surfaceBvh.extractClothSurfaceContacts(
           clothPositions,
-          0.14,
+          0.095,
           outwardDirs,
           hipsYaw
         );
