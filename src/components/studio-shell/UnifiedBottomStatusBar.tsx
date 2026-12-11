@@ -124,8 +124,10 @@ export const UnifiedBottomStatusBar: React.FC<UnifiedBottomStatusBarProps> = Rea
               <span>{simulationTelemetry?.backendLabel ?? 'Three.js WebGL2'}</span>
               <span className="text-neutral-300" aria-hidden="true">·</span>
               <span>{simulationTelemetry?.isRunning ? 'Drape Active' : 'Paused'}</span>
-              <span className="text-neutral-300 hidden sm:inline" aria-hidden="true">·</span>
-              <span className="hidden sm:inline">{simulationTelemetry?.fps ?? 0} fps</span>
+              <span className="text-neutral-300" aria-hidden="true">·</span>
+              <span data-testid="status-bar-fps" className="font-semibold">
+                {simulationTelemetry?.fps ?? 0} fps
+              </span>
               <span className="text-neutral-300 hidden md:inline" aria-hidden="true">·</span>
               <span className="hidden md:inline">
                 {(simulationTelemetry?.triangleCount ?? 0).toLocaleString()} tris

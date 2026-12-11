@@ -34,6 +34,7 @@ import {
   DEFAULT_GARMENT_MODULAR_DESIGN,
   type AvatarDisplayStyle,
   type BackCutId,
+  type ClothSolverQualityPreset,
   type ExtendedAvatarPoseId,
   type GarmentArchetypeId,
   type GravityEnvironmentId,
@@ -1053,155 +1054,311 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
             </div>
           )}
 
-          {/* 2.5. DEEP PHYSICS LAB: 5 GRAVITY WORLDS, CENTRIFUGAL TWIRL, RAIN SOAK & LOOKBOOK SNAPSHOTS */}
+          {/* 2.5. DEEP PHYSICS LAB: 5 GRAVITY WORLDS, SOLVER PARAMETERS, TWIRL, RAIN SOAK & SNAPSHOTS */}
           {activeTab === 'physics' && (
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              {/* 5 Visual Gravity World Cards */}
-              <div className="flex items-center gap-1.5">
-                {GRAVITY_WORLDS.map(world => {
-                  const active = sim.physicsEnv.gravityPreset === world.id;
-                  return (
-                    <button
-                      key={world.id}
-                      type="button"
-                      data-testid={`sim3d-gravity-${world.id}`}
-                      onClick={() => sim.updatePhysicsEnv({ gravityPreset: world.id })}
-                      className={`w-14 py-1.5 rounded-xs border flex flex-col items-center gap-0.5 cursor-pointer transition-colors ${
-                        active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
-                      }`}
-                    >
-                      <svg
-                        viewBox="0 0 32 32"
-                        className="w-5 h-5"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.8"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
+            <div className="flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                {/* 5 Visual Gravity World Cards */}
+                <div className="flex items-center gap-1.5">
+                  {GRAVITY_WORLDS.map(world => {
+                    const active = sim.physicsEnv.gravityPreset === world.id;
+                    return (
+                      <button
+                        key={world.id}
+                        type="button"
+                        data-testid={`sim3d-gravity-${world.id}`}
+                        onClick={() => sim.updatePhysicsEnv({ gravityPreset: world.id })}
+                        className={`w-14 py-1.5 rounded-xs border flex flex-col items-center gap-0.5 cursor-pointer transition-colors ${
+                          active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                        }`}
                       >
-                        <path d={world.svgPath} />
-                      </svg>
-                      <span className="text-[9px] font-medium leading-none">{world.label}</span>
-                      <span className="text-[8px] font-mono opacity-75 leading-none">{world.badge}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Centrifugal Twirl + Rain Soak + Pressure Sliders */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-1 min-w-[260px]">
-                <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between text-[10px] font-mono">
-                    <span className={mutedCls}>Twirl Spin</span>
-                    <span className="tabular-nums">{sim.metrics.twirlRpm} RPM</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="sim3d-physics-twirl-burst"
-                      onClick={() => sim.triggerTwirl(10.0)}
-                      className="h-5 px-2 rounded-xs bg-fuchsia-600 hover:bg-fuchsia-700 text-white text-[9.5px] font-mono cursor-pointer shrink-0"
-                    >
-                      Burst
-                    </button>
-                    <input
-                      type="range"
-                      data-testid="sim3d-twirl-speed-slider"
-                      min={0}
-                      max={8}
-                      step={0.5}
-                      value={sim.physicsEnv.angularVelocityRadSec}
-                      onChange={e =>
-                        sim.updatePhysicsEnv({ angularVelocityRadSec: Number(e.target.value) })
-                      }
-                      className="w-full h-1 accent-fuchsia-500 cursor-pointer"
-                    />
-                  </div>
+                        <svg
+                          viewBox="0 0 32 32"
+                          className="w-5 h-5"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <path d={world.svgPath} />
+                        </svg>
+                        <span className="text-[9px] font-medium leading-none">{world.label}</span>
+                        <span className="text-[8px] font-mono opacity-75 leading-none">{world.badge}</span>
+                      </button>
+                    );
+                  })}
                 </div>
 
-                <label className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between text-[10px] font-mono">
-                    <span className={`inline-flex items-center gap-1 ${mutedCls}`}>
-                      <Droplets className="w-3 h-3 text-sky-500" />
-                      Rain Soak
-                    </span>
-                    <span className="tabular-nums">
-                      {Math.round(sim.physicsEnv.rainWetness * 100)}%
-                    </span>
+                {/* Centrifugal Twirl + Rain Soak + Pressure Sliders */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-1 min-w-[260px]">
+                  <div className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between text-[10px] font-mono">
+                      <span className={mutedCls}>Twirl Spin</span>
+                      <span className="tabular-nums">{sim.metrics.twirlRpm} RPM</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="sim3d-physics-twirl-burst"
+                        onClick={() => sim.triggerTwirl(10.0)}
+                        className="h-5 px-2 rounded-xs bg-fuchsia-600 hover:bg-fuchsia-700 text-white text-[9.5px] font-mono cursor-pointer shrink-0"
+                      >
+                        Burst
+                      </button>
+                      <input
+                        type="range"
+                        data-testid="sim3d-twirl-speed-slider"
+                        min={0}
+                        max={8}
+                        step={0.5}
+                        value={sim.physicsEnv.angularVelocityRadSec}
+                        onChange={e =>
+                          sim.updatePhysicsEnv({ angularVelocityRadSec: Number(e.target.value) })
+                        }
+                        className="w-full h-1 accent-fuchsia-500 cursor-pointer"
+                      />
+                    </div>
                   </div>
-                  <input
-                    type="range"
-                    data-testid="sim3d-rain-wetness-slider"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={sim.physicsEnv.rainWetness}
-                    onChange={e =>
-                      sim.updatePhysicsEnv({ rainWetness: Number(e.target.value) })
-                    }
-                    className="w-full h-1 accent-sky-500 cursor-pointer"
-                  />
-                </label>
 
-                <label className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between text-[10px] font-mono">
-                    <span className={mutedCls}>Air Pressure</span>
-                    <span className="tabular-nums">
-                      {sim.construction.internalPressureKpa.toFixed(1)} kPa
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={2.4}
-                    step={0.1}
-                    value={sim.construction.internalPressureKpa}
-                    onChange={e => {
-                      const val = Number(e.target.value);
-                      sim.updateConstruction({ internalPressureKpa: val });
-                      if (val > 0 && !sim.isRunning) sim.setIsRunning(true);
-                    }}
-                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                  />
-                </label>
+                  <label className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between text-[10px] font-mono">
+                      <span className={`inline-flex items-center gap-1 ${mutedCls}`}>
+                        <Droplets className="w-3 h-3 text-sky-500" />
+                        Rain Soak
+                      </span>
+                      <span className="tabular-nums">
+                        {Math.round(sim.physicsEnv.rainWetness * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="sim3d-rain-wetness-slider"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={sim.physicsEnv.rainWetness}
+                      onChange={e =>
+                        sim.updatePhysicsEnv({ rainWetness: Number(e.target.value) })
+                      }
+                      className="w-full h-1 accent-sky-500 cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between text-[10px] font-mono">
+                      <span className={mutedCls}>Air Pressure</span>
+                      <span className="tabular-nums">
+                        {sim.construction.internalPressureKpa.toFixed(1)} kPa
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2.4}
+                      step={0.1}
+                      value={sim.construction.internalPressureKpa}
+                      onChange={e => {
+                        const val = Number(e.target.value);
+                        sim.updateConstruction({ internalPressureKpa: val });
+                        if (val > 0 && !sim.isRunning) sim.setIsRunning(true);
+                      }}
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                    />
+                  </label>
+                </div>
+
+                {/* Visual Lookbook Snapshots Strip */}
+                <div className="flex items-center gap-1.5">
+                  {sim.snapshots.map(snap => (
+                    <button
+                      key={snap.id}
+                      type="button"
+                      title={`Download ${snap.label}`}
+                      onClick={() => triggerDownload(snap.dataUrl, `${snap.label.toLowerCase().replace(/\s+/g, '-')}.png`)}
+                      className="w-10 h-10 rounded-xs overflow-hidden border border-neutral-400/50 cursor-pointer hover:ring-2 hover:ring-[#C2593F]"
+                    >
+                      <img src={snap.dataUrl} alt={snap.label} className="w-full h-full object-cover" />
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    data-testid="sim3d-physics-snap-btn"
+                    onClick={sim.saveVisualSnapshot}
+                    title="Save Visual Look Snapshot"
+                    className={`h-10 px-2 rounded-xs border text-[10px] font-mono inline-flex flex-col items-center justify-center gap-0.5 cursor-pointer ${tileIdleCls}`}
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span className="text-[8.5px] leading-none">Snap</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="Reset Physics & Solver Parameters"
+                    onClick={sim.resetSolverParams}
+                    className={`h-10 px-2 rounded-xs border cursor-pointer ${tileIdleCls}`}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
 
-              {/* Visual Lookbook Snapshots Strip */}
-              <div className="flex items-center gap-1.5">
-                {sim.snapshots.map(snap => (
-                  <button
-                    key={snap.id}
-                    type="button"
-                    title={`Download ${snap.label}`}
-                    onClick={() => triggerDownload(snap.dataUrl, `${snap.label.toLowerCase().replace(/\s+/g, '-')}.png`)}
-                    className="w-10 h-10 rounded-xs overflow-hidden border border-neutral-400/50 cursor-pointer hover:ring-2 hover:ring-[#C2593F]"
-                  >
-                    <img src={snap.dataUrl} alt={snap.label} className="w-full h-full object-cover" />
-                  </button>
-                ))}
+              {/* Row 2: Live XPBD Cloth Simulation Parameters (Presets, Substeps, Iterations, Time Scale, Gravity, Air Drag, Collision) */}
+              <div
+                data-testid="sim3d-physics-solver-row"
+                className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-neutral-200/20"
+              >
+                <div className="flex items-center gap-1 shrink-0">
+                  {(
+                    [
+                      ['fast', 'Fast'],
+                      ['balanced', 'Balanced'],
+                      ['couture', 'Couture']
+                    ] as ReadonlyArray<readonly [ClothSolverQualityPreset, string]>
+                  ).map(([presetId, label]) => {
+                    const active = sim.solverQualityPreset === presetId;
+                    return (
+                      <button
+                        key={presetId}
+                        type="button"
+                        data-testid={`sim3d-dock-preset-${presetId}`}
+                        aria-pressed={active}
+                        onClick={() => sim.applySolverQualityPreset(presetId)}
+                        className={`h-6.5 px-2 rounded-xs border text-[9.5px] font-mono cursor-pointer transition-colors ${
+                          active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-x-3 gap-y-1 flex-1 min-w-[340px]">
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[9.5px] font-mono">
+                      <span className={mutedCls}>Substeps</span>
+                      <span className="tabular-nums">{sim.solverParams.substeps}</span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="sim3d-dock-substeps"
+                      min={2}
+                      max={12}
+                      step={1}
+                      value={sim.solverParams.substeps}
+                      onChange={e => sim.updateSolverParams({ substeps: Number(e.target.value) })}
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[9.5px] font-mono">
+                      <span className={mutedCls}>Iters</span>
+                      <span className="tabular-nums">{sim.solverParams.constraintIterations}</span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="sim3d-dock-iterations"
+                      min={1}
+                      max={8}
+                      step={1}
+                      value={sim.solverParams.constraintIterations}
+                      onChange={e =>
+                        sim.updateSolverParams({ constraintIterations: Number(e.target.value) })
+                      }
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[9.5px] font-mono">
+                      <span className={mutedCls}>Time</span>
+                      <span className="tabular-nums">{sim.solverParams.timeScale.toFixed(2)}×</span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="sim3d-dock-timescale"
+                      min={0.25}
+                      max={1.5}
+                      step={0.05}
+                      value={sim.solverParams.timeScale}
+                      onChange={e => sim.updateSolverParams({ timeScale: Number(e.target.value) })}
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[9.5px] font-mono">
+                      <span className={mutedCls}>Gravity</span>
+                      <span className="tabular-nums">{sim.solverParams.gravityY.toFixed(1)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="sim3d-dock-gravity"
+                      min={-20}
+                      max={5}
+                      step={0.1}
+                      value={sim.solverParams.gravityY}
+                      onChange={e => sim.updateSolverParams({ gravityY: Number(e.target.value) })}
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[9.5px] font-mono">
+                      <span className={mutedCls}>Air Drag</span>
+                      <span className="tabular-nums">
+                        {Math.round(sim.solverParams.airDrag * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="sim3d-dock-airdrag"
+                      min={0}
+                      max={3}
+                      step={0.05}
+                      value={sim.solverParams.airDrag}
+                      onChange={e => sim.updateSolverParams({ airDrag: Number(e.target.value) })}
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[9.5px] font-mono">
+                      <span className={mutedCls}>Coll Off</span>
+                      <span className="tabular-nums">
+                        {(sim.physicsOverride.collisionThicknessMm ?? 10.5).toFixed(1)}mm
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="sim3d-dock-collision-off"
+                      min={4}
+                      max={16}
+                      step={0.5}
+                      value={sim.physicsOverride.collisionThicknessMm ?? 10.5}
+                      onChange={e =>
+                        sim.updatePhysicsOverride({ collisionThicknessMm: Number(e.target.value) })
+                      }
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                    />
+                  </label>
+                </div>
+
                 <button
                   type="button"
-                  data-testid="sim3d-physics-snap-btn"
-                  onClick={sim.saveVisualSnapshot}
-                  title="Save Visual Look Snapshot"
-                  className={`h-10 px-2 rounded-xs border text-[10px] font-mono inline-flex flex-col items-center justify-center gap-0.5 cursor-pointer ${tileIdleCls}`}
-                >
-                  <Camera className="w-3.5 h-3.5" />
-                  <span className="text-[8.5px] leading-none">Snap</span>
-                </button>
-                <button
-                  type="button"
-                  title="Reset Physics World"
+                  data-testid="sim3d-physics-self-coll"
+                  aria-pressed={sim.construction.selfCollision}
                   onClick={() =>
-                    sim.updatePhysicsEnv({
-                      gravityPreset: 'earth',
-                      angularVelocityRadSec: 0,
-                      rainWetness: 0
-                    })
+                    sim.updateConstruction({ selfCollision: !sim.construction.selfCollision })
                   }
-                  className={`h-10 px-2 rounded-xs border cursor-pointer ${tileIdleCls}`}
+                  className={`h-6.5 px-2 rounded-xs border text-[9.5px] font-mono cursor-pointer whitespace-nowrap shrink-0 ${
+                    sim.construction.selfCollision
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : tileIdleCls
+                  }`}
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  Self-Coll {sim.construction.selfCollision ? 'ON' : 'OFF'}
                 </button>
               </div>
             </div>

@@ -1015,11 +1015,38 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
 
           <div
             data-testid="sim3d-viewport-provenance"
-            className="pointer-events-none absolute top-[52px] right-3 z-10 hidden xl:flex items-center gap-1"
+            className="pointer-events-none absolute top-[46px] right-3 z-10 flex items-center gap-1.5"
           >
-            <span className="px-1.5 py-0.5 rounded-xs bg-white/95 border border-neutral-300 text-[9px] font-mono text-neutral-600 shadow-2xs">
-              {sim.meshSource === 'proposal-preview' ? 'PROPOSAL' : 'C0'} · {sim.particleDistanceMm}mm
-            </span>
+            <div
+              data-testid="sim3d-fps-badge"
+              aria-label="Live Viewport Frame Rate"
+              className={`px-2 py-1 rounded-xs border text-[10px] font-mono tabular-nums inline-flex items-center gap-1.5 shadow-xs ${
+                sim.lightingPreset !== 'atelier-daylight'
+                  ? 'bg-[#18191D]/95 border-neutral-700 text-neutral-100'
+                  : 'bg-white/95 border-neutral-300 text-neutral-900'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  sim.fps >= 30
+                    ? 'bg-emerald-500'
+                    : sim.fps >= 15
+                      ? 'bg-amber-500'
+                      : sim.fps > 0
+                        ? 'bg-rose-500'
+                        : 'bg-neutral-400'
+                }`}
+              />
+              <span className="font-semibold">{sim.fps} FPS</span>
+              <span className="opacity-35" aria-hidden="true">|</span>
+              <span className="opacity-75">
+                {sim.isRunning ? `${sim.metrics.stepTimeMs.toFixed(1)}ms` : 'Paused'}
+              </span>
+              <span className="hidden sm:inline opacity-35" aria-hidden="true">·</span>
+              <span className="hidden sm:inline opacity-75">
+                {sim.particleDistanceMm}mm · {sim.solverParams.substeps}×{sim.solverParams.constraintIterations}
+              </span>
+            </div>
           </div>
 
           {mountError && (

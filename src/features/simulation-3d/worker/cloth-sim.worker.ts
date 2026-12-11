@@ -21,6 +21,7 @@ import type {
   ClothPinchFoldStroke,
   ClothPushBrushStroke,
   ClothSmoothUnfoldStroke,
+  ClothSolverParams,
   ClothTack,
   CutoutPunchStroke,
   DartPinchStroke,
@@ -48,6 +49,7 @@ export type ClothWorkerRequest =
   | { type: 'UPDATE_FABRIC'; fabric: EnhancedFabricProperty; override?: FabricPhysicsOverride }
   | { type: 'UPDATE_CONSTRUCTION'; construction: GarmentConstructionOverride }
   | { type: 'SET_PHYSICS_ENV'; env: PhysicsEnvironmentConfig }
+  | { type: 'SET_SOLVER_PARAMS'; params: ClothSolverParams }
   | { type: 'TWIRL_IMPULSE'; angularVelocityRadSec: number }
   | { type: 'SET_ARRANGED_EXPLODED'; requestId: number; exploded: boolean }
   | { type: 'TRIGGER_LIVE_SEW' }
@@ -146,6 +148,10 @@ self.onmessage = (event: MessageEvent<ClothWorkerRequest>) => {
     }
     case 'SET_PHYSICS_ENV': {
       kernel.setPhysicsEnvironment(msg.env);
+      break;
+    }
+    case 'SET_SOLVER_PARAMS': {
+      kernel.setSolverParams(msg.params);
       break;
     }
     case 'TWIRL_IMPULSE': {

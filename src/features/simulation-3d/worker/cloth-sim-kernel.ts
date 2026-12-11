@@ -33,6 +33,7 @@ import {
   type ClothPinchFoldStroke,
   type ClothPushBrushStroke,
   type ClothSmoothUnfoldStroke,
+  type ClothSolverParams,
   type ClothTack,
   type CutoutPunchStroke,
   type DartPinchStroke,
@@ -59,6 +60,11 @@ import {
   type WetBrushStroke,
   type WindVectorConfig
 } from '../ports/simulation-ports';
+import {
+  DEFAULT_CLOTH_SOLVER_PARAMS,
+  clampClothSolverParams,
+  gravityPresetToGravityY
+} from '../runtime/sim-params-math';
 import {
   sampleAvatarBodyProfile,
   transformPointByBoneAnchor
@@ -385,6 +391,7 @@ export class ClothSimKernel {
   private strengthenActive = false;
   private frozenActive = false;
   private particleDistanceMm: ParticleDistanceMm = 20;
+  private solverParams: ClothSolverParams = { ...DEFAULT_CLOTH_SOLVER_PARAMS };
 
   private arrangedExploded = false;
   private sewingActive = false;
@@ -449,6 +456,16 @@ export class ClothSimKernel {
     this.strengthenActive = Boolean(config.strengthenActive);
     this.frozenActive = Boolean(config.frozenActive);
     this.particleDistanceMm = config.particleDistanceMm ?? 20;
+    this.solverParams = config.solverParams
+      ? clampClothSolverParams(config.solverParams)
+      : clampClothSolverParams({
+          substeps: config.substeps || 8,
+          constraintIterations: this.particleDistanceMm <= 12 ? 3 : 2,
+          gravityY:
+            config.physicsEnv && config.physicsEnv.gravityPreset !== 'earth'
+              ? gravityPresetToGravityY(config.physicsEnv.gravityPreset)
+              : (config.gravityY ?? -9.81)
+        });
     this.arrangedExploded = Boolean(config.arrangedExploded);
     this.sewingActive = false;
     this.sewingProgress = this.arrangedExploded ? 0.0 : 1.0;
@@ -976,12 +993,24 @@ export class ClothSimKernel {
   }
 
   public setPhysicsEnvironment(env: PhysicsEnvironmentConfig): void {
+    const prevPreset = this.physicsEnv.gravityPreset;
     this.physicsEnv = { ...env };
+    if (env.gravityPreset !== prevPreset) {
+      this.solverParams = clampClothSolverParams(
+        { gravityY: gravityPresetToGravityY(env.gravityPreset) },
+        this.solverParams
+      );
+    }
     if (Math.abs(env.angularVelocityRadSec) > Math.abs(this.activeTwirlOmega)) {
       this.activeTwirlOmega = env.angularVelocityRadSec;
     } else if (Math.abs(env.angularVelocityRadSec) < 0.01 && Math.abs(this.activeTwirlOmega) < 0.25) {
       this.activeTwirlOmega = 0;
     }
+  }
+
+  public setSolverParams(params: ClothSolverParams): void {
+    this.solverParams = clampClothSolverParams(params, this.solverParams);
+    this.recomputeSpringCompliances();
   }
 
   public triggerTwirlImpulse(angularVelocityRadSec: number): void {
@@ -2019,8 +2048,9 @@ export class ClothSimKernel {
     const ov = this.physicsOverride;
     const fProf = resolveCloFabricProfile(this.fabric);
 
-    const warpScale = Math.min(4.2, Math.max(0.22, fProf.stretchWarp * ov.warpStretch));
-    const weftScale = Math.min(4.2, Math.max(0.18, fProf.stretchWeft * ov.weftStretch));
+    const stretchMult = this.solverParams.stretchStiffness;
+    const warpScale = Math.min(5.0, Math.max(0.22, fProf.stretchWarp * ov.warpStretch * stretchMult));
+    const weftScale = Math.min(5.0, Math.max(0.18, fProf.stretchWeft * ov.weftStretch * stretchMult));
     const shearScale = Math.min(4.2, Math.max(0.15, fProf.shearStiffness * ov.shearStiffness));
     const bendWarpScale = Math.min(4.8, Math.max(0.16, fProf.bendWarp * ov.bendingStiffness));
     const bendWeftScale = Math.min(4.8, Math.max(0.14, fProf.bendWeft * ov.bendingStiffness));
@@ -2071,13 +2101,12 @@ export class ClothSimKernel {
       return this.buildFrameOutput(false, 0);
     }
 
-    const clampedDt = Math.min(0.025, Math.max(0.004, dtSec));
-    const baseSubsteps = Math.max(2, Math.min(10, this.config.substeps || 4));
-    // 8 substeps during live rigged skeleton motion guarantees sub-centimeter swept knee CCD
-    const substeps = this.skeletonColliders ? Math.max(8, baseSubsteps) : baseSubsteps;
+    const spParams = this.solverParams;
+    const clampedDt = Math.min(0.025, Math.max(0.004, dtSec)) * spParams.timeScale;
+    const substeps = Math.max(2, Math.min(12, Math.round(spParams.substeps)));
     const subDt = clampedDt / substeps;
     const subDtSq = subDt * subDt;
-    const constraintIterations = this.particleDistanceMm <= 12 ? 3 : 2;
+    const constraintIterations = Math.max(1, Math.min(8, Math.round(spParams.constraintIterations)));
     this.simTimeSec += clampedDt;
 
     if (this.walkCycleEnabled || this.config.poseId === 'CATWALK_WALK') {
@@ -2097,21 +2126,12 @@ export class ClothSimKernel {
     const gsmFactor = Math.min(1.85, Math.max(0.32, effectiveGsm / 300));
     const gravityScale = this.isSplitPanelTopology && !this.sewingActive ? 0.08 : 1.0;
 
-    let envGravityBase = this.config.gravityY || -9.81;
+    const envGravityBase = spParams.gravityY;
     let envDragBoost = 0;
-    let isZeroG = false;
-    let isUnderwater = false;
-    if (env.gravityPreset === 'moon') {
-      envGravityBase = -1.62;
-    } else if (env.gravityPreset === 'zero-g') {
-      envGravityBase = 0.0;
-      isZeroG = true;
-    } else if (env.gravityPreset === 'heavy') {
-      envGravityBase = -15.5;
-    } else if (env.gravityPreset === 'underwater') {
-      envGravityBase = -1.15;
+    const isZeroG = env.gravityPreset === 'zero-g' || Math.abs(envGravityBase) < 0.05;
+    const isUnderwater = env.gravityPreset === 'underwater';
+    if (isUnderwater) {
       envDragBoost = 0.045;
-      isUnderwater = true;
     }
 
     const gravityY = envGravityBase * (0.82 + 0.18 * gsmFactor) * gravityScale;
@@ -2137,10 +2157,19 @@ export class ClothSimKernel {
       Math.min(0.95, fProf.bucklingStiffness * ((ov.bucklingStiffness ?? 0.48) / 0.48))
     );
     const buckleThresholdRad = 0.05 + effBucklingRatio * 0.52;
-    const airNormalDrag = Math.min(0.08, 0.018 * fProf.airDragMult / Math.max(0.35, gsmFactor));
+    const airNormalDrag = Math.min(
+      0.16,
+      (0.018 * fProf.airDragMult * spParams.airDrag) / Math.max(0.35, gsmFactor)
+    );
     const maxFabricStretch = this.strengthenActive
       ? 1.05
-      : Math.max(1.04, Math.min(1.36, fProf.maxStretchLimit / Math.sqrt(Math.max(0.5, ov.weftStretch))));
+      : Math.max(
+          1.03,
+          Math.min(
+            1.36,
+            fProf.maxStretchLimit / Math.sqrt(Math.max(0.45, ov.weftStretch * spParams.stretchStiffness))
+          )
+        );
 
     // Smoothly decay transient twirl impulse toward sustained angularVelocityRadSec
     const targetOmega = env.angularVelocityRadSec;
@@ -2372,7 +2401,9 @@ export class ClothSimKernel {
 
         if (windActive) {
           const dot = windX * nxV + windZ * nzV;
-          const aeroScale = (0.44 * fProf.airDragMult) / Math.max(0.32, gsmFactor * (1 + wet * 0.45));
+          const aeroScale =
+            (0.44 * fProf.airDragMult * Math.max(0.15, spParams.airDrag)) /
+            Math.max(0.32, gsmFactor * (1 + wet * 0.45));
           ax += (windX * 0.28 + nxV * dot * 0.72) * aeroScale;
           ay += nyV * dot * 0.35 * aeroScale;
           az += (windZ * 0.28 + nzV * dot * 0.72) * aeroScale;
@@ -2690,7 +2721,7 @@ export class ClothSimKernel {
 
       // 2c. Fast Spatial-Hash Cloth Self-Collision (runs on final substep for speed & crisp folds)
       if (cons.selfCollision && s === substeps - 1 && !this.isSplitPanelTopology) {
-        this.resolveSelfCollision(0.011 + ov.thicknessMm * 0.0008);
+        this.resolveSelfCollision(spParams.selfCollisionOffsetMm * 0.001 + ov.thicknessMm * 0.0005);
       }
 
       // 2d. Creative 3D Elastic Cinch / Corset Lasso Belts

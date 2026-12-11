@@ -38,6 +38,8 @@ import {
   type ClothPinchFoldStroke,
   type ClothPushBrushStroke,
   type ClothSmoothUnfoldStroke,
+  type ClothSolverParams,
+  type ClothSolverQualityPreset,
   type ClothTack,
   type ClothTrimAttachment,
   type CutoutPunchStroke,
@@ -85,6 +87,13 @@ import {
   type WindVectorConfig
 } from '../ports/simulation-ports';
 import { computeSurfaceArcDistanceCm } from '../worker/cloth-sim-kernel';
+import {
+  CLOTH_SOLVER_PRESETS,
+  DEFAULT_CLOTH_SOLVER_PARAMS,
+  clampClothSolverParams,
+  computeRollingFps,
+  gravityPresetToGravityY
+} from './sim-params-math';
 import { WorkerClothSolverAdapter } from './WorkerClothSolverAdapter';
 
 export interface SculptSnapshotItem {
@@ -109,6 +118,8 @@ export interface SimulationRuntimeContextValue {
   readonly physicsOverride: FabricPhysicsOverride;
   readonly construction: GarmentConstructionOverride;
   readonly physicsEnv: PhysicsEnvironmentConfig;
+  readonly solverParams: ClothSolverParams;
+  readonly solverQualityPreset: ClothSolverQualityPreset | 'custom';
   readonly wind: WindVectorConfig;
   readonly strengthenActive: boolean;
   readonly frozenActive: boolean;
@@ -169,6 +180,9 @@ export interface SimulationRuntimeContextValue {
   readonly solverBackend: 'web-worker-xpbd' | 'async-fallback-xpbd';
   readonly metrics: SimulationMetrics;
   readonly fps: number;
+  readonly renderFps: number;
+  readonly renderFrameMs: number;
+  readonly simFps: number;
   readonly latestFrame: SimulationFrameOutput | null;
 
   readonly togglePlayPause: () => void;
@@ -191,6 +205,9 @@ export interface SimulationRuntimeContextValue {
   readonly resetModularDesign: () => void;
   readonly resetConstruction: () => void;
   readonly updatePhysicsEnv: (patch: Partial<PhysicsEnvironmentConfig>) => void;
+  readonly updateSolverParams: (patch: Partial<ClothSolverParams>) => void;
+  readonly applySolverQualityPreset: (preset: ClothSolverQualityPreset) => void;
+  readonly resetSolverParams: () => void;
   readonly triggerTwirl: (angularVelocityRadSec?: number) => void;
   readonly updateWind: (patch: Partial<WindVectorConfig>) => void;
   readonly toggleStrengthen: () => void;
@@ -392,6 +409,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const [physicsEnv, setPhysicsEnv] = useState<PhysicsEnvironmentConfig>({
     ...DEFAULT_PHYSICS_ENVIRONMENT
   });
+  const [solverParams, setSolverParams] = useState<ClothSolverParams>({
+    ...DEFAULT_CLOTH_SOLVER_PARAMS
+  });
+  const [solverQualityPreset, setSolverQualityPreset] = useState<
+    ClothSolverQualityPreset | 'custom'
+  >('balanced');
   const [wind, setWind] = useState<WindVectorConfig>({ ...DEFAULT_WIND_CONFIG });
   const [strengthenActive, setStrengthenActive] = useState(false);
   const [frozenActive, setFrozenActive] = useState(false);
@@ -480,8 +503,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const [benchmarksDrawerOpen, setBenchmarksDrawerOpen] = useState(false);
   const [capabilities, setCapabilities] = useState<RendererCapabilityReport>(DEFAULT_CAPABILITIES);
   const [metrics, setMetrics] = useState<SimulationMetrics>(DEFAULT_METRICS);
-  const [fps, setFps] = useState(0);
+  const [simFps, setSimFps] = useState(0);
+  const [renderFps, setRenderFps] = useState(0);
+  const [renderFrameMs, setRenderFrameMs] = useState(0);
   const [latestFrame, setLatestFrame] = useState<SimulationFrameOutput | null>(null);
+  const fps = renderFps > 0 ? renderFps : simFps;
 
   const selectedFabric = useMemo<EnhancedFabricProperty>(() => {
     return (
@@ -601,8 +627,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       poseId,
       fabric: selectedFabric,
       pieces: workspaceBundle.pieces,
-      gravityY: -9.81,
-      substeps: particleDistanceMm === 8 ? 6 : 4,
+      gravityY: solverParams.gravityY,
+      substeps: solverParams.substeps,
       meshSource,
       proposalScaleDelta:
         meshSource === 'proposal-preview'
@@ -612,6 +638,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       physicsOverride,
       construction,
       physicsEnv,
+      solverParams,
       wind,
       strengthenActive,
       frozenActive,
@@ -890,7 +917,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       while (frameSamplesRef.current.length > 0 && tDone - frameSamplesRef.current[0] > 1000) {
         frameSamplesRef.current.shift();
       }
-      setFps(frameSamplesRef.current.length);
+      setSimFps(computeRollingFps(frameSamplesRef.current, tDone, 1000).fps);
       setLatestFrame(frame);
       setMetrics(frame.metrics);
 
@@ -915,7 +942,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         lastStepTimestampRef.current = performance.now();
         scheduleNextStep();
       } else {
-        setFps(0);
+        frameSamplesRef.current.length = 0;
+        setSimFps(0);
       }
     },
     [scheduleNextStep]
@@ -1618,10 +1646,52 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         solverRef.current?.setPhysicsEnvironment(next);
         return next;
       });
+      if (patch.gravityPreset !== undefined) {
+        const mappedGravity = gravityPresetToGravityY(patch.gravityPreset);
+        setSolverParams(prev => {
+          const next = clampClothSolverParams({ gravityY: mappedGravity }, prev);
+          solverRef.current?.setSolverParams(next);
+          return next;
+        });
+      }
       if (!isRunningRef.current) setIsRunning(true);
     },
     [setIsRunning]
   );
+
+  const updateSolverParams = useCallback((patch: Partial<ClothSolverParams>) => {
+    setSolverQualityPreset('custom');
+    setSolverParams(prev => {
+      const next = clampClothSolverParams(patch, prev);
+      solverRef.current?.setSolverParams(next);
+      return next;
+    });
+  }, []);
+
+  const applySolverQualityPreset = useCallback(
+    (preset: ClothSolverQualityPreset) => {
+      const def = CLOTH_SOLVER_PRESETS[preset];
+      setSolverQualityPreset(preset);
+      setSolverParams(def.params);
+      solverRef.current?.setSolverParams(def.params);
+      setParticleDistanceMm(def.particleDistanceMm);
+      updateConstruction({ selfCollision: def.selfCollision });
+      updatePhysicsOverride({ collisionThicknessMm: def.collisionThicknessMm });
+    },
+    [updateConstruction, updatePhysicsOverride]
+  );
+
+  const resetSolverParams = useCallback(() => {
+    const def = CLOTH_SOLVER_PRESETS.balanced;
+    setSolverQualityPreset('balanced');
+    setSolverParams(def.params);
+    solverRef.current?.setSolverParams(def.params);
+    setPhysicsEnv({ ...DEFAULT_PHYSICS_ENVIRONMENT });
+    solverRef.current?.setPhysicsEnvironment({ ...DEFAULT_PHYSICS_ENVIRONMENT });
+    setParticleDistanceMm(def.particleDistanceMm);
+    updateConstruction({ selfCollision: def.selfCollision, internalPressureKpa: 0 });
+    resetPhysicsOverride();
+  }, [resetPhysicsOverride, updateConstruction]);
 
   const triggerTwirl = useCallback(
     (angularVelocityRadSec = 9.2) => {
@@ -2064,6 +2134,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         renderer.setAvatarMotionTimeCallback(normT => {
           setAvatarMotionNormTime(normT);
         });
+        renderer.setRenderFpsCallback((nextFps, nextFrameMs) => {
+          setRenderFps(nextFps);
+          setRenderFrameMs(nextFrameMs);
+        });
         renderer.setShowSkeleton(showSkeleton);
         renderer.setAvatarStudioFinish(avatarStudioFinish);
         renderer.setAvatarMotionSpeed(avatarMotionSpeed);
@@ -2143,6 +2217,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       physicsOverride,
       construction,
       physicsEnv,
+      solverParams,
+      solverQualityPreset,
       wind,
       strengthenActive,
       frozenActive,
@@ -2203,6 +2279,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       solverBackend: solverRef.current?.solverBackend ?? 'async-fallback-xpbd',
       metrics,
       fps,
+      renderFps,
+      renderFrameMs,
+      simFps,
       latestFrame,
       togglePlayPause,
       setIsRunning,
@@ -2224,6 +2303,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       resetModularDesign,
       resetConstruction,
       updatePhysicsEnv,
+      updateSolverParams,
+      applySolverQualityPreset,
+      resetSolverParams,
       triggerTwirl,
       updateWind,
       toggleStrengthen,
@@ -2343,6 +2425,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       physicsOverride,
       construction,
       physicsEnv,
+      solverParams,
+      solverQualityPreset,
       wind,
       strengthenActive,
       frozenActive,
@@ -2402,6 +2486,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       capabilities,
       metrics,
       fps,
+      renderFps,
+      renderFrameMs,
+      simFps,
       latestFrame,
       togglePlayPause,
       setIsRunning,
@@ -2423,6 +2510,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       resetModularDesign,
       resetConstruction,
       updatePhysicsEnv,
+      updateSolverParams,
+      applySolverQualityPreset,
+      resetSolverParams,
       triggerTwirl,
       updateWind,
       toggleStrengthen,

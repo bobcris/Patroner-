@@ -3,18 +3,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   Box,
+  ChevronDown,
+  ChevronRight,
   ClipboardCheck,
   CornerUpLeft,
   GitBranch,
   Pin,
+  RefreshCw,
+  SlidersHorizontal,
   Trash2,
   Cpu
 } from 'lucide-react';
-import type { ExtendedAvatarPoseId } from './ports/simulation-ports';
+import type {
+  ClothSolverQualityPreset,
+  ExtendedAvatarPoseId,
+  ParticleDistanceMm
+} from './ports/simulation-ports';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
 
 const POSE_OPTIONS: ReadonlyArray<{ id: ExtendedAvatarPoseId; label: string }> = [
@@ -28,6 +36,7 @@ const POSE_OPTIONS: ReadonlyArray<{ id: ExtendedAvatarPoseId; label: string }> =
 
 export const SimulationInspectorSection: React.FC = React.memo(() => {
   const sim = useSimulationRuntime();
+  const [paramsExpanded, setParamsExpanded] = useState(true);
 
   return (
     <div data-testid="inspector-simulation-3d" className="space-y-4">
@@ -103,6 +112,456 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
             <GitBranch className="w-3.5 h-3.5" />
             Opt-In Proposal Preview
           </button>
+        )}
+      </section>
+
+      {/* 1B. Live FPS & Cloth Simulation Parameters */}
+      <section
+        data-testid="sim3d-solver-params-inspector"
+        className="pt-3 border-t border-neutral-100 space-y-2.5"
+      >
+        <div className="flex items-center justify-between gap-1">
+          <button
+            type="button"
+            aria-expanded={paramsExpanded}
+            onClick={() => setParamsExpanded(prev => !prev)}
+            className="flex items-center gap-1 text-[11px] font-semibold text-neutral-700 tracking-wide cursor-pointer"
+          >
+            {paramsExpanded ? (
+              <ChevronDown className="w-3.5 h-3.5 text-neutral-500" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-neutral-500" />
+            )}
+            <SlidersHorizontal className="w-3 h-3 text-[#C2593F]" />
+            <span>Cloth Simulation Parameters</span>
+          </button>
+          <button
+            type="button"
+            data-testid="sim3d-inspector-reset-solver"
+            title="Reset all cloth simulation parameters"
+            onClick={sim.resetSolverParams}
+            className="p-1 rounded-xs border border-neutral-200 hover:bg-neutral-100 text-neutral-500 hover:text-neutral-900 cursor-pointer"
+          >
+            <RefreshCw className="w-3 h-3" />
+          </button>
+        </div>
+
+        {/* Live FPS & Solver Step Performance Strip */}
+        <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px] tabular-nums">
+          <div className="px-2 py-1.5 rounded-xs bg-neutral-50 border border-neutral-200">
+            <div className="text-[9px] text-neutral-500 uppercase">FPS</div>
+            <div
+              data-testid="sim3d-inspector-fps"
+              className={`font-semibold ${
+                sim.fps >= 30
+                  ? 'text-emerald-700'
+                  : sim.fps >= 15
+                    ? 'text-amber-700'
+                    : 'text-neutral-900'
+              }`}
+            >
+              {sim.fps} fps
+            </div>
+          </div>
+          <div className="px-2 py-1.5 rounded-xs bg-neutral-50 border border-neutral-200">
+            <div className="text-[9px] text-neutral-500 uppercase">Step</div>
+            <div className="font-semibold text-neutral-900">
+              {sim.isRunning ? `${sim.metrics.stepTimeMs.toFixed(1)} ms` : 'Paused'}
+            </div>
+          </div>
+          <div className="px-2 py-1.5 rounded-xs bg-neutral-50 border border-neutral-200">
+            <div className="text-[9px] text-neutral-500 uppercase">Solver</div>
+            <div className="font-semibold text-neutral-900">
+              {sim.solverParams.substeps}×{sim.solverParams.constraintIterations}
+            </div>
+          </div>
+        </div>
+
+        {paramsExpanded && (
+          <div className="space-y-3 pt-0.5">
+            {/* Solver Quality Presets */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px] text-neutral-500">
+                <span>Solver Preset</span>
+                <span className="font-mono uppercase text-[9px] text-neutral-400">
+                  {sim.solverQualityPreset}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    ['fast', 'Fast'],
+                    ['balanced', 'Balanced'],
+                    ['couture', 'Couture']
+                  ] as ReadonlyArray<readonly [ClothSolverQualityPreset, string]>
+                ).map(([presetId, label]) => {
+                  const active = sim.solverQualityPreset === presetId;
+                  return (
+                    <button
+                      key={presetId}
+                      type="button"
+                      data-testid={`sim3d-solver-preset-${presetId}`}
+                      aria-pressed={active}
+                      onClick={() => sim.applySolverQualityPreset(presetId)}
+                      className={`h-6.5 rounded-xs border text-[10px] font-medium cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-[#C2593F] text-white border-[#C2593F]'
+                          : 'bg-neutral-50 border-neutral-200 text-neutral-700 hover:bg-neutral-100'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Mesh Particle Distance */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px] text-neutral-500">
+                <span>Particle Distance</span>
+                <span className="font-mono tabular-nums text-neutral-800">
+                  {sim.particleDistanceMm} mm
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    [20, '20mm'],
+                    [12, '12mm'],
+                    [8, '8mm']
+                  ] as ReadonlyArray<readonly [ParticleDistanceMm, string]>
+                ).map(([pd, label]) => (
+                  <button
+                    key={pd}
+                    type="button"
+                    data-testid={`sim3d-inspector-pd-${pd}`}
+                    aria-pressed={sim.particleDistanceMm === pd}
+                    onClick={() => sim.setParticleDistanceMm(pd)}
+                    className={`h-6 rounded-xs border text-[10px] font-mono cursor-pointer transition-colors ${
+                      sim.particleDistanceMm === pd
+                        ? 'bg-neutral-900 text-white border-neutral-900'
+                        : 'bg-neutral-50 border-neutral-200 text-neutral-700 hover:bg-neutral-100'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Integrator & Forces */}
+            <div className="space-y-2 pt-1.5 border-t border-neutral-100">
+              <div className="text-[10px] font-semibold text-neutral-500 uppercase tracking-wide">
+                Integrator &amp; Forces
+              </div>
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] font-mono">
+                  <span className="text-neutral-600">Substeps</span>
+                  <span className="tabular-nums font-medium text-neutral-900">
+                    {sim.solverParams.substeps}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Cloth solver substeps"
+                  data-testid="sim3d-param-substeps"
+                  min={2}
+                  max={12}
+                  step={1}
+                  value={sim.solverParams.substeps}
+                  onChange={e => sim.updateSolverParams({ substeps: Number(e.target.value) })}
+                  className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                />
+              </label>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] font-mono">
+                  <span className="text-neutral-600">Constraint Iterations</span>
+                  <span className="tabular-nums font-medium text-neutral-900">
+                    {sim.solverParams.constraintIterations}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Cloth constraint iterations"
+                  data-testid="sim3d-param-iterations"
+                  min={1}
+                  max={8}
+                  step={1}
+                  value={sim.solverParams.constraintIterations}
+                  onChange={e =>
+                    sim.updateSolverParams({ constraintIterations: Number(e.target.value) })
+                  }
+                  className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                />
+              </label>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] font-mono">
+                  <span className="text-neutral-600">Time Scale</span>
+                  <span className="tabular-nums font-medium text-neutral-900">
+                    {sim.solverParams.timeScale.toFixed(2)}×
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Simulation time scale"
+                  data-testid="sim3d-param-timescale"
+                  min={0.25}
+                  max={1.5}
+                  step={0.05}
+                  value={sim.solverParams.timeScale}
+                  onChange={e => sim.updateSolverParams({ timeScale: Number(e.target.value) })}
+                  className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                />
+              </label>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] font-mono">
+                  <span className="text-neutral-600">Gravity</span>
+                  <span className="tabular-nums font-medium text-neutral-900">
+                    {sim.solverParams.gravityY.toFixed(2)} m/s²
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Gravity acceleration"
+                  data-testid="sim3d-param-gravity"
+                  min={-20}
+                  max={5}
+                  step={0.1}
+                  value={sim.solverParams.gravityY}
+                  onChange={e => sim.updateSolverParams({ gravityY: Number(e.target.value) })}
+                  className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                />
+              </label>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] font-mono">
+                  <span className="text-neutral-600">Air Drag</span>
+                  <span className="tabular-nums font-medium text-neutral-900">
+                    {Math.round(sim.solverParams.airDrag * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Aerodynamic air drag"
+                  data-testid="sim3d-param-airdrag"
+                  min={0}
+                  max={3}
+                  step={0.05}
+                  value={sim.solverParams.airDrag}
+                  onChange={e => sim.updateSolverParams({ airDrag: Number(e.target.value) })}
+                  className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                />
+              </label>
+            </div>
+
+            {/* Collision & Contact */}
+            <div className="space-y-2 pt-1.5 border-t border-neutral-100">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-semibold text-neutral-500 uppercase tracking-wide">
+                  Collision &amp; Contact
+                </span>
+                <button
+                  type="button"
+                  data-testid="sim3d-inspector-self-collision"
+                  aria-pressed={sim.construction.selfCollision}
+                  onClick={() =>
+                    sim.updateConstruction({ selfCollision: !sim.construction.selfCollision })
+                  }
+                  className={`h-5 px-1.5 rounded-xs border text-[9.5px] font-mono cursor-pointer ${
+                    sim.construction.selfCollision
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-neutral-50 text-neutral-600 border-neutral-300'
+                  }`}
+                >
+                  Self-Coll: {sim.construction.selfCollision ? 'ON' : 'OFF'}
+                </button>
+              </div>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] font-mono">
+                  <span className="text-neutral-600">Collision Offset</span>
+                  <span className="tabular-nums font-medium text-neutral-900">
+                    {(sim.physicsOverride.collisionThicknessMm ?? 10.5).toFixed(1)} mm
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Avatar collision offset"
+                  data-testid="sim3d-param-collision-offset"
+                  min={4.0}
+                  max={16.0}
+                  step={0.5}
+                  value={sim.physicsOverride.collisionThicknessMm ?? 10.5}
+                  onChange={e =>
+                    sim.updatePhysicsOverride({ collisionThicknessMm: Number(e.target.value) })
+                  }
+                  className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                />
+              </label>
+
+              {sim.construction.selfCollision && (
+                <label className="block space-y-0.5">
+                  <div className="flex justify-between text-[10px] font-mono">
+                    <span className="text-neutral-600">Self-Collision Dist</span>
+                    <span className="tabular-nums font-medium text-neutral-900">
+                      {sim.solverParams.selfCollisionOffsetMm.toFixed(1)} mm
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Self collision clearance distance"
+                    data-testid="sim3d-param-selfcoll-dist"
+                    min={4.0}
+                    max={24.0}
+                    step={0.5}
+                    value={sim.solverParams.selfCollisionOffsetMm}
+                    onChange={e =>
+                      sim.updateSolverParams({ selfCollisionOffsetMm: Number(e.target.value) })
+                    }
+                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                  />
+                </label>
+              )}
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] font-mono">
+                  <span className="text-neutral-600">Skin Friction</span>
+                  <span className="tabular-nums font-medium text-neutral-900">
+                    {Math.round(sim.physicsOverride.friction * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Skin contact friction"
+                  data-testid="sim3d-param-friction"
+                  min={0.1}
+                  max={0.9}
+                  step={0.02}
+                  value={sim.physicsOverride.friction}
+                  onChange={e => sim.updatePhysicsOverride({ friction: Number(e.target.value) })}
+                  className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                />
+              </label>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] font-mono">
+                  <span className="text-neutral-600">Internal Damping</span>
+                  <span className="tabular-nums font-medium text-neutral-900">
+                    {Math.round(sim.physicsOverride.damping * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Cloth internal damping"
+                  data-testid="sim3d-param-damping"
+                  min={0.55}
+                  max={1.65}
+                  step={0.05}
+                  value={sim.physicsOverride.damping}
+                  onChange={e => sim.updatePhysicsOverride({ damping: Number(e.target.value) })}
+                  className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                />
+              </label>
+            </div>
+
+            {/* Cloth Mechanics */}
+            <div className="space-y-2 pt-1.5 border-t border-neutral-100">
+              <div className="text-[10px] font-semibold text-neutral-500 uppercase tracking-wide">
+                Cloth Mechanics
+              </div>
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] font-mono">
+                  <span className="text-neutral-600">Stretch Stiffness</span>
+                  <span className="tabular-nums font-medium text-neutral-900">
+                    {Math.round(sim.solverParams.stretchStiffness * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Cloth stretch stiffness"
+                  data-testid="sim3d-param-stretch"
+                  min={0.5}
+                  max={2.0}
+                  step={0.05}
+                  value={sim.solverParams.stretchStiffness}
+                  onChange={e =>
+                    sim.updateSolverParams({ stretchStiffness: Number(e.target.value) })
+                  }
+                  className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                />
+              </label>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] font-mono">
+                  <span className="text-neutral-600">Bending Stiffness</span>
+                  <span className="tabular-nums font-medium text-neutral-900">
+                    {Math.round(sim.physicsOverride.bendingStiffness * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Cloth bending stiffness"
+                  data-testid="sim3d-param-bending"
+                  min={0.3}
+                  max={2.5}
+                  step={0.05}
+                  value={sim.physicsOverride.bendingStiffness}
+                  onChange={e =>
+                    sim.updatePhysicsOverride({ bendingStiffness: Number(e.target.value) })
+                  }
+                  className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                />
+              </label>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] font-mono">
+                  <span className="text-neutral-600">Shear Stiffness</span>
+                  <span className="tabular-nums font-medium text-neutral-900">
+                    {Math.round(sim.physicsOverride.shearStiffness * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Cloth shear stiffness"
+                  data-testid="sim3d-param-shear"
+                  min={0.4}
+                  max={2.2}
+                  step={0.05}
+                  value={sim.physicsOverride.shearStiffness}
+                  onChange={e =>
+                    sim.updatePhysicsOverride({ shearStiffness: Number(e.target.value) })
+                  }
+                  className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                />
+              </label>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] font-mono">
+                  <span className="text-neutral-600">Fabric Weight</span>
+                  <span className="tabular-nums font-medium text-neutral-900">
+                    {Math.round(sim.selectedFabric.gsm * sim.physicsOverride.weightScale)} gsm
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Fabric mass density"
+                  data-testid="sim3d-param-weight"
+                  min={0.5}
+                  max={1.8}
+                  step={0.05}
+                  value={sim.physicsOverride.weightScale}
+                  onChange={e =>
+                    sim.updatePhysicsOverride({ weightScale: Number(e.target.value) })
+                  }
+                  className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                />
+              </label>
+            </div>
+          </div>
         )}
       </section>
 

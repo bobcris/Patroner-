@@ -13,6 +13,7 @@ import type {
   ClothPinchFoldStroke,
   ClothPushBrushStroke,
   ClothSmoothUnfoldStroke,
+  ClothSolverParams,
   ClothSolverPort,
   ClothTack,
   CutoutPunchStroke,
@@ -168,6 +169,10 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
 
   public setPhysicsEnvironment(env: PhysicsEnvironmentConfig): void {
     this.postOneWay({ type: 'SET_PHYSICS_ENV', env }, k => k.setPhysicsEnvironment(env));
+  }
+
+  public setSolverParams(params: ClothSolverParams): void {
+    this.postOneWay({ type: 'SET_SOLVER_PARAMS', params }, k => k.setSolverParams(params));
   }
 
   public triggerTwirlImpulse(angularVelocityRadSec: number): void {

@@ -479,6 +479,25 @@ export interface PhysicsEnvironmentConfig {
   readonly rainWetness: number;
 }
 
+export type ClothSolverQualityPreset = 'fast' | 'balanced' | 'couture';
+
+export interface ClothSolverParams {
+  /** XPBD substeps per frame (2..12) */
+  readonly substeps: number;
+  /** XPBD constraint projection iterations per substep (1..8) */
+  readonly constraintIterations: number;
+  /** Simulation time-scale multiplier (0.25..1.5) */
+  readonly timeScale: number;
+  /** Vertical gravity acceleration in m/s² (-20..+5, Earth = -9.81) */
+  readonly gravityY: number;
+  /** Aerodynamic air drag multiplier (0.0..3.0) */
+  readonly airDrag: number;
+  /** Global structural stretch stiffness multiplier (0.5..2.0) */
+  readonly stretchStiffness: number;
+  /** Self-collision clearance distance in mm (4.0..24.0) */
+  readonly selfCollisionOffsetMm: number;
+}
+
 export interface WindVectorConfig {
   readonly enabled: boolean;
   readonly speedMps: number;
@@ -675,6 +694,7 @@ export interface SimulationConfig {
   readonly physicsOverride?: FabricPhysicsOverride;
   readonly construction?: GarmentConstructionOverride;
   readonly physicsEnv?: PhysicsEnvironmentConfig;
+  readonly solverParams?: ClothSolverParams;
   readonly wind?: WindVectorConfig;
   readonly strengthenActive?: boolean;
   readonly frozenActive?: boolean;
@@ -739,6 +759,7 @@ export interface ClothSolverPort {
   updateFabric(fabric: EnhancedFabricProperty, override?: FabricPhysicsOverride): void;
   updateConstruction(construction: GarmentConstructionOverride): void;
   setPhysicsEnvironment(env: PhysicsEnvironmentConfig): void;
+  setSolverParams(params: ClothSolverParams): void;
   triggerTwirlImpulse(angularVelocityRadSec: number): void;
   setArrangedExploded(exploded: boolean): Promise<SimulationFrameOutput | null>;
   triggerLiveSew(): void;
@@ -905,6 +926,7 @@ export interface RendererPort {
   captureSnapshotDataUrl(): string | null;
   exportGarmentOBJ(): string | null;
   exportGarmentGLB(): Promise<Blob | null>;
+  setRenderFpsCallback(cb: ((fps: number, frameMs: number) => void) | null): void;
   requestRender(): void;
   afterDraw(callback: () => void): void;
   resize(width: number, height: number): void;

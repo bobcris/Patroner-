@@ -54,6 +54,7 @@ import {
   type ProceduralTextileTextures
 } from './CoutureMaterialsFactory';
 import { RiggedAvatarEngine } from './RiggedAvatarEngine';
+import { computeRollingFps } from './sim-params-math';
 
 type BvhGeometry = THREE.BufferGeometry & { boundsTree?: MeshBVH };
 
@@ -438,6 +439,9 @@ export class ThreeRendererAdapter implements RendererPort {
   private rafId: number | null = null;
   private renderScheduled = false;
   private afterDrawQueue: Array<() => void> = [];
+  private renderFpsCb: ((fps: number, frameMs: number) => void) | null = null;
+  private renderFrameTimestamps: number[] = [];
+  private lastFpsReportMs = 0;
   private disposed = false;
 
   public async mount(container: HTMLElement): Promise<RendererCapabilityReport> {
@@ -2582,6 +2586,19 @@ export class ThreeRendererAdapter implements RendererPort {
 
       this.controls?.update();
       this.renderer.render(this.scene, this.camera);
+      const nowRender = performance.now();
+      this.renderFrameTimestamps.push(nowRender);
+      while (
+        this.renderFrameTimestamps.length > 0 &&
+        nowRender - this.renderFrameTimestamps[0] > 1000
+      ) {
+        this.renderFrameTimestamps.shift();
+      }
+      if (this.renderFpsCb && nowRender - this.lastFpsReportMs >= 250) {
+        this.lastFpsReportMs = nowRender;
+        const stats = computeRollingFps(this.renderFrameTimestamps, nowRender, 1000);
+        this.renderFpsCb(stats.fps, stats.avgFrameMs);
+      }
       const callbacks = this.afterDrawQueue.splice(0, this.afterDrawQueue.length);
       for (const cb of callbacks) {
         cb();
@@ -2607,6 +2624,10 @@ export class ThreeRendererAdapter implements RendererPort {
     });
   }
 
+  public setRenderFpsCallback(cb: ((fps: number, frameMs: number) => void) | null): void {
+    this.renderFpsCb = cb;
+  }
+
   public afterDraw(callback: () => void): void {
     if (this.disposed) return;
     this.afterDrawQueue.push(callback);
@@ -2628,6 +2649,8 @@ export class ThreeRendererAdapter implements RendererPort {
     this.turntableEnabled = false;
     this.avatarMotionPlaying = false;
     this.avatarMotionTimeCb = null;
+    this.renderFpsCb = null;
+    this.renderFrameTimestamps.length = 0;
     this.afterDrawQueue.length = 0;
     if (this.avatarAnimTimer !== null) {
       window.clearTimeout(this.avatarAnimTimer);
