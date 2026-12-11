@@ -17,7 +17,12 @@ import {
 } from '../runtime/avatar-body-profile';
 import {
   CLOTH_SOLVER_PRESETS,
-  resolveLockstepSyncState
+  DEFAULT_SIMULATION_SETTINGS,
+  clampSimulationSettings,
+  computeAdaptiveSolverAdjustment,
+  resolveBvhStepPolicy,
+  resolveLockstepSyncState,
+  shadowQualityToMapSize
 } from '../runtime/sim-params-math';
 import { ClothSimKernel } from '../worker/cloth-sim-kernel';
 
@@ -251,3 +256,137 @@ test('ClothSimKernel SoA solver + zero-alloc self-collision + sculpting sync sta
     `Expected bounded garment strain under walk capsules, got ${lastFrame.metrics.maxStrainPct.toFixed(1)}%`
   );
 });
+
+test('clampSimulationSettings, shadowQualityToMapSize, and preset ordering stay strictly valid', () => {
+  const clamped = clampSimulationSettings({
+    pixelRatioCap: 9.5,
+    shadowQuality: 'invalid' as unknown as 'off',
+    renderQuality: 'fast-matte',
+    surfaceCollisionMode: 'capsules-only',
+    bvhContactStride: 9 as unknown as 3,
+    fitMapUpdateInterval: 99,
+    adaptiveFpsBoost: true
+  });
+  assert.equal(clamped.pixelRatioCap, 2.0);
+  assert.equal(clamped.shadowQuality, DEFAULT_SIMULATION_SETTINGS.shadowQuality);
+  assert.equal(clamped.renderQuality, 'fast-matte');
+  assert.equal(clamped.surfaceCollisionMode, 'capsules-only');
+  assert.equal(clamped.bvhContactStride, 3);
+  assert.equal(clamped.fitMapUpdateInterval, 16);
+  assert.equal(clamped.adaptiveFpsBoost, true);
+
+  assert.equal(shadowQualityToMapSize('off'), 0);
+  assert.equal(shadowQualityToMapSize('low'), 512);
+  assert.equal(shadowQualityToMapSize('medium'), 1024);
+  assert.equal(shadowQualityToMapSize('high'), 2048);
+
+  assert.ok(CLOTH_SOLVER_PRESETS.turbo.params.substeps < CLOTH_SOLVER_PRESETS.fast.params.substeps);
+  assert.ok(CLOTH_SOLVER_PRESETS.fast.params.substeps < CLOTH_SOLVER_PRESETS.balanced.params.substeps);
+  assert.ok(CLOTH_SOLVER_PRESETS.balanced.params.substeps < CLOTH_SOLVER_PRESETS.couture.params.substeps);
+});
+
+test('resolveBvhStepPolicy and computeAdaptiveSolverAdjustment schedule BVH stride and adaptive substeps cleanly', () => {
+  const balanced = clampSimulationSettings({
+    surfaceCollisionMode: 'balanced-fast',
+    bvhContactStride: 2,
+    postStepSurfaceProjection: true
+  });
+  const f0 = resolveBvhStepPolicy(balanced, 0, false);
+  const f1 = resolveBvhStepPolicy(balanced, 1, false);
+  assert.equal(f0.skipSurfaceContacts, false);
+  assert.equal(f0.reuseSurfaceContacts, false);
+  assert.equal(f0.runPostStepProjection, true);
+  assert.equal(f0.fastProjectionMode, true);
+  assert.equal(f1.skipSurfaceContacts, true);
+  assert.equal(f1.reuseSurfaceContacts, true);
+
+  const capsules = clampSimulationSettings({ surfaceCollisionMode: 'capsules-only' });
+  const c0 = resolveBvhStepPolicy(capsules, 0, false);
+  assert.equal(c0.skipSurfaceContacts, true);
+  assert.equal(c0.reuseSurfaceContacts, false);
+  assert.equal(c0.runPostStepProjection, false);
+
+  const exact = clampSimulationSettings({
+    surfaceCollisionMode: 'exact',
+    bvhContactStride: 1,
+    postStepSurfaceProjection: true
+  });
+  const e0 = resolveBvhStepPolicy(exact, 1, false);
+  assert.equal(e0.skipSurfaceContacts, false);
+  assert.equal(e0.fastProjectionMode, false);
+
+  // Adaptive FPS boost lowers substeps when rolling FPS drops below 28 without going under 3
+  const disabled = computeAdaptiveSolverAdjustment({
+    adaptiveEnabled: false,
+    rollingFps: 14,
+    baseSubsteps: 8
+  });
+  assert.equal(disabled.pressureActive, false);
+  assert.equal(disabled.effectiveSubsteps, 8);
+
+  const moderateDip = computeAdaptiveSolverAdjustment({
+    adaptiveEnabled: true,
+    rollingFps: 24,
+    baseSubsteps: 8
+  });
+  assert.equal(moderateDip.pressureActive, true);
+  assert.equal(moderateDip.effectiveSubsteps, 6);
+
+  const severeDip = computeAdaptiveSolverAdjustment({
+    adaptiveEnabled: true,
+    rollingFps: 15,
+    baseSubsteps: 8
+  });
+  assert.equal(severeDip.pressureActive, true);
+  assert.equal(severeDip.effectiveSubsteps, 4);
+
+  const healthy = computeAdaptiveSolverAdjustment({
+    adaptiveEnabled: true,
+    rollingFps: 52,
+    baseSubsteps: 8
+  });
+  assert.equal(healthy.pressureActive, false);
+  assert.equal(healthy.effectiveSubsteps, 8);
+});
+
+test('ClothSimKernel sparse PBR fit-map mode skips fit buffers while keeping cached metrics & reusing surface contacts', () => {
+  const kernel = new ClothSimKernel();
+  kernel.initialize(buildBalancedDressConfig(), []);
+  kernel.setFitMapMode(false, 4);
+
+  const frame0 = kernel.step(1, 1 / 60);
+  assert.ok(frame0);
+  assert.equal(frame0.stressMap.length, 0, 'Non-heatmap PBR frames should skip fit-map array transfers');
+  assert.equal(frame0.strainMap.length, 0);
+  assert.equal(frame0.pressureMap.length, 0);
+  assert.equal(frame0.easeMap.length, 0);
+  assert.equal(frame0.wetnessMap, undefined, 'Dry cloth should omit wetnessMap buffer');
+
+  // Stride-skipped skeleton frame with reuseSurfaceContacts: true should remain stable
+  const baseSkel = createMovingWalkSkeletonFrame(0.3);
+  kernel.setSkeletonColliders({
+    ...baseSkel,
+    surfaceContacts: new Float32Array(frame0.positions.length * 2)
+  });
+  kernel.setSkeletonColliders({
+    ...createMovingWalkSkeletonFrame(0.5),
+    reuseSurfaceContacts: true
+  });
+
+  let lastFrame = frame0;
+  for (let i = 0; i < 6; i++) {
+    const f = kernel.step(1, 1 / 60);
+    assert.ok(f);
+    lastFrame = f;
+  }
+  assert.ok(Number.isFinite(lastFrame.metrics.maxStrainPct));
+  assert.ok(Number.isFinite(lastFrame.metrics.avgPressureKpa));
+
+  // Turning heatmap mode on immediately populates full per-vertex fit arrays
+  kernel.setFitMapMode(true, 1);
+  const heatFrame = kernel.step(1, 1 / 60);
+  assert.ok(heatFrame);
+  assert.equal(heatFrame.stressMap.length, heatFrame.positions.length / 3);
+  assert.equal(heatFrame.strainMap.length, heatFrame.positions.length / 3);
+});
+

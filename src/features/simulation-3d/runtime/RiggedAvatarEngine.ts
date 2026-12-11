@@ -261,7 +261,8 @@ export class RiggedAvatarEngine {
     positions: Float32Array,
     clearanceM = 0.0095,
     indices?: Uint32Array | null,
-    outwardDirs?: Float32Array | null
+    outwardDirs?: Float32Array | null,
+    fastMode = false
   ): number {
     if (!this.surfaceBvh || !this.currentRoot || this.presetId === 'dress-form') return 0;
     if (this.surfaceDirty) {
@@ -274,7 +275,8 @@ export class RiggedAvatarEngine {
       clearanceM,
       indices,
       outwardDirs,
-      this.prevHipsYaw
+      this.prevHipsYaw,
+      fastMode
     );
   }
 
@@ -1195,7 +1197,8 @@ export class RiggedAvatarEngine {
    */
   public extractSkeletonColliders(
     clothPositions?: Float32Array | null,
-    outwardDirs?: Float32Array | null
+    outwardDirs?: Float32Array | null,
+    skipSurfaceContacts = false
   ): SkeletonColliderFrame | null {
     if (!this.currentRoot || this.presetId === 'dress-form' || !this.container.visible) {
       return null;
@@ -1380,9 +1383,9 @@ export class RiggedAvatarEngine {
     this.prevHipsYaw = hipsYaw;
     this.hasPrevPelvis = true;
 
-    // Refit animated three-mesh-bvh surface when skeleton moved & extract per-vertex contact planes
+    // Refit animated three-mesh-bvh surface & extract per-vertex contact planes unless stride-skipped
     let surfaceContacts: Float32Array | undefined;
-    if (this.surfaceBvh) {
+    if (this.surfaceBvh && !skipSurfaceContacts) {
       if (this.surfaceDirty) {
         this.surfaceBvh.updateAnimatedSurface(pelvisCenter);
         this.surfaceDirty = false;

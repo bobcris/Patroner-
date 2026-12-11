@@ -108,7 +108,8 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
 
   private requestFrame(
     buildMsg: (requestId: number) => ClothWorkerRequest,
-    fallback: (kernel: ClothSimKernel) => SimulationFrameOutput | null
+    fallback: (kernel: ClothSimKernel) => SimulationFrameOutput | null,
+    transfers?: Transferable[]
   ): Promise<SimulationFrameOutput | null> {
     if (this.disposed) return Promise.resolve(null);
     if (this.worker) {
@@ -116,7 +117,11 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
       const promise = new Promise<SimulationFrameOutput | null>(resolve => {
         this.pending.set(requestId, resolve);
       });
-      this.worker.postMessage(buildMsg(requestId));
+      if (transfers && transfers.length > 0) {
+        this.worker.postMessage(buildMsg(requestId), transfers);
+      } else {
+        this.worker.postMessage(buildMsg(requestId));
+      }
       return promise;
     }
     if (!this.fallbackKernel) return Promise.resolve(null);
@@ -151,11 +156,36 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
     return this.fallbackKernel.initialize(config, pins);
   }
 
-  public async step(revisionId: number, dtSec: number): Promise<SimulationFrameOutput | null> {
+  public async step(
+    revisionId: number,
+    dtSec: number,
+    skelFrame?: SkeletonColliderFrame | null
+  ): Promise<SimulationFrameOutput | null> {
     if (this.disposed || revisionId !== this.activeRevisionId) return null;
+    const transfers: Transferable[] = [];
+    if (skelFrame?.surfaceContacts) {
+      transfers.push(skelFrame.surfaceContacts.buffer as ArrayBuffer);
+    }
+    if (skelFrame?.syncedPositions) {
+      transfers.push(skelFrame.syncedPositions.buffer as ArrayBuffer);
+    }
     return this.requestFrame(
-      requestId => ({ type: 'STEP', requestId, revisionId, dtSec }),
-      k => (revisionId !== this.activeRevisionId ? null : k.step(revisionId, dtSec))
+      requestId => ({ type: 'STEP', requestId, revisionId, dtSec, skelFrame }),
+      k => {
+        if (revisionId !== this.activeRevisionId) return null;
+        if (skelFrame !== undefined) {
+          k.setSkeletonColliders(skelFrame);
+        }
+        return k.step(revisionId, dtSec);
+      },
+      transfers
+    );
+  }
+
+  public setFitMapMode(heatmapActive: boolean, intervalFrames = 8): void {
+    this.postOneWay(
+      { type: 'SET_FIT_MAP_MODE', heatmapActive, intervalFrames },
+      k => k.setFitMapMode(heatmapActive, intervalFrames)
     );
   }
 

@@ -76,6 +76,7 @@ import {
   type SimulationGrabHandle,
   type SimulationLightingPreset,
   type SimulationMetrics,
+  type SimulationSettingsConfig,
   type SimulationStudioTool,
   type SimulationVisualizationMode,
   type SmockSculptStroke,
@@ -90,12 +91,36 @@ import { computeSurfaceArcDistanceCm } from '../worker/cloth-sim-kernel';
 import {
   CLOTH_SOLVER_PRESETS,
   DEFAULT_CLOTH_SOLVER_PARAMS,
+  DEFAULT_SIMULATION_SETTINGS,
   clampClothSolverParams,
+  clampSimulationSettings,
+  computeAdaptiveSolverAdjustment,
   computeRollingFps,
   gravityPresetToGravityY,
+  resolveBvhStepPolicy,
   resolveLockstepSyncState
 } from './sim-params-math';
 import { WorkerClothSolverAdapter } from './WorkerClothSolverAdapter';
+
+export type SimulationSettingsTab = 'performance' | 'solver' | 'collision' | 'viewport';
+
+const SIM_SETTINGS_STORAGE_KEY = 'patroner:sim3d-settings:v1';
+
+function isFitHeatmapMode(mode: SimulationVisualizationMode): boolean {
+  return mode === 'stress' || mode === 'strain' || mode === 'pressure' || mode === 'ease';
+}
+
+function loadStoredSimulationSettings(): SimulationSettingsConfig {
+  if (typeof window === 'undefined') return { ...DEFAULT_SIMULATION_SETTINGS };
+  try {
+    const raw = window.localStorage.getItem(SIM_SETTINGS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_SIMULATION_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<SimulationSettingsConfig>;
+    return clampSimulationSettings(parsed, DEFAULT_SIMULATION_SETTINGS);
+  } catch {
+    return { ...DEFAULT_SIMULATION_SETTINGS };
+  }
+}
 
 export interface SculptSnapshotItem {
   readonly id: string;
@@ -177,6 +202,10 @@ export interface SimulationRuntimeContextValue {
   readonly hasActiveProposalInAtelier: boolean;
   readonly proposalProvenance: ProposalMeshProvenance;
   readonly benchmarksDrawerOpen: boolean;
+  readonly simulationSettings: SimulationSettingsConfig;
+  readonly settingsMenuOpen: boolean;
+  readonly settingsActiveTab: SimulationSettingsTab;
+  readonly adaptiveBoostActive: boolean;
   readonly capabilities: RendererCapabilityReport;
   readonly solverBackend: 'web-worker-xpbd' | 'async-fallback-xpbd';
   readonly metrics: SimulationMetrics;
@@ -310,6 +339,11 @@ export interface SimulationRuntimeContextValue {
   readonly returnToBaseline: () => void;
   readonly setBenchmarksDrawerOpen: (open: boolean) => void;
   readonly toggleBenchmarksDrawer: () => void;
+  readonly updateSimulationSettings: (patch: Partial<SimulationSettingsConfig>) => void;
+  readonly resetSimulationSettings: () => void;
+  readonly setSettingsMenuOpen: (open: boolean) => void;
+  readonly openSettingsMenu: (tab?: SimulationSettingsTab) => void;
+  readonly setSettingsActiveTab: (tab: SimulationSettingsTab) => void;
   readonly setCameraPreset: (preset: SimulationCameraPreset) => void;
   readonly captureSnapshot: () => string | null;
   readonly exportOBJ: () => string | null;
@@ -413,9 +447,23 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const [solverParams, setSolverParams] = useState<ClothSolverParams>({
     ...DEFAULT_CLOTH_SOLVER_PARAMS
   });
+  const solverParamsRef = useRef<ClothSolverParams>(solverParams);
+  solverParamsRef.current = solverParams;
   const [solverQualityPreset, setSolverQualityPreset] = useState<
     ClothSolverQualityPreset | 'custom'
   >('balanced');
+  const [simulationSettings, setSimulationSettings] = useState<SimulationSettingsConfig>(() =>
+    loadStoredSimulationSettings()
+  );
+  const simulationSettingsRef = useRef<SimulationSettingsConfig>(simulationSettings);
+  simulationSettingsRef.current = simulationSettings;
+  const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
+  const [settingsActiveTab, setSettingsActiveTab] = useState<SimulationSettingsTab>('performance');
+  const [adaptiveBoostActive, setAdaptiveBoostActive] = useState(false);
+  const adaptivePressureRef = useRef(false);
+  const adaptiveEffectiveSubstepsRef = useRef<number | null>(null);
+  const bvhStepCounterRef = useRef(0);
+  const visualizationModeRef = useRef<SimulationVisualizationMode>('pbr-fabric');
   const [wind, setWind] = useState<WindVectorConfig>({ ...DEFAULT_WIND_CONFIG });
   const [strengthenActive, setStrengthenActive] = useState(false);
   const [frozenActive, setFrozenActive] = useState(false);
@@ -658,6 +706,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     solver.setTacks(tacks);
     solver.setCinchBelts(cinchBelts);
     solver.setWalkCycle(walkCycleActive || poseId === 'CATWALK_WALK');
+    solver.setFitMapMode(
+      isFitHeatmapMode(visualizationModeRef.current),
+      simulationSettingsRef.current.fitMapUpdateInterval
+    );
 
     let readyFrame = initialFrame;
     if (readyFrame.indices) {
@@ -868,12 +920,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     if (!solver) return;
 
     const revId = activeRevisionRef.current;
+    const settings = simulationSettingsRef.current;
     stepInFlightRef.current = true;
     const now = performance.now();
     const rawElapsedMs =
       lastStepTimestampRef.current > 0 ? now - lastStepTimestampRef.current : 16.67;
     const dtSec = resolveLockstepSyncState({
-      simLockstepActive: true,
+      simLockstepActive: settings.lockstepAvatarSync,
       riggedAvatarActive: riggedAvatarPresetRef.current !== 'dress-form',
       avatarMotionPlaying: true,
       turntableEnabled: false,
@@ -884,28 +937,39 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     // ZERO-LAG LOCKSTEP SYNC: advance rigged avatar by exact dtSec BEFORE extracting
     // BVH skin contacts & capsules so avatar(t+dt) and cloth(t+dt) match on the exact same frame!
     const activeRenderer = rendererRef.current;
-    if (activeRenderer && riggedAvatarPresetRef.current !== 'dress-form') {
+    const isRigged = riggedAvatarPresetRef.current !== 'dress-form';
+    if (activeRenderer && isRigged && settings.lockstepAvatarSync) {
       activeRenderer.advanceAvatarForSimStep(dtSec);
     }
 
-    // Stream exact live three-mesh-bvh surface contacts, calibrated tapered capsules,
-    // inertial pelvis frame delta, AND closed-loop BVH-corrected vertex positions into Worker
+    const bvhPolicy = resolveBvhStepPolicy(
+      settings,
+      bvhStepCounterRef.current++,
+      adaptivePressureRef.current
+    );
+
+    // Stream calibrated tapered capsules, optional three-mesh-bvh surface contacts (stride-aware),
+    // inertial pelvis frame delta, AND closed-loop BVH-corrected positions in ONE atomic STEP IPC!
     const rawSkel =
       activeRenderer?.getSkeletonColliderFrame(
         latestPositionsRef.current,
-        activeOutwardDirsRef.current
+        activeOutwardDirsRef.current,
+        bvhPolicy.skipSurfaceContacts
       ) ?? null;
     let skelFrame = rawSkel;
-    if (rawSkel && lastCorrectedPositionsRef.current) {
-      skelFrame = {
-        ...rawSkel,
-        syncedPositions: lastCorrectedPositionsRef.current
-      };
+    if (rawSkel) {
+      const synced = lastCorrectedPositionsRef.current;
       lastCorrectedPositionsRef.current = null;
+      if (synced || bvhPolicy.reuseSurfaceContacts) {
+        skelFrame = {
+          ...rawSkel,
+          ...(synced ? { syncedPositions: synced } : {}),
+          ...(bvhPolicy.reuseSurfaceContacts ? { reuseSurfaceContacts: true } : {})
+        };
+      }
     }
-    solver.setSkeletonColliders(skelFrame);
 
-    void solver.step(revId, dtSec).then(frame => {
+    void solver.step(revId, dtSec, skelFrame).then(frame => {
       stepInFlightRef.current = false;
       if (!frame || activeRevisionRef.current !== revId) {
         if (isRunningRef.current && !stepInFlightRef.current) {
@@ -921,12 +985,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         activeOutwardDirsRef.current = frame.outwardDirs;
       }
       const renderer = rendererRef.current;
-      if (renderer && riggedAvatarPresetRef.current !== 'dress-form') {
+      if (renderer && isRigged && bvhPolicy.runPostStepProjection) {
         const nProj = renderer.projectClothOutsideAvatarSurface(
           frame.positions,
           collisionClearanceMRef.current,
           activeIndicesRef.current,
-          activeOutwardDirsRef.current
+          activeOutwardDirsRef.current,
+          bvhPolicy.fastProjectionMode
         );
         if (nProj > 0) {
           lastCorrectedPositionsRef.current = new Float32Array(frame.positions);
@@ -943,8 +1008,29 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       // Throttle React HUD state updates to ~6Hz instead of 60Hz to eliminate root-context re-render stalls!
       if (tDone - lastHudMetricsSyncMsRef.current >= 160) {
         lastHudMetricsSyncMsRef.current = tDone;
-        setSimFps(computeRollingFps(frameSamplesRef.current, tDone, 1000).fps);
+        const rolling = computeRollingFps(frameSamplesRef.current, tDone, 1000).fps;
+        setSimFps(rolling);
         setMetrics(frame.metrics);
+
+        // Adaptive FPS Guard: gently trims effective worker substeps if enabled and rolling FPS drops < 28
+        const curSettings = simulationSettingsRef.current;
+        const baseParams = solverParamsRef.current;
+        const adapt = computeAdaptiveSolverAdjustment({
+          adaptiveEnabled: curSettings.adaptiveFpsBoost,
+          rollingFps: rolling,
+          baseSubsteps: baseParams.substeps
+        });
+        if (adapt.pressureActive !== adaptivePressureRef.current) {
+          adaptivePressureRef.current = adapt.pressureActive;
+          setAdaptiveBoostActive(adapt.pressureActive);
+        }
+        const desiredEff = adapt.pressureActive ? adapt.effectiveSubsteps : null;
+        if (desiredEff !== adaptiveEffectiveSubstepsRef.current) {
+          adaptiveEffectiveSubstepsRef.current = desiredEff;
+          solverRef.current?.setSolverParams(
+            desiredEff !== null ? { ...baseParams, substeps: desiredEff } : baseParams
+          );
+        }
       }
 
       if (renderer) {
@@ -964,7 +1050,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     (running: boolean) => {
       isRunningRef.current = running;
       setIsRunningState(running);
-      rendererRef.current?.setSimLockstepActive(running);
+      rendererRef.current?.setSimLockstepActive(
+        running && simulationSettingsRef.current.lockstepAvatarSync
+      );
       if (running) {
         lastStepTimestampRef.current = performance.now();
         scheduleNextStep();
@@ -1107,7 +1195,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   }, []);
 
   const setVisualizationMode = useCallback((mode: SimulationVisualizationMode) => {
+    visualizationModeRef.current = mode;
     setVisualizationModeState(mode);
+    solverRef.current?.setFitMapMode(
+      isFitHeatmapMode(mode),
+      simulationSettingsRef.current.fitMapUpdateInterval
+    );
     rendererRef.current?.setVisualizationMode(mode);
   }, []);
 
@@ -1701,10 +1794,65 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     [setIsRunning]
   );
 
+  const updateSimulationSettings = useCallback((patch: Partial<SimulationSettingsConfig>) => {
+    setSimulationSettings(prev => {
+      const next = clampSimulationSettings(patch, prev);
+      simulationSettingsRef.current = next;
+      try {
+        window.localStorage.setItem(SIM_SETTINGS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      rendererRef.current?.applyRenderSettings(next);
+      rendererRef.current?.setSimLockstepActive(isRunningRef.current && next.lockstepAvatarSync);
+      solverRef.current?.setFitMapMode(
+        isFitHeatmapMode(visualizationModeRef.current),
+        next.fitMapUpdateInterval
+      );
+      if (!next.adaptiveFpsBoost && adaptivePressureRef.current) {
+        adaptivePressureRef.current = false;
+        adaptiveEffectiveSubstepsRef.current = null;
+        setAdaptiveBoostActive(false);
+        solverRef.current?.setSolverParams(solverParamsRef.current);
+      }
+      return next;
+    });
+  }, []);
+
+  const resetSimulationSettings = useCallback(() => {
+    const fresh = { ...DEFAULT_SIMULATION_SETTINGS };
+    simulationSettingsRef.current = fresh;
+    setSimulationSettings(fresh);
+    try {
+      window.localStorage.removeItem(SIM_SETTINGS_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    adaptivePressureRef.current = false;
+    adaptiveEffectiveSubstepsRef.current = null;
+    setAdaptiveBoostActive(false);
+    rendererRef.current?.applyRenderSettings(fresh);
+    rendererRef.current?.setSimLockstepActive(isRunningRef.current && fresh.lockstepAvatarSync);
+    solverRef.current?.setFitMapMode(
+      isFitHeatmapMode(visualizationModeRef.current),
+      fresh.fitMapUpdateInterval
+    );
+    solverRef.current?.setSolverParams(solverParamsRef.current);
+  }, []);
+
+  const openSettingsMenu = useCallback((tab?: SimulationSettingsTab) => {
+    if (tab) {
+      setSettingsActiveTab(tab);
+    }
+    setSettingsMenuOpen(true);
+  }, []);
+
   const updateSolverParams = useCallback((patch: Partial<ClothSolverParams>) => {
     setSolverQualityPreset('custom');
+    adaptiveEffectiveSubstepsRef.current = null;
     setSolverParams(prev => {
       const next = clampClothSolverParams(patch, prev);
+      solverParamsRef.current = next;
       solverRef.current?.setSolverParams(next);
       return next;
     });
@@ -1714,26 +1862,34 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     (preset: ClothSolverQualityPreset) => {
       const def = CLOTH_SOLVER_PRESETS[preset];
       setSolverQualityPreset(preset);
+      adaptiveEffectiveSubstepsRef.current = null;
       setSolverParams(def.params);
+      solverParamsRef.current = def.params;
       solverRef.current?.setSolverParams(def.params);
       setParticleDistanceMm(def.particleDistanceMm);
       updateConstruction({ selfCollision: def.selfCollision });
       updatePhysicsOverride({ collisionThicknessMm: def.collisionThicknessMm });
+      if (def.recommendedSettings) {
+        updateSimulationSettings(def.recommendedSettings);
+      }
     },
-    [updateConstruction, updatePhysicsOverride]
+    [updateConstruction, updatePhysicsOverride, updateSimulationSettings]
   );
 
   const resetSolverParams = useCallback(() => {
     const def = CLOTH_SOLVER_PRESETS.balanced;
     setSolverQualityPreset('balanced');
+    adaptiveEffectiveSubstepsRef.current = null;
     setSolverParams(def.params);
+    solverParamsRef.current = def.params;
     solverRef.current?.setSolverParams(def.params);
     setPhysicsEnv({ ...DEFAULT_PHYSICS_ENVIRONMENT });
     solverRef.current?.setPhysicsEnvironment({ ...DEFAULT_PHYSICS_ENVIRONMENT });
     setParticleDistanceMm(def.particleDistanceMm);
     updateConstruction({ selfCollision: def.selfCollision, internalPressureKpa: 0 });
     resetPhysicsOverride();
-  }, [resetPhysicsOverride, updateConstruction]);
+    resetSimulationSettings();
+  }, [resetPhysicsOverride, resetSimulationSettings, updateConstruction]);
 
   const triggerTwirl = useCallback(
     (angularVelocityRadSec = 9.2) => {
@@ -2196,7 +2352,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         }
       }
 
-      renderer.setSimLockstepActive(isRunningRef.current);
+      renderer.applyRenderSettings(simulationSettingsRef.current);
+      renderer.setSimLockstepActive(
+        isRunningRef.current && simulationSettingsRef.current.lockstepAvatarSync
+      );
       renderer.updateAvatarMeasurements(effectiveMeasurements, poseId, avatarStyle);
       renderer.setSceneVisibility(sceneVisibility);
       renderer.setVisualizationMode(visualizationMode);
@@ -2318,6 +2477,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       hasActiveProposalInAtelier,
       proposalProvenance,
       benchmarksDrawerOpen,
+      simulationSettings,
+      settingsMenuOpen,
+      settingsActiveTab,
+      adaptiveBoostActive,
       capabilities,
       solverBackend: solverRef.current?.solverBackend ?? 'async-fallback-xpbd',
       metrics,
@@ -2442,6 +2605,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       returnToBaseline,
       setBenchmarksDrawerOpen,
       toggleBenchmarksDrawer,
+      updateSimulationSettings,
+      resetSimulationSettings,
+      setSettingsMenuOpen,
+      openSettingsMenu,
+      setSettingsActiveTab,
       setCameraPreset,
       captureSnapshot,
       exportOBJ,
@@ -2526,6 +2694,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       hasActiveProposalInAtelier,
       proposalProvenance,
       benchmarksDrawerOpen,
+      simulationSettings,
+      settingsMenuOpen,
+      settingsActiveTab,
+      adaptiveBoostActive,
       capabilities,
       metrics,
       fps,
@@ -2625,6 +2797,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       enterProposalPreview,
       returnToBaseline,
       toggleBenchmarksDrawer,
+      updateSimulationSettings,
+      resetSimulationSettings,
+      openSettingsMenu,
       setCameraPreset,
       captureSnapshot,
       exportOBJ,

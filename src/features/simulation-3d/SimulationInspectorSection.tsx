@@ -187,9 +187,10 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   {sim.solverQualityPreset}
                 </span>
               </div>
-              <div className="grid grid-cols-3 gap-1">
+              <div className="grid grid-cols-4 gap-1">
                 {(
                   [
+                    ['turbo', 'Turbo'],
                     ['fast', 'Fast'],
                     ['balanced', 'Balanced'],
                     ['couture', 'Couture']

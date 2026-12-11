@@ -422,6 +422,16 @@ export class ClothSimKernel {
   private easeMap = new Float32Array(0);
   private vertexPressure = new Float32Array(0);
   private vertexWetness = new Float32Array(0);
+  private hasLocalWetness = false;
+  private fitMapHeatmapActive = true;
+  private fitMapUpdateInterval = 1;
+  private cachedFitSummary = {
+    maxStressKpa: 0,
+    maxStrainPct: 0,
+    avgPressureKpa: 0,
+    minEaseCm: 0,
+    avgEaseCm: 0
+  };
   private invMass = new Float32Array(0);
   private baseInvMass = new Float32Array(0);
   private tetherTopVertex = new Int32Array(0);
@@ -663,12 +673,24 @@ export class ClothSimKernel {
       this.prevFrameCapsules = null;
     }
 
-    this.skeletonColliders = frame;
+    if (frame && frame.reuseSurfaceContacts && !frame.surfaceContacts && prevFrame?.surfaceContacts) {
+      this.skeletonColliders = {
+        ...frame,
+        surfaceContacts: prevFrame.surfaceContacts
+      };
+    } else {
+      this.skeletonColliders = frame;
+    }
     if (frame && !hadPrev && this.iterationCount === 0 && !this.isSplitPanelTopology && this.positions.length > 0) {
       this.alignMeshToSkeletonFrame(frame);
       this.recomputeNormals();
       this.computeFitFieldMaps();
     }
+  }
+
+  public setFitMapMode(heatmapActive: boolean, intervalFrames = 8): void {
+    this.fitMapHeatmapActive = Boolean(heatmapActive);
+    this.fitMapUpdateInterval = Math.max(1, Math.min(16, Math.round(intervalFrames)));
   }
 
   private selectBoneAnchor(skel: SkeletonColliderFrame): AvatarBoneAnchorTransform | null {
@@ -1503,6 +1525,9 @@ export class ClothSimKernel {
         if (dSq >= rSq) continue;
         const w = 1 - Math.sqrt(dSq) / r;
         this.vertexWetness[i] = Math.max(0, Math.min(1, this.vertexWetness[i] + stroke.wetnessDelta * w));
+        if (this.vertexWetness[i] > 0.001) {
+          this.hasLocalWetness = true;
+        }
       }
     }
   }
@@ -3494,10 +3519,16 @@ export class ClothSimKernel {
 
     this.iterationCount += 1;
     this.recomputeNormals();
-    this.computeFitFieldMaps(true);
+    const shouldComputeFitMaps =
+      this.fitMapHeatmapActive ||
+      this.fitMapUpdateInterval <= 1 ||
+      this.iterationCount % this.fitMapUpdateInterval === 0;
+    if (shouldComputeFitMaps) {
+      this.computeFitFieldMaps(true);
+    }
 
     const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    return this.buildFrameOutput(false, t1 - t0);
+    return this.buildFrameOutput(false, t1 - t0, shouldComputeFitMaps);
   }
 
   /**
@@ -4771,28 +4802,43 @@ export class ClothSimKernel {
     }
   }
 
-  private buildFrameOutput(includeTopology: boolean, stepTimeMs: number): SimulationFrameOutput {
+  private buildFrameOutput(
+    includeTopology: boolean,
+    stepTimeMs: number,
+    includeFitMaps = true
+  ): SimulationFrameOutput {
     const nVerts = this.positions.length / 3;
-    let maxStress = 0;
-    let maxStrain = 0;
-    let sumPressure = 0;
-    let minEase = Infinity;
-    let sumEase = 0;
+    const emitFitMaps = includeTopology || includeFitMaps;
+    if (emitFitMaps) {
+      let maxStress = 0;
+      let maxStrain = 0;
+      let sumPressure = 0;
+      let minEase = Infinity;
+      let sumEase = 0;
 
-    for (let i = 0; i < nVerts; i++) {
-      if (this.stressMap[i] > maxStress) maxStress = this.stressMap[i];
-      if (this.strainMap[i] > maxStrain) maxStrain = this.strainMap[i];
-      sumPressure += this.pressureMap[i];
-      if (this.easeMap[i] < minEase) minEase = this.easeMap[i];
-      sumEase += this.easeMap[i];
+      for (let i = 0; i < nVerts; i++) {
+        if (this.stressMap[i] > maxStress) maxStress = this.stressMap[i];
+        if (this.strainMap[i] > maxStrain) maxStrain = this.strainMap[i];
+        sumPressure += this.pressureMap[i];
+        if (this.easeMap[i] < minEase) minEase = this.easeMap[i];
+        sumEase += this.easeMap[i];
+      }
+
+      this.cachedFitSummary = {
+        maxStressKpa: Number(maxStress.toFixed(1)),
+        maxStrainPct: Number(maxStrain.toFixed(2)),
+        avgPressureKpa: Number((nVerts > 0 ? sumPressure / nVerts : 0).toFixed(2)),
+        minEaseCm: Number((Number.isFinite(minEase) ? minEase : 0).toFixed(2)),
+        avgEaseCm: Number((nVerts > 0 ? sumEase / nVerts : 0).toFixed(2))
+      };
     }
 
     const metrics: SimulationMetrics = {
-      maxStressKpa: Number(maxStress.toFixed(1)),
-      maxStrainPct: Number(maxStrain.toFixed(2)),
-      avgPressureKpa: Number((nVerts > 0 ? sumPressure / nVerts : 0).toFixed(2)),
-      minEaseCm: Number((Number.isFinite(minEase) ? minEase : 0).toFixed(2)),
-      avgEaseCm: Number((nVerts > 0 ? sumEase / nVerts : 0).toFixed(2)),
+      maxStressKpa: this.cachedFitSummary.maxStressKpa,
+      maxStrainPct: this.cachedFitSummary.maxStrainPct,
+      avgPressureKpa: this.cachedFitSummary.avgPressureKpa,
+      minEaseCm: this.cachedFitSummary.minEaseCm,
+      avgEaseCm: this.cachedFitSummary.avgEaseCm,
       stepTimeMs: Number(stepTimeMs.toFixed(2)),
       iterationCount: this.iterationCount,
       vertexCount: nVerts,
@@ -4806,10 +4852,13 @@ export class ClothSimKernel {
       twirlRpm: Number(((Math.abs(this.activeTwirlOmega) * 60) / (Math.PI * 2)).toFixed(0))
     };
 
-    const wetnessOut = new Float32Array(nVerts);
     const ambientRain = Math.max(0, Math.min(1, this.physicsEnv.rainWetness));
-    for (let i = 0; i < nVerts; i++) {
-      wetnessOut[i] = Math.min(1, Math.max(this.vertexWetness[i], ambientRain));
+    let wetnessOut: Float32Array | undefined;
+    if (includeTopology || this.hasLocalWetness || ambientRain > 0.001) {
+      wetnessOut = new Float32Array(nVerts);
+      for (let i = 0; i < nVerts; i++) {
+        wetnessOut[i] = Math.min(1, Math.max(this.vertexWetness[i], ambientRain));
+      }
     }
 
     return {
@@ -4820,10 +4869,10 @@ export class ClothSimKernel {
       uvs: includeTopology ? new Float32Array(this.uvs) : undefined,
       seamEdges: includeTopology ? new Uint32Array(this.seamEdges) : undefined,
       sewingThreadEdges: includeTopology ? new Uint32Array(this.sewingThreadEdges) : undefined,
-      stressMap: new Float32Array(this.stressMap),
-      strainMap: new Float32Array(this.strainMap),
-      pressureMap: new Float32Array(this.pressureMap),
-      easeMap: new Float32Array(this.easeMap),
+      stressMap: emitFitMaps ? new Float32Array(this.stressMap) : new Float32Array(0),
+      strainMap: emitFitMaps ? new Float32Array(this.strainMap) : new Float32Array(0),
+      pressureMap: emitFitMaps ? new Float32Array(this.pressureMap) : new Float32Array(0),
+      easeMap: emitFitMaps ? new Float32Array(this.easeMap) : new Float32Array(0),
       wetnessMap: wetnessOut,
       outwardDirs: includeTopology && this.restOutDirs.length > 0 ? new Float32Array(this.restOutDirs) : undefined,
       panels: includeTopology ? [...this.panels] : undefined,

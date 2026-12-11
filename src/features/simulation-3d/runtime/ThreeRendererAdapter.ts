@@ -37,6 +37,7 @@ import {
   type SimulationCameraPreset,
   type SimulationFrameOutput,
   type SimulationLightingPreset,
+  type SimulationSettingsConfig,
   type SimulationVisualizationMode,
   type SkeletonColliderFrame,
   type SurfaceTapeMeasure,
@@ -54,7 +55,12 @@ import {
   type ProceduralTextileTextures
 } from './CoutureMaterialsFactory';
 import { RiggedAvatarEngine } from './RiggedAvatarEngine';
-import { computeRollingFps, resolveLockstepSyncState } from './sim-params-math';
+import {
+  DEFAULT_SIMULATION_SETTINGS,
+  computeRollingFps,
+  resolveLockstepSyncState,
+  shadowQualityToMapSize
+} from './sim-params-math';
 
 type BvhGeometry = THREE.BufferGeometry & { boundsTree?: MeshBVH };
 
@@ -424,6 +430,13 @@ export class ThreeRendererAdapter implements RendererPort {
   private tmpNdc = new THREE.Vector2();
 
   private lastFrame: SimulationFrameOutput | null = null;
+  private cachedStressMap: Float32Array | null = null;
+  private cachedStrainMap: Float32Array | null = null;
+  private cachedPressureMap: Float32Array | null = null;
+  private cachedEaseMap: Float32Array | null = null;
+  private renderSettings: SimulationSettingsConfig = { ...DEFAULT_SIMULATION_SETTINGS };
+  private viewportWidth = 800;
+  private viewportHeight = 600;
   private panels: readonly GarmentPanelDescriptor[] = [];
   private visualizationMode: SimulationVisualizationMode = 'pbr-fabric';
   private lightingPreset: SimulationLightingPreset = 'atelier-daylight';
@@ -502,17 +515,22 @@ export class ThreeRendererAdapter implements RendererPort {
     }
     const isSoftwareGl = /swiftshader|llvmpipe|mesa|software/i.test(rendererString);
 
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(
+      isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, this.renderSettings.pixelRatioCap)
+    );
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.04;
-    renderer.shadowMap.enabled = !isSoftwareGl;
+    const initShadowSize = isSoftwareGl ? 0 : shadowQualityToMapSize(this.renderSettings.shadowQuality);
+    renderer.shadowMap.enabled = initShadowSize > 0;
     if (!isSoftwareGl) {
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     }
 
     const width = Math.max(320, container.clientWidth || 800);
     const height = Math.max(240, container.clientHeight || 600);
+    this.viewportWidth = width;
+    this.viewportHeight = height;
     renderer.setSize(width, height, false);
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
@@ -561,8 +579,9 @@ export class ThreeRendererAdapter implements RendererPort {
     const keyLight = new THREE.DirectionalLight('#FFFBF4', 1.48);
     keyLight.position.set(2.2, 3.4, 2.4);
     if (!isSoftwareGl) {
-      keyLight.castShadow = true;
-      keyLight.shadow.mapSize.set(1024, 1024);
+      keyLight.castShadow = initShadowSize > 0;
+      const mapDim = Math.max(512, initShadowSize || 1024);
+      keyLight.shadow.mapSize.set(mapDim, mapDim);
       keyLight.shadow.camera.near = 0.5;
       keyLight.shadow.camera.far = 9;
       const d = 1.6;
@@ -1190,6 +1209,12 @@ export class ThreeRendererAdapter implements RendererPort {
   ): void {
     if (this.disposed || !this.garmentGeo || !this.garmentMesh || !this.garmentMaterial) return;
     this.lastFrame = frame;
+    if (frame.stressMap.length > 0) {
+      this.cachedStressMap = frame.stressMap;
+      this.cachedStrainMap = frame.strainMap;
+      this.cachedPressureMap = frame.pressureMap;
+      this.cachedEaseMap = frame.easeMap;
+    }
     if (appearance) {
       this.appearance = appearance;
     }
@@ -1260,17 +1285,19 @@ export class ThreeRendererAdapter implements RendererPort {
       this.activeFabricMaps = maps;
       this.bakeBaseTextileIntoComposite(maps);
       const activeAlbedo = this.hasPaintStrokes && this.compositeTex ? this.compositeTex : maps.albedo;
+      const isFastMatte = this.renderSettings.renderQuality === 'fast-matte';
       for (const mat of [this.garmentMaterial, this.garmentThickMaterial]) {
         if (!mat) continue;
         mat.map = activeAlbedo;
-        mat.bumpMap = maps.bump;
-        mat.bumpScale = mat === this.garmentThickMaterial ? maps.bumpScale * 1.65 : maps.bumpScale;
-        mat.roughness = maps.roughness;
-        mat.metalness = maps.metalness;
-        mat.sheen = maps.sheen;
+        mat.bumpMap = isFastMatte ? null : maps.bump;
+        mat.bumpScale = isFastMatte ? 0 : mat === this.garmentThickMaterial ? maps.bumpScale * 1.65 : maps.bumpScale;
+        mat.roughness = isFastMatte ? Math.max(0.72, maps.roughness) : maps.roughness;
+        mat.metalness = isFastMatte ? 0 : maps.metalness;
+        mat.sheen = isFastMatte ? 0 : maps.sheen;
         mat.sheenRoughness = maps.sheenRoughness;
-        mat.iridescence = maps.iridescence;
-        mat.clearcoat = mat === this.garmentThickMaterial ? Math.max(0.14, maps.clearcoat) : maps.clearcoat;
+        mat.iridescence = isFastMatte ? 0 : maps.iridescence;
+        mat.clearcoat = isFastMatte ? 0 : mat === this.garmentThickMaterial ? Math.max(0.14, maps.clearcoat) : maps.clearcoat;
+        mat.envMapIntensity = isFastMatte ? 0.35 : 1.0;
         mat.transparent = maps.transparent;
         mat.opacity = maps.opacity;
         mat.depthWrite = !maps.transparent;
@@ -1346,9 +1373,11 @@ export class ThreeRendererAdapter implements RendererPort {
     const edgeVertCount = this.seamEdgeIndices.length;
     const nVerts = positions.length / 3;
     let attr = this.seamGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
+    let needsDistances = false;
     if (!attr || attr.count !== edgeVertCount) {
       attr = new THREE.BufferAttribute(new Float32Array(edgeVertCount * 3), 3);
       this.seamGeo.setAttribute('position', attr);
+      needsDistances = true;
     }
     const out = attr.array as Float32Array;
     for (let i = 0; i < edgeVertCount; i++) {
@@ -1363,7 +1392,9 @@ export class ThreeRendererAdapter implements RendererPort {
       out[i * 3 + 2] = z + (z / r) * 0.0016;
     }
     attr.needsUpdate = true;
-    this.seamLines.computeLineDistances();
+    if (needsDistances) {
+      this.seamLines.computeLineDistances();
+    }
   }
 
   private updateSewingThreadGeometry(positions: Float32Array, closurePct: number): void {
@@ -1439,6 +1470,7 @@ export class ThreeRendererAdapter implements RendererPort {
 
   private updateTapeMeasureGeometry(positions: Float32Array): void {
     if (!this.tapeGroup) return;
+    if (this.activeTapeMeasures.length === 0 && this.tapeGroup.children.length === 0) return;
     while (this.tapeGroup.children.length > 0) {
       const child = this.tapeGroup.children[0];
       this.tapeGroup.remove(child);
@@ -1590,15 +1622,20 @@ export class ThreeRendererAdapter implements RendererPort {
     const arr = colorAttr.array as Float32Array;
     const tmp = this.tmpColor;
 
+    const stressSrc = this.lastFrame.stressMap.length === vCount ? this.lastFrame.stressMap : this.cachedStressMap;
+    const strainSrc = this.lastFrame.strainMap.length === vCount ? this.lastFrame.strainMap : this.cachedStrainMap;
+    const pressSrc = this.lastFrame.pressureMap.length === vCount ? this.lastFrame.pressureMap : this.cachedPressureMap;
+    const easeSrc = this.lastFrame.easeMap.length === vCount ? this.lastFrame.easeMap : this.cachedEaseMap;
+
     for (let i = 0; i < vCount; i++) {
       if (this.visualizationMode === 'stress') {
-        heatmapColorForNormalized(this.lastFrame.stressMap[i] / 65.0, 'stress', tmp);
+        heatmapColorForNormalized((stressSrc ? stressSrc[i] : 0) / 65.0, 'stress', tmp);
       } else if (this.visualizationMode === 'strain') {
-        heatmapColorForNormalized(this.lastFrame.strainMap[i] / 6.0, 'strain', tmp);
+        heatmapColorForNormalized((strainSrc ? strainSrc[i] : 0) / 6.0, 'strain', tmp);
       } else if (this.visualizationMode === 'pressure') {
-        heatmapColorForNormalized(this.lastFrame.pressureMap[i] / 2.2, 'pressure', tmp);
+        heatmapColorForNormalized((pressSrc ? pressSrc[i] : 0) / 2.2, 'pressure', tmp);
       } else {
-        heatmapColorForNormalized((this.lastFrame.easeMap[i] + 1.0) / 14.0, 'ease', tmp);
+        heatmapColorForNormalized(((easeSrc ? easeSrc[i] : 0) + 1.0) / 14.0, 'ease', tmp);
       }
       arr[i * 3] = tmp.r;
       arr[i * 3 + 1] = tmp.g;
@@ -1754,12 +1791,14 @@ export class ThreeRendererAdapter implements RendererPort {
 
   private updateChalkStrokesGeometry(positions: Float32Array): void {
     if (!this.chalkGroup) return;
+    if (this.activeChalkStrokes.length === 0 && this.chalkGroup.children.length === 0) return;
     while (this.chalkGroup.children.length > 0) {
       const child = this.chalkGroup.children[0] as THREE.Line;
       child.geometry?.dispose();
       if (child.material && !Array.isArray(child.material)) child.material.dispose();
       this.chalkGroup.remove(child);
     }
+    if (this.activeChalkStrokes.length === 0) return;
     const nVerts = positions.length / 3;
     for (const stroke of this.activeChalkStrokes) {
       if (stroke.vertexIndices.length < 2) continue;
@@ -2400,9 +2439,14 @@ export class ThreeRendererAdapter implements RendererPort {
 
   public getSkeletonColliderFrame(
     clothPositions?: Float32Array | null,
-    outwardDirs?: Float32Array | null
+    outwardDirs?: Float32Array | null,
+    skipSurfaceContacts = false
   ): SkeletonColliderFrame | null {
-    const skel = this.riggedAvatar.extractSkeletonColliders(clothPositions, outwardDirs);
+    const skel = this.riggedAvatar.extractSkeletonColliders(
+      clothPositions,
+      outwardDirs,
+      skipSurfaceContacts
+    );
     // Keep floating Arrangement Points locked to the live walking avatar pelvis & yaw
     if (skel && this.arrangementGroup) {
       if (skel.pelvisCenter) {
@@ -2421,14 +2465,83 @@ export class ThreeRendererAdapter implements RendererPort {
     positions: Float32Array,
     clearanceM = 0.0095,
     indices?: Uint32Array | null,
-    outwardDirs?: Float32Array | null
+    outwardDirs?: Float32Array | null,
+    fastMode = false
   ): number {
     const triIndices =
       indices ??
       (this.garmentGeo?.index?.array instanceof Uint32Array
         ? this.garmentGeo.index.array
         : null);
-    return this.riggedAvatar.projectClothOutsideSurface(positions, clearanceM, triIndices, outwardDirs);
+    return this.riggedAvatar.projectClothOutsideSurface(
+      positions,
+      clearanceM,
+      triIndices,
+      outwardDirs,
+      fastMode
+    );
+  }
+
+  public applyRenderSettings(settings: SimulationSettingsConfig): void {
+    this.renderSettings = { ...settings };
+    if (this.disposed || !this.renderer) return;
+
+    const isSw = this.capabilities.isSoftwareGl;
+    const targetDpr = isSw ? 1 : Math.min(window.devicePixelRatio || 1, settings.pixelRatioCap);
+    this.renderer.setPixelRatio(targetDpr);
+    this.renderer.setSize(this.viewportWidth, this.viewportHeight, false);
+
+    const shadowSize = isSw ? 0 : shadowQualityToMapSize(settings.shadowQuality);
+    const shadowsOn = shadowSize > 0;
+    this.renderer.shadowMap.enabled = shadowsOn;
+    if (this.plinthMesh) {
+      this.plinthMesh.receiveShadow = shadowsOn;
+    }
+    if (this.keyLight) {
+      this.keyLight.castShadow = shadowsOn;
+      if (
+        shadowsOn &&
+        (this.keyLight.shadow.mapSize.x !== shadowSize ||
+          this.keyLight.shadow.mapSize.y !== shadowSize)
+      ) {
+        this.keyLight.shadow.mapSize.set(shadowSize, shadowSize);
+        if (this.keyLight.shadow.map) {
+          this.keyLight.shadow.map.dispose();
+          this.keyLight.shadow.map = null;
+        }
+      }
+      this.keyLight.shadow.needsUpdate = true;
+    }
+    this.renderer.shadowMap.needsUpdate = true;
+
+    const isFastMatte = settings.renderQuality === 'fast-matte';
+    if (this.scene) {
+      this.scene.environment = isFastMatte ? null : (this.envRT?.texture ?? null);
+    }
+    const maps = this.activeFabricMaps;
+    for (const mat of [this.garmentMaterial, this.garmentThickMaterial]) {
+      if (!mat) continue;
+      if (maps) {
+        mat.bumpMap = isFastMatte ? null : maps.bump;
+        mat.bumpScale = isFastMatte
+          ? 0
+          : mat === this.garmentThickMaterial
+            ? maps.bumpScale * 1.65
+            : maps.bumpScale;
+        mat.roughness = isFastMatte ? Math.max(0.72, maps.roughness) : maps.roughness;
+        mat.metalness = isFastMatte ? 0 : maps.metalness;
+        mat.sheen = isFastMatte ? 0 : maps.sheen;
+        mat.iridescence = isFastMatte ? 0 : maps.iridescence;
+        mat.clearcoat = isFastMatte
+          ? 0
+          : mat === this.garmentThickMaterial
+            ? Math.max(0.14, maps.clearcoat)
+            : maps.clearcoat;
+      }
+      mat.envMapIntensity = isFastMatte ? 0.35 : 1.0;
+      mat.needsUpdate = true;
+    }
+    this.requestRender();
   }
 
   public setCameraPreset(preset: SimulationCameraPreset): void {
@@ -2729,6 +2842,8 @@ export class ThreeRendererAdapter implements RendererPort {
     if (this.disposed || !this.renderer || !this.camera) return;
     const w = Math.max(160, Math.floor(width));
     const h = Math.max(160, Math.floor(height));
+    this.viewportWidth = w;
+    this.viewportHeight = h;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);

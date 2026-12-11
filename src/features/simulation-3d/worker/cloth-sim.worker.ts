@@ -45,7 +45,14 @@ import type {
 
 export type ClothWorkerRequest =
   | { type: 'INIT'; requestId: number; config: SimulationConfig; pins: readonly ClothPin[] }
-  | { type: 'STEP'; requestId: number; revisionId: number; dtSec: number }
+  | {
+      type: 'STEP';
+      requestId: number;
+      revisionId: number;
+      dtSec: number;
+      skelFrame?: SkeletonColliderFrame | null;
+    }
+  | { type: 'SET_FIT_MAP_MODE'; heatmapActive: boolean; intervalFrames?: number }
   | { type: 'UPDATE_FABRIC'; fabric: EnhancedFabricProperty; override?: FabricPhysicsOverride }
   | { type: 'UPDATE_CONSTRUCTION'; construction: GarmentConstructionOverride }
   | { type: 'SET_PHYSICS_ENV'; env: PhysicsEnvironmentConfig }
@@ -104,13 +111,15 @@ function postFrame(requestId: number, frame: SimulationFrameOutput | null): void
 
   const transferables: ArrayBuffer[] = [
     frame.positions.buffer as ArrayBuffer,
-    frame.normals.buffer as ArrayBuffer,
-    frame.stressMap.buffer as ArrayBuffer,
-    frame.strainMap.buffer as ArrayBuffer,
-    frame.pressureMap.buffer as ArrayBuffer,
-    frame.easeMap.buffer as ArrayBuffer
+    frame.normals.buffer as ArrayBuffer
   ];
-  if (frame.wetnessMap) transferables.push(frame.wetnessMap.buffer as ArrayBuffer);
+  if (frame.stressMap.byteLength > 0) transferables.push(frame.stressMap.buffer as ArrayBuffer);
+  if (frame.strainMap.byteLength > 0) transferables.push(frame.strainMap.buffer as ArrayBuffer);
+  if (frame.pressureMap.byteLength > 0) transferables.push(frame.pressureMap.buffer as ArrayBuffer);
+  if (frame.easeMap.byteLength > 0) transferables.push(frame.easeMap.buffer as ArrayBuffer);
+  if (frame.wetnessMap && frame.wetnessMap.byteLength > 0) {
+    transferables.push(frame.wetnessMap.buffer as ArrayBuffer);
+  }
   if (frame.outwardDirs) transferables.push(frame.outwardDirs.buffer as ArrayBuffer);
   if (frame.indices) transferables.push(frame.indices.buffer as ArrayBuffer);
   if (frame.uvs) transferables.push(frame.uvs.buffer as ArrayBuffer);
@@ -135,7 +144,14 @@ self.onmessage = (event: MessageEvent<ClothWorkerRequest>) => {
       break;
     }
     case 'STEP': {
+      if (msg.skelFrame !== undefined) {
+        kernel.setSkeletonColliders(msg.skelFrame);
+      }
       postFrame(msg.requestId, kernel.step(msg.revisionId, msg.dtSec));
+      break;
+    }
+    case 'SET_FIT_MAP_MODE': {
+      kernel.setFitMapMode(msg.heatmapActive, msg.intervalFrames);
       break;
     }
     case 'UPDATE_FABRIC': {

@@ -311,6 +311,11 @@ export interface SkeletonColliderFrame {
    * main thread so the XPBD worker never drifts inside fast-moving limbs.
    */
   readonly syncedPositions?: Float32Array;
+  /**
+   * When true, the worker reuses its previously transferred `surfaceContacts` buffer
+   * (used on stride-skipped frames so main-thread BVH queries run at 1/2 or 1/3 frequency).
+   */
+  readonly reuseSurfaceContacts?: boolean;
 }
 
 export interface RiggedAvatarRuntimeStatus {
@@ -479,7 +484,36 @@ export interface PhysicsEnvironmentConfig {
   readonly rainWetness: number;
 }
 
-export type ClothSolverQualityPreset = 'fast' | 'balanced' | 'couture';
+export type ClothSolverQualityPreset = 'turbo' | 'fast' | 'balanced' | 'couture';
+
+export type SurfaceCollisionQuality = 'exact' | 'balanced-fast' | 'capsules-only';
+
+export type ViewportRenderQuality = 'pbr' | 'fast-matte';
+
+export type ShadowQualityId = 'off' | 'low' | 'medium' | 'high';
+
+export interface SimulationSettingsConfig {
+  /** Maximum device pixel ratio cap for the 3D WebGL canvas (0.5..2.0) */
+  readonly pixelRatioCap: number;
+  /** Real-time directional shadow map quality */
+  readonly shadowQuality: ShadowQualityId;
+  /** Viewport shader tier: full couture PBR or lightweight matte for maximum FPS */
+  readonly renderQuality: ViewportRenderQuality;
+  /** Avatar surface collision fidelity */
+  readonly surfaceCollisionMode: SurfaceCollisionQuality;
+  /** Query exact BVH surface contacts every Nth frame (1 = every frame, 2 = half rate, 3 = third rate) */
+  readonly bvhContactStride: 1 | 2 | 3;
+  /** Run post-step surface anti-poke projection guard before GPU upload */
+  readonly postStepSurfaceProjection: boolean;
+  /** Lock avatar skeleton advancement to each cloth simulation step (eliminates avatar-cloth lag) */
+  readonly lockstepAvatarSync: boolean;
+  /** Automatically trim effective solver substeps & BVH frequency when rolling FPS drops below 30 */
+  readonly adaptiveFpsBoost: boolean;
+  /** Show the live viewport FPS & solver telemetry badge */
+  readonly showFpsHud: boolean;
+  /** Recompute diagnostic fit-field maps every N frames when not viewing a heatmap (1..16) */
+  readonly fitMapUpdateInterval: number;
+}
 
 export interface ClothSolverParams {
   /** XPBD substeps per frame (2..12) */
@@ -755,7 +789,12 @@ export interface SimulationFrameOutput {
 export interface ClothSolverPort {
   readonly solverBackend: 'web-worker-xpbd' | 'async-fallback-xpbd';
   initialize(config: SimulationConfig, pins: readonly ClothPin[]): Promise<SimulationFrameOutput>;
-  step(revisionId: number, dtSec: number): Promise<SimulationFrameOutput | null>;
+  step(
+    revisionId: number,
+    dtSec: number,
+    skelFrame?: SkeletonColliderFrame | null
+  ): Promise<SimulationFrameOutput | null>;
+  setFitMapMode(heatmapActive: boolean, intervalFrames?: number): void;
   updateFabric(fabric: EnhancedFabricProperty, override?: FabricPhysicsOverride): void;
   updateConstruction(construction: GarmentConstructionOverride): void;
   setPhysicsEnvironment(env: PhysicsEnvironmentConfig): void;
@@ -890,15 +929,18 @@ export interface RendererPort {
   advanceAvatarForSimStep(dtSec: number): void;
   getSkeletonColliderFrame(
     clothPositions?: Float32Array | null,
-    outwardDirs?: Float32Array | null
+    outwardDirs?: Float32Array | null,
+    skipSurfaceContacts?: boolean
   ): SkeletonColliderFrame | null;
   getAvatarBodyProfile(): AvatarBodyProfile | null;
   projectClothOutsideAvatarSurface(
     positions: Float32Array,
     clearanceM?: number,
     indices?: Uint32Array | null,
-    outwardDirs?: Float32Array | null
+    outwardDirs?: Float32Array | null,
+    fastMode?: boolean
   ): number;
+  applyRenderSettings(settings: SimulationSettingsConfig): void;
   setVisualizationMode(mode: SimulationVisualizationMode): void;
   setLightingPreset(preset: SimulationLightingPreset): void;
   setTurntableEnabled(enabled: boolean): void;

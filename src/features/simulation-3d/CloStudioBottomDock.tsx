@@ -1210,6 +1210,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                 <div className="flex items-center gap-1 shrink-0">
                   {(
                     [
+                      ['turbo', 'Turbo'],
                       ['fast', 'Fast'],
                       ['balanced', 'Balanced'],
                       ['couture', 'Couture']

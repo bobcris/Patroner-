@@ -1185,7 +1185,8 @@ export class AvatarSurfaceBVH {
     clearanceM = 0.0105,
     indices?: Uint32Array | null,
     outwardDirs?: Float32Array | null,
-    hipsYawRad = 0
+    hipsYawRad = 0,
+    fastMode = false
   ): number {
     if (this.disposed) return 0;
     const nVerts = Math.floor(clothPositions.length / 3);
@@ -1459,6 +1460,12 @@ export class AvatarSurfaceBVH {
         const ax = clothPositions[a3], ay = clothPositions[a3 + 1], az = clothPositions[a3 + 2];
         const bx = clothPositions[b3], by = clothPositions[b3 + 1], bz = clothPositions[b3 + 2];
         const cx = clothPositions[c3], cy = clothPositions[c3 + 1], cz = clothPositions[c3 + 2];
+
+        // In fastMode ('balanced-fast'), focus Pass 2 triangle anti-slice on dynamic legs/knees/glutes
+        // while static upper-torso triangles rely on Pass 1 exact vertex BVH projection (~60% fewer BVH queries)
+        if (fastMode && ay > this.pelvisY + 0.08 && by > this.pelvisY + 0.08 && cy > this.pelvisY + 0.08) {
+          continue;
+        }
 
         // Centroid check covers interior triangle slicing against knees/thighs/glutes in 1 query
         projectSampleOnTri(

@@ -7,17 +7,34 @@ import type {
   ClothSolverParams,
   ClothSolverQualityPreset,
   GravityEnvironmentId,
-  ParticleDistanceMm
+  ParticleDistanceMm,
+  ShadowQualityId,
+  SimulationSettingsConfig,
+  SurfaceCollisionQuality,
+  ViewportRenderQuality
 } from '../ports/simulation-ports';
 
 export const DEFAULT_CLOTH_SOLVER_PARAMS: ClothSolverParams = {
-  substeps: 8,
+  substeps: 6,
   constraintIterations: 3,
   timeScale: 1.0,
   gravityY: -9.81,
   airDrag: 1.0,
   stretchStiffness: 1.0,
   selfCollisionOffsetMm: 11.0
+};
+
+export const DEFAULT_SIMULATION_SETTINGS: SimulationSettingsConfig = {
+  pixelRatioCap: 1.25,
+  shadowQuality: 'medium',
+  renderQuality: 'pbr',
+  surfaceCollisionMode: 'balanced-fast',
+  bvhContactStride: 2,
+  postStepSurfaceProjection: true,
+  lockstepAvatarSync: true,
+  adaptiveFpsBoost: false,
+  showFpsHud: true,
+  fitMapUpdateInterval: 8
 };
 
 export interface ClothSolverPresetDefinition {
@@ -28,13 +45,40 @@ export interface ClothSolverPresetDefinition {
   readonly selfCollision: boolean;
   readonly collisionThicknessMm: number;
   readonly params: ClothSolverParams;
+  readonly recommendedSettings: Partial<SimulationSettingsConfig>;
 }
 
 export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, ClothSolverPresetDefinition>> = {
+  turbo: {
+    id: 'turbo',
+    label: 'Turbo',
+    description: 'Maximum 60+ FPS with fast capsule collision and matte shading',
+    particleDistanceMm: 20,
+    selfCollision: false,
+    collisionThicknessMm: 10.5,
+    params: {
+      substeps: 3,
+      constraintIterations: 1,
+      timeScale: 1.0,
+      gravityY: -9.81,
+      airDrag: 1.0,
+      stretchStiffness: 1.0,
+      selfCollisionOffsetMm: 11.0
+    },
+    recommendedSettings: {
+      pixelRatioCap: 1.0,
+      shadowQuality: 'off',
+      renderQuality: 'fast-matte',
+      surfaceCollisionMode: 'capsules-only',
+      bvhContactStride: 3,
+      postStepSurfaceProjection: false,
+      fitMapUpdateInterval: 12
+    }
+  },
   fast: {
     id: 'fast',
     label: 'Fast',
-    description: 'High-FPS interactive drafting & quick silhouette previews',
+    description: 'High-FPS interactive drafting & smooth real-time walk cycles',
     particleDistanceMm: 20,
     selfCollision: false,
     collisionThicknessMm: 10.0,
@@ -46,29 +90,47 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
       airDrag: 1.0,
       stretchStiffness: 1.0,
       selfCollisionOffsetMm: 11.0
+    },
+    recommendedSettings: {
+      pixelRatioCap: 1.0,
+      shadowQuality: 'low',
+      renderQuality: 'pbr',
+      surfaceCollisionMode: 'balanced-fast',
+      bvhContactStride: 2,
+      postStepSurfaceProjection: true,
+      fitMapUpdateInterval: 10
     }
   },
   balanced: {
     id: 'balanced',
     label: 'Balanced',
-    description: 'Atelier real-time drape with swept limb collision',
+    description: 'Atelier real-time drape with lockstep swept limb collision',
     particleDistanceMm: 12,
     selfCollision: true,
     collisionThicknessMm: 10.5,
     params: {
-      substeps: 8,
+      substeps: 6,
       constraintIterations: 3,
       timeScale: 1.0,
       gravityY: -9.81,
       airDrag: 1.0,
       stretchStiffness: 1.0,
       selfCollisionOffsetMm: 11.0
+    },
+    recommendedSettings: {
+      pixelRatioCap: 1.25,
+      shadowQuality: 'medium',
+      renderQuality: 'pbr',
+      surfaceCollisionMode: 'balanced-fast',
+      bvhContactStride: 2,
+      postStepSurfaceProjection: true,
+      fitMapUpdateInterval: 8
     }
   },
   couture: {
     id: 'couture',
     label: 'Couture',
-    description: 'Fine 8mm mesh with deep XPBD iterations for luxury folds',
+    description: 'Fine 8mm mesh with exact full BVH and deep XPBD iterations',
     particleDistanceMm: 8,
     selfCollision: true,
     collisionThicknessMm: 9.5,
@@ -80,6 +142,15 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
       airDrag: 1.0,
       stretchStiffness: 1.15,
       selfCollisionOffsetMm: 10.0
+    },
+    recommendedSettings: {
+      pixelRatioCap: 1.5,
+      shadowQuality: 'high',
+      renderQuality: 'pbr',
+      surfaceCollisionMode: 'exact',
+      bvhContactStride: 1,
+      postStepSurfaceProjection: true,
+      fitMapUpdateInterval: 4
     }
   }
 };
@@ -92,6 +163,136 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+const VALID_SHADOW_QUALITIES: ReadonlySet<ShadowQualityId> = new Set(['off', 'low', 'medium', 'high']);
+const VALID_RENDER_QUALITIES: ReadonlySet<ViewportRenderQuality> = new Set(['pbr', 'fast-matte']);
+const VALID_COLLISION_MODES: ReadonlySet<SurfaceCollisionQuality> = new Set([
+  'exact',
+  'balanced-fast',
+  'capsules-only'
+]);
+
+/**
+ * Safely merges and clamps any partial 3D Simulation Settings configuration patch.
+ */
+export function clampSimulationSettings(
+  patch: Partial<SimulationSettingsConfig> | undefined,
+  base: SimulationSettingsConfig = DEFAULT_SIMULATION_SETTINGS
+): SimulationSettingsConfig {
+  const src = patch ? { ...base, ...patch } : base;
+  const rawStride = Math.round(finiteOr(src.bvhContactStride, base.bvhContactStride));
+  const bvhContactStride: 1 | 2 | 3 = rawStride <= 1 ? 1 : rawStride >= 3 ? 3 : 2;
+  return {
+    pixelRatioCap: Number(clamp(finiteOr(src.pixelRatioCap, base.pixelRatioCap), 0.5, 2.0).toFixed(2)),
+    shadowQuality: VALID_SHADOW_QUALITIES.has(src.shadowQuality) ? src.shadowQuality : base.shadowQuality,
+    renderQuality: VALID_RENDER_QUALITIES.has(src.renderQuality) ? src.renderQuality : base.renderQuality,
+    surfaceCollisionMode: VALID_COLLISION_MODES.has(src.surfaceCollisionMode)
+      ? src.surfaceCollisionMode
+      : base.surfaceCollisionMode,
+    bvhContactStride,
+    postStepSurfaceProjection:
+      typeof src.postStepSurfaceProjection === 'boolean'
+        ? src.postStepSurfaceProjection
+        : base.postStepSurfaceProjection,
+    lockstepAvatarSync:
+      typeof src.lockstepAvatarSync === 'boolean' ? src.lockstepAvatarSync : base.lockstepAvatarSync,
+    adaptiveFpsBoost:
+      typeof src.adaptiveFpsBoost === 'boolean' ? src.adaptiveFpsBoost : base.adaptiveFpsBoost,
+    showFpsHud: typeof src.showFpsHud === 'boolean' ? src.showFpsHud : base.showFpsHud,
+    fitMapUpdateInterval: Math.round(
+      clamp(finiteOr(src.fitMapUpdateInterval, base.fitMapUpdateInterval), 1, 16)
+    )
+  };
+}
+
+/**
+ * Maps ShadowQualityId to WebGL directional shadow map dimensions (0 = shadows disabled).
+ */
+export function shadowQualityToMapSize(quality: ShadowQualityId): number {
+  switch (quality) {
+    case 'off':
+      return 0;
+    case 'low':
+      return 512;
+    case 'high':
+      return 2048;
+    case 'medium':
+    default:
+      return 1024;
+  }
+}
+
+export interface BvhStepPolicy {
+  /** Skip per-vertex BVH contact extraction on this step */
+  readonly skipSurfaceContacts: boolean;
+  /** Tell the worker to retain its cached surfaceContacts from the prior step */
+  readonly reuseSurfaceContacts: boolean;
+  /** Run post-step surface anti-poke projection after worker step completes */
+  readonly runPostStepProjection: boolean;
+  /** Use fast lower-limb-only Pass 2 triangle checks inside post-step projection */
+  readonly fastProjectionMode: boolean;
+}
+
+/**
+ * Pure per-frame BVH collision scheduling policy based on user settings, frame counter,
+ * and optional adaptive FPS pressure.
+ */
+export function resolveBvhStepPolicy(
+  settings: SimulationSettingsConfig,
+  frameIndex: number,
+  adaptivePressure = false
+): BvhStepPolicy {
+  if (settings.surfaceCollisionMode === 'capsules-only') {
+    return {
+      skipSurfaceContacts: true,
+      reuseSurfaceContacts: false,
+      runPostStepProjection: false,
+      fastProjectionMode: true
+    };
+  }
+
+  const effectiveStride =
+    adaptivePressure && settings.bvhContactStride < 3
+      ? ((settings.bvhContactStride + 1) as 2 | 3)
+      : settings.bvhContactStride;
+  const normalizedIdx = Math.max(0, Math.floor(frameIndex));
+  const queryContactsNow = effectiveStride <= 1 || normalizedIdx % effectiveStride === 0;
+  const isFastMode = settings.surfaceCollisionMode === 'balanced-fast' || adaptivePressure;
+
+  return {
+    skipSurfaceContacts: !queryContactsNow,
+    reuseSurfaceContacts: !queryContactsNow,
+    runPostStepProjection: settings.postStepSurfaceProjection,
+    fastProjectionMode: isFastMode
+  };
+}
+
+export interface AdaptiveBoostDecision {
+  readonly pressureActive: boolean;
+  readonly effectiveSubsteps: number;
+}
+
+/**
+ * Pure adaptive FPS stabilizer: when `adaptiveFpsBoost` is enabled and rolling FPS drops below
+ * 28 FPS, gently scales effective substeps down (minimum 3) without altering the user's saved slider value.
+ */
+export function computeAdaptiveSolverAdjustment(params: {
+  readonly adaptiveEnabled: boolean;
+  readonly rollingFps: number;
+  readonly baseSubsteps: number;
+}): AdaptiveBoostDecision {
+  const base = Math.round(clamp(finiteOr(params.baseSubsteps, 6), 2, 12));
+  if (!params.adaptiveEnabled || params.rollingFps <= 0 || params.rollingFps >= 32) {
+    return { pressureActive: false, effectiveSubsteps: base };
+  }
+  if (params.rollingFps < 20) {
+    return { pressureActive: true, effectiveSubsteps: Math.max(3, Math.min(base, 4)) };
+  }
+  if (params.rollingFps < 28) {
+    return { pressureActive: true, effectiveSubsteps: Math.max(3, base - 2) };
+  }
+  return { pressureActive: false, effectiveSubsteps: base };
+}
+
 /**
  * Safely merges and clamps any partial cloth solver parameter patch.
  */
@@ -101,7 +302,7 @@ export function clampClothSolverParams(
 ): ClothSolverParams {
   if (!patch) {
     return {
-      substeps: Math.round(clamp(finiteOr(base.substeps, 8), 2, 12)),
+      substeps: Math.round(clamp(finiteOr(base.substeps, 6), 2, 12)),
       constraintIterations: Math.round(clamp(finiteOr(base.constraintIterations, 3), 1, 8)),
       timeScale: Number(clamp(finiteOr(base.timeScale, 1.0), 0.25, 1.5).toFixed(2)),
       gravityY: Number(clamp(finiteOr(base.gravityY, -9.81), -20.0, 5.0).toFixed(2)),

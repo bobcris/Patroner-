@@ -23,7 +23,8 @@ import {
   RefreshCcw,
   Camera,
   Bone,
-  Sparkles
+  Sparkles,
+  SlidersHorizontal
 } from 'lucide-react';
 import type { SimulationVisualizationMode } from './ports/simulation-ports';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
@@ -321,6 +322,25 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
         >
           <ClipboardCheck className="w-3 h-3" />
           <span>AC-09</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="sim3d-open-settings-btn"
+          aria-haspopup="dialog"
+          aria-expanded={sim.settingsMenuOpen}
+          onClick={() => sim.openSettingsMenu()}
+          title="3D Simulation Performance, Solver & Collision Settings"
+          className={`h-6 px-2 rounded-xs border text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+            sim.settingsMenuOpen
+              ? 'bg-[#C2593F] text-white border-[#C2593F]'
+              : isDarkStage
+                ? 'bg-neutral-800 border-neutral-600 text-neutral-100 hover:bg-neutral-700'
+                : 'bg-neutral-50 border-neutral-300 text-neutral-800 hover:bg-neutral-100'
+          }`}
+        >
+          <SlidersHorizontal className="w-3 h-3" />
+          <span>Settings</span>
         </button>
       </div>
     </div>

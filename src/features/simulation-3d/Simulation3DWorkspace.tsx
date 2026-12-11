@@ -16,6 +16,7 @@ import { CloStudioToolRail } from './CloStudioToolRail';
 import { CloFitMapLegend, CloStudioBottomDock } from './CloStudioBottomDock';
 import { CloPatternMiniMap } from './CloPatternMiniMap';
 import { FitBenchmarksDrawer } from './FitBenchmarksDrawer';
+import { SimulationSettingsModal } from './SimulationSettingsModal';
 
 export interface Simulation3DWorkspaceProps {
   readonly compactSplitMode?: boolean;
@@ -211,6 +212,7 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
         ) {
           return;
         }
+        if (sim.settingsMenuOpen) return;
         if (e.metaKey || e.ctrlKey || e.altKey) return;
         const k = e.key.toLowerCase();
         if (k === ' ') {
@@ -1013,41 +1015,49 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
 
           {!compactSplitMode && <CloStudioBottomDock />}
 
-          <div
-            data-testid="sim3d-viewport-provenance"
-            className="pointer-events-none absolute top-[46px] right-3 z-10 flex items-center gap-1.5"
-          >
+          {sim.simulationSettings.showFpsHud && (
             <div
-              data-testid="sim3d-fps-badge"
-              aria-label="Live Viewport Frame Rate"
-              className={`px-2 py-1 rounded-xs border text-[10px] font-mono tabular-nums inline-flex items-center gap-1.5 shadow-xs ${
-                sim.lightingPreset !== 'atelier-daylight'
-                  ? 'bg-[#18191D]/95 border-neutral-700 text-neutral-100'
-                  : 'bg-white/95 border-neutral-300 text-neutral-900'
-              }`}
+              data-testid="sim3d-viewport-provenance"
+              className="pointer-events-none absolute top-[46px] right-3 z-10 flex items-center gap-1.5"
             >
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  sim.fps >= 30
-                    ? 'bg-emerald-500'
-                    : sim.fps >= 15
-                      ? 'bg-amber-500'
-                      : sim.fps > 0
-                        ? 'bg-rose-500'
-                        : 'bg-neutral-400'
+              <button
+                type="button"
+                data-testid="sim3d-fps-badge"
+                aria-label="Live Viewport Frame Rate — Open Performance Settings"
+                title="Click to open 3D Performance & Simulation Settings"
+                onClick={() => sim.openSettingsMenu('performance')}
+                className={`pointer-events-auto px-2 py-1 rounded-xs border text-[10px] font-mono tabular-nums inline-flex items-center gap-1.5 shadow-xs cursor-pointer transition-colors ${
+                  sim.lightingPreset !== 'atelier-daylight'
+                    ? 'bg-[#18191D] border-neutral-700 text-neutral-100 hover:border-neutral-500'
+                    : 'bg-white border-neutral-300 text-neutral-900 hover:border-neutral-500'
                 }`}
-              />
-              <span className="font-semibold">{sim.fps} FPS</span>
-              <span className="opacity-35" aria-hidden="true">|</span>
-              <span className="opacity-75">
-                {sim.isRunning ? `${sim.metrics.stepTimeMs.toFixed(1)}ms` : 'Paused'}
-              </span>
-              <span className="hidden sm:inline opacity-35" aria-hidden="true">·</span>
-              <span className="hidden sm:inline opacity-75">
-                {sim.particleDistanceMm}mm · {sim.solverParams.substeps}×{sim.solverParams.constraintIterations}
-              </span>
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    sim.fps >= 30
+                      ? 'bg-emerald-500'
+                      : sim.fps >= 15
+                        ? 'bg-amber-500'
+                        : sim.fps > 0
+                          ? 'bg-rose-500'
+                          : 'bg-neutral-400'
+                  }`}
+                />
+                <span className="font-semibold">{sim.fps} FPS</span>
+                <span className="opacity-35" aria-hidden="true">|</span>
+                <span className="opacity-75">
+                  {sim.isRunning ? `${sim.metrics.stepTimeMs.toFixed(1)}ms` : 'Paused'}
+                </span>
+                <span className="hidden sm:inline opacity-35" aria-hidden="true">·</span>
+                <span className="hidden sm:inline opacity-75">
+                  {sim.particleDistanceMm}mm · {sim.solverParams.substeps}×{sim.solverParams.constraintIterations}
+                </span>
+                {sim.adaptiveBoostActive && (
+                  <span className="text-[#C2593F] font-semibold">· Auto</span>
+                )}
+              </button>
             </div>
-          </div>
+          )}
 
           {mountError && (
             <div
@@ -1066,6 +1076,7 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
         </div>
 
         <FitBenchmarksDrawer />
+        <SimulationSettingsModal />
       </div>
     );
   }
