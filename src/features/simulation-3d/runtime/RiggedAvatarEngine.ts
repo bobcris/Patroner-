@@ -22,15 +22,23 @@ import {
   AVATAR_STUDIO_FINISHES,
   HUMANOID_COLLIDER_BONE_PAIRS,
   RIGGED_AVATAR_PRESETS,
+  buildProceduralArmStretchClip,
   buildProceduralDanceClip,
   buildProceduralRunwayTurnClip,
+  buildProceduralSeatedClip,
+  buildProceduralTwirlSpinClip,
   buildRestPoseClip,
   canonicalizeBoneName,
   computeAvatarNormalizationTransform,
   retargetAnimationClipForSkeleton,
-  type BoneRestFrame
+  type BoneRestFrame,
+  type RiggedAvatarPresetMeta
 } from './avatar-rig-math';
-import { AvatarSurfaceBVH, type CalibratedCapsuleSpec } from './AvatarSurfaceBVH';
+import {
+  AvatarSurfaceBVH,
+  isNonBodyAccessoryMeshName,
+  type CalibratedCapsuleSpec
+} from './AvatarSurfaceBVH';
 
 // Module-scope reusable scratch math objects (ZERO GC allocations in update loop)
 const _vecA = new THREE.Vector3();
@@ -64,9 +72,26 @@ interface DonorClipBank {
   readonly restFrames: Map<string, BoneRestFrame>;
 }
 
-function captureSkeletonRestFrames(root: THREE.Object3D): Map<string, BoneRestFrame> {
+function captureSkeletonRestFrames(
+  root: THREE.Object3D,
+  knownNodes?: ReadonlyMap<string, THREE.Object3D>
+): Map<string, BoneRestFrame> {
   root.updateMatrixWorld(true);
   const frames = new Map<string, BoneRestFrame>();
+  if (knownNodes && knownNodes.size > 0) {
+    for (const [canonical, node] of knownNodes.entries()) {
+      const parentWorldRestQuat = new THREE.Quaternion();
+      if (node.parent) {
+        node.parent.getWorldQuaternion(parentWorldRestQuat);
+      }
+      frames.set(canonical, {
+        boneName: node.name,
+        localRestQuat: node.quaternion.clone(),
+        parentWorldRestQuat
+      });
+    }
+    return frames;
+  }
   root.traverse(obj => {
     if ((obj as THREE.Bone).isBone) {
       const bone = obj as THREE.Bone;
@@ -87,24 +112,28 @@ function captureSkeletonRestFrames(root: THREE.Object3D): Map<string, BoneRestFr
 }
 
 /**
- * Temporarily aligns an A-pose skeleton's upper arms & thighs into canonical T-pose
- * (`LeftArm -> +X`, `RightArm -> -X`, `UpLeg -> -Y`) to capture exact T-pose rest frames,
- * then restores the original bind quaternions. This guarantees Mixamo T-pose mocap clips
- * retarget onto MakeHuman/Unreal A-pose avatars with exact anatomical arm & leg angles!
+ * Temporarily aligns an A-pose or posed skeleton's arms & legs into canonical T-pose
+ * (`LeftArm/LeftForeArm -> +X`, `RightArm/RightForeArm -> -X`, `UpLeg/Leg -> -Y`) to capture
+ * exact T-pose rest frames, then restores original bind quaternions. Works for both `THREE.Bone`
+ * skeletons and plain `THREE.Object3D` nodes inside animation-only GLB files (`skins: []`).
  */
 function captureCanonicalTPoseFrames(
   root: THREE.Object3D,
-  boneByCanonical: ReadonlyMap<string, THREE.Bone>
+  boneByCanonical: ReadonlyMap<string, THREE.Object3D>
 ): Map<string, BoneRestFrame> {
   root.updateMatrixWorld(true);
   const limbTargets: ReadonlyArray<readonly [string, string, THREE.Vector3]> = [
     ['LeftArm', 'LeftForeArm', new THREE.Vector3(1, 0, 0)],
+    ['LeftForeArm', 'LeftHand', new THREE.Vector3(1, 0, 0)],
     ['RightArm', 'RightForeArm', new THREE.Vector3(-1, 0, 0)],
+    ['RightForeArm', 'RightHand', new THREE.Vector3(-1, 0, 0)],
     ['LeftUpLeg', 'LeftLeg', new THREE.Vector3(0, -1, 0)],
-    ['RightUpLeg', 'RightLeg', new THREE.Vector3(0, -1, 0)]
+    ['LeftLeg', 'LeftFoot', new THREE.Vector3(0, -1, 0)],
+    ['RightUpLeg', 'RightLeg', new THREE.Vector3(0, -1, 0)],
+    ['RightLeg', 'RightFoot', new THREE.Vector3(0, -1, 0)]
   ];
 
-  const saved: Array<{ readonly bone: THREE.Bone; readonly quat: THREE.Quaternion }> = [];
+  const saved: Array<{ readonly bone: THREE.Object3D; readonly quat: THREE.Quaternion }> = [];
   const pA = new THREE.Vector3();
   const pB = new THREE.Vector3();
   const curDir = new THREE.Vector3();
@@ -138,7 +167,7 @@ function captureCanonicalTPoseFrames(
   }
 
   root.updateMatrixWorld(true);
-  const tPoseFrames = captureSkeletonRestFrames(root);
+  const tPoseFrames = captureSkeletonRestFrames(root, boneByCanonical);
 
   // Restore original bind pose
   for (const entry of saved) {
@@ -155,21 +184,35 @@ function captureCanonicalTPoseFrames(
  * - Exact canonical T-pose alignment + world-frame quaternion retargeting (works on MakeHuman A-pose, Mixamo T-pose, and custom GLBs!)
  * - X-Ray SkeletonHelper, live bone joint posing, and dual-zone waist + chest collider extraction
  */
+interface StudioSkinMeshEntry {
+  readonly mesh: THREE.Mesh;
+  readonly isJoint: boolean;
+  readonly origMap: THREE.Texture | null;
+  readonly origNormalMap: THREE.Texture | null;
+  readonly origRoughnessMap: THREE.Texture | null;
+}
+
 export class RiggedAvatarEngine {
   private readonly loader = new GLTFLoader();
   private readonly container = new THREE.Group();
 
   private mixamoBank: DonorClipBank | null = null;
   private bankPromise: Promise<void> | null = null;
+  private cachedAnimDonors = new Map<
+    string,
+    { readonly clip: THREE.AnimationClip; readonly restFrames: Map<string, BoneRestFrame> }
+  >();
 
   private currentRoot: THREE.Object3D | null = null;
+  private currentModel: THREE.Object3D | null = null;
   private skeletonHelper: THREE.SkeletonHelper | null = null;
   private mixer: THREE.AnimationMixer | null = null;
   private actions = new Map<AvatarMotionClipId, THREE.AnimationAction>();
   private activeAction: THREE.AnimationAction | null = null;
   private boneByCanonical = new Map<string, THREE.Bone>();
+  private canonicalToBoneName = new Map<string, string>();
   private targetTPoseFrames = new Map<string, BoneRestFrame>();
-  private studioBodyMeshes: Array<{ readonly mesh: THREE.Mesh; readonly isJoint: boolean }> = [];
+  private studioBodyMeshes: StudioSkinMeshEntry[] = [];
 
   private restHipsWorld = new THREE.Vector3(0, 0.94, 0);
   private restHipsYaw = 0;
@@ -188,7 +231,7 @@ export class RiggedAvatarEngine {
   private hasPrevPelvis = false;
 
   private presetId: RiggedAvatarPresetId = 'rpm-female';
-  private studioFinish: AvatarStudioFinishId = 'alabaster';
+  private studioFinish: AvatarStudioFinishId = 'natural-fair';
   private loadedModelName = 'Aria';
   private activeClipId: AvatarMotionClipId = 'idle';
   private motionPlaying = true;
@@ -268,6 +311,47 @@ export class RiggedAvatarEngine {
     }
   }
 
+  private async loadAnimationDonorGlb(
+    url: string
+  ): Promise<{ readonly clip: THREE.AnimationClip; readonly restFrames: Map<string, BoneRestFrame> } | null> {
+    const cached = this.cachedAnimDonors.get(url);
+    if (cached) return cached;
+    try {
+      const animGltf = await this.loader.loadAsync(url);
+      const clip = animGltf.animations?.[0];
+      if (!clip) return null;
+
+      // Animation-only GLBs (`skins: []`) load joints as plain THREE.Object3D nodes (not THREE.Bone).
+      // Collect every node targeted by the clip tracks (plus any THREE.Bone) keyed by canonical name!
+      const trackedLeafNames = new Set<string>();
+      for (const track of clip.tracks) {
+        const dotIdx = track.name.lastIndexOf('.');
+        if (dotIdx <= 0) continue;
+        const raw = track.name.slice(0, dotIdx);
+        const leaf = raw.includes('/') ? raw.slice(raw.lastIndexOf('/') + 1) : raw;
+        trackedLeafNames.add(leaf);
+      }
+
+      const animNodes = new Map<string, THREE.Object3D>();
+      animGltf.scene.traverse(obj => {
+        if (!obj.name) return;
+        const isTrackedOrBone = (obj as THREE.Bone).isBone || trackedLeafNames.has(obj.name);
+        if (!isTrackedOrBone) return;
+        const can = canonicalizeBoneName(obj.name);
+        if (!animNodes.has(can)) {
+          animNodes.set(can, obj);
+        }
+      });
+
+      const restFrames = captureCanonicalTPoseFrames(animGltf.scene, animNodes);
+      const entry = { clip: clip.clone(), restFrames };
+      this.cachedAnimDonors.set(url, entry);
+      return entry;
+    } catch {
+      return null;
+    }
+  }
+
   private ensureMotionBankLoaded(): Promise<void> {
     if (this.mixamoBank) return Promise.resolve();
     if (this.bankPromise) return this.bankPromise;
@@ -276,14 +360,20 @@ export class RiggedAvatarEngine {
       const clips = new Map<AvatarMotionClipId, THREE.AnimationClip>();
       let restFrames = new Map<string, BoneRestFrame>();
       try {
-        const xbotGltf = await this.loader.loadAsync('/avatars/xbot.glb');
-        restFrames = captureSkeletonRestFrames(xbotGltf.scene);
-        for (const motion of AVATAR_MOTION_CATALOG) {
-          const matched = xbotGltf.animations.find(c =>
-            motion.candidateNames.some(cand => c.name.toLowerCase() === cand.toLowerCase())
-          );
-          if (matched) {
-            clips.set(motion.id, matched.clone());
+        const [xbotGltf] = await Promise.all([
+          this.loader.loadAsync('/avatars/xbot.glb').catch(() => null),
+          this.loadAnimationDonorGlb('/animations/idle.glb'),
+          this.loadAnimationDonorGlb('/animations/catwalk.glb')
+        ]);
+        if (xbotGltf) {
+          restFrames = captureSkeletonRestFrames(xbotGltf.scene);
+          for (const motion of AVATAR_MOTION_CATALOG) {
+            const matched = xbotGltf.animations.find(c =>
+              motion.candidateNames.some(cand => c.name.toLowerCase() === cand.toLowerCase())
+            );
+            if (matched) {
+              clips.set(motion.id, matched.clone());
+            }
           }
         }
       } catch {
@@ -298,7 +388,9 @@ export class RiggedAvatarEngine {
   private clearCurrentAvatar(): void {
     if (this.mixer) {
       this.mixer.stopAllAction();
-      if (this.currentRoot) {
+      if (this.currentModel) {
+        this.mixer.uncacheRoot(this.currentModel);
+      } else if (this.currentRoot) {
         this.mixer.uncacheRoot(this.currentRoot);
       }
       this.mixer = null;
@@ -306,8 +398,10 @@ export class RiggedAvatarEngine {
     this.actions.clear();
     this.activeAction = null;
     this.boneByCanonical.clear();
+    this.canonicalToBoneName.clear();
     this.targetTPoseFrames.clear();
     this.studioBodyMeshes = [];
+    this.currentModel = null;
     this.hasRestHips = false;
 
     if (this.surfaceBvh) {
@@ -372,43 +466,149 @@ export class RiggedAvatarEngine {
       meta.facingYawRad,
       meta.bodyScaleXZ ?? [1, 1],
       true,
-      meta.fallbackCdnUrl
+      meta.fallbackCdnUrl,
+      meta
     );
   }
 
   public async loadCustomUrl(blobUrl: string, label: string): Promise<RiggedAvatarRuntimeStatus> {
     this.presetId = 'custom-glb';
     this.lastError = null;
-    return this.loadFromUrl(blobUrl, label || 'Custom Rig', 1.71, 0, [1, 1], false, null);
+    return this.loadFromUrl(blobUrl, label || 'Custom Rig', 1.71, 0, [1, 1], false, null, null);
   }
 
-  private buildStudioMaterial(finishId: AvatarStudioFinishId, isJoint: boolean): THREE.MeshPhysicalMaterial {
+  private buildStudioMaterial(
+    finishId: AvatarStudioFinishId,
+    isJoint: boolean,
+    origMaps?: {
+      readonly map: THREE.Texture | null;
+      readonly normalMap: THREE.Texture | null;
+      readonly roughnessMap: THREE.Texture | null;
+    }
+  ): THREE.MeshPhysicalMaterial {
     const spec = AVATAR_STUDIO_FINISHES.find(f => f.id === finishId) ?? AVATAR_STUDIO_FINISHES[0];
+    const useTex = Boolean(spec.useSkinTexture && origMaps?.map && !isJoint);
     return new THREE.MeshPhysicalMaterial({
-      color: isJoint ? spec.jointHex : spec.bodyHex,
+      color: useTex ? spec.skinTintHex : isJoint ? spec.jointHex : spec.bodyHex,
+      map: useTex ? origMaps?.map ?? null : null,
+      normalMap: origMaps?.normalMap ?? null,
+      roughnessMap: useTex ? origMaps?.roughnessMap ?? null : null,
       roughness: isJoint ? Math.max(0.28, spec.roughness - 0.08) : spec.roughness,
       metalness: isJoint ? Math.min(0.6, spec.metalness + 0.25) : spec.metalness,
       clearcoat: spec.clearcoat,
-      clearcoatRoughness: 0.38,
+      clearcoatRoughness: useTex ? 0.56 : 0.42,
       sheen: spec.sheen,
-      sheenRoughness: 0.58,
-      envMapIntensity: 0.92
+      sheenColor: new THREE.Color(useTex ? '#EBC0A8' : '#FFFFFF'),
+      sheenRoughness: 0.72,
+      envMapIntensity: useTex ? 0.54 : 0.88
     });
   }
 
   public setStudioFinish(finishId: AvatarStudioFinishId): void {
     this.studioFinish = finishId;
     if (this.studioBodyMeshes.length === 0) return;
-    const bodyMat = this.buildStudioMaterial(finishId, false);
-    const jointMat = this.buildStudioMaterial(finishId, true);
     for (const entry of this.studioBodyMeshes) {
+      const nextMat = this.buildStudioMaterial(finishId, entry.isJoint, {
+        map: entry.origMap,
+        normalMap: entry.origNormalMap,
+        roughnessMap: entry.origRoughnessMap
+      });
       const oldMats = Array.isArray(entry.mesh.material)
         ? entry.mesh.material
         : [entry.mesh.material];
       for (const m of oldMats) {
-        if (m && m !== bodyMat && m !== jointMat) m.dispose();
+        if (m && m !== nextMat) m.dispose();
       }
-      entry.mesh.material = entry.isJoint ? jointMat : bodyMat;
+      entry.mesh.material = nextMat;
+    }
+  }
+
+  private applyMorphWeightsToObject(
+    root: THREE.Object3D,
+    weights?: Readonly<Record<string, number>>
+  ): void {
+    root.traverse(obj => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.morphTargetInfluences) return;
+      // MakeHuman/MPFB GLBs ship with default mesh.weights = [1, 1, ..., 1] across all 92 morph targets.
+      // Always reset every morph target influence to 0 before applying the active preset's clean weights!
+      mesh.morphTargetInfluences.fill(0);
+      if (!weights || !mesh.morphTargetDictionary) return;
+      for (const [key, val] of Object.entries(weights)) {
+        const idx = mesh.morphTargetDictionary[key];
+        if (idx !== undefined && idx >= 0 && idx < mesh.morphTargetInfluences.length) {
+          mesh.morphTargetInfluences[idx] = val;
+        }
+      }
+    });
+  }
+
+  private attachHairToBaseSkeleton(
+    baseModel: THREE.Object3D,
+    hairScene: THREE.Object3D,
+    presetMeta: RiggedAvatarPresetMeta | null
+  ): void {
+    let baseSkinned: THREE.SkinnedMesh | null = null;
+    baseModel.traverse(obj => {
+      if (!baseSkinned && (obj as THREE.SkinnedMesh).isSkinnedMesh) {
+        baseSkinned = obj as THREE.SkinnedMesh;
+      }
+    });
+    if (!baseSkinned) return;
+    const targetSkinned: THREE.SkinnedMesh = baseSkinned;
+    const baseBonesByName = new Map<string, THREE.Bone>();
+    const baseBonesByCanonical = new Map<string, THREE.Bone>();
+    for (const b of targetSkinned.skeleton.bones) {
+      baseBonesByName.set(b.name, b);
+      const can = canonicalizeBoneName(b.name);
+      if (!baseBonesByCanonical.has(can)) baseBonesByCanonical.set(can, b);
+    }
+
+    const hairMeshes: THREE.SkinnedMesh[] = [];
+    hairScene.traverse(obj => {
+      if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
+        hairMeshes.push(obj as THREE.SkinnedMesh);
+      }
+    });
+
+    const hairParent = targetSkinned.parent ?? baseModel;
+    const tintColor = presetMeta?.hairColorHex ? new THREE.Color(presetMeta.hairColorHex) : null;
+
+    for (const hairMesh of hairMeshes) {
+      this.applyMorphWeightsToObject(hairMesh, presetMeta?.morphWeights);
+      const origBones = hairMesh.skeleton?.bones ?? [];
+      const remappedBones: THREE.Bone[] = origBones.map(hb => {
+        return (
+          baseBonesByName.get(hb.name) ??
+          baseBonesByCanonical.get(canonicalizeBoneName(hb.name)) ??
+          targetSkinned.skeleton.bones[0]
+        );
+      });
+      const remappedInverses = hairMesh.skeleton.boneInverses.map(inv => inv.clone());
+      const newSkel = new THREE.Skeleton(remappedBones, remappedInverses);
+
+      hairMesh.position.copy(targetSkinned.position);
+      hairMesh.quaternion.copy(targetSkinned.quaternion);
+      hairMesh.scale.copy(targetSkinned.scale);
+      hairMesh.castShadow = true;
+      hairMesh.receiveShadow = true;
+      hairMesh.frustumCulled = false;
+
+      const mats = Array.isArray(hairMesh.material) ? hairMesh.material : [hairMesh.material];
+      for (const m of mats) {
+        const std = m as THREE.MeshStandardMaterial;
+        if (std && 'color' in std) {
+          if (tintColor) std.color.copy(tintColor);
+          std.roughness = 0.62;
+          std.metalness = 0.04;
+          std.side = THREE.DoubleSide;
+          std.alphaTest = Math.max(std.alphaTest ?? 0, 0.25);
+          std.envMapIntensity = 0.72;
+        }
+      }
+
+      hairParent.add(hairMesh);
+      hairMesh.bind(newSkel, targetSkinned.bindMatrix);
     }
   }
 
@@ -419,12 +619,16 @@ export class RiggedAvatarEngine {
     facingYawRad: number,
     bodyScaleXZ: readonly [number, number],
     applyUnclothedStudioFinish: boolean,
-    fallbackUrl: string | null
+    fallbackUrl: string | null,
+    presetMeta: RiggedAvatarPresetMeta | null
   ): Promise<RiggedAvatarRuntimeStatus> {
     const seq = ++this.loadSeq;
     try {
-      const [gltf] = await Promise.all([
+      const [gltf, hairGltf] = await Promise.all([
         this.loadGltfWithFallback(primaryUrl, fallbackUrl),
+        presetMeta?.hairGlbUrl
+          ? this.loader.loadAsync(presetMeta.hairGlbUrl).catch(() => null)
+          : Promise.resolve(null),
         this.ensureMotionBankLoaded()
       ]);
 
@@ -438,15 +642,19 @@ export class RiggedAvatarEngine {
 
       const model = gltf.scene;
       model.name = `rigged-avatar-${this.presetId}`;
+      this.currentModel = model;
 
-      // 1. Collect skeleton bones and apply sculpted unclothed CLO3D studio material
+      // Apply anatomical morph targets (female/male/runway/athletic) before scanning & binding
+      this.applyMorphWeightsToObject(model, presetMeta?.morphWeights);
+
+      // Attach matching CC0 hair directly onto the base skeleton
+      if (hairGltf?.scene) {
+        this.attachHairToBaseSkeleton(model, hairGltf.scene, presetMeta);
+      }
+
+      // 1. Collect skeleton bones and configure realistic human PBR skin / preserve eyes, brows, lashes, hair
       const canonicalToBoneName = new Map<string, string>();
-      const bodyStudioMat = applyUnclothedStudioFinish
-        ? this.buildStudioMaterial(this.studioFinish, false)
-        : null;
-      const jointStudioMat = applyUnclothedStudioFinish
-        ? this.buildStudioMaterial(this.studioFinish, true)
-        : null;
+      this.canonicalToBoneName = canonicalToBoneName;
 
       model.traverse(obj => {
         if ((obj as THREE.Bone).isBone) {
@@ -459,7 +667,8 @@ export class RiggedAvatarEngine {
         }
         if ((obj as THREE.Mesh).isMesh) {
           const mesh = obj as THREE.Mesh;
-          mesh.castShadow = true;
+          const isAccessory = isNonBodyAccessoryMeshName(mesh.name);
+          mesh.castShadow = !/eyelash|cornea|iris|eye/i.test(mesh.name);
           mesh.receiveShadow = true;
           mesh.frustumCulled = false;
           mesh.userData = {
@@ -468,22 +677,38 @@ export class RiggedAvatarEngine {
             avatarZoneLabel: `${label} Studio Avatar`
           };
 
-          if (applyUnclothedStudioFinish && bodyStudioMat && jointStudioMat) {
-            const origMatName = Array.isArray(mesh.material)
-              ? (mesh.material[0]?.name ?? '')
-              : (mesh.material?.name ?? '');
+          if (applyUnclothedStudioFinish && !isAccessory) {
+            const firstMat = (Array.isArray(mesh.material)
+              ? mesh.material[0]
+              : mesh.material) as THREE.MeshStandardMaterial | undefined;
+            const origMatName = firstMat?.name ?? '';
             const isJoint = /joint/i.test(origMatName) || /joint/i.test(mesh.name);
+            const origMap = firstMat?.map ?? null;
+            const origNormalMap = firstMat?.normalMap ?? null;
+            const origRoughnessMap = firstMat?.roughnessMap ?? null;
+
+            const nextMat = this.buildStudioMaterial(this.studioFinish, isJoint, {
+              map: origMap,
+              normalMap: origNormalMap,
+              roughnessMap: origRoughnessMap
+            });
             const oldMats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
             for (const m of oldMats) {
-              if (m) m.dispose();
+              if (m && m !== nextMat) m.dispose();
             }
-            mesh.material = isJoint ? jointStudioMat : bodyStudioMat;
-            this.studioBodyMeshes.push({ mesh, isJoint });
+            mesh.material = nextMat;
+            this.studioBodyMeshes.push({
+              mesh,
+              isJoint,
+              origMap,
+              origNormalMap,
+              origRoughnessMap
+            });
           } else {
             const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
             for (const mat of mats) {
               if (mat && 'envMapIntensity' in mat) {
-                (mat as THREE.MeshStandardMaterial).envMapIntensity = 0.88;
+                (mat as THREE.MeshStandardMaterial).envMapIntensity = 0.85;
               }
             }
           }
@@ -547,15 +772,41 @@ export class RiggedAvatarEngine {
           continue;
         }
 
-        if (motion.id === 'samba') {
-          const danceClip = buildProceduralDanceClip(
+        if (motion.id === 'seated') {
+          const seatedClip = buildProceduralSeatedClip(
             canonicalToBoneName,
             this.targetTPoseFrames
           );
-          if (danceClip) {
-            const action = this.mixer.clipAction(danceClip);
+          if (seatedClip) {
+            const action = this.mixer.clipAction(seatedClip);
             action.loop = THREE.LoopRepeat;
-            this.actions.set('samba', action);
+            this.actions.set('seated', action);
+          }
+          continue;
+        }
+
+        if (motion.id === 'twirl-spin') {
+          const twirlClip = buildProceduralTwirlSpinClip(
+            canonicalToBoneName,
+            this.targetTPoseFrames
+          );
+          if (twirlClip) {
+            const action = this.mixer.clipAction(twirlClip);
+            action.loop = THREE.LoopRepeat;
+            this.actions.set('twirl-spin', action);
+          }
+          continue;
+        }
+
+        if (motion.id === 'arm-stretch') {
+          const armClip = buildProceduralArmStretchClip(
+            canonicalToBoneName,
+            this.targetTPoseFrames
+          );
+          if (armClip) {
+            const action = this.mixer.clipAction(armClip);
+            action.loop = THREE.LoopRepeat;
+            this.actions.set('arm-stretch', action);
           }
           continue;
         }
@@ -570,7 +821,30 @@ export class RiggedAvatarEngine {
           continue;
         }
 
-        // Priority 1: Bundled clip directly inside this GLB file (e.g. Xbot)
+        // Priority 1: Preloaded realistic human mocap GLB donor (e.g. idle.glb, catwalk.glb)
+        const preloadedDonor = motion.animationGlbUrl
+          ? this.cachedAnimDonors.get(motion.animationGlbUrl)
+          : undefined;
+        if (preloadedDonor) {
+          const retargeted = retargetAnimationClipForSkeleton(
+            preloadedDonor.clip,
+            canonicalToBoneName,
+            `retargeted-${motion.id}`,
+            {
+              rotationOnly: true,
+              sourceRestFrames: preloadedDonor.restFrames,
+              targetRestFrames: this.targetTPoseFrames
+            }
+          );
+          if (retargeted) {
+            const action = this.mixer.clipAction(retargeted);
+            action.loop = THREE.LoopRepeat;
+            this.actions.set(motion.id, action);
+            continue;
+          }
+        }
+
+        // Priority 2: Bundled clip directly inside this GLB file
         const bundled = nativeClips.find(c =>
           motion.candidateNames.some(cand => c.name.toLowerCase() === cand.toLowerCase())
         );
@@ -581,7 +855,7 @@ export class RiggedAvatarEngine {
           continue;
         }
 
-        // Priority 2: Pure T-pose Mixamo donor bank conjugated into target's exact canonical T-pose
+        // Priority 3: Xbot Mixamo donor fallback or procedural Dance fallback
         const donor = this.mixamoBank?.clips.get(motion.id);
         if (donor) {
           const retargeted = retargetAnimationClipForSkeleton(
@@ -598,6 +872,19 @@ export class RiggedAvatarEngine {
             const action = this.mixer.clipAction(retargeted);
             action.loop = THREE.LoopRepeat;
             this.actions.set(motion.id, action);
+            continue;
+          }
+        }
+
+        if (motion.id === 'samba') {
+          const danceClip = buildProceduralDanceClip(
+            canonicalToBoneName,
+            this.targetTPoseFrames
+          );
+          if (danceClip) {
+            const action = this.mixer.clipAction(danceClip);
+            action.loop = THREE.LoopRepeat;
+            this.actions.set('samba', action);
           }
         }
       }
@@ -700,18 +987,15 @@ export class RiggedAvatarEngine {
     }
   }
 
-  public setMotionClip(clipId: AvatarMotionClipId): void {
-    this.activeClipId = clipId;
-    const nextAction = this.actions.get(clipId);
-    if (!nextAction || !this.mixer) return;
-
+  private activateBoundAction(nextAction: THREE.AnimationAction): void {
+    if (!this.mixer) return;
     if (this.activeAction && this.activeAction !== nextAction) {
       nextAction.reset();
       nextAction.enabled = true;
       nextAction.setEffectiveWeight(1);
       nextAction.setEffectiveTimeScale(this.motionSpeed);
       nextAction.play();
-      this.activeAction.crossFadeTo(nextAction, 0.35, true);
+      this.activeAction.crossFadeTo(nextAction, 0.32, true);
     } else {
       nextAction.reset();
       nextAction.setEffectiveTimeScale(this.motionSpeed);
@@ -723,6 +1007,44 @@ export class RiggedAvatarEngine {
     }
     this.surfaceDirty = true;
     this.surfaceBvh?.resetVelocityHistory();
+  }
+
+  public setMotionClip(clipId: AvatarMotionClipId): void {
+    this.activeClipId = clipId;
+    if (!this.mixer) return;
+
+    const existing = this.actions.get(clipId);
+    if (existing) {
+      this.activateBoundAction(existing);
+      return;
+    }
+
+    // Lazy-load any of the 13 local mocap GLBs on demand and crossfade smoothly
+    const meta = AVATAR_MOTION_CATALOG.find(m => m.id === clipId);
+    if (!meta?.animationGlbUrl) return;
+    const seqAtRequest = this.loadSeq;
+    const mixerAtRequest = this.mixer;
+
+    void this.loadAnimationDonorGlb(meta.animationGlbUrl).then(donor => {
+      if (!donor || seqAtRequest !== this.loadSeq || this.mixer !== mixerAtRequest) return;
+      const retargeted = retargetAnimationClipForSkeleton(
+        donor.clip,
+        this.canonicalToBoneName,
+        `retargeted-${clipId}`,
+        {
+          rotationOnly: true,
+          sourceRestFrames: donor.restFrames,
+          targetRestFrames: this.targetTPoseFrames
+        }
+      );
+      if (!retargeted) return;
+      const action = mixerAtRequest.clipAction(retargeted);
+      action.loop = THREE.LoopRepeat;
+      this.actions.set(clipId, action);
+      if (this.activeClipId === clipId) {
+        this.activateBoundAction(action);
+      }
+    });
   }
 
   public setMotionPlaying(playing: boolean): void {
@@ -976,6 +1298,15 @@ export class RiggedAvatarEngine {
         if (!Number.isFinite(_vecA.x) || !Number.isFinite(_vecB.x)) continue;
         const isJointSphere = spec.boneA === spec.boneB;
         if (!isJointSphere && _vecA.distanceToSquared(_vecB) <= 0.0004) continue;
+
+        // Inset horizontal pelvis cross-bar 35% laterally so its hemispherical caps match anatomical hip width
+        if (spec.boneA === 'LeftUpLeg' && spec.boneB === 'RightUpLeg') {
+          const midX = (_vecA.x + _vecB.x) * 0.5;
+          const midY = (_vecA.y + _vecB.y) * 0.5;
+          const midZ = (_vecA.z + _vecB.z) * 0.5;
+          _vecA.set(midX + (_vecA.x - midX) * 0.65, midY + (_vecA.y - midY) * 0.65, midZ + (_vecA.z - midZ) * 0.65);
+          _vecB.set(midX + (_vecB.x - midX) * 0.65, midY + (_vecB.y - midY) * 0.65, midZ + (_vecB.z - midZ) * 0.65);
+        }
 
         // Apply live yaw-rotated front/back/vertical offset for pelvis/glute, upper-back & knee patella spheres
         if (spec.backOffsetM || spec.yOffsetM) {

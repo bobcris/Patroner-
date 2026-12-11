@@ -16,6 +16,7 @@ import { ENHANCED_PRESET_FABRICS } from '../../../engine/fabric/fabric-presets';
 import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types';
 import { useProjectWorkspace } from '../../../state/ProjectWorkspaceContext';
 import { useOptionalPatternProposalSummary } from '../../pattern-workspace/PatternProposalSummaryContext';
+import { RIGGED_AVATAR_PRESETS } from './avatar-rig-math';
 import {
   DEFAULT_AVATAR_MORPH_OVERRIDE,
   DEFAULT_AVATAR_RIG_JOINTS,
@@ -34,6 +35,9 @@ import {
   type CinchBeltConstraint,
   type ClothCutStroke,
   type ClothPin,
+  type ClothPinchFoldStroke,
+  type ClothPushBrushStroke,
+  type ClothSmoothUnfoldStroke,
   type ClothTack,
   type ClothTrimAttachment,
   type CutoutPunchStroke,
@@ -114,6 +118,8 @@ export interface SimulationRuntimeContextValue {
   readonly foldStrength: number;
   readonly activeTrimKind: TrimHardwareKind;
   readonly brushRadiusM: number;
+  readonly pushDirection: 'out' | 'in';
+  readonly sculptStrength: number;
   readonly symmetryMirror: boolean;
   readonly paintMode: PaintBrushMode;
   readonly paintColorHex: string;
@@ -195,6 +201,8 @@ export interface SimulationRuntimeContextValue {
   readonly setFoldStrength: (strength: number) => void;
   readonly setActiveTrimKind: (kind: TrimHardwareKind) => void;
   readonly setBrushRadiusM: (radiusM: number) => void;
+  readonly setPushDirection: (dir: 'out' | 'in') => void;
+  readonly setSculptStrength: (strength: number) => void;
   readonly toggleSymmetryMirror: () => void;
   readonly setPaintMode: (mode: PaintBrushMode) => void;
   readonly setPaintColorHex: (hex: string) => void;
@@ -257,6 +265,9 @@ export interface SimulationRuntimeContextValue {
   readonly applyDartStroke: (stroke: DartPinchStroke) => void;
   readonly applyHemSculptStroke: (stroke: HemSculptStroke) => void;
   readonly applySmockStroke: (stroke: SmockSculptStroke) => void;
+  readonly applyPushBrushStroke: (stroke: ClothPushBrushStroke) => void;
+  readonly applySmoothUnfoldStroke: (stroke: ClothSmoothUnfoldStroke) => void;
+  readonly applyPinchFoldStroke: (stroke: ClothPinchFoldStroke) => void;
   readonly autoFitGarment: () => void;
   readonly applyPaintUvStroke: (stroke: PaintUvStroke) => void;
   readonly applySeamUvStroke: (stroke: SeamUvStroke) => void;
@@ -390,6 +401,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const [foldStrength, setFoldStrength] = useState<number>(0.8);
   const [activeTrimKind, setActiveTrimKind] = useState<TrimHardwareKind>('brass-button');
   const [brushRadiusM, setBrushRadiusM] = useState<number>(0.11);
+  const [pushDirection, setPushDirection] = useState<'out' | 'in'>('out');
+  const [sculptStrength, setSculptStrength] = useState<number>(0.65);
   const [symmetryMirror, setSymmetryMirror] = useState<boolean>(true);
   const [paintMode, setPaintMode] = useState<PaintBrushMode>('ink');
   const [paintColorHex, setPaintColorHex] = useState<string>('#C2593F');
@@ -416,7 +429,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const [poseId, setPoseIdState] = useState<ExtendedAvatarPoseId>('CANONICAL_A_POSE');
   const [riggedAvatarPreset, setRiggedAvatarPresetState] = useState<RiggedAvatarPresetId>('rpm-female');
   riggedAvatarPresetRef.current = riggedAvatarPreset;
-  const [avatarStudioFinish, setAvatarStudioFinishState] = useState<AvatarStudioFinishId>('alabaster');
+  const [avatarStudioFinish, setAvatarStudioFinishState] = useState<AvatarStudioFinishId>('natural-fair');
   const [riggedAvatarStatus, setRiggedAvatarStatus] = useState<RiggedAvatarRuntimeStatus>({
     presetId: 'rpm-female',
     loading: true,
@@ -1182,6 +1195,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     (presetId: RiggedAvatarPresetId) => {
       riggedAvatarPresetRef.current = presetId;
       setRiggedAvatarPresetState(presetId);
+      const presetMeta = RIGGED_AVATAR_PRESETS.find(p => p.id === presetId);
+      if (presetMeta?.defaultFinish) {
+        setAvatarStudioFinishState(presetMeta.defaultFinish);
+      }
       setRiggedAvatarStatus(prev => ({
         ...prev,
         presetId,
@@ -1201,6 +1218,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       }
       const renderer = rendererRef.current;
       if (renderer) {
+        if (presetMeta?.defaultFinish) {
+          renderer.setAvatarStudioFinish(presetMeta.defaultFinish);
+        }
         void renderer.setRiggedAvatarPreset(presetId).then(status => {
           setRiggedAvatarStatus(status);
           if (presetId !== 'dress-form') {
@@ -1550,9 +1570,19 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     if (!isRunningRef.current) {
       void solverRef.current?.step(activeRevisionRef.current, 1 / 60).then(frame => {
         if (!frame) return;
+        const renderer = rendererRef.current;
+        if (renderer && riggedAvatarPresetRef.current !== 'dress-form') {
+          renderer.projectClothOutsideAvatarSurface(
+            frame.positions,
+            collisionClearanceMRef.current,
+            frame.indices ?? activeIndicesRef.current,
+            frame.outwardDirs ?? activeOutwardDirsRef.current
+          );
+        }
+        latestPositionsRef.current = frame.positions;
         setLatestFrame(frame);
         setMetrics(frame.metrics);
-        rendererRef.current?.updateGarmentMesh(frame, selectedFabric, appearanceRef.current);
+        renderer?.updateGarmentMesh(frame, selectedFabric, appearanceRef.current);
       });
     }
   }, [selectedFabric]);
@@ -1698,6 +1728,30 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const applySmockStroke = useCallback(
     (stroke: SmockSculptStroke) => {
       solverRef.current?.applySmockStroke(stroke);
+      triggerPausedStepFeedback();
+    },
+    [triggerPausedStepFeedback]
+  );
+
+  const applyPushBrushStroke = useCallback(
+    (stroke: ClothPushBrushStroke) => {
+      solverRef.current?.applyPushBrushStroke(stroke);
+      triggerPausedStepFeedback();
+    },
+    [triggerPausedStepFeedback]
+  );
+
+  const applySmoothUnfoldStroke = useCallback(
+    (stroke: ClothSmoothUnfoldStroke) => {
+      solverRef.current?.applySmoothUnfoldStroke(stroke);
+      triggerPausedStepFeedback();
+    },
+    [triggerPausedStepFeedback]
+  );
+
+  const applyPinchFoldStroke = useCallback(
+    (stroke: ClothPinchFoldStroke) => {
+      solverRef.current?.applyPinchFoldStroke(stroke);
       triggerPausedStepFeedback();
     },
     [triggerPausedStepFeedback]
@@ -2098,6 +2152,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       foldStrength,
       activeTrimKind,
       brushRadiusM,
+      pushDirection,
+      sculptStrength,
       symmetryMirror,
       paintMode,
       paintColorHex,
@@ -2178,6 +2234,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setFoldStrength,
       setActiveTrimKind,
       setBrushRadiusM,
+      setPushDirection,
+      setSculptStrength,
       toggleSymmetryMirror,
       setPaintMode,
       setPaintColorHex,
@@ -2240,6 +2298,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       applyDartStroke,
       applyHemSculptStroke,
       applySmockStroke,
+      applyPushBrushStroke,
+      applySmoothUnfoldStroke,
+      applyPinchFoldStroke,
       autoFitGarment,
       applyPaintUvStroke,
       applySeamUvStroke,
@@ -2291,6 +2352,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       foldStrength,
       activeTrimKind,
       brushRadiusM,
+      pushDirection,
+      sculptStrength,
       symmetryMirror,
       paintMode,
       paintColorHex,
@@ -2411,6 +2474,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       applyDartStroke,
       applyHemSculptStroke,
       applySmockStroke,
+      applyPushBrushStroke,
+      applySmoothUnfoldStroke,
+      applyPinchFoldStroke,
       autoFitGarment,
       applyPaintUvStroke,
       applySeamUvStroke,

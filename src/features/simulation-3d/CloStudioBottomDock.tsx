@@ -52,6 +52,7 @@ import {
   AVATAR_MOTION_CATALOG,
   AVATAR_STUDIO_FINISHES,
   RIGGED_AVATAR_PRESETS,
+  type AvatarMotionCategory,
   type RiggedAvatarPresetMeta
 } from './runtime/avatar-rig-math';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
@@ -374,6 +375,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
   const sim = useSimulationRuntime();
   const [expanded, setExpanded] = useState(false);
   const [activeTab, setActiveTab] = useState<BottomDockTab>('garment');
+  const [motionCategory, setMotionCategory] = useState<'all' | AvatarMotionCategory>('all');
   const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isDarkStage = sim.lightingPreset !== 'atelier-daylight';
@@ -1566,11 +1568,85 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                 )}
               </div>
 
-              {/* Row 2A: Rigged Human Mocap Clips + Live Interactive Bone Joint Sliders */}
+              {/* Row 2A: 18-Clip Categorized Human Mocap & Runway Library + Live Bone Joint Sliders */}
               {sim.riggedAvatarPreset !== 'dress-form' ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1.5 border-t border-neutral-200/20">
-                  <div className="flex flex-wrap items-center gap-1">
-                    {AVATAR_MOTION_CATALOG.map(motion => {
+                <div className="flex flex-col gap-2 pt-1.5 border-t border-neutral-200/20">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1" role="tablist" aria-label="Animation categories">
+                      {(
+                        [
+                          ['all', `All (${AVATAR_MOTION_CATALOG.length})`],
+                          ['runway', 'Runway'],
+                          ['pose', 'Poses'],
+                          ['dance', 'Dance'],
+                          ['motion', 'Motion'],
+                          ['fit', 'Fit']
+                        ] as const
+                      ).map(([catId, label]) => {
+                        const active = motionCategory === catId;
+                        return (
+                          <button
+                            key={catId}
+                            type="button"
+                            data-testid={`sim3d-motion-cat-${catId}`}
+                            aria-pressed={active}
+                            onClick={() => setMotionCategory(catId)}
+                            className={`h-6 px-2 rounded-xs border text-[9.5px] font-mono cursor-pointer transition-colors ${
+                              active ? 'bg-neutral-900 text-white border-neutral-900' : tileIdleCls
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Live Interactive Bone Joint Rig Sliders */}
+                    <div className="flex items-center gap-2 flex-1 min-w-[260px] max-w-[420px]">
+                      <div className="grid grid-cols-4 gap-2 flex-1">
+                        {(
+                          [
+                            ['Head', 'headYawDeg', -45, 45, sim.avatarJoints.headYawDeg],
+                            ['Spine', 'spineArchDeg', -25, 25, sim.avatarJoints.spineArchDeg],
+                            ['Arms', 'armSpreadDeg', -35, 45, sim.avatarJoints.armSpreadDeg],
+                            ['Hips', 'hipSwayDeg', -25, 25, sim.avatarJoints.hipSwayDeg]
+                          ] as const
+                        ).map(([label, key, min, max, val]) => (
+                          <label key={key} className="flex flex-col gap-0.5">
+                            <div className="flex items-center justify-between text-[9px] font-mono">
+                              <span className={mutedCls}>{label}</span>
+                              <span className="tabular-nums">{val > 0 ? `+${val}°` : `${val}°`}</span>
+                            </div>
+                            <input
+                              type="range"
+                              data-testid={`sim3d-joint-${key}`}
+                              min={min}
+                              max={max}
+                              step={1}
+                              value={val}
+                              onChange={e => sim.updateAvatarJoints({ [key]: Number(e.target.value) })}
+                              className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                            />
+                          </label>
+                        ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        data-testid="sim3d-reset-joints"
+                        title="Reset live bone joint rig"
+                        onClick={sim.resetAvatarJoints}
+                        className={`p-1.5 rounded-xs border cursor-pointer shrink-0 ${tileIdleCls}`}
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1 max-h-[62px] overflow-y-auto pr-1">
+                    {AVATAR_MOTION_CATALOG.filter(
+                      m => motionCategory === 'all' || m.category === motionCategory
+                    ).map(motion => {
                       const active = sim.avatarMotionClip === motion.id;
                       return (
                         <button
@@ -1579,7 +1655,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                           data-testid={`sim3d-motion-${motion.id}`}
                           aria-pressed={active}
                           onClick={() => sim.setAvatarMotionClip(motion.id)}
-                          className={`h-7 px-2 rounded-xs border text-[10px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                          className={`h-6.5 px-2 rounded-xs border text-[10px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
                             active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
                           }`}
                         >
@@ -1587,47 +1663,6 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                         </button>
                       );
                     })}
-                  </div>
-
-                  {/* Live Interactive Bone Joint Rig Sliders */}
-                  <div className="flex items-center gap-2.5 flex-1 min-w-[270px]">
-                    <div className="grid grid-cols-4 gap-2 flex-1">
-                      {(
-                        [
-                          ['Head', 'headYawDeg', -45, 45, sim.avatarJoints.headYawDeg],
-                          ['Spine', 'spineArchDeg', -25, 25, sim.avatarJoints.spineArchDeg],
-                          ['Arms', 'armSpreadDeg', -35, 45, sim.avatarJoints.armSpreadDeg],
-                          ['Hips', 'hipSwayDeg', -25, 25, sim.avatarJoints.hipSwayDeg]
-                        ] as const
-                      ).map(([label, key, min, max, val]) => (
-                        <label key={key} className="flex flex-col gap-0.5">
-                          <div className="flex items-center justify-between text-[9px] font-mono">
-                            <span className={mutedCls}>{label}</span>
-                            <span className="tabular-nums">{val > 0 ? `+${val}°` : `${val}°`}</span>
-                          </div>
-                          <input
-                            type="range"
-                            data-testid={`sim3d-joint-${key}`}
-                            min={min}
-                            max={max}
-                            step={1}
-                            value={val}
-                            onChange={e => sim.updateAvatarJoints({ [key]: Number(e.target.value) })}
-                            className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                          />
-                        </label>
-                      ))}
-                    </div>
-
-                    <button
-                      type="button"
-                      data-testid="sim3d-reset-joints"
-                      title="Reset live bone joint rig"
-                      onClick={sim.resetAvatarJoints}
-                      className={`p-1.5 rounded-xs border cursor-pointer shrink-0 ${tileIdleCls}`}
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                    </button>
                   </div>
                 </div>
               ) : (

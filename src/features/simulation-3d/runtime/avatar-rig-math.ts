@@ -16,14 +16,19 @@ export interface RiggedAvatarPresetMeta {
   readonly tag: string;
   readonly glbUrl: string | null;
   readonly fallbackCdnUrl: string | null;
+  /** Optional CC0 MakeHuman/MPFB hair GLB sharing the exact base skeleton & morph targets */
+  readonly hairGlbUrl?: string | null;
+  readonly hairColorHex?: string;
+  /** Built-in GLB morph target weights (e.g. gender_female, gender_male, muscle_max, height_tall) */
+  readonly morphWeights?: Readonly<Record<string, number>>;
   readonly targetHeightM: number;
   /** Radians around Y to orient avatar facing +Z toward the studio camera */
   readonly facingYawRad: number;
   /** Optional subtle anatomical silhouette scaling [scaleX, scaleZ] for slender vs broad figures */
   readonly bodyScaleXZ?: readonly [number, number];
   /** Skeleton family used to pick 1:1 native mocap clips before cross-retargeting */
-  readonly skeletonFamily: 'mixamo' | 'mannequin' | 'form';
-  /** Default sculpted studio finish when avatar loads */
+  readonly skeletonFamily: 'human' | 'mixamo' | 'mannequin' | 'form';
+  /** Default realistic skin / sculpted studio finish when avatar loads */
   readonly defaultFinish: AvatarStudioFinishId;
   /** Subtle accent swatch for visual avatar selector card */
   readonly accentHex: string;
@@ -35,30 +40,44 @@ export const RIGGED_AVATAR_PRESETS: readonly RiggedAvatarPresetMeta[] = [
   {
     id: 'rpm-female',
     label: 'Aria',
-    tag: 'Studio',
-    glbUrl: '/avatars/xbot.glb',
-    fallbackCdnUrl:
-      'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r170/examples/models/gltf/Xbot.glb',
-    targetHeightM: 1.70,
+    tag: 'Human F',
+    glbUrl: '/avatars/human_base.glb',
+    fallbackCdnUrl: '/avatars/xbot.glb',
+    hairGlbUrl: '/avatars/hair_female.glb',
+    hairColorHex: '#3B261C',
+    morphWeights: {
+      gender_female: 0.92,
+      proportions_ideal: 0.36,
+      weight_min: 0.16,
+      corr_gender_female__weight_min: 0.15
+    },
+    targetHeightM: 1.71,
     facingYawRad: 0,
-    bodyScaleXZ: [0.94, 0.95],
-    skeletonFamily: 'mixamo',
-    defaultFinish: 'alabaster',
+    bodyScaleXZ: [0.98, 0.98],
+    skeletonFamily: 'human',
+    defaultFinish: 'natural-fair',
     accentHex: '#C2593F',
     archetype: 'female'
   },
   {
     id: 'rpm-male',
     label: 'Julian',
-    tag: 'Athletic',
-    glbUrl: '/avatars/ybot.glb',
-    fallbackCdnUrl:
-      'https://raw.githubusercontent.com/mehulcode12/vid2anim/main/samples/models/ybot.glb',
-    targetHeightM: 1.80,
+    tag: 'Human M',
+    glbUrl: '/avatars/human_base.glb',
+    fallbackCdnUrl: '/avatars/ybot.glb',
+    hairGlbUrl: '/avatars/hair_male.glb',
+    hairColorHex: '#251A15',
+    morphWeights: {
+      gender_male: 0.94,
+      muscle_max: 0.34,
+      height_tall: 0.2,
+      corr_gender_male__muscle_max: 0.32
+    },
+    targetHeightM: 1.81,
     facingYawRad: 0,
-    bodyScaleXZ: [1.05, 1.02],
-    skeletonFamily: 'mixamo',
-    defaultFinish: 'clay',
+    bodyScaleXZ: [1.02, 1.0],
+    skeletonFamily: 'human',
+    defaultFinish: 'natural-olive',
     accentHex: '#0F766E',
     archetype: 'male'
   },
@@ -66,13 +85,21 @@ export const RIGGED_AVATAR_PRESETS: readonly RiggedAvatarPresetMeta[] = [
     id: 'ybot',
     label: 'Sora',
     tag: 'Runway',
-    glbUrl: '/avatars/xbot.glb',
-    fallbackCdnUrl:
-      'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r170/examples/models/gltf/Xbot.glb',
-    targetHeightM: 1.78,
+    glbUrl: '/avatars/human_base.glb',
+    fallbackCdnUrl: '/avatars/xbot.glb',
+    hairGlbUrl: '/avatars/hair_female.glb',
+    hairColorHex: '#181517',
+    morphWeights: {
+      gender_female: 0.92,
+      height_tall: 0.44,
+      weight_min: 0.28,
+      proportions_ideal: 0.45,
+      corr_gender_female__weight_min: 0.26
+    },
+    targetHeightM: 1.77,
     facingYawRad: 0,
-    bodyScaleXZ: [0.97, 0.97],
-    skeletonFamily: 'mixamo',
+    bodyScaleXZ: [0.96, 0.96],
+    skeletonFamily: 'human',
     defaultFinish: 'warm-skin',
     accentHex: '#B45309',
     archetype: 'female'
@@ -80,17 +107,24 @@ export const RIGGED_AVATAR_PRESETS: readonly RiggedAvatarPresetMeta[] = [
   {
     id: 'xbot',
     label: 'Atlas',
-    tag: 'Pro Rig',
-    glbUrl: '/avatars/ybot.glb',
-    fallbackCdnUrl:
-      'https://raw.githubusercontent.com/mehulcode12/vid2anim/main/samples/models/ybot.glb',
-    targetHeightM: 1.75,
+    tag: 'Athletic',
+    glbUrl: '/avatars/human_base.glb',
+    fallbackCdnUrl: '/avatars/ybot.glb',
+    hairGlbUrl: '/avatars/hair_male.glb',
+    hairColorHex: '#1C1816',
+    morphWeights: {
+      gender_male: 0.94,
+      muscle_max: 0.58,
+      height_tall: 0.3,
+      corr_gender_male__muscle_max: 0.54
+    },
+    targetHeightM: 1.83,
     facingYawRad: 0,
-    bodyScaleXZ: [1.0, 1.0],
-    skeletonFamily: 'mixamo',
-    defaultFinish: 'obsidian',
+    bodyScaleXZ: [1.04, 1.01],
+    skeletonFamily: 'human',
+    defaultFinish: 'deep-espresso',
     accentHex: '#2563EB',
-    archetype: 'mannequin'
+    archetype: 'male'
   },
   {
     id: 'dress-form',
@@ -112,6 +146,9 @@ export interface AvatarStudioFinishSpec {
   readonly label: string;
   readonly bodyHex: string;
   readonly jointHex: string;
+  /** Tint applied over realistic human PBR skin texture when `useSkinTexture` is true */
+  readonly skinTintHex: string;
+  readonly useSkinTexture: boolean;
   readonly roughness: number;
   readonly metalness: number;
   readonly clearcoat: number;
@@ -119,38 +156,80 @@ export interface AvatarStudioFinishSpec {
 }
 
 /**
- * High-contrast CLO3D-grade sculptural mannequin finishes tuned so anatomical contours
- * read crisply against both daylight ivory and dark runway cycloramas.
+ * Natural human skin complexions (preserving embedded PBR skin detail) plus optional
+ * CLO3D sculptural clay/obsidian inspection finishes.
  */
 export const AVATAR_STUDIO_FINISHES: readonly AvatarStudioFinishSpec[] = [
+  {
+    id: 'natural-fair',
+    label: 'Fair Natural Skin',
+    bodyHex: '#DFA483',
+    jointHex: '#C68C6D',
+    skinTintHex: '#DF9F7D',
+    useSkinTexture: true,
+    roughness: 0.58,
+    metalness: 0.0,
+    clearcoat: 0.03,
+    sheen: 0.12
+  },
+  {
+    id: 'natural-olive',
+    label: 'Warm Olive Skin',
+    bodyHex: '#C48A67',
+    jointHex: '#AA7454',
+    skinTintHex: '#C48864',
+    useSkinTexture: true,
+    roughness: 0.56,
+    metalness: 0.0,
+    clearcoat: 0.04,
+    sheen: 0.12
+  },
+  {
+    id: 'warm-skin',
+    label: 'Golden Bronze Skin',
+    bodyHex: '#A26747',
+    jointHex: '#845136',
+    skinTintHex: '#A26746',
+    useSkinTexture: true,
+    roughness: 0.53,
+    metalness: 0.0,
+    clearcoat: 0.05,
+    sheen: 0.14
+  },
+  {
+    id: 'deep-espresso',
+    label: 'Deep Espresso Skin',
+    bodyHex: '#623A27',
+    jointHex: '#48291A',
+    skinTintHex: '#633B27',
+    useSkinTexture: true,
+    roughness: 0.49,
+    metalness: 0.0,
+    clearcoat: 0.06,
+    sheen: 0.14
+  },
   {
     id: 'alabaster',
     label: 'Studio Bisque',
     bodyHex: '#CBBAA5',
     jointHex: '#8E8070',
+    skinTintHex: '#CBBAA5',
+    useSkinTexture: false,
     roughness: 0.44,
-    metalness: 0.06,
-    clearcoat: 0.18,
-    sheen: 0.24
-  },
-  {
-    id: 'warm-skin',
-    label: 'Warm Bronze',
-    bodyHex: '#AD7B5E',
-    jointHex: '#7A523B',
-    roughness: 0.46,
-    metalness: 0.06,
-    clearcoat: 0.12,
-    sheen: 0.36
+    metalness: 0.05,
+    clearcoat: 0.14,
+    sheen: 0.22
   },
   {
     id: 'clay',
     label: 'Atelier Slate',
     bodyHex: '#636975',
     jointHex: '#3F444E',
+    skinTintHex: '#636975',
+    useSkinTexture: false,
     roughness: 0.40,
-    metalness: 0.18,
-    clearcoat: 0.24,
+    metalness: 0.16,
+    clearcoat: 0.22,
     sheen: 0.18
   },
   {
@@ -158,17 +237,24 @@ export const AVATAR_STUDIO_FINISHES: readonly AvatarStudioFinishSpec[] = [
     label: 'Obsidian',
     bodyHex: '#252830',
     jointHex: '#545B69',
+    skinTintHex: '#252830',
+    useSkinTexture: false,
     roughness: 0.32,
-    metalness: 0.24,
-    clearcoat: 0.30,
+    metalness: 0.22,
+    clearcoat: 0.28,
     sheen: 0.2
   }
 ];
 
+export type AvatarMotionCategory = 'runway' | 'pose' | 'dance' | 'motion' | 'fit';
+
 export interface AvatarMotionMeta {
   readonly id: AvatarMotionClipId;
   readonly label: string;
-  /** Candidate clip names inside Mixamo / Xbot GLBs */
+  readonly category: AvatarMotionCategory;
+  /** Local mocap GLB clip URL under /public/animations/ (lazy-loaded & cached) */
+  readonly animationGlbUrl?: string;
+  /** Candidate clip names inside bundled GLB files */
   readonly candidateNames: readonly string[];
 }
 
@@ -176,46 +262,122 @@ export const AVATAR_MOTION_CATALOG: readonly AvatarMotionMeta[] = [
   {
     id: 'idle',
     label: 'Idle',
-    candidateNames: ['idle', 'Idle', 'breathing']
+    category: 'pose',
+    animationGlbUrl: '/animations/idle.glb',
+    candidateNames: ['F_Standing_Idle_001', 'idle', 'Idle']
   },
   {
     id: 'walk',
     label: 'Catwalk',
-    candidateNames: ['walk', 'Walking', 'Walk']
+    category: 'runway',
+    animationGlbUrl: '/animations/catwalk.glb',
+    candidateNames: ['F_Walk_002', 'walk', 'Walking', 'Walk']
   },
   {
-    id: 'run',
-    label: 'Run',
-    candidateNames: ['run', 'Run']
-  },
-  {
-    id: 'samba',
-    label: 'Dance',
-    candidateNames: ['samba', 'Samba', 'dance']
-  },
-  {
-    id: 'walk-back',
-    label: 'Sneak',
-    candidateNames: ['sneak_pose', 'WalkingBack', 'walk_back']
+    id: 'strut',
+    label: 'Runway Strut',
+    category: 'runway',
+    animationGlbUrl: '/animations/strut.glb',
+    candidateNames: ['F_Walk_003', 'strut']
   },
   {
     id: 'runway-turn',
     label: 'Runway 360°',
+    category: 'runway',
     candidateNames: ['runway-turn']
   },
   {
-    id: 'agree',
-    label: 'Poise',
-    candidateNames: ['agree', 'Agree']
+    id: 'walk-back',
+    label: 'Walk Back',
+    category: 'runway',
+    animationGlbUrl: '/animations/walk_back.glb',
+    candidateNames: ['F_Walk_Backwards_001', 'WalkingBack', 'walk_back', 'sneak_pose']
   },
   {
-    id: 'head-shake',
-    label: 'Look',
-    candidateNames: ['headShake', 'HeadShake']
+    id: 'editorial-pose',
+    label: 'Editorial',
+    category: 'pose',
+    animationGlbUrl: '/animations/editorial_pose.glb',
+    candidateNames: ['F_Standing_Idle_Variations_002', 'editorial_pose']
+  },
+  {
+    id: 'hip-shift',
+    label: 'Hip Shift',
+    category: 'pose',
+    animationGlbUrl: '/animations/hip_shift.glb',
+    candidateNames: ['F_Standing_Idle_Variations_005', 'hip_shift']
+  },
+  {
+    id: 'agree',
+    label: 'Poise Talk',
+    category: 'pose',
+    animationGlbUrl: '/animations/gesture_poise.glb',
+    candidateNames: ['F_Talking_Variations_001', 'agree', 'Agree']
+  },
+  {
+    id: 'showcase-stance',
+    label: 'Showcase',
+    category: 'pose',
+    animationGlbUrl: '/animations/showcase_stance.glb',
+    candidateNames: ['M_Standing_Expressions_001', 'showcase_stance']
+  },
+  {
+    id: 'samba',
+    label: 'Runway Dance',
+    category: 'dance',
+    animationGlbUrl: '/animations/dance_runway.glb',
+    candidateNames: ['F_Dances_001', 'samba', 'Samba', 'dance']
+  },
+  {
+    id: 'dance-groove',
+    label: 'Groove',
+    category: 'dance',
+    animationGlbUrl: '/animations/dance_groove.glb',
+    candidateNames: ['F_Dances_005', 'dance_groove']
+  },
+  {
+    id: 'twirl-spin',
+    label: 'Twirl Spin',
+    category: 'dance',
+    candidateNames: ['twirl-spin']
+  },
+  {
+    id: 'jog',
+    label: 'Jog',
+    category: 'motion',
+    animationGlbUrl: '/animations/jog.glb',
+    candidateNames: ['F_Jog_001', 'jog']
+  },
+  {
+    id: 'run',
+    label: 'Sprint',
+    category: 'motion',
+    animationGlbUrl: '/animations/run.glb',
+    candidateNames: ['F_Run_001', 'run', 'Run']
+  },
+  {
+    id: 'strafe',
+    label: 'Side Step',
+    category: 'motion',
+    animationGlbUrl: '/animations/strafe.glb',
+    candidateNames: ['F_Walk_Strafe_Left_001', 'strafe']
+  },
+  {
+    id: 'seated',
+    label: 'Seated 90°',
+    category: 'fit',
+    candidateNames: ['seated']
+  },
+  {
+    id: 'arm-stretch',
+    label: 'Arm Lift',
+    category: 'fit',
+    candidateNames: ['arm-stretch']
   },
   {
     id: 't-pose',
     label: 'A-Pose',
+    category: 'fit',
     candidateNames: ['TPose', 'tpose']
   }
 ];
@@ -659,6 +821,78 @@ export function buildProceduralDanceClip(
       bone: 'RightLeg',
       fn: t => [Math.max(0, Math.sin(t * Math.PI * 4)) * 0.18, 0, 0]
     }
+  ]);
+}
+
+/**
+ * Generates a realistic 90-degree seated fitting pose with subtle breathing to test hip/lap ease.
+ */
+export function buildProceduralSeatedClip(
+  targetBoneMap: ReadonlyMap<string, string>,
+  targetRestFrames?: ReadonlyMap<string, BoneRestFrame>
+): THREE.AnimationClip | null {
+  return buildWorldDeltaProceduralClip('seated', 3.6, 19, targetBoneMap, targetRestFrames, [
+    { bone: 'Hips', fn: t => [0.06 + Math.sin(t * Math.PI * 2) * 0.015, 0, 0] },
+    { bone: 'Spine', fn: t => [-0.04 + Math.sin(t * Math.PI * 2) * 0.02, 0, 0] },
+    { bone: 'Spine2', fn: t => [0.02 + Math.sin(t * Math.PI * 2) * 0.018, 0, 0] },
+    { bone: 'Head', fn: t => [0, Math.sin(t * Math.PI * 2) * 0.1, 0] },
+    { bone: 'LeftArm', fn: () => [0.18, 0.1, -1.12] },
+    { bone: 'RightArm', fn: () => [0.18, -0.1, 1.12] },
+    { bone: 'LeftForeArm', fn: () => [-0.38, 0.24, -0.12] },
+    { bone: 'RightForeArm', fn: () => [-0.38, -0.24, 0.12] },
+    { bone: 'LeftUpLeg', fn: t => [-1.34 + Math.sin(t * Math.PI * 2) * 0.02, 0.06, 0.06] },
+    { bone: 'RightUpLeg', fn: t => [-1.34 - Math.sin(t * Math.PI * 2) * 0.02, -0.06, -0.06] },
+    { bone: 'LeftLeg', fn: () => [1.36, 0, 0] },
+    { bone: 'RightLeg', fn: () => [1.36, 0, 0] }
+  ]);
+}
+
+/**
+ * Generates a graceful couture 360-degree runway twirl spin with raised editorial arms.
+ */
+export function buildProceduralTwirlSpinClip(
+  targetBoneMap: ReadonlyMap<string, string>,
+  targetRestFrames?: ReadonlyMap<string, BoneRestFrame>
+): THREE.AnimationClip | null {
+  return buildWorldDeltaProceduralClip('twirl-spin', 2.4, 29, targetBoneMap, targetRestFrames, [
+    { bone: 'Hips', fn: t => [0.02 * Math.sin(t * Math.PI * 2), t * Math.PI * 2, 0.05 * Math.sin(t * Math.PI * 2)] },
+    { bone: 'Spine', fn: t => [0.03, Math.sin(t * Math.PI * 2) * 0.14, 0] },
+    { bone: 'Spine2', fn: t => [0.04, Math.sin(t * Math.PI * 2) * 0.16, 0] },
+    { bone: 'LeftArm', fn: t => [0.12, 0.22, -0.58 + Math.sin(t * Math.PI * 2) * 0.14] },
+    { bone: 'RightArm', fn: t => [0.12, -0.22, 0.58 - Math.sin(t * Math.PI * 2) * 0.14] },
+    { bone: 'LeftForeArm', fn: () => [0.08, 0.28, -0.18] },
+    { bone: 'RightForeArm', fn: () => [0.08, -0.28, 0.18] },
+    { bone: 'LeftUpLeg', fn: t => [Math.sin(t * Math.PI * 4) * 0.1, 0, 0.04] },
+    { bone: 'RightUpLeg', fn: t => [-Math.sin(t * Math.PI * 4) * 0.1, 0, -0.04] }
+  ]);
+}
+
+/**
+ * Generates an athletic Arm-Lift & Reach fitting cycle to inspect bodice, armhole, and neckline drape.
+ */
+export function buildProceduralArmStretchClip(
+  targetBoneMap: ReadonlyMap<string, string>,
+  targetRestFrames?: ReadonlyMap<string, BoneRestFrame>
+): THREE.AnimationClip | null {
+  return buildWorldDeltaProceduralClip('arm-stretch', 3.4, 25, targetBoneMap, targetRestFrames, [
+    { bone: 'Spine', fn: t => [Math.sin(t * Math.PI * 2) * -0.06, 0, Math.sin(t * Math.PI * 2) * 0.04] },
+    { bone: 'Spine2', fn: t => [Math.sin(t * Math.PI * 2) * -0.08, 0, 0] },
+    {
+      bone: 'LeftArm',
+      fn: t => {
+        const lift = 0.5 - 0.5 * Math.cos(t * Math.PI * 2);
+        return [0.08, 0.12 * lift, -1.08 + lift * 1.48];
+      }
+    },
+    {
+      bone: 'RightArm',
+      fn: t => {
+        const lift = 0.5 - 0.5 * Math.cos(t * Math.PI * 2);
+        return [0.08, -0.12 * lift, 1.08 - lift * 1.48];
+      }
+    },
+    { bone: 'LeftForeArm', fn: t => [0, 0.14, -0.18 + Math.sin(t * Math.PI * 2) * 0.12] },
+    { bone: 'RightForeArm', fn: t => [0, -0.14, 0.18 - Math.sin(t * Math.PI * 2) * 0.12] }
   ]);
 }
 

@@ -30,6 +30,9 @@ export type SimulationCameraPreset =
 export type SimulationStudioTool =
   | 'select'
   | 'grab'
+  | 'push-cloth'
+  | 'smooth-unfold'
+  | 'pinch-fold'
   | 'pin'
   | 'tack'
   | 'cut'
@@ -164,16 +167,33 @@ export type RiggedAvatarPresetId =
   | 'dress-form'
   | 'custom-glb';
 
-export type AvatarStudioFinishId = 'alabaster' | 'warm-skin' | 'clay' | 'obsidian';
+export type AvatarStudioFinishId =
+  | 'natural-fair'
+  | 'natural-olive'
+  | 'warm-skin'
+  | 'deep-espresso'
+  | 'alabaster'
+  | 'clay'
+  | 'obsidian';
 
 export type AvatarMotionClipId =
   | 'idle'
   | 'walk'
-  | 'run'
-  | 'samba'
+  | 'strut'
   | 'walk-back'
-  | 'runway-turn'
+  | 'jog'
+  | 'run'
+  | 'strafe'
+  | 'editorial-pose'
+  | 'hip-shift'
+  | 'samba'
+  | 'dance-groove'
   | 'agree'
+  | 'showcase-stance'
+  | 'runway-turn'
+  | 'seated'
+  | 'twirl-spin'
+  | 'arm-stretch'
   | 'head-shake'
   | 't-pose';
 
@@ -739,6 +759,9 @@ export interface ClothSolverPort {
   applyDartStroke(stroke: DartPinchStroke): void;
   applyHemSculptStroke(stroke: HemSculptStroke): void;
   applySmockStroke(stroke: SmockSculptStroke): void;
+  applyPushBrushStroke(stroke: ClothPushBrushStroke): void;
+  applySmoothUnfoldStroke(stroke: ClothSmoothUnfoldStroke): void;
+  applyPinchFoldStroke(stroke: ClothPinchFoldStroke): void;
   applyCutoutStroke(stroke: CutoutPunchStroke): Promise<SimulationFrameOutput | null>;
   cutAlongVertices(vertexIndices: readonly number[], radiusM?: number): Promise<SimulationFrameOutput | null>;
   gatherAlongVertices(vertexIndices: readonly number[], ratio?: number): void;
@@ -752,6 +775,34 @@ export interface ClothSolverPort {
   dispose(): void;
 }
 
+export interface ClothPushBrushStroke {
+  readonly center: readonly [number, number, number];
+  /** Outward surface normal at pick point; direction=+1 lifts cloth away from skin, -1 pushes cloth inward */
+  readonly normal: readonly [number, number, number];
+  readonly radiusM: number;
+  /** Signed displacement strength in meters per stroke tick (e.g. +0.022 = lift out, -0.022 = push in) */
+  readonly strengthM: number;
+  readonly mirrorX?: boolean;
+}
+
+export interface ClothSmoothUnfoldStroke {
+  readonly center: readonly [number, number, number];
+  readonly radiusM: number;
+  /** Laplacian crease-unfolding factor (0..1, e.g. 0.55) */
+  readonly strength: number;
+  /** Optional gentle outward skin-clearance lift in meters (e.g. 0.006) to pop out tucked folds */
+  readonly liftOutM?: number;
+  readonly mirrorX?: boolean;
+}
+
+export interface ClothPinchFoldStroke {
+  readonly center: readonly [number, number, number];
+  readonly radiusM: number;
+  /** Tangential pull strength toward center (+pinch/tuck, -spread/open) */
+  readonly strength: number;
+  readonly mirrorX?: boolean;
+}
+
 export interface RendererPickHit {
   readonly hitType: 'garment-panel' | 'avatar-zone';
   readonly pieceId?: string;
@@ -762,6 +813,7 @@ export interface RendererPickHit {
   readonly vertexIndex?: number;
   readonly uv?: readonly [number, number];
   readonly worldPoint: readonly [number, number, number];
+  readonly normal?: readonly [number, number, number];
 }
 
 export interface SceneVisibilityFlags {

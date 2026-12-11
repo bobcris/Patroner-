@@ -34,7 +34,10 @@ import {
   Grid3x3,
   Aperture,
   Spline,
-  Stamp
+  Stamp,
+  ArrowUpFromDot,
+  Wand2,
+  FoldHorizontal
 } from 'lucide-react';
 import type { SimulationStudioTool } from './ports/simulation-ports';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
@@ -49,7 +52,10 @@ interface ToolBtnSpec {
 
 const CREATIVE_STUDIO_TOOLS: readonly ToolBtnSpec[] = [
   { id: 'select', label: 'Select / Orbit', hotkey: 'V', Icon: MousePointer2 },
-  { id: 'grab', label: 'Grab & Pull Cloth', hotkey: 'G', Icon: Hand },
+  { id: 'grab', label: 'Pull & Drape Cloth', hotkey: 'G', Icon: Hand, accent: 'bg-[#C2593F] text-white' },
+  { id: 'push-cloth', label: '3D Push / Lift Out Cloth', hotkey: '3', Icon: ArrowUpFromDot, accent: 'bg-emerald-600 text-white' },
+  { id: 'smooth-unfold', label: '3D Smooth / Unfold Creases', hotkey: '4', Icon: Wand2, accent: 'bg-sky-600 text-white' },
+  { id: 'pinch-fold', label: '3D Pinch / Tuck Fold', hotkey: '5', Icon: FoldHorizontal, accent: 'bg-amber-600 text-white' },
   { id: 'cut', label: '3D Scissor / Slash Cut', hotkey: 'X', Icon: Scissors, accent: 'bg-rose-600 text-white' },
   { id: 'cutout', label: '3D Couture Cutout Punch', hotkey: 'Z', Icon: Aperture, accent: 'bg-rose-500 text-white' },
   { id: 'paint', label: '3D Paint & Gold Foil Brush', hotkey: 'D', Icon: Paintbrush, accent: 'bg-amber-600 text-white' },

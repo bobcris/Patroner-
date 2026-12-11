@@ -30,6 +30,9 @@ import {
   type CinchBeltConstraint,
   type ClothCutStroke,
   type ClothPin,
+  type ClothPinchFoldStroke,
+  type ClothPushBrushStroke,
+  type ClothSmoothUnfoldStroke,
   type ClothTack,
   type CutoutPunchStroke,
   type DartPinchStroke,
@@ -738,8 +741,12 @@ export class ClothSimKernel {
         }
       }
 
+      const isCape = this.config ? this.resolveArchetype(this.config) === 'couture-cape' : false;
       for (let c = 0; c < skel.capsules.length; c++) {
         const cap = skel.capsules[c];
+        if (cap.kind === 'arm' && !isCape) {
+          continue;
+        }
         const abx = cap.bx - cap.ax;
         const aby = cap.by - cap.ay;
         const abz = cap.bz - cap.az;
@@ -755,7 +762,8 @@ export class ClothSimKernel {
         const dy = py - qy;
         const dz = z - qz;
         const distSq = dx * dx + dy * dy + dz * dz;
-        const minR = cap.radius + clearance;
+        const capR = cap.radiusB !== undefined ? cap.radius + (cap.radiusB - cap.radius) * t : cap.radius;
+        const minR = capR + clearance;
         if (distSq < minR * minR) {
           const dist = Math.sqrt(Math.max(1e-10, distSq));
           let nx = dx / dist;
@@ -1666,6 +1674,270 @@ export class ClothSimKernel {
         }
         this.positions[i3] += this.normals[i3] * relief;
         this.positions[i3 + 2] += this.normals[i3 + 2] * relief;
+      }
+    }
+
+    this.recomputeNormals();
+    this.computeFitFieldMaps();
+  }
+
+  /**
+   * 3D Interactive Push / Lift-Out Cloth Sculpt Brush (Marvelous Designer / CLO3D-style).
+   * Displaces cloth vertices along the local surface normal (or outward radial vector when lifting out)
+   * with smooth C2 cubic falloff so users can immediately unclip tucked fabric or shape draped folds.
+   */
+  public applyPushBrushStroke(stroke: ClothPushBrushStroke): void {
+    const nVerts = this.positions.length / 3;
+    if (nVerts === 0) return;
+    const r = Math.max(0.03, Number.isFinite(stroke.radiusM) ? stroke.radiusM : 0.12);
+    const rSq = r * r;
+    const rawStr = Number.isFinite(stroke.strengthM) ? stroke.strengthM : 0;
+    const str = Math.max(-0.06, Math.min(0.06, rawStr));
+    if (Math.abs(str) < 1e-5) return;
+
+    const skel = this.skeletonColliders;
+    const bodyCx = skel?.pelvisCenter ? skel.pelvisCenter[0] : 0;
+    const bodyCz = skel?.pelvisCenter ? skel.pelvisCenter[2] : 0;
+
+    const centers: Array<readonly [number, number, number, number]> = [
+      [stroke.center[0], stroke.center[1], stroke.center[2], 1]
+    ];
+    if (stroke.mirrorX && Math.abs(stroke.center[0]) > 0.02) {
+      centers.push([-stroke.center[0], stroke.center[1], stroke.center[2], -1]);
+    }
+
+    for (const [cx, cy, cz, signX] of centers) {
+      const snx = stroke.normal[0] * signX;
+      const sny = stroke.normal[1];
+      const snz = stroke.normal[2];
+      const snLen = Math.hypot(snx, sny, snz);
+      const hasPickNormal = snLen > 1e-4;
+      const pnx = hasPickNormal ? snx / snLen : 0;
+      const pny = hasPickNormal ? sny / snLen : 0;
+      const pnz = hasPickNormal ? snz / snLen : 1;
+
+      for (let i = 0; i < nVerts; i++) {
+        if (this.invMass[i] <= 0) continue;
+        const i3 = i * 3;
+        const px = this.positions[i3];
+        const py = this.positions[i3 + 1];
+        const pz = this.positions[i3 + 2];
+        const dx = px - cx;
+        const dy = py - cy;
+        const dz = pz - cz;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq >= rSq) continue;
+
+        const u = 1 - Math.sqrt(dSq) / r;
+        const w = u * u * (3 - 2 * u); // Smooth Hermite C1/C2 brush falloff
+
+        // Blend vertex normal with radial-outward direction so "Lift Out" always moves away from skin!
+        let dirX = this.normals[i3];
+        let dirY = this.normals[i3 + 1];
+        let dirZ = this.normals[i3 + 2];
+        if (Math.hypot(dirX, dirY, dirZ) < 0.2) {
+          dirX = pnx;
+          dirY = pny;
+          dirZ = pnz;
+        } else {
+          dirX = dirX * 0.65 + pnx * 0.35;
+          dirY = dirY * 0.5 + pny * 0.5;
+          dirZ = dirZ * 0.65 + pnz * 0.35;
+        }
+        const radX = px - bodyCx;
+        const radZ = pz - bodyCz;
+        const radLen = Math.hypot(radX, radZ);
+        if (radLen > 0.03 && dirX * radX + dirZ * radZ < 0) {
+          // Ensure positive strengthM ALWAYS lifts away from the body centerline
+          dirX = -dirX;
+          dirY = -dirY;
+          dirZ = -dirZ;
+        }
+        const dLen = Math.hypot(dirX, dirY, dirZ);
+        if (dLen < 1e-5) continue;
+        const disp = str * w;
+        const ox = (dirX / dLen) * disp;
+        const oy = (dirY / dLen) * disp * 0.72;
+        const oz = (dirZ / dLen) * disp;
+
+        this.positions[i3] = px + ox;
+        this.positions[i3 + 1] = Math.max(0.02, py + oy);
+        this.positions[i3 + 2] = pz + oz;
+        // Damp velocity so cloth holds its newly sculpted position smoothly without rebounding
+        this.prevPositions[i3] = this.positions[i3] - ox * 0.25;
+        this.prevPositions[i3 + 1] = this.positions[i3 + 1] - oy * 0.25;
+        this.prevPositions[i3 + 2] = this.positions[i3 + 2] - oz * 0.25;
+      }
+    }
+
+    this.recomputeNormals();
+    this.computeFitFieldMaps();
+  }
+
+  /**
+   * 3D Interactive Smooth / Unfold Brush:
+   * Performs 3 localized Laplacian relaxation passes across structural edges inside the brush
+   * radius plus gentle outward clearance lift to immediately flatten crumpled/tangled folds.
+   */
+  public applySmoothUnfoldStroke(stroke: ClothSmoothUnfoldStroke): void {
+    const nVerts = this.positions.length / 3;
+    if (nVerts === 0 || this.springs.length === 0) return;
+    const r = Math.max(0.035, stroke.radiusM);
+    const rSq = r * r;
+    const strength = Math.max(0.08, Math.min(0.92, stroke.strength));
+    const liftOutM = Math.max(0, Math.min(0.025, stroke.liftOutM ?? 0.0045));
+
+    const skel = this.skeletonColliders;
+    const bodyCx = skel?.pelvisCenter ? skel.pelvisCenter[0] : 0;
+    const bodyCz = skel?.pelvisCenter ? skel.pelvisCenter[2] : 0;
+
+    const centers: Array<readonly [number, number, number]> = [stroke.center];
+    if (stroke.mirrorX && Math.abs(stroke.center[0]) > 0.02) {
+      centers.push([-stroke.center[0], stroke.center[1], stroke.center[2]]);
+    }
+
+    const weights = new Float32Array(nVerts);
+    let activeCount = 0;
+    for (const [cx, cy, cz] of centers) {
+      for (let i = 0; i < nVerts; i++) {
+        if (this.invMass[i] <= 0) continue;
+        const i3 = i * 3;
+        const dx = this.positions[i3] - cx;
+        const dy = this.positions[i3 + 1] - cy;
+        const dz = this.positions[i3 + 2] - cz;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq >= rSq) continue;
+        const u = 1 - Math.sqrt(dSq) / r;
+        const w = u * u * (3 - 2 * u);
+        if (w > weights[i]) {
+          if (weights[i] === 0) activeCount++;
+          weights[i] = w;
+        }
+      }
+    }
+    if (activeCount === 0) return;
+
+    const accum = new Float32Array(nVerts * 3);
+    const counts = new Uint16Array(nVerts);
+
+    // 3 iterations of local Laplacian smoothing across unsevered structural springs
+    for (let pass = 0; pass < 3; pass++) {
+      accum.fill(0);
+      counts.fill(0);
+
+      for (let k = 0; k < this.springs.length; k++) {
+        const sp = this.springs[k];
+        if (sp.severed || (sp.kind !== 'warp' && sp.kind !== 'weft' && sp.kind !== 'seam')) {
+          continue;
+        }
+        const a = sp.a;
+        const b = sp.b;
+        const wa = weights[a];
+        const wb = weights[b];
+        if (wa <= 0 && wb <= 0) continue;
+        const a3 = a * 3;
+        const b3 = b * 3;
+        if (wa > 0) {
+          accum[a3] += this.positions[b3];
+          accum[a3 + 1] += this.positions[b3 + 1];
+          accum[a3 + 2] += this.positions[b3 + 2];
+          counts[a]++;
+        }
+        if (wb > 0) {
+          accum[b3] += this.positions[a3];
+          accum[b3 + 1] += this.positions[a3 + 1];
+          accum[b3 + 2] += this.positions[a3 + 2];
+          counts[b]++;
+        }
+      }
+
+      for (let i = 0; i < nVerts; i++) {
+        const w = weights[i];
+        const cnt = counts[i];
+        if (w <= 0 || cnt === 0) continue;
+        const i3 = i * 3;
+        const avgX = accum[i3] / cnt;
+        const avgY = accum[i3 + 1] / cnt;
+        const avgZ = accum[i3 + 2] / cnt;
+        const blend = strength * w * 0.48;
+        this.positions[i3] += (avgX - this.positions[i3]) * blend;
+        this.positions[i3 + 1] = Math.max(0.02, this.positions[i3 + 1] + (avgY - this.positions[i3 + 1]) * blend);
+        this.positions[i3 + 2] += (avgZ - this.positions[i3 + 2]) * blend;
+      }
+    }
+
+    // Gentle outward skin-clearance pop + rest-angle relaxation so creases stay unfolded
+    for (let i = 0; i < nVerts; i++) {
+      const w = weights[i];
+      if (w <= 0) continue;
+      const i3 = i * 3;
+      if (liftOutM > 0) {
+        const radX = this.positions[i3] - bodyCx;
+        const radZ = this.positions[i3 + 2] - bodyCz;
+        const radLen = Math.hypot(radX, radZ);
+        if (radLen > 0.03) {
+          const lift = liftOutM * w;
+          this.positions[i3] += (radX / radLen) * lift;
+          this.positions[i3 + 2] += (radZ / radLen) * lift;
+        }
+      }
+      this.prevPositions[i3] = this.positions[i3];
+      this.prevPositions[i3 + 1] = this.positions[i3 + 1];
+      this.prevPositions[i3 + 2] = this.positions[i3 + 2];
+    }
+
+    // Relax any baked crease rest angles inside the brush back toward flat (0)
+    for (let k = 0; k < this.dihedralConstraints.length; k++) {
+      const dc = this.dihedralConstraints[k];
+      if (weights[dc.p1] > 0.05 || weights[dc.p2] > 0.05) {
+        const relax = Math.max(weights[dc.p1], weights[dc.p2]) * strength * 0.65;
+        dc.restAngle *= 1 - relax;
+      }
+    }
+
+    this.recomputeNormals();
+    this.computeFitFieldMaps();
+  }
+
+  /**
+   * 3D Interactive Pinch / Tuck Fold Brush:
+   * Draws surrounding fabric tangentially toward brush center (+strength) to style crisp pleats
+   * or spreads bunched fabric outward (-strength) when Shift is held.
+   */
+  public applyPinchFoldStroke(stroke: ClothPinchFoldStroke): void {
+    const nVerts = this.positions.length / 3;
+    if (nVerts === 0) return;
+    const r = Math.max(0.03, stroke.radiusM);
+    const rSq = r * r;
+    const str = Math.max(-0.55, Math.min(0.55, stroke.strength));
+    if (Math.abs(str) < 1e-4) return;
+
+    const centers: Array<readonly [number, number, number]> = [stroke.center];
+    if (stroke.mirrorX && Math.abs(stroke.center[0]) > 0.02) {
+      centers.push([-stroke.center[0], stroke.center[1], stroke.center[2]]);
+    }
+
+    for (const [cx, cy, cz] of centers) {
+      for (let i = 0; i < nVerts; i++) {
+        if (this.invMass[i] <= 0) continue;
+        const i3 = i * 3;
+        const dx = cx - this.positions[i3];
+        const dy = cy - this.positions[i3 + 1];
+        const dz = cz - this.positions[i3 + 2];
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq >= rSq || dSq < 1e-7) continue;
+        const dist = Math.sqrt(dSq);
+        const u = 1 - dist / r;
+        const w = u * u * str * 0.32;
+        const ox = dx * w;
+        const oy = dy * w * 0.45;
+        const oz = dz * w;
+        this.positions[i3] += ox;
+        this.positions[i3 + 1] = Math.max(0.02, this.positions[i3 + 1] + oy);
+        this.positions[i3 + 2] += oz;
+        this.prevPositions[i3] = this.positions[i3] - ox * 0.2;
+        this.prevPositions[i3 + 1] = this.positions[i3 + 1] - oy * 0.2;
+        this.prevPositions[i3 + 2] = this.positions[i3 + 2] - oz * 0.2;
       }
     }
 
@@ -2654,6 +2926,9 @@ export class ClothSimKernel {
           const distSq = dx * dx + dy * dy + dz * dz;
           const taperedRadius = cap.radius + ((cap.radiusB ?? cap.radius) - cap.radius) * t;
           const minR = taperedRadius + skelClearance;
+          // IPC-inspired C² Cubic Barrier Contact Potential (dHat = 16mm) for smooth pre-contact gliding
+          const ipcBarrierDHat = cap.kind === 'leg' ? 0.018 : 0.013;
+          const barrierR = minR + ipcBarrierDHat;
 
           // Compute substep linear velocity of contact point on this moving limb for kinematic carry
           let capSubDx = 0;
@@ -2677,7 +2952,7 @@ export class ClothSimKernel {
             if ((cap.kind === 'torso' || cap.kind === 'leg') && sideDot < 0.16) {
               // Vertex crossed centerline of moving knee/thigh: push cleanly onto the cloth panel's TRUE outward side!
               if (strictHardPush || sideDot < -0.02) {
-                const pushR = minR + 0.0025;
+                const pushR = minR + 0.003;
                 x = qx + outDirX * pushR;
                 z = qz + outDirZ * pushR;
                 pos[i3] = x;
@@ -2712,6 +2987,32 @@ export class ClothSimKernel {
             prev[i3] = x - (capSubDx + relVx * damp);
             prev[i3 + 1] = py - (py - prev[i3 + 1]) * damp;
             prev[i3 + 2] = z - (capSubDz + relVz * damp);
+          } else if (!strictHardPush && distSq < barrierR * barrierR) {
+            // Smooth C² Cubic IPC Barrier Repulsion: cloth glides effortlessly ahead of an approaching knee/thigh!
+            const dist = Math.sqrt(Math.max(1e-10, distSq));
+            const u = 1 - (dist - minR) / ipcBarrierDHat;
+            if (u > 0) {
+              let nx = dx / dist;
+              let nz = dz / dist;
+              const sideDot = nx * outDirX + nz * outDirZ;
+              if (sideDot < 0.22) {
+                nx = nx * 0.35 + outDirX * 0.65;
+                nz = nz * 0.35 + outDirZ * 0.65;
+                const nLen = Math.hypot(nx, nz);
+                if (nLen > 1e-5) {
+                  nx /= nLen;
+                  nz /= nLen;
+                }
+              }
+              const barrierPush = (cap.kind === 'leg' ? 0.0032 : 0.0018) * u * u * u;
+              x += nx * barrierPush;
+              z += nz * barrierPush;
+              pos[i3] = x;
+              pos[i3 + 2] = z;
+              // Soft pre-contact velocity anticipation so the skirt swings naturally with the striding thigh
+              prev[i3] -= capSubDx * (0.18 * u * u);
+              prev[i3 + 2] -= capSubDz * (0.18 * u * u);
+            }
           }
         }
       };
@@ -2798,6 +3099,80 @@ export class ClothSimKernel {
             z = cz + lz * (1 - cling);
             pos[i3] = x;
             pos[i3 + 2] = z;
+          }
+        }
+      }
+
+      // 3b. Substepped Structural Edge-Midpoint Leg Capsule Repulsion (prevents fast knees slicing cloth edges!)
+      if (skelCapsules && s === substeps - 1) {
+        const legCapsules = skelCapsules.filter(cap => cap.kind === 'leg');
+        if (legCapsules.length > 0) {
+          const edgeClearance = skelClearance + 0.004;
+          const cYawL = Math.cos(hipsYawNow);
+          const sYawL = Math.sin(hipsYawNow);
+          for (let e = 0; e < this.springs.length; e++) {
+            const sp = this.springs[e];
+            if (sp.severed || (sp.kind !== 'warp' && sp.kind !== 'weft' && sp.kind !== 'seam')) {
+              continue;
+            }
+            const wa = invM[sp.a];
+            const wb = invM[sp.b];
+            if (wa <= 0 && wb <= 0) continue;
+            const a3 = sp.a * 3;
+            const b3 = sp.b * 3;
+            const my = (pos[a3 + 1] + pos[b3 + 1]) * 0.5;
+            if (my > pelvisY + 0.04) continue;
+            const mx = (pos[a3] + pos[b3]) * 0.5;
+            const mz = (pos[a3 + 2] + pos[b3 + 2]) * 0.5;
+
+            for (let c = 0; c < legCapsules.length; c++) {
+              const cap = legCapsules[c];
+              const abx = cap.bx - cap.ax;
+              const aby = cap.by - cap.ay;
+              const abz = cap.bz - cap.az;
+              const abLenSq = abx * abx + aby * aby + abz * abz;
+              let t = 0;
+              if (abLenSq > 1e-8) {
+                t = ((mx - cap.ax) * abx + (my - cap.ay) * aby + (mz - cap.az) * abz) / abLenSq;
+                if (t < 0) t = 0;
+                else if (t > 1) t = 1;
+              }
+              const qx = cap.ax + abx * t;
+              const qy = cap.ay + aby * t;
+              const qz = cap.az + abz * t;
+              const dx = mx - qx;
+              const dy = my - qy;
+              const dz = mz - qz;
+              const distSq = dx * dx + dy * dy + dz * dz;
+              const minR = cap.radius + ((cap.radiusB ?? cap.radius) - cap.radius) * t + edgeClearance;
+              if (distSq < minR * minR) {
+                const dist = Math.sqrt(Math.max(1e-10, distSq));
+                let nx = dx / dist;
+                let nz = dz / dist;
+                if (this.restOutDirs.length >= nVerts * 2) {
+                  const ox = (this.restOutDirs[sp.a * 2] + this.restOutDirs[sp.b * 2]) * 0.5;
+                  const oz = (this.restOutDirs[sp.a * 2 + 1] + this.restOutDirs[sp.b * 2 + 1]) * 0.5;
+                  const liveOutX = ox * cYawL + oz * sYawL;
+                  const liveOutZ = -ox * sYawL + oz * cYawL;
+                  const oLen = Math.hypot(liveOutX, liveOutZ);
+                  if (oLen > 1e-4 && nx * liveOutX + nz * liveOutZ < 0.25) {
+                    nx = liveOutX / oLen;
+                    nz = liveOutZ / oLen;
+                  }
+                }
+                const lift = minR - dist;
+                const lx = nx * lift;
+                const lz = nz * lift;
+                if (wa > 0) {
+                  pos[a3] += lx;
+                  pos[a3 + 2] += lz;
+                }
+                if (wb > 0) {
+                  pos[b3] += lx;
+                  pos[b3 + 2] += lz;
+                }
+              }
+            }
           }
         }
       }

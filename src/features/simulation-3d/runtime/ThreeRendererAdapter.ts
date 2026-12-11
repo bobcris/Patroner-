@@ -2414,6 +2414,11 @@ export class ThreeRendererAdapter implements RendererPort {
             p => faceIndex >= p.triangleStart && faceIndex < p.triangleStart + p.triangleCount
           ) ?? this.panels[0];
         const vertexIndex = hit.face?.a ?? 0;
+        let pickNormal: readonly [number, number, number] | undefined;
+        if (hit.face?.normal && this.garmentMesh) {
+          const n = hit.face.normal.clone().transformDirection(this.garmentMesh.matrixWorld).normalize();
+          pickNormal = [n.x, n.y, n.z];
+        }
         return {
           hitType: 'garment-panel',
           pieceId: panel?.pieceId ?? 'panel-1',
@@ -2421,7 +2426,8 @@ export class ThreeRendererAdapter implements RendererPort {
           panelName: panel?.name ?? 'Garment Panel',
           vertexIndex,
           uv: hit.uv ? [hit.uv.x, hit.uv.y] : undefined,
-          worldPoint: [hit.point.x, hit.point.y, hit.point.z]
+          worldPoint: [hit.point.x, hit.point.y, hit.point.z],
+          normal: pickNormal
         };
       }
     }

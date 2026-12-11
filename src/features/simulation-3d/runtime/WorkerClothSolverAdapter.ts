@@ -10,6 +10,9 @@ import type {
   CinchBeltConstraint,
   ClothCutStroke,
   ClothPin,
+  ClothPinchFoldStroke,
+  ClothPushBrushStroke,
+  ClothSmoothUnfoldStroke,
   ClothSolverPort,
   ClothTack,
   CutoutPunchStroke,
@@ -281,6 +284,18 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
 
   public applySmockStroke(stroke: SmockSculptStroke): void {
     this.postOneWay({ type: 'SMOCK_STROKE', stroke }, k => k.applySmockStroke(stroke));
+  }
+
+  public applyPushBrushStroke(stroke: ClothPushBrushStroke): void {
+    this.postOneWay({ type: 'PUSH_BRUSH_STROKE', stroke }, k => k.applyPushBrushStroke(stroke));
+  }
+
+  public applySmoothUnfoldStroke(stroke: ClothSmoothUnfoldStroke): void {
+    this.postOneWay({ type: 'SMOOTH_UNFOLD_STROKE', stroke }, k => k.applySmoothUnfoldStroke(stroke));
+  }
+
+  public applyPinchFoldStroke(stroke: ClothPinchFoldStroke): void {
+    this.postOneWay({ type: 'PINCH_FOLD_STROKE', stroke }, k => k.applyPinchFoldStroke(stroke));
   }
 
   public setStrengthen(active: boolean): void {

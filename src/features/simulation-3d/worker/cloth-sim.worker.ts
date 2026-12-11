@@ -18,6 +18,9 @@ import type {
   CinchBeltConstraint,
   ClothCutStroke,
   ClothPin,
+  ClothPinchFoldStroke,
+  ClothPushBrushStroke,
+  ClothSmoothUnfoldStroke,
   ClothTack,
   CutoutPunchStroke,
   DartPinchStroke,
@@ -68,6 +71,9 @@ export type ClothWorkerRequest =
   | { type: 'DART_STROKE'; stroke: DartPinchStroke }
   | { type: 'HEM_SCULPT_STROKE'; stroke: HemSculptStroke }
   | { type: 'SMOCK_STROKE'; stroke: SmockSculptStroke }
+  | { type: 'PUSH_BRUSH_STROKE'; stroke: ClothPushBrushStroke }
+  | { type: 'SMOOTH_UNFOLD_STROKE'; stroke: ClothSmoothUnfoldStroke }
+  | { type: 'PINCH_FOLD_STROKE'; stroke: ClothPinchFoldStroke }
   | { type: 'SET_STRENGTHEN'; active: boolean }
   | { type: 'SET_FROZEN'; active: boolean }
   | { type: 'SET_WIND'; wind: WindVectorConfig }
@@ -232,6 +238,18 @@ self.onmessage = (event: MessageEvent<ClothWorkerRequest>) => {
     }
     case 'SMOCK_STROKE': {
       kernel.applySmockStroke(msg.stroke);
+      break;
+    }
+    case 'PUSH_BRUSH_STROKE': {
+      kernel.applyPushBrushStroke(msg.stroke);
+      break;
+    }
+    case 'SMOOTH_UNFOLD_STROKE': {
+      kernel.applySmoothUnfoldStroke(msg.stroke);
+      break;
+    }
+    case 'PINCH_FOLD_STROKE': {
+      kernel.applyPinchFoldStroke(msg.stroke);
       break;
     }
     case 'SET_STRENGTHEN': {

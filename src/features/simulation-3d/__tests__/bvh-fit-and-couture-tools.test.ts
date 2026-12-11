@@ -842,4 +842,108 @@ test('Upper-body garments (Tunic & Dress) have anatomical under-armscye dip with
   }
 });
 
+test('Interactive 3D Garment Sculpting tools (Push/Lift Out, Smooth/Unfold, Pinch/Tuck) fix folds and displace cloth cleanly', () => {
+  const profile = buildSyntheticSlenderProfile(1.0);
+  const cfg = makeConfig({
+    construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'midi-skirt' }
+  });
+
+  const baseKernel = new ClothSimKernel();
+  const pushOutKernel = new ClothSimKernel();
+  const pushInKernel = new ClothSimKernel();
+  const pinchKernel = new ClothSimKernel();
+  let initFrame!: SimulationFrameOutput;
+  for (const k of [baseKernel, pushOutKernel, pushInKernel, pinchKernel]) {
+    k.setAvatarBodyProfile(profile);
+    initFrame = k.initialize(cfg, []);
+  }
+  // Locate a front-center mid-skirt vertex (+Z)
+  const n = initFrame.positions.length / 3;
+  let targetIdx = -1;
+  for (let i = 0; i < n; i++) {
+    const x = initFrame.positions[i * 3];
+    const y = initFrame.positions[i * 3 + 1];
+    const z = initFrame.positions[i * 3 + 2];
+    if (Math.abs(x) < 0.03 && y > 0.62 && y < 0.78 && z > 0.1) {
+      targetIdx = i;
+      break;
+    }
+  }
+  assert.ok(targetIdx >= 0, 'Expected front-center mid-skirt vertex');
+  const cx = initFrame.positions[targetIdx * 3];
+  const cy = initFrame.positions[targetIdx * 3 + 1];
+  const cz = initFrame.positions[targetIdx * 3 + 2];
+
+  // 1. Push / Lift Out (+Z outward normal) moves cloth measurably further out than baseline
+  pushOutKernel.applyPushBrushStroke({
+    center: [cx, cy, cz],
+    normal: [0, 0, 1],
+    radiusM: 0.12,
+    strengthM: 0.032,
+    mirrorX: false
+  });
+  pushInKernel.applyPushBrushStroke({
+    center: [cx, cy, cz],
+    normal: [0, 0, 1],
+    radiusM: 0.12,
+    strengthM: -0.032,
+    mirrorX: false
+  });
+
+  const outFrame = stepRequired(pushOutKernel, 1);
+  const inFrame = stepRequired(pushInKernel, 1);
+  const baseFrame = stepRequired(baseKernel, 1);
+  assertAllFinite(outFrame.positions);
+  assertAllFinite(inFrame.positions);
+
+  const zBase = baseFrame.positions[targetIdx * 3 + 2];
+  const zOut = outFrame.positions[targetIdx * 3 + 2];
+  const zIn = inFrame.positions[targetIdx * 3 + 2];
+  assert.ok(
+    zOut > zBase + 0.008,
+    `Expected Lift Out brush to move cloth outward along +Z (${zOut.toFixed(4)} > ${(zBase + 0.008).toFixed(4)})`
+  );
+  assert.ok(
+    zIn < zOut - 0.012,
+    `Expected Push In brush to stay inward relative to Lift Out (${zIn.toFixed(4)} < ${(zOut - 0.012).toFixed(4)})`
+  );
+
+  // 2. Smooth / Unfold relaxes a sharp push peak back toward smooth surface
+  const zBeforeSmooth = outFrame.positions[targetIdx * 3 + 2];
+  pushOutKernel.applySmoothUnfoldStroke({
+    center: [cx, cy, zBeforeSmooth],
+    radiusM: 0.15,
+    strength: 0.9,
+    liftOutM: 0,
+    mirrorX: false
+  });
+  const afterSmooth = stepRequired(pushOutKernel, 1);
+  assertAllFinite(afterSmooth.positions);
+  assert.ok(
+    afterSmooth.positions[targetIdx * 3 + 2] < zBeforeSmooth - 0.002,
+    `Expected Smooth/Unfold to relax sharp displacement peak (${afterSmooth.positions[targetIdx * 3 + 2].toFixed(4)} < ${zBeforeSmooth.toFixed(4)})`
+  );
+
+  // 3. Pinch / Tuck draws surrounding vertices toward stroke center
+  pinchKernel.applyPinchFoldStroke({
+    center: [cx, cy, cz],
+    radiusM: 0.14,
+    strength: 0.5,
+    mirrorX: false
+  });
+  const afterPinch = stepRequired(pinchKernel, 1);
+  assertAllFinite(afterPinch.positions);
+  let maxLocalDisp = 0;
+  for (let i = 0; i < afterPinch.positions.length; i += 3) {
+    const disp = Math.hypot(
+      afterPinch.positions[i] - baseFrame.positions[i],
+      afterPinch.positions[i + 1] - baseFrame.positions[i + 1],
+      afterPinch.positions[i + 2] - baseFrame.positions[i + 2]
+    );
+    if (disp > maxLocalDisp) maxLocalDisp = disp;
+  }
+  assert.ok(maxLocalDisp > 0.001, `Expected Pinch/Tuck stroke to deform local cloth >1mm (got ${(maxLocalDisp * 1000).toFixed(2)}mm)`);
+});
+
+
 

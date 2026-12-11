@@ -80,6 +80,10 @@ const PAINT_MODES: ReadonlyArray<{
 ];
 
 const CREATIVE_BRUSH_TOOLS = new Set<SimulationStudioTool>([
+  'grab',
+  'push-cloth',
+  'smooth-unfold',
+  'pinch-fold',
   'cut',
   'cutout',
   'paint',
@@ -124,6 +128,9 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
     : 'bg-neutral-50 border-neutral-200 hover:border-neutral-400 text-neutral-800';
 
   const supportsSymmetry =
+    tool === 'push-cloth' ||
+    tool === 'smooth-unfold' ||
+    tool === 'pinch-fold' ||
     tool === 'cut' ||
     tool === 'cutout' ||
     tool === 'paint' ||
@@ -140,6 +147,10 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
     tool === 'steam';
 
   const supportsRadius =
+    tool === 'grab' ||
+    tool === 'push-cloth' ||
+    tool === 'smooth-unfold' ||
+    tool === 'pinch-fold' ||
     tool === 'cut' ||
     tool === 'cutout' ||
     tool === 'paint' ||
@@ -211,6 +222,94 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
       )}
 
       <div className={`h-4 w-px ${dividerCls}`} aria-hidden="true" />
+
+      {/* 3D PULL CLOTH CONTROLS */}
+      {tool === 'grab' && (
+        <span className={`text-[10px] font-mono ${mutedCls}`}>
+          Drag any area of the garment in 3D to pull &amp; arrange folds
+        </span>
+      )}
+
+      {/* 3D PUSH / LIFT OUT CLOTH CONTROLS */}
+      {tool === 'push-cloth' && (
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="sim3d-push-dir-out"
+            aria-pressed={sim.pushDirection === 'out'}
+            onClick={() => sim.setPushDirection('out')}
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${
+              sim.pushDirection === 'out' ? 'bg-emerald-600 text-white border-emerald-600' : tileIdleCls
+            }`}
+          >
+            ↑ Lift Out
+          </button>
+          <button
+            type="button"
+            data-testid="sim3d-push-dir-in"
+            aria-pressed={sim.pushDirection === 'in'}
+            onClick={() => sim.setPushDirection('in')}
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${
+              sim.pushDirection === 'in' ? 'bg-amber-600 text-white border-amber-600' : tileIdleCls
+            }`}
+          >
+            ↓ Push In
+          </button>
+          <input
+            type="range"
+            data-testid="sim3d-sculpt-strength-slider"
+            min={0.15}
+            max={1.0}
+            step={0.05}
+            value={sim.sculptStrength}
+            onChange={e => sim.setSculptStrength(Number(e.target.value))}
+            className="w-16 h-1 accent-emerald-600 cursor-pointer"
+          />
+          <span className="text-[10px] font-mono tabular-nums">
+            {Math.round(sim.sculptStrength * 100)}%
+          </span>
+        </div>
+      )}
+
+      {/* 3D SMOOTH / UNFOLD CREASES CONTROLS */}
+      {tool === 'smooth-unfold' && (
+        <label className="flex items-center gap-2">
+          <span className={`text-[10px] font-mono ${mutedCls}`}>Unfold</span>
+          <input
+            type="range"
+            data-testid="sim3d-sculpt-strength-slider"
+            min={0.15}
+            max={1.0}
+            step={0.05}
+            value={sim.sculptStrength}
+            onChange={e => sim.setSculptStrength(Number(e.target.value))}
+            className="w-20 h-1 accent-sky-600 cursor-pointer"
+          />
+          <span className="text-[10px] font-mono tabular-nums">
+            {Math.round(sim.sculptStrength * 100)}%
+          </span>
+        </label>
+      )}
+
+      {/* 3D PINCH / TUCK FOLD CONTROLS */}
+      {tool === 'pinch-fold' && (
+        <label className="flex items-center gap-2">
+          <span className={`text-[10px] font-mono ${mutedCls}`}>Pinch (Shift: Spread)</span>
+          <input
+            type="range"
+            data-testid="sim3d-sculpt-strength-slider"
+            min={0.15}
+            max={1.0}
+            step={0.05}
+            value={sim.sculptStrength}
+            onChange={e => sim.setSculptStrength(Number(e.target.value))}
+            className="w-20 h-1 accent-amber-600 cursor-pointer"
+          />
+          <span className="text-[10px] font-mono tabular-nums">
+            {Math.round(sim.sculptStrength * 100)}%
+          </span>
+        </label>
+      )}
 
       {/* PAINT TOOL CONTROLS */}
       {tool === 'paint' && (

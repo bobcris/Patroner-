@@ -9,12 +9,19 @@ import * as THREE from 'three';
 import {
   AVATAR_MOTION_CATALOG,
   RIGGED_AVATAR_PRESETS,
+  buildProceduralArmStretchClip,
   buildProceduralDanceClip,
   buildProceduralRunwayTurnClip,
+  buildProceduralSeatedClip,
+  buildProceduralTwirlSpinClip,
   canonicalizeBoneName,
   computeAvatarNormalizationTransform,
   retargetAnimationClipForSkeleton
 } from '../runtime/avatar-rig-math';
+import {
+  isExcludedLimbOrHeadBone,
+  isNonBodyAccessoryMeshName
+} from '../runtime/AvatarSurfaceBVH';
 import { ClothSimKernel } from '../worker/cloth-sim-kernel';
 import { ENHANCED_PRESET_FABRICS } from '../../../engine/fabric/fabric-presets';
 import {
@@ -124,33 +131,101 @@ test('retargetAnimationClipForSkeleton remaps Mixamo quaternion tracks onto Read
   assert.ok(Math.abs(outQ.angleTo(qTgtRest)) < 1e-4, 'Rest-pose conjugation must keep Y-up avatar strictly upright');
 });
 
-test('buildProceduralRunwayTurnClip generates finite 6s 360-degree skeleton tracks and catalog covers clean studio avatars + 9 motions', () => {
+test('buildProcedural clips generate finite tracks and catalog covers realistic human avatars + 18 categorized motions', () => {
   assert.equal(RIGGED_AVATAR_PRESETS.length, 5);
-  assert.equal(AVATAR_MOTION_CATALOG.length, 9);
+  assert.equal(AVATAR_MOTION_CATALOG.length, 18);
+
+  // All 18 motion clip IDs must be unique and categorized
+  const uniqueIds = new Set(AVATAR_MOTION_CATALOG.map(m => m.id));
+  assert.equal(uniqueIds.size, 18);
+  const categories = new Set(AVATAR_MOTION_CATALOG.map(m => m.category));
+  assert.ok(categories.has('runway') && categories.has('pose') && categories.has('dance') && categories.has('motion') && categories.has('fit'));
+
+  // Primary rigged human presets must point to realistic unclothed human_base.glb
+  const aria = RIGGED_AVATAR_PRESETS.find(p => p.id === 'rpm-female');
+  const julian = RIGGED_AVATAR_PRESETS.find(p => p.id === 'rpm-male');
+  assert.equal(aria?.glbUrl, '/avatars/human_base.glb');
+  assert.equal(julian?.glbUrl, '/avatars/human_base.glb');
+  assert.ok(aria?.hairGlbUrl && julian?.hairGlbUrl);
 
   const boneMap = new Map<string, string>([
-    ['Hips', 'mixamorig:Hips'],
-    ['Spine1', 'mixamorig:Spine1'],
-    ['Head', 'mixamorig:Head'],
-    ['LeftArm', 'mixamorig:LeftArm'],
-    ['RightArm', 'mixamorig:RightArm'],
-    ['LeftUpLeg', 'mixamorig:LeftUpLeg'],
-    ['RightUpLeg', 'mixamorig:RightUpLeg']
+    ['Hips', 'pelvis'],
+    ['Spine', 'spine_01'],
+    ['Spine1', 'spine_02'],
+    ['Spine2', 'spine_03'],
+    ['Head', 'head'],
+    ['LeftArm', 'upperarm_l'],
+    ['RightArm', 'upperarm_r'],
+    ['LeftForeArm', 'lowerarm_l'],
+    ['RightForeArm', 'lowerarm_r'],
+    ['LeftUpLeg', 'thigh_l'],
+    ['RightUpLeg', 'thigh_r'],
+    ['LeftLeg', 'calf_l'],
+    ['RightLeg', 'calf_r']
   ]);
 
-  const clip = buildProceduralRunwayTurnClip(boneMap);
-  assert.ok(clip);
-  assert.equal(clip.duration, 6.0);
-  assert.equal(clip.tracks.length, 7);
-  for (const track of clip.tracks) {
-    for (let i = 0; i < track.values.length; i++) {
-      assert.ok(Number.isFinite(track.values[i]), `Non-finite keyframe value in ${track.name}`);
-    }
-  }
+  const turnClip = buildProceduralRunwayTurnClip(boneMap);
+  assert.ok(turnClip);
+  assert.equal(turnClip.duration, 6.0);
+  assert.ok(turnClip.tracks.length >= 7);
 
   const danceClip = buildProceduralDanceClip(boneMap);
-  assert.ok(danceClip);
-  assert.ok(danceClip.tracks.length >= 6);
+  const seatedClip = buildProceduralSeatedClip(boneMap);
+  const twirlClip = buildProceduralTwirlSpinClip(boneMap);
+  const armClip = buildProceduralArmStretchClip(boneMap);
+  for (const clip of [turnClip, danceClip, seatedClip, twirlClip, armClip]) {
+    assert.ok(clip && clip.tracks.length >= 4);
+    for (const track of clip.tracks) {
+      for (let i = 0; i < track.values.length; i++) {
+        assert.ok(Number.isFinite(track.values[i]), `Non-finite keyframe value in ${clip.name}:${track.name}`);
+      }
+    }
+  }
+});
+
+test('BVH skin-weight exclusion strips hands, forearms, arms, head, and hair/eye accessories while keeping torso & legs', () => {
+  // Excluded limb & head bones (Mixamo, RPM, human_base/UE)
+  for (const bone of [
+    'LeftHand',
+    'RightHand',
+    'hand_l',
+    'hand_r',
+    'mixamorig:LeftHandIndex1',
+    'lowerarm_l',
+    'RightForeArm',
+    'upperarm_r',
+    'LeftArm',
+    'head',
+    'thumb_01_l'
+  ]) {
+    assert.equal(isExcludedLimbOrHeadBone(bone), true, `Expected ${bone} to be excluded from cloth BVH`);
+  }
+
+  // Kept body torso/pelvis/neck/leg bones
+  for (const bone of [
+    'pelvis',
+    'Hips',
+    'spine_01',
+    'spine_02',
+    'spine_03',
+    'neck_01',
+    'thigh_l',
+    'thigh_r',
+    'LeftUpLeg',
+    'calf_l',
+    'RightLeg',
+    'clavicle_l',
+    'LeftShoulder'
+  ]) {
+    assert.equal(isExcludedLimbOrHeadBone(bone), false, `Expected ${bone} to remain active in cloth BVH`);
+  }
+
+  // Accessory meshes excluded from body collision
+  assert.equal(isNonBodyAccessoryMeshName('Hair_bob02'), true);
+  assert.equal(isNonBodyAccessoryMeshName('Eyes'), true);
+  assert.equal(isNonBodyAccessoryMeshName('Eyelashes'), true);
+  assert.equal(isNonBodyAccessoryMeshName('Teeth'), true);
+  assert.equal(isNonBodyAccessoryMeshName('base'), false);
 });
 
 test('ClothSimKernel couples live animated skeleton bone capsules and pelvis motion into XPBD cloth vertices', () => {

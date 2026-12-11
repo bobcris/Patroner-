@@ -21,10 +21,25 @@ export interface Simulation3DWorkspaceProps {
   readonly compactSplitMode?: boolean;
 }
 
-type SculptBrushTool = 'steam' | 'elastic' | 'fold' | 'ruffle' | 'puff' | 'wet' | 'dart' | 'hem' | 'smock';
+type SculptBrushTool =
+  | 'push-cloth'
+  | 'smooth-unfold'
+  | 'pinch-fold'
+  | 'steam'
+  | 'elastic'
+  | 'fold'
+  | 'ruffle'
+  | 'puff'
+  | 'wet'
+  | 'dart'
+  | 'hem'
+  | 'smock';
 
 function isSculptBrushTool(tool: SimulationStudioTool): tool is SculptBrushTool {
   return (
+    tool === 'push-cloth' ||
+    tool === 'smooth-unfold' ||
+    tool === 'pinch-fold' ||
     tool === 'steam' ||
     tool === 'elastic' ||
     tool === 'fold' ||
@@ -39,6 +54,12 @@ function isSculptBrushTool(tool: SimulationStudioTool): tool is SculptBrushTool 
 
 function getBrushRingColor(tool: SimulationStudioTool): string {
   switch (tool) {
+    case 'push-cloth':
+      return '#10B981';
+    case 'smooth-unfold':
+      return '#0EA5E9';
+    case 'pinch-fold':
+      return '#D97706';
     case 'cut':
       return '#F43F5E';
     case 'cutout':
@@ -211,6 +232,12 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           sim.setStudioTool('seam-draw');
         } else if (k === '2') {
           sim.setStudioTool('stamp');
+        } else if (k === '3') {
+          sim.setStudioTool('push-cloth');
+        } else if (k === '4') {
+          sim.setStudioTool('smooth-unfold');
+        } else if (k === '5') {
+          sim.setStudioTool('pinch-fold');
         } else if (k === 'l') {
           sim.setStudioTool('chalk');
         } else if (k === 'j') {
@@ -260,11 +287,36 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
     const applySculptBrushAtWorldPoint = (
       tool: SculptBrushTool,
       worldPoint: readonly [number, number, number],
-      shiftKey: boolean
+      shiftKey: boolean,
+      surfaceNormal?: readonly [number, number, number]
     ) => {
       const r = sim.brushRadiusM;
       const mirror = sim.symmetryMirror;
-      if (tool === 'steam') {
+      if (tool === 'push-cloth') {
+        const dirSign = (sim.pushDirection === 'out' ? 1 : -1) * (shiftKey ? -1 : 1);
+        sim.applyPushBrushStroke({
+          center: worldPoint,
+          normal: surfaceNormal ?? [0, 0, 1],
+          radiusM: r,
+          strengthM: dirSign * (0.012 + sim.sculptStrength * 0.026),
+          mirrorX: mirror
+        });
+      } else if (tool === 'smooth-unfold') {
+        sim.applySmoothUnfoldStroke({
+          center: worldPoint,
+          radiusM: r,
+          strength: 0.25 + sim.sculptStrength * 0.6,
+          liftOutM: 0.004 + sim.sculptStrength * 0.006,
+          mirrorX: mirror
+        });
+      } else if (tool === 'pinch-fold') {
+        sim.applyPinchFoldStroke({
+          center: worldPoint,
+          radiusM: r,
+          strength: (shiftKey ? -1 : 1) * (0.18 + sim.sculptStrength * 0.34),
+          mirrorX: mirror
+        });
+      } else if (tool === 'steam') {
         sim.applySteamStroke({
           center: worldPoint,
           radiusM: r,
@@ -526,14 +578,14 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
         return;
       }
 
-      // 7. 3D SCULPT / PHYSICS BRUSHES (Ruffle, Puff, Wet, Elastic, Fold, Steam)
+      // 7. 3D SCULPT / PHYSICS BRUSHES (Push/Lift, Smooth/Unfold, Pinch, Ruffle, Puff, Wet, Elastic, Fold, Steam)
       if (isSculptBrushTool(effectiveTool)) {
         const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
         if (hit && hit.hitType === 'garment-panel') {
           e.currentTarget.setPointerCapture(e.pointerId);
           adapterRef.current?.setOrbitEnabled(false);
           brushingToolRef.current = effectiveTool;
-          applySculptBrushAtWorldPoint(effectiveTool, hit.worldPoint, e.shiftKey);
+          applySculptBrushAtWorldPoint(effectiveTool, hit.worldPoint, e.shiftKey, hit.normal);
         }
       }
     };
@@ -676,7 +728,7 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
       if (brushingToolRef.current) {
         const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
         if (hit && hit.hitType === 'garment-panel') {
-          applySculptBrushAtWorldPoint(brushingToolRef.current, hit.worldPoint, e.shiftKey);
+          applySculptBrushAtWorldPoint(brushingToolRef.current, hit.worldPoint, e.shiftKey, hit.normal);
           adapterRef.current?.setBrushPreview(
             hit.worldPoint,
             sim.brushRadiusM,
@@ -688,6 +740,7 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
 
       // Throttled 3D cursor halo preview ring when hovering with any brush/creative tool
       if (
+        effectiveTool === 'grab' ||
         isSculptBrushTool(effectiveTool) ||
         effectiveTool === 'paint' ||
         effectiveTool === 'seam-draw' ||
