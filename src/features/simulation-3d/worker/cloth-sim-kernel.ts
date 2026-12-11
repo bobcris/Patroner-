@@ -70,6 +70,13 @@ import {
   sampleAvatarBodyProfileRadius,
   transformPointByBoneAnchor
 } from '../runtime/avatar-body-profile';
+import {
+  GARMENT_REGION,
+  buildArticulatedGarmentMesh,
+  canRegionCollideWithCapsule,
+  evaluateArticulatedSkinTarget,
+  isArticulatedArchetype
+} from './garment-topology-builder';
 
 interface SpringConstraint {
   readonly a: number;
@@ -474,11 +481,29 @@ export class ClothSimKernel {
   private capRadA = new Float32Array(32);
   private capRadDelta = new Float32Array(32);
   private capSubDx = new Float32Array(32);
+  private capSubDy = new Float32Array(32);
   private capSubDz = new Float32Array(32);
   private capMinY = new Float32Array(32);
   private capMaxY = new Float32Array(32);
   // 0 = torso, 1 = leg, 2 = arm
   private capKindCode = new Uint8Array(32);
+  // 0 = center, 1 = left, 2 = right
+  private capSideCode = new Uint8Array(32);
+
+  // Per-vertex avatar skin contact sticking mask (1 = currently touching & adhering to avatar skin, 0 = free hanging)
+  private vertexTouchingSkin = new Uint8Array(0);
+
+  // Articulated multi-part garment SoA skinning, region masking & multi-layer clearance buffers
+  private isArticulatedTopology = false;
+  private vertexRegion = new Uint8Array(0);
+  private vertexBoneA = new Uint8Array(0);
+  private vertexBoneB = new Uint8Array(0);
+  private vertexBoneWeightA = new Float32Array(0);
+  private vertexMaxDrift = new Float32Array(0);
+  private vertexLayerOffset = new Float32Array(0);
+  private skinTargetPos = new Float32Array(0);
+  private prevSkinTargetPos = new Float32Array(0);
+  private hasSkinTargetHistory = false;
 
   // Zero-alloc Müller counting-sort spatial hash tables for cloth self-collision
   private readonly hashTableSize = 4096;
@@ -715,6 +740,45 @@ export class ClothSimKernel {
   private alignMeshToSkeletonFrame(skel: SkeletonColliderFrame): void {
     const nVerts = this.positions.length / 3;
     if (nVerts === 0) return;
+
+    // Articulated multi-part garments (Pants, Joggers, T-Shirt, Sweatshirt, Suit):
+    // align EVERY vertex with exact 2-bone LBS quaternions across torso, hips, thighs, shins, and arms!
+    if (this.isArticulatedTopology && this.vertexBoneA.length >= nVerts) {
+      if (this.skinTargetPos.length < nVerts * 3) {
+        this.skinTargetPos = new Float32Array(nVerts * 3);
+        this.prevSkinTargetPos = new Float32Array(nVerts * 3);
+      }
+      for (let i = 0; i < nVerts; i++) {
+        const i3 = i * 3;
+        const ok = evaluateArticulatedSkinTarget(
+          this.restPositions[i3],
+          this.restPositions[i3 + 1],
+          this.restPositions[i3 + 2],
+          this.vertexBoneA[i],
+          this.vertexBoneB[i],
+          this.vertexBoneWeightA[i],
+          skel,
+          _anchorOut
+        );
+        const nx = ok ? _anchorOut[0] : this.restPositions[i3];
+        const ny = Math.max(0.03, ok ? _anchorOut[1] : this.restPositions[i3 + 1]);
+        const nz = ok ? _anchorOut[2] : this.restPositions[i3 + 2];
+        this.positions[i3] = nx;
+        this.positions[i3 + 1] = ny;
+        this.positions[i3 + 2] = nz;
+        this.prevPositions[i3] = nx;
+        this.prevPositions[i3 + 1] = ny;
+        this.prevPositions[i3 + 2] = nz;
+        this.skinTargetPos[i3] = nx;
+        this.skinTargetPos[i3 + 1] = ny;
+        this.skinTargetPos[i3 + 2] = nz;
+        this.prevSkinTargetPos[i3] = nx;
+        this.prevSkinTargetPos[i3 + 1] = ny;
+        this.prevSkinTargetPos[i3 + 2] = nz;
+      }
+      this.hasSkinTargetHistory = true;
+      return;
+    }
 
     // When drafted directly onto the scanned `AvatarBodyProfile`, restPositions already live
     // in exact avatar rest space — apply pure rigid 3D bone-delta transform with zero artificial bloat!
@@ -2200,7 +2264,9 @@ export class ClothSimKernel {
       const isStruct = sp.kind === 'warp' || sp.kind === 'weft' || sp.kind === 'seam';
       const isWeft = sp.kind === 'weft';
       const isSevered = Boolean(sp.severed);
-      this.springFlags[i] = (isStruct ? 1 : 0) | (isWeft ? 2 : 0) | (isSevered ? 4 : 0);
+      const isBend = sp.kind === 'bend-warp' || sp.kind === 'bend-weft';
+      this.springFlags[i] =
+        (isStruct ? 1 : 0) | (isWeft ? 2 : 0) | (isSevered ? 4 : 0) | (isBend ? 8 : 0);
       if (isStruct && !isSevered) {
         this.structuralSpringIndices[structCount++] = i;
       }
@@ -2250,6 +2316,9 @@ export class ClothSimKernel {
     }
     if (this.fitCounts.length !== nVerts) {
       this.fitCounts = new Uint16Array(nVerts);
+    }
+    if (this.vertexTouchingSkin.length !== nVerts) {
+      this.vertexTouchingSkin = new Uint8Array(nVerts);
     }
     if (this.hashCellEntries.length < nVerts) {
       this.hashCellEntries = new Int32Array(nVerts);
@@ -2408,6 +2477,42 @@ export class ClothSimKernel {
       (skel as { syncedPositions?: Float32Array }).syncedPositions = undefined;
     }
 
+    // Precompute live 2-bone LBS skin targets ONCE per frame for articulated garments
+    const isArticulatedLive =
+      this.isArticulatedTopology && Boolean(skel) && this.vertexBoneA.length >= nVerts;
+    if (isArticulatedLive && skel) {
+      if (this.skinTargetPos.length < nVerts * 3) {
+        this.skinTargetPos = new Float32Array(nVerts * 3);
+        this.prevSkinTargetPos = new Float32Array(nVerts * 3);
+        this.hasSkinTargetHistory = false;
+      }
+      if (this.hasSkinTargetHistory) {
+        this.prevSkinTargetPos.set(this.skinTargetPos.subarray(0, nVerts * 3));
+      }
+      const rest = this.restPositions;
+      const sTarget = this.skinTargetPos;
+      for (let i = 0; i < nVerts; i++) {
+        const i3 = i * 3;
+        const ok = evaluateArticulatedSkinTarget(
+          rest[i3],
+          rest[i3 + 1],
+          rest[i3 + 2],
+          this.vertexBoneA[i],
+          this.vertexBoneB[i],
+          this.vertexBoneWeightA[i],
+          skel,
+          _anchorOut
+        );
+        sTarget[i3] = ok ? _anchorOut[0] : rest[i3];
+        sTarget[i3 + 1] = Math.max(0.03, ok ? _anchorOut[1] : rest[i3 + 1]);
+        sTarget[i3 + 2] = ok ? _anchorOut[2] : rest[i3 + 2];
+      }
+      if (!this.hasSkinTargetHistory) {
+        this.prevSkinTargetPos.set(sTarget.subarray(0, nVerts * 3));
+        this.hasSkinTargetHistory = true;
+      }
+    }
+
     // Prepare per-substep inertial skinning follow-through deltas (CLO3D / Chaos Cloth moving-avatar coupling)
     const pDeltaX = skel?.pelvisFrameDelta ? skel.pelvisFrameDelta[0] / substeps : 0;
     const pDeltaY = skel?.pelvisFrameDelta ? skel.pelvisFrameDelta[1] / substeps : 0;
@@ -2415,6 +2520,7 @@ export class ClothSimKernel {
     const pYawDelta = (skel?.pelvisYawDelta ?? 0) / substeps;
     const hasInertialDelta =
       !this.isSplitPanelTopology &&
+      !isArticulatedLive &&
       (Math.abs(pDeltaX) > 1e-6 ||
         Math.abs(pDeltaY) > 1e-6 ||
         Math.abs(pDeltaZ) > 1e-6 ||
@@ -2427,7 +2533,61 @@ export class ClothSimKernel {
 
     for (let s = 0; s < substeps; s++) {
       // 0. Pre-integration Live Rigged Skeleton Anchor Sync + Inertial Follow-Through
-      if (skel && !this.isSplitPanelTopology) {
+      if (isArticulatedLive) {
+        const subAlpha = (s + 1) / substeps;
+        const invSub = 1 / substeps;
+        const sTarget = this.skinTargetPos;
+        const pTarget = this.prevSkinTargetPos;
+        const regions = this.vertexRegion;
+        for (let i = 0; i < nVerts; i++) {
+          const i3 = i * 3;
+          const dFrameX = sTarget[i3] - pTarget[i3];
+          const dFrameY = sTarget[i3 + 1] - pTarget[i3 + 1];
+          const dFrameZ = sTarget[i3 + 2] - pTarget[i3 + 2];
+          const tx = pTarget[i3] + dFrameX * subAlpha;
+          const ty = pTarget[i3 + 1] + dFrameY * subAlpha;
+          const tz = pTarget[i3 + 2] + dFrameZ * subAlpha;
+
+          if (this.baseInvMass[i] === 0 && invM[i] === 0) {
+            pos[i3] = tx;
+            pos[i3 + 1] = ty;
+            pos[i3 + 2] = tz;
+            prev[i3] = tx;
+            prev[i3 + 1] = ty;
+            prev[i3 + 2] = tz;
+            continue;
+          }
+
+          const jumpSq = dFrameX * dFrameX + dFrameY * dFrameY + dFrameZ * dFrameZ;
+          if (jumpSq > 0.025) {
+            // Animation clip switch or loop wrap: teleport cleanly with zero velocity spike
+            pos[i3] = tx;
+            pos[i3 + 1] = ty;
+            pos[i3 + 2] = tz;
+            prev[i3] = tx;
+            prev[i3 + 1] = ty;
+            prev[i3 + 2] = tz;
+          } else if (jumpSq > 1e-9) {
+            // Limb-coupled inertial follow-through: sleeves & pant legs ride smoothly with fast limbs
+            const reg = regions[i];
+            const followW =
+              reg === GARMENT_REGION.LEFT_ARM || reg === GARMENT_REGION.RIGHT_ARM
+                ? 0.82
+                : reg === GARMENT_REGION.LEFT_LEG || reg === GARMENT_REGION.RIGHT_LEG
+                  ? 0.76
+                  : 0.52;
+            const sdx = dFrameX * invSub * followW;
+            const sdy = dFrameY * invSub * followW;
+            const sdz = dFrameZ * invSub * followW;
+            pos[i3] += sdx;
+            pos[i3 + 1] = Math.max(0.02, pos[i3 + 1] + sdy);
+            pos[i3 + 2] += sdz;
+            prev[i3] += sdx;
+            prev[i3 + 1] = Math.max(0.02, prev[i3 + 1] + sdy);
+            prev[i3 + 2] += sdz;
+          }
+        }
+      } else if (skel && !this.isSplitPanelTopology) {
         if (hasInertialDelta) {
           for (let i = 0; i < nVerts; i++) {
             if (invM[i] <= 0) continue;
@@ -2537,7 +2697,9 @@ export class ClothSimKernel {
         }
       }
 
-      // 1. Verlet integration + gravity world + wetness + aerodynamic wind + puff pressure + centrifugal twirl
+      // 1. Verlet integration + gravity world + wetness + skin-contact adhesion + wind + puff + twirl
+      const touchMask = this.vertexTouchingSkin;
+      const hasTouchMask = touchMask.length >= nVerts;
       for (let i = 0; i < nVerts; i++) {
         if (invM[i] <= 0) continue;
         const i3 = i * 3;
@@ -2546,7 +2708,10 @@ export class ClothSimKernel {
         const z = pos[i3 + 2];
 
         const wet = Math.min(1, Math.max(this.vertexWetness[i], rainWet));
-        const localDamp = wet > 0.05 ? Math.max(0.86, damping - wet * 0.03) : damping;
+        const isTouching = hasTouchMask && touchMask[i] === 1;
+        const baseDamp = wet > 0.05 ? Math.max(0.86, damping - wet * 0.03) : damping;
+        // Touching points adhere strongly to the avatar skin instead of bouncing or creeping down
+        const localDamp = isTouching ? baseDamp * 0.58 : baseDamp;
 
         const vxRaw = (x - prev[i3]) * localDamp;
         const vyRaw = (y - prev[i3 + 1]) * localDamp;
@@ -2565,9 +2730,9 @@ export class ClothSimKernel {
         prev[i3 + 1] = y;
         prev[i3 + 2] = z;
 
-        // Wet cloth is up to +65% heavier under gravity
+        // Wet cloth is up to +65% heavier under gravity; skin-adhered points resist downward slip
         let ax = 0;
-        let ay = gravityY * (1 + wet * 0.65);
+        let ay = gravityY * (1 + wet * 0.65) * (isTouching ? 0.14 : 1.0);
         let az = 0;
 
         if (windActive) {
@@ -2661,6 +2826,10 @@ export class ClothSimKernel {
           if ((flags & 4) !== 0) continue;
           const idxA = spA[c];
           const idxB = spB[c];
+          // Zero predefined bending form on points touching the avatar skin: let fabric conform thinly to real body contour
+          if ((flags & 8) !== 0 && hasTouchMask && (touchMask[idxA] === 1 || touchMask[idxB] === 1)) {
+            continue;
+          }
           const wa = invM[idxA];
           const wb = invM[idxB];
           const wSum = wa + wb;
@@ -2761,6 +2930,10 @@ export class ClothSimKernel {
         for (let k = 0; k < nDih; k++) {
           const p3 = dP3[k];
           const p4 = dP4[k];
+          // No predefined rest-curvature form on points touching the avatar — conform organically to the skin!
+          if (hasTouchMask && (touchMask[p3] === 1 || touchMask[p4] === 1)) {
+            continue;
+          }
           const w3 = invM[p3];
           const w4 = invM[p4];
           const wSum = w3 + w4;
@@ -2940,11 +3113,12 @@ export class ClothSimKernel {
         }
       }
 
-      // 3. Continuous Substep-Interpolated Swept Capsules (XPBD CCD) + Side-Aware BVH Contact + Coulomb Friction
-      const collisionThickM = Math.max(0.003, Math.min(0.022, (ov.collisionThicknessMm ?? 9.5) * 0.001));
+      // 3. Paper-Thin Skin-Conforming Collision + 3D Coulomb Static Skin Sticking
+      const collisionThickM = Math.max(0.0015, Math.min(0.016, (ov.collisionThicknessMm ?? 2.5) * 0.001));
       const minClearanceM = collisionThickM;
       const surfContacts = skel?.surfaceContacts;
-      const hasBvhContacts = Boolean(surfContacts && surfContacts.length >= nVerts * 8);
+      const contactStride = surfContacts && surfContacts.length >= nVerts * 9 ? 9 : 8;
+      const hasBvhContacts = Boolean(surfContacts && surfContacts.length >= nVerts * contactStride);
       const bvhClearance = collisionThickM;
       const skelCapsules = skel && skel.capsules.length > 0 ? skel.capsules : null;
       const prevCapsules =
@@ -2953,7 +3127,7 @@ export class ClothSimKernel {
           : null;
       const subAlpha = (s + 1) / substeps;
       const invSubsteps = 1 / substeps;
-      const skelClearance = hasBvhContacts ? collisionThickM : collisionThickM + 0.0055;
+      const skelClearance = hasBvhContacts ? collisionThickM : collisionThickM + 0.0015;
       const skelFit = skel?.bodyFitScale ?? 1.06;
       const pelvisX = skel?.pelvisCenter ? skel.pelvisCenter[0] : (skel?.hipsDelta[0] ?? 0);
       const pelvisY = skel?.pelvisCenter ? skel.pelvisCenter[1] : 0.94;
@@ -2970,14 +3144,17 @@ export class ClothSimKernel {
       const hasYawTwist = Math.abs(yawDiff) > 1e-4;
       const hasRestOutDirs = this.restOutDirs.length >= nVerts * 2;
       const isCape = this.resolveArchetype(this.config) === 'couture-cape';
+      const allowArmCapsules = isCape || this.isArticulatedTopology;
+      const staticStickThreshold = 0.0042 * (0.65 + effectiveFriction * 0.95);
+      const staticStickSq = staticStickThreshold * staticStickThreshold;
 
-      // Precompute interpolated swept capsules + Y-AABB bounds ONCE per substep (eliminates ~20,000 redundant lerps/substep!)
+      // Precompute interpolated swept capsules + 3D displacement + Y-AABB bounds ONCE per substep
       let activeCapCount = 0;
       if (skelCapsules) {
         const capLim = Math.min(this.maxSubCaps, skelCapsules.length);
         for (let c = 0; c < capLim; c++) {
           const cap = skelCapsules[c];
-          if (cap.kind === 'arm' && !isCape) continue;
+          if (cap.kind === 'arm' && !allowArmCapsules) continue;
           const pCap = prevCapsules ? prevCapsules[c] : null;
           const ax = pCap ? pCap.ax + (cap.ax - pCap.ax) * subAlpha : cap.ax;
           const ay = pCap ? pCap.ay + (cap.ay - pCap.ay) * subAlpha : cap.ay;
@@ -2991,7 +3168,7 @@ export class ClothSimKernel {
           const abLenSq = abx * abx + aby * aby + abz * abz;
           const radA = cap.radius;
           const radB = cap.radiusB ?? cap.radius;
-          const maxR = Math.max(radA, radB) + skelClearance + (cap.kind === 'leg' ? 0.022 : 0.016);
+          const maxR = Math.max(radA, radB) + skelClearance + 0.008;
 
           const k = activeCapCount++;
           this.capAx[k] = ax;
@@ -3004,10 +3181,12 @@ export class ClothSimKernel {
           this.capRadA[k] = radA;
           this.capRadDelta[k] = radB - radA;
           this.capSubDx[k] = pCap ? ((cap.ax + cap.bx) - (pCap.ax + pCap.bx)) * 0.5 * invSubsteps : 0;
+          this.capSubDy[k] = pCap ? ((cap.ay + cap.by) - (pCap.ay + pCap.by)) * 0.5 * invSubsteps : 0;
           this.capSubDz[k] = pCap ? ((cap.az + cap.bz) - (pCap.az + pCap.bz)) * 0.5 * invSubsteps : 0;
           this.capMinY[k] = (ay < by ? ay : by) - maxR;
           this.capMaxY[k] = (ay > by ? ay : by) + maxR;
           this.capKindCode[k] = cap.kind === 'leg' ? 1 : cap.kind === 'arm' ? 2 : 0;
+          this.capSideCode[k] = cap.side === 'left' ? 1 : cap.side === 'right' ? 2 : 0;
         }
       }
 
@@ -3018,7 +3197,7 @@ export class ClothSimKernel {
         applyFriction: boolean
       ): boolean => {
         if (!surfContacts) return false;
-        const o = i * 8;
+        const o = i * contactStride;
         const nx = surfContacts[o + 3];
         const ny = surfContacts[o + 4];
         const nz = surfContacts[o + 5];
@@ -3043,37 +3222,63 @@ export class ClothSimKernel {
         const hy = surfContacts[o + 1];
         const hz = surfContacts[o + 2];
 
+        const layerExtra =
+          this.isArticulatedTopology && i < this.vertexLayerOffset.length
+            ? this.vertexLayerOffset[i]
+            : 0;
+        const effectiveBvhClearance = bvhClearance + layerExtra;
         const signedDist = (x - hx) * nx + (y - hy) * ny + (z - hz) * nz;
-        if (signedDist < bvhClearance) {
-          const pen = bvhClearance - signedDist;
-          x += nx * pen;
-          y = Math.max(0.02, y + ny * pen * 0.65);
-          z += nz * pen;
-          pos[i3] = x;
-          pos[i3 + 1] = y;
-          pos[i3 + 2] = z;
+        const contactBand = effectiveBvhClearance + 0.0024;
+        if (signedDist < contactBand) {
+          if (hasTouchMask) {
+            touchMask[i] = 1;
+          }
+          if (signedDist < effectiveBvhClearance) {
+            const pen = effectiveBvhClearance - signedDist;
+            x += nx * pen;
+            y = Math.max(0.02, y + ny * pen * 0.78);
+            z += nz * pen;
+          }
 
           if (applyFriction) {
             const sdx = surfContacts[o + 6] * invSubsteps;
-            const sdz = surfContacts[o + 7] * invSubsteps;
+            const sdy = contactStride === 9 ? surfContacts[o + 7] * invSubsteps : 0;
+            const sdz = surfContacts[o + (contactStride === 9 ? 8 : 7)] * invSubsteps;
+
+            // Stick touching point onto moving avatar skin in full 3D!
+            x += sdx;
+            y = Math.max(0.02, y + sdy);
+            z += sdz;
+            pos[i3] = x;
+            pos[i3 + 1] = y;
+            pos[i3 + 2] = z;
+
             const rvx = (x - prev[i3]) - sdx;
-            const rvy = y - prev[i3 + 1];
+            const rvy = (y - prev[i3 + 1]) - sdy;
             const rvz = (z - prev[i3 + 2]) - sdz;
-            const slipSpeedSq = rvx * rvx + rvz * rvz;
-            const staticThreshold = 0.0012 * (0.55 + effectiveFriction * 0.95);
-            const slipRetain =
-              slipSpeedSq < staticThreshold * staticThreshold
-                ? 0.08
-                : wet > 0.1
-                  ? frictionRetain * (1 - wet * 0.55)
-                  : frictionRetain * 0.72;
-            prev[i3] = x - (sdx + rvx * slipRetain);
-            prev[i3 + 1] = y - rvy * Math.max(0.18, slipRetain);
-            prev[i3 + 2] = z - (sdz + rvz * slipRetain);
+            const slipSpeedSq = rvx * rvx + rvy * rvy + rvz * rvz;
+            if (slipSpeedSq < staticStickSq) {
+              // True Coulomb Static Stick Lock: touching point moves 1:1 with the avatar skin!
+              prev[i3] = x - sdx;
+              prev[i3 + 1] = y - sdy;
+              prev[i3 + 2] = z - sdz;
+            } else {
+              const kineticRetain =
+                wet > 0.1
+                  ? Math.max(0.04, frictionRetain * 0.12 * (1 - wet * 0.5))
+                  : Math.max(0.06, frictionRetain * 0.22);
+              prev[i3] = x - (sdx + rvx * kineticRetain);
+              prev[i3 + 1] = y - (sdy + rvy * kineticRetain);
+              prev[i3 + 2] = z - (sdz + rvz * kineticRetain);
+            }
+          } else {
+            pos[i3] = x;
+            pos[i3 + 1] = y;
+            pos[i3 + 2] = z;
           }
           return true;
-        } else if (wet > 0.2 && signedDist < 0.026) {
-          const cling = (signedDist - bvhClearance) * wet * 0.06;
+        } else if (wet > 0.2 && signedDist < 0.018) {
+          const cling = (signedDist - bvhClearance) * wet * 0.08;
           pos[i3] = x - nx * cling;
           pos[i3 + 2] = z - nz * cling;
         }
@@ -3136,7 +3341,16 @@ export class ClothSimKernel {
         let outDirZ = 1;
         let outDirComputed = false;
 
+        const hasArticulatedMeta = this.isArticulatedTopology && i < this.vertexRegion.length;
+        const vRegion = hasArticulatedMeta ? this.vertexRegion[i] : 0;
+        const vLayerOff = hasArticulatedMeta ? this.vertexLayerOffset[i] : 0;
+
         for (let c = 0; c < activeCapCount; c++) {
+          const kindCode = this.capKindCode[c];
+          // Per-region anatomical collision masking (left leg ignores right leg, sleeves ignore torso/legs, torso ignores arms!)
+          if (hasArticulatedMeta && !canRegionCollideWithCapsule(vRegion, kindCode, this.capSideCode[c])) {
+            continue;
+          }
           // Fast Y-AABB rejection skips ~75% of body capsules per vertex!
           if (py < this.capMinY[c] || py > this.capMaxY[c]) continue;
 
@@ -3161,15 +3375,15 @@ export class ClothSimKernel {
           const dz = z - qz;
           const distSq = dx * dx + dy * dy + dz * dz;
           const taperedRadius = this.capRadA[c] + this.capRadDelta[c] * t;
-          const minR = taperedRadius + skelClearance;
-          const kindCode = this.capKindCode[c];
-          const ipcBarrierDHat = kindCode === 1 ? 0.018 : 0.013;
-          const barrierR = minR + ipcBarrierDHat;
+          const minR = taperedRadius + skelClearance + vLayerOff;
+          // Microscopic 2.2mm contact sticking band ONLY — zero inflated hovering barrier!
+          const contactStickBand = 0.0022;
+          const barrierR = minR + contactStickBand;
 
           if (distSq >= barrierR * barrierR) continue;
           if (strictHardPush && distSq >= minR * minR) continue;
 
-          // Lazy outward panel direction computation (only on actual contact/barrier proximity!)
+          // Lazy outward panel direction computation (only on actual contact proximity!)
           if (!outDirComputed) {
             outDirComputed = true;
             let skelCosYaw = cosHipsYaw;
@@ -3197,7 +3411,11 @@ export class ClothSimKernel {
           }
 
           const capSubDx = this.capSubDx[c];
+          const capSubDy = this.capSubDy[c];
           const capSubDz = this.capSubDz[c];
+          if (hasTouchMask) {
+            touchMask[i] = 1;
+          }
 
           if (distSq < minR * minR) {
             const dist = Math.sqrt(Math.max(1e-10, distSq));
@@ -3208,13 +3426,14 @@ export class ClothSimKernel {
             const sideDot = nx * outDirX + nz * outDirZ;
             if (kindCode !== 2 && sideDot < 0.16) {
               if (strictHardPush || sideDot < -0.02) {
-                const pushR = minR + 0.003;
+                const pushR = minR + 0.0012;
                 x = qx + outDirX * pushR;
                 z = qz + outDirZ * pushR;
                 pos[i3] = x;
                 pos[i3 + 2] = z;
-                prev[i3] = x - capSubDx * 0.85;
-                prev[i3 + 2] = z - capSubDz * 0.85;
+                prev[i3] = x - capSubDx;
+                prev[i3 + 1] = py - capSubDy;
+                prev[i3 + 2] = z - capSubDz;
                 continue;
               }
               nx = nx * 0.18 + outDirX * 0.82;
@@ -3229,57 +3448,56 @@ export class ClothSimKernel {
             }
 
             const pen = minR - dist;
-            x += nx * pen;
-            py = Math.max(0.02, py + ny * pen * 0.28);
-            z += nz * pen;
+            x += nx * pen + capSubDx;
+            py = Math.max(0.02, py + ny * pen * 0.42 + capSubDy);
+            z += nz * pen + capSubDz;
             pos[i3] = x;
             pos[i3 + 1] = py;
             pos[i3 + 2] = z;
 
             const relVx = (x - prev[i3]) - capSubDx;
+            const relVy = (py - prev[i3 + 1]) - capSubDy;
             const relVz = (z - prev[i3 + 2]) - capSubDz;
-            const damp = Math.max(0.22, frictionRetain * 0.65);
-            prev[i3] = x - (capSubDx + relVx * damp);
-            prev[i3 + 1] = py - (py - prev[i3 + 1]) * damp;
-            prev[i3 + 2] = z - (capSubDz + relVz * damp);
-          } else {
-            // Smooth C² Cubic IPC Barrier Repulsion
-            const dist = Math.sqrt(Math.max(1e-10, distSq));
-            const u = 1 - (dist - minR) / ipcBarrierDHat;
-            if (u > 0) {
-              let nx = dx / dist;
-              let nz = dz / dist;
-              const sideDot = nx * outDirX + nz * outDirZ;
-              if (sideDot < 0.22) {
-                nx = nx * 0.35 + outDirX * 0.65;
-                nz = nz * 0.35 + outDirZ * 0.65;
-                const nLen = Math.sqrt(nx * nx + nz * nz);
-                if (nLen > 1e-5) {
-                  nx /= nLen;
-                  nz /= nLen;
-                }
-              }
-              const barrierPush = (kindCode === 1 ? 0.0032 : 0.0018) * u * u * u;
-              x += nx * barrierPush;
-              z += nz * barrierPush;
-              pos[i3] = x;
-              pos[i3 + 2] = z;
-              prev[i3] -= capSubDx * (0.18 * u * u);
-              prev[i3 + 2] -= capSubDz * (0.18 * u * u);
+            const relSq = relVx * relVx + relVy * relVy + relVz * relVz;
+            if (relSq < staticStickSq) {
+              // Full 3D static stick to moving limb surface
+              prev[i3] = x - capSubDx;
+              prev[i3 + 1] = py - capSubDy;
+              prev[i3 + 2] = z - capSubDz;
+            } else {
+              const damp = Math.max(0.08, frictionRetain * 0.24);
+              prev[i3] = x - (capSubDx + relVx * damp);
+              prev[i3 + 1] = py - (capSubDy + relVy * damp);
+              prev[i3 + 2] = z - (capSubDz + relVz * damp);
             }
+          } else {
+            // Within microscopic 2.2mm skin-touching zone: stick gently to limb motion without inflating outward!
+            x += capSubDx;
+            py = Math.max(0.02, py + capSubDy);
+            z += capSubDz;
+            pos[i3] = x;
+            pos[i3 + 1] = py;
+            pos[i3 + 2] = z;
+            const relVx = (x - prev[i3]) - capSubDx;
+            const relVy = (py - prev[i3 + 1]) - capSubDy;
+            const relVz = (z - prev[i3 + 2]) - capSubDz;
+            const stickBlend = relVx * relVx + relVy * relVy + relVz * relVz < staticStickSq ? 0.0 : 0.28;
+            prev[i3] = x - (capSubDx + relVx * stickBlend);
+            prev[i3 + 1] = py - (capSubDy + relVy * stickBlend);
+            prev[i3 + 2] = z - (capSubDz + relVz * stickBlend);
           }
         }
       };
 
-      // Zero-Alloc Chaos-Cloth Torso Backstop: prevents upper-back/glute vertices collapsing past torso profile
+      // Fallback Torso Backstop ONLY when real BVH contacts are unavailable (never overrides real avatar mesh!)
       const prof = this.avatarBodyProfile;
       const profMinY = prof ? prof.hipY - 0.1 : 0;
       const profMaxY = prof ? prof.bustY + 0.14 : 0;
       const profInvSpanY = prof ? 1 / Math.max(0.12, prof.bustY - prof.waistY) : 1;
-      const torsoBackstopClearance = bvhClearance * 0.92;
+      const torsoBackstopClearance = bvhClearance;
 
-      const resolveTorsoBackstopForVertex = (i3: number) => {
-        if (!prof || !skel) return;
+      const resolveTorsoBackstopForVertex = (i: number, i3: number) => {
+        if (!prof || !skel || hasBvhContacts) return;
         const py = pos[i3 + 1];
         if (py < profMinY || py > profMaxY) return;
         const upperBlend = Math.max(0, Math.min(1, (py - prof.waistY) * profInvSpanY));
@@ -3297,16 +3515,27 @@ export class ClothSimKernel {
         const localX = lx * cY + lz * sY;
         const localZ = -lx * sY + lz * cY;
         const theta = Math.atan2(localX, localZ);
-        const minR = sampleAvatarBodyProfileRadius(prof, py, theta) + torsoBackstopClearance;
+        const layerExtra =
+          this.isArticulatedTopology && i < this.vertexLayerOffset.length
+            ? this.vertexLayerOffset[i]
+            : 0;
+        const minR = sampleAvatarBodyProfileRadius(prof, py, theta) + torsoBackstopClearance + layerExtra;
         const rSq = lx * lx + lz * lz;
         if (rSq < minR * minR && rSq > 1e-10) {
+          if (hasTouchMask) {
+            touchMask[i] = 1;
+          }
           const sc = minR / Math.sqrt(rSq);
           pos[i3] = cx + lx * sc;
           pos[i3 + 2] = cz + lz * sc;
-          prev[i3] = pos[i3] - (pos[i3] - prev[i3]) * 0.45;
-          prev[i3 + 2] = pos[i3 + 2] - (pos[i3 + 2] - prev[i3 + 2]) * 0.45;
+          prev[i3] = pos[i3] - (pos[i3] - prev[i3]) * 0.22;
+          prev[i3 + 2] = pos[i3 + 2] - (pos[i3 + 2] - prev[i3 + 2]) * 0.22;
         }
       };
+
+      if (hasTouchMask) {
+        touchMask.fill(0);
+      }
 
       for (let i = 0; i < nVerts; i++) {
         if (invM[i] <= 0) continue;
@@ -3321,20 +3550,28 @@ export class ClothSimKernel {
 
         const wet = Math.min(1, Math.max(this.vertexWetness[i], rainWet));
 
+        const isArticulatedSleeve =
+          this.isArticulatedTopology &&
+          i < this.vertexRegion.length &&
+          (this.vertexRegion[i] === GARMENT_REGION.LEFT_ARM ||
+            this.vertexRegion[i] === GARMENT_REGION.RIGHT_ARM);
+
         if (hasBvhContacts || skelCapsules) {
-          if (hasBvhContacts) {
+          if (hasBvhContacts && !isArticulatedSleeve) {
             resolveBvhContactForVertex(i, i3, wet, true);
           }
-          if (prof) {
-            resolveTorsoBackstopForVertex(i3);
-          } else {
-            resolveCoreEnvelopeForVertex(i3, wet);
+          if (!isArticulatedSleeve && !hasBvhContacts) {
+            if (prof) {
+              resolveTorsoBackstopForVertex(i, i3);
+            } else {
+              resolveCoreEnvelopeForVertex(i3, wet);
+            }
           }
           if (activeCapCount > 0) {
             resolveSkeletonCapsulesForVertex(i, i3, false);
           }
         } else {
-          // Parametric Dress Form analytical elliptical collision
+          // Parametric Dress Form analytical elliptical collision (thin + sticky!)
           const { rx, rz } = evaluateAvatarRadiusAtY(y, measurements);
           const poseOff = evaluatePoseCenterOffsetAtY(y, poseId, this.walkPhaseRad);
           const cx = poseOff.cx;
@@ -3345,16 +3582,30 @@ export class ClothSimKernel {
           const targetRz = rz * poseOff.zScale + minClearanceM;
           const normSq = (lx * lx) / (targetRx * targetRx) + (lz * lz) / (targetRz * targetRz);
 
-          if (normSq < 1.0 && normSq > 1e-8) {
-            const scale = 1.0 / Math.sqrt(normSq);
-            x = cx + lx * scale;
-            z = cz + lz * scale;
-            pos[i3] = x;
-            pos[i3 + 2] = z;
-            const localFric = wet > 0.1 ? frictionRetain * (1 - wet * 0.55) : frictionRetain;
-            prev[i3] = x - (x - prev[i3]) * localFric;
-            prev[i3 + 1] = pos[i3 + 1] - (pos[i3 + 1] - prev[i3 + 1]) * localFric;
-            prev[i3 + 2] = z - (z - prev[i3 + 2]) * localFric;
+          if (normSq < 1.015 && normSq > 1e-8) {
+            if (hasTouchMask) {
+              touchMask[i] = 1;
+            }
+            if (normSq < 1.0) {
+              const scale = 1.0 / Math.sqrt(normSq);
+              x = cx + lx * scale;
+              z = cz + lz * scale;
+              pos[i3] = x;
+              pos[i3 + 2] = z;
+            }
+            const rvx = x - prev[i3];
+            const rvy = pos[i3 + 1] - prev[i3 + 1];
+            const rvz = z - prev[i3 + 2];
+            if (rvx * rvx + rvy * rvy + rvz * rvz < staticStickSq) {
+              prev[i3] = x;
+              prev[i3 + 1] = pos[i3 + 1];
+              prev[i3 + 2] = z;
+            } else {
+              const localFric = wet > 0.1 ? frictionRetain * 0.16 * (1 - wet * 0.5) : frictionRetain * 0.22;
+              prev[i3] = x - rvx * localFric;
+              prev[i3 + 1] = pos[i3 + 1] - rvy * localFric;
+              prev[i3 + 2] = z - rvz * localFric;
+            }
           } else if (wet > 0.2 && normSq < 1.35) {
             const cling = wet * 0.045;
             x = cx + lx * (1 - cling);
@@ -3384,8 +3635,16 @@ export class ClothSimKernel {
           const mx = (pos[a3] + pos[b3]) * 0.5;
           const mz = (pos[a3 + 2] + pos[b3 + 2]) * 0.5;
 
+          const edgeRegion =
+            this.isArticulatedTopology && idxA < this.vertexRegion.length
+              ? this.vertexRegion[idxA]
+              : -1;
+
           for (let c = 0; c < activeCapCount; c++) {
             if (this.capKindCode[c] !== 1) continue;
+            if (edgeRegion >= 0 && !canRegionCollideWithCapsule(edgeRegion, 1, this.capSideCode[c])) {
+              continue;
+            }
             if (my < this.capMinY[c] || my > this.capMaxY[c]) continue;
             const ax = this.capAx[c];
             const ay = this.capAy[c];
@@ -3489,18 +3748,62 @@ export class ClothSimKernel {
           for (let i = 0; i < nVerts; i++) {
             if (invM[i] > 0) {
               const i3 = i * 3;
+              const isArtSleeve =
+                this.isArticulatedTopology &&
+                i < this.vertexRegion.length &&
+                (this.vertexRegion[i] === GARMENT_REGION.LEFT_ARM ||
+                  this.vertexRegion[i] === GARMENT_REGION.RIGHT_ARM);
               if (activeCapCount > 0) {
                 resolveSkeletonCapsulesForVertex(i, i3, true);
               }
-              if (prof) {
-                resolveTorsoBackstopForVertex(i3);
-              } else {
-                resolveCoreEnvelopeForVertex(i3, 0);
+              if (!isArtSleeve && !hasBvhContacts) {
+                if (prof) {
+                  resolveTorsoBackstopForVertex(i, i3);
+                } else {
+                  resolveCoreEnvelopeForVertex(i3, 0);
+                }
               }
-              if (hasBvhContacts) {
+              if (hasBvhContacts && !isArtSleeve) {
                 resolveBvhContactForVertex(i, i3, 0, false);
               }
             }
+          }
+        }
+      }
+
+      // 3d. Non-Touching-Only Articulated Safety Leash (NEVER imposes predefined form on skin-touching points!)
+      if (isArticulatedLive && this.vertexMaxDrift.length >= nVerts) {
+        const subAlphaLeash = (s + 1) / substeps;
+        const prevTargets = this.prevSkinTargetPos;
+        const currTargets = this.skinTargetPos;
+        const maxDrifts = this.vertexMaxDrift;
+        for (let i = 0; i < nVerts; i++) {
+          if (invM[i] <= 0) continue;
+          // Strictly skip touching points so skin-adhered cloth NEVER pulls toward a predefined tube!
+          if (hasTouchMask && touchMask[i] === 1) continue;
+          const maxD = maxDrifts[i];
+          if (maxD <= 0) continue;
+          const i3 = i * 3;
+          const tx = prevTargets[i3] + (currTargets[i3] - prevTargets[i3]) * subAlphaLeash;
+          const ty = prevTargets[i3 + 1] + (currTargets[i3 + 1] - prevTargets[i3 + 1]) * subAlphaLeash;
+          const tz = prevTargets[i3 + 2] + (currTargets[i3 + 2] - prevTargets[i3 + 2]) * subAlphaLeash;
+          const dx = pos[i3] - tx;
+          const dy = pos[i3 + 1] - ty;
+          const dz = pos[i3 + 2] - tz;
+          const distSq = dx * dx + dy * dy + dz * dz;
+          if (distSq > maxD * maxD) {
+            const dist = Math.sqrt(distSq);
+            const clampedD = maxD + (dist - maxD) * 0.45;
+            const sc = clampedD / dist;
+            const nx = tx + dx * sc;
+            const ny = Math.max(0.02, ty + dy * sc);
+            const nz = tz + dz * sc;
+            pos[i3] = nx;
+            pos[i3 + 1] = ny;
+            pos[i3 + 2] = nz;
+            prev[i3] = nx - (nx - prev[i3]) * 0.82;
+            prev[i3 + 1] = ny - (ny - prev[i3 + 1]) * 0.82;
+            prev[i3 + 2] = nz - (nz - prev[i3 + 2]) * 0.82;
           }
         }
       }
@@ -3697,7 +4000,7 @@ export class ClothSimKernel {
       radialEaseM: number,
       zEaseScale = 1.0
     ): { readonly x: number; readonly y: number; readonly z: number } => {
-      const safeEase = Math.max(0.0045, radialEaseM);
+      const safeEase = Math.max(0.0022, radialEaseM);
       if (profile) {
         const sample = sampleAvatarBodyProfile(profile, y, theta);
         const r = Math.max(0.042, sample.radius + safeEase);
@@ -3722,8 +4025,8 @@ export class ClothSimKernel {
     const hipY = profile ? profile.hipY : 0.86;
     const kneeY = profile ? profile.kneeY : 0.50;
     const ankleY = profile ? profile.ankleY : 0.14;
-    // Snug couture tailoring base ease when using exact BVH AvatarBodyProfile (8mm!)
-    const snugEase = profile ? 0.0115 : 0.014;
+    // Paper-thin tailoring skin-contact ease when using exact BVH AvatarBodyProfile (3mm!)
+    const snugEase = profile ? 0.003 : 0.006;
 
     // Anatomical armscye (armhole) contour: smoothly dips under the armpits at lateral angles (|sinT| -> 1)
     // so sleeveless bodices NEVER ride up into floating tubes over the deltoid shoulder balls!
@@ -4099,8 +4402,77 @@ export class ClothSimKernel {
     this.isSplitPanelTopology = false;
     this.sewingPairs = [];
     this.sewingThreadEdges = new Uint32Array(0);
+    this.hasSkinTargetHistory = false;
 
     const archetype = this.resolveArchetype(config);
+    if (isArticulatedArchetype(archetype)) {
+      const built = buildArticulatedGarmentMesh(
+        config,
+        archetype,
+        this.avatarBodyProfile,
+        this.construction,
+        this.particleDistanceMm
+      );
+      const vCount = built.vertexCount;
+      this.isArticulatedTopology = true;
+      this.gridRings = 16;
+      this.gridCols = 24;
+      this.positions = built.positions;
+      this.restPositions = built.restPositions;
+      this.restOutDirs = built.restOutDirs;
+      this.prevPositions = new Float32Array(built.positions);
+      this.normals = new Float32Array(vCount * 3);
+      this.uvs = built.uvs;
+      this.stressMap = new Float32Array(vCount);
+      this.strainMap = new Float32Array(vCount);
+      this.pressureMap = new Float32Array(vCount);
+      this.easeMap = new Float32Array(vCount);
+      this.vertexPressure = new Float32Array(vCount);
+      this.vertexWetness = new Float32Array(vCount);
+      this.hasLocalWetness = false;
+      this.baseInvMass = built.baseInvMass;
+      this.invMass = new Float32Array(built.baseInvMass);
+      this.tetherTopVertex = built.tetherTopVertex;
+      this.tetherScale = new Float32Array(vCount);
+      this.tetherScale.fill(1.0);
+      this.vertexRegion = built.vertexRegion;
+      this.vertexBoneA = built.vertexBoneA;
+      this.vertexBoneB = built.vertexBoneB;
+      this.vertexBoneWeightA = built.vertexBoneWeightA;
+      this.vertexMaxDrift = built.vertexMaxDrift;
+      this.vertexLayerOffset = built.vertexLayerOffset;
+      this.skinTargetPos = new Float32Array(built.positions);
+      this.prevSkinTargetPos = new Float32Array(built.positions);
+
+      this.baseIndices = built.indices;
+      this.indices = new Uint32Array(built.indices);
+      this.cutTriangleMask = new Uint8Array(built.indices.length / 3);
+      this.cutTriangleCount = 0;
+      this.applyPhysicalAreaMasses(vCount);
+
+      this.springs = built.springs.map(sp => ({
+        a: sp.a,
+        b: sp.b,
+        restLength: sp.restLength,
+        baseRestLength: sp.restLength,
+        compliance: 0.00018,
+        kind: sp.kind
+      }));
+      this.dihedralConstraints = [];
+      this.seamEdges = built.seamEdges;
+      this.soaDirty = true;
+      this.recomputeSpringCompliances();
+      this.panels = [...built.panels];
+      return;
+    }
+
+    this.isArticulatedTopology = false;
+    this.vertexRegion = new Uint8Array(0);
+    this.vertexBoneA = new Uint8Array(0);
+    this.vertexBoneB = new Uint8Array(0);
+    this.vertexBoneWeightA = new Float32Array(0);
+    this.vertexMaxDrift = new Float32Array(0);
+    this.vertexLayerOffset = new Float32Array(0);
     const isShortBlock =
       archetype === 'midi-skirt' ||
       archetype === 'pencil-skirt' ||
@@ -4358,8 +4730,12 @@ export class ClothSimKernel {
    * arrangement rings, linked by live virtual sewing pairs (`sewingPairs` & `sewingThreadEdges`).
    */
   private buildSplitPanelGarmentMesh(config: SimulationConfig): void {
-    this.isSplitPanelTopology = true;
     const archetype = this.resolveArchetype(config);
+    if (isArticulatedArchetype(archetype)) {
+      this.buildGarmentMesh(config);
+      return;
+    }
+    this.isSplitPanelTopology = true;
     const isShortBlock =
       archetype === 'midi-skirt' ||
       archetype === 'pencil-skirt' ||
@@ -4677,7 +5053,8 @@ export class ClothSimKernel {
 
     const skel = this.skeletonColliders;
     const surf = skel?.surfaceContacts;
-    const hasBvhSurf = Boolean(surf && surf.length >= nVerts * 8);
+    const fitContactStride = surf && surf.length >= nVerts * 9 ? 9 : 8;
+    const hasBvhSurf = Boolean(surf && surf.length >= nVerts * fitContactStride);
     const skelCaps = skel && skel.capsules.length > 0 ? skel.capsules : null;
     const hipsDx = skel ? skel.hipsDelta[0] : 0;
     const hipsDz = skel ? skel.hipsDelta[2] : 0;
@@ -4697,7 +5074,7 @@ export class ClothSimKernel {
       let radialGapCm = 0;
 
       if (hasBvhSurf && surf) {
-        const o = i * 8;
+        const o = i * fitContactStride;
         const nx = surf[o + 3];
         const ny = surf[o + 4];
         const nz = surf[o + 5];

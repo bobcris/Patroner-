@@ -55,7 +55,7 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
     description: 'Maximum 60+ FPS with fast capsule collision and matte shading',
     particleDistanceMm: 20,
     selfCollision: false,
-    collisionThicknessMm: 10.5,
+    collisionThicknessMm: 3.5,
     params: {
       substeps: 3,
       constraintIterations: 1,
@@ -81,7 +81,7 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
     description: 'High-FPS interactive drafting & smooth real-time walk cycles',
     particleDistanceMm: 20,
     selfCollision: false,
-    collisionThicknessMm: 10.0,
+    collisionThicknessMm: 3.0,
     params: {
       substeps: 4,
       constraintIterations: 2,
@@ -107,7 +107,7 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
     description: 'Atelier real-time drape with lockstep swept limb collision',
     particleDistanceMm: 12,
     selfCollision: true,
-    collisionThicknessMm: 10.5,
+    collisionThicknessMm: 2.5,
     params: {
       substeps: 6,
       constraintIterations: 3,
@@ -133,7 +133,7 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
     description: 'Fine 8mm mesh with exact full BVH and deep XPBD iterations',
     particleDistanceMm: 8,
     selfCollision: true,
-    collisionThicknessMm: 9.5,
+    collisionThicknessMm: 2.0,
     params: {
       substeps: 10,
       constraintIterations: 5,

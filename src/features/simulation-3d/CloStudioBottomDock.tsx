@@ -130,6 +130,11 @@ const GARMENT_ARCHETYPES: ReadonlyArray<{
   readonly label: string;
   readonly svgPath: string;
 }> = [
+  { id: 'tailored-pants', label: 'Pants', svgPath: 'M10 6h12l2 21h-6l-2-13-2 13H8z' },
+  { id: 'joggers', label: 'Sweats', svgPath: 'M10 6h12l2.5 14-1.5 7h-5l-2-13-2 13H9l-1.5-7zM10 24h4M18 24h4' },
+  { id: 'crew-tshirt', label: 'T-Shirt', svgPath: 'M12 6c2 2.5 6 2.5 8 0l6 4-2.5 5-3.5-2v13H12V13l-3.5 2L6 10z' },
+  { id: 'sweatshirt', label: 'Sweat', svgPath: 'M12 6c2 2 6 2 8 0l7 5-2 15h-4l-.5-11v11h-9V15L11 26H7L5 11z' },
+  { id: 'tailored-suit', label: 'Suit', svgPath: 'M12 5l4 6 4-6 6 4-2 10h-3l-.5-7v5l1.5 10h-5l-1-9-1 9h-5l1.5-10v-5L11 19H8L6 9z' },
   { id: 'midi-skirt', label: 'Midi', svgPath: 'M11 8h10l4 18H7z' },
   { id: 'pencil-skirt', label: 'Pencil', svgPath: 'M11 8h10l1 9-1.5 9h-9L10 17z' },
   { id: 'knife-pleat', label: 'Pleated', svgPath: 'M11 8h10l5 18H6zM13 8l-2 18M16 8v18M19 8l2 18' },
@@ -705,7 +710,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
           {/* 1. GARMENT SILHOUETTES, LIVE 3D SEWING, PLEATS & PUFFER PRESSURE */}
           {activeTab === 'garment' && (
             <div className="flex flex-col gap-2">
-              {/* 10 Architectural Avatar-Tailored Couture Block Cards */}
+              {/* 15 Avatar-Tailored Ready-to-Wear & Couture Garment Block Cards */}
               <div className="flex flex-wrap items-center gap-1">
                 {GARMENT_ARCHETYPES.map(arch => {
                   const active =
@@ -717,7 +722,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       type="button"
                       data-testid={`sim3d-archetype-${arch.id}`}
                       onClick={() => sim.updateConstruction({ archetype: arch.id })}
-                      className={`w-[54px] py-1 rounded-xs border flex flex-col items-center gap-0.5 cursor-pointer transition-colors ${
+                      className={`w-[50px] py-1 rounded-xs border flex flex-col items-center gap-0.5 cursor-pointer transition-colors ${
                         active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
                       }`}
                     >
@@ -1029,8 +1034,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     ['Buckling', 'bucklingRatio', 0.08, 0.92, 0.02, sim.physicsOverride.bucklingRatio ?? 0.48, `${Math.round((sim.physicsOverride.bucklingRatio ?? 0.48) * 100)}%`],
                     ['Crease Hold', 'bucklingStiffness', 0.08, 0.92, 0.02, sim.physicsOverride.bucklingStiffness ?? 0.48, `${Math.round((sim.physicsOverride.bucklingStiffness ?? 0.48) * 100)}%`],
                     ['Damping', 'damping', 0.55, 1.65, 0.05, sim.physicsOverride.damping, `${Math.round(sim.physicsOverride.damping * 100)}%`],
-                    ['Friction', 'friction', 0.1, 0.9, 0.02, sim.physicsOverride.friction, `${Math.round(sim.physicsOverride.friction * 100)}%`],
-                    ['Collision Off', 'collisionThicknessMm', 4.0, 16.0, 0.5, sim.physicsOverride.collisionThicknessMm ?? 9.5, `${(sim.physicsOverride.collisionThicknessMm ?? 9.5).toFixed(1)}mm`]
+                    ['Friction', 'friction', 0.1, 0.95, 0.02, sim.physicsOverride.friction, `${Math.round(sim.physicsOverride.friction * 100)}%`],
+                    ['Collision Off', 'collisionThicknessMm', 1.5, 14.0, 0.5, sim.physicsOverride.collisionThicknessMm ?? 2.5, `${(sim.physicsOverride.collisionThicknessMm ?? 2.5).toFixed(1)}mm`]
                   ] as const
                 ).map(([label, key, min, max, step, val, readout]) => (
                   <label key={key} className="flex flex-col gap-0.5">
@@ -1328,16 +1333,16 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     <div className="flex items-center justify-between text-[9.5px] font-mono">
                       <span className={mutedCls}>Coll Off</span>
                       <span className="tabular-nums">
-                        {(sim.physicsOverride.collisionThicknessMm ?? 10.5).toFixed(1)}mm
+                        {(sim.physicsOverride.collisionThicknessMm ?? 2.5).toFixed(1)}mm
                       </span>
                     </div>
                     <input
                       type="range"
                       data-testid="sim3d-dock-collision-off"
-                      min={4}
-                      max={16}
+                      min={1.5}
+                      max={14}
                       step={0.5}
-                      value={sim.physicsOverride.collisionThicknessMm ?? 10.5}
+                      value={sim.physicsOverride.collisionThicknessMm ?? 2.5}
                       onChange={e =>
                         sim.updatePhysicsOverride({ collisionThicknessMm: Number(e.target.value) })
                       }

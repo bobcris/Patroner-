@@ -107,6 +107,7 @@ export interface CalibratedCapsuleSpec {
   readonly radiusA: number;
   readonly radiusB: number;
   readonly kind: 'torso' | 'leg' | 'arm';
+  readonly side?: 'center' | 'left' | 'right';
   /** Optional local bone-space offset [x,y,z] applied to endpoints in world space via anchorBone quaternion */
   readonly backOffsetM?: number;
   readonly yOffsetM?: number;
@@ -874,6 +875,7 @@ export class AvatarSurfaceBVH {
       boneA: string;
       boneB: string;
       kind: 'torso' | 'leg' | 'arm';
+      side: 'center' | 'left' | 'right';
       minA: number;
       maxA: number;
       fbA: number;
@@ -885,25 +887,27 @@ export class AvatarSurfaceBVH {
       anchorBone?: string;
     }> = [
       // Core spine (lumbar & ribcage)
-      { boneA: 'Hips', boneB: 'Spine1', kind: 'torso', minA: 0.082, maxA: 0.112, fbA: 0.094, minB: 0.080, maxB: 0.110, fbB: 0.092 },
-      { boneA: 'Spine1', boneB: 'Spine2', kind: 'torso', minA: 0.088, maxA: 0.125, fbA: 0.104, minB: 0.094, maxB: 0.132, fbB: 0.110 },
-      { boneA: 'Spine2', boneB: 'Neck', kind: 'torso', minA: 0.080, maxA: 0.118, fbA: 0.095, minB: 0.052, maxB: 0.078, fbB: 0.060 },
+      { boneA: 'Hips', boneB: 'Spine1', kind: 'torso', side: 'center', minA: 0.082, maxA: 0.112, fbA: 0.094, minB: 0.080, maxB: 0.110, fbB: 0.092 },
+      { boneA: 'Spine1', boneB: 'Spine2', kind: 'torso', side: 'center', minA: 0.088, maxA: 0.125, fbA: 0.104, minB: 0.094, maxB: 0.132, fbB: 0.110 },
+      { boneA: 'Spine2', boneB: 'Neck', kind: 'torso', side: 'center', minA: 0.080, maxA: 0.118, fbA: 0.095, minB: 0.052, maxB: 0.078, fbB: 0.060 },
       // Pelvis / Buttock horizontal cross-bar (inset 35% laterally so it seals glutes cleanly without inflating side hip saddlebags!)
-      { boneA: 'LeftUpLeg', boneB: 'RightUpLeg', kind: 'torso', minA: 0.076, maxA: 0.098, fbA: 0.088, minB: 0.076, maxB: 0.098, fbB: 0.088, backOffsetM: -0.018, yOffsetM: 0.012, anchorBone: 'Hips' },
+      { boneA: 'LeftUpLeg', boneB: 'RightUpLeg', kind: 'torso', side: 'center', minA: 0.076, maxA: 0.098, fbA: 0.088, minB: 0.076, maxB: 0.098, fbB: 0.088, backOffsetM: -0.018, yOffsetM: 0.012, anchorBone: 'Hips' },
       // Upper-back / Shoulder-blade horizontal cross-bar (inner clavicle/scapula span ONLY so it NEVER protrudes into armpits!)
-      { boneA: 'LeftShoulder', boneB: 'RightShoulder', kind: 'torso', minA: 0.058, maxA: 0.078, fbA: 0.066, minB: 0.058, maxB: 0.078, fbB: 0.066, backOffsetM: -0.014, yOffsetM: -0.040, anchorBone: 'Spine2' },
-      // Tapered upper thighs (anatomical hip/glute -> patella volume at knee without boxy lateral hip inflation)
-      { boneA: 'LeftUpLeg', boneB: 'LeftLeg', kind: 'leg', minA: 0.072, maxA: 0.094, fbA: 0.082, minB: 0.062, maxB: 0.082, fbB: 0.070 },
-      { boneA: 'RightUpLeg', boneB: 'RightLeg', kind: 'leg', minA: 0.072, maxA: 0.094, fbA: 0.082, minB: 0.062, maxB: 0.082, fbB: 0.070 },
+      { boneA: 'LeftShoulder', boneB: 'RightShoulder', kind: 'torso', side: 'center', minA: 0.058, maxA: 0.078, fbA: 0.066, minB: 0.058, maxB: 0.078, fbB: 0.066, backOffsetM: -0.014, yOffsetM: -0.040, anchorBone: 'Spine2' },
+      // Tapered upper thighs (tagged left/right for per-region pant-leg collision masking)
+      { boneA: 'LeftUpLeg', boneB: 'LeftLeg', kind: 'leg', side: 'left', minA: 0.072, maxA: 0.094, fbA: 0.082, minB: 0.062, maxB: 0.082, fbB: 0.070 },
+      { boneA: 'RightUpLeg', boneB: 'RightLeg', kind: 'leg', side: 'right', minA: 0.072, maxA: 0.094, fbA: 0.082, minB: 0.062, maxB: 0.082, fbB: 0.070 },
       // Explicit Patella / Knee-Cap Joint Spheres (seals protruding articulated knee balls during walk!)
-      { boneA: 'LeftLeg', boneB: 'LeftLeg', kind: 'leg', minA: 0.066, maxA: 0.088, fbA: 0.075, minB: 0.066, maxB: 0.088, fbB: 0.075, backOffsetM: 0.014, anchorBone: 'Hips' },
-      { boneA: 'RightLeg', boneB: 'RightLeg', kind: 'leg', minA: 0.066, maxA: 0.088, fbA: 0.075, minB: 0.066, maxB: 0.088, fbB: 0.075, backOffsetM: 0.014, anchorBone: 'Hips' },
+      { boneA: 'LeftLeg', boneB: 'LeftLeg', kind: 'leg', side: 'left', minA: 0.066, maxA: 0.088, fbA: 0.075, minB: 0.066, maxB: 0.088, fbB: 0.075, backOffsetM: 0.014, anchorBone: 'Hips' },
+      { boneA: 'RightLeg', boneB: 'RightLeg', kind: 'leg', side: 'right', minA: 0.066, maxA: 0.088, fbA: 0.075, minB: 0.066, maxB: 0.088, fbB: 0.075, backOffsetM: 0.014, anchorBone: 'Hips' },
       // Tapered lower legs (knee/calf -> ankle)
-      { boneA: 'LeftLeg', boneB: 'LeftFoot', kind: 'leg', minA: 0.060, maxA: 0.080, fbA: 0.068, minB: 0.042, maxB: 0.058, fbB: 0.048 },
-      { boneA: 'RightLeg', boneB: 'RightFoot', kind: 'leg', minA: 0.060, maxA: 0.080, fbA: 0.068, minB: 0.042, maxB: 0.058, fbB: 0.048 },
-      // Upper Arms ONLY (tagged kind: 'arm' — skipped by solver for all non-cape garments so hands/forearms NEVER snag skirts!)
-      { boneA: 'LeftArm', boneB: 'LeftForeArm', kind: 'arm', minA: 0.042, maxA: 0.058, fbA: 0.048, minB: 0.036, maxB: 0.050, fbB: 0.042 },
-      { boneA: 'RightArm', boneB: 'RightForeArm', kind: 'arm', minA: 0.042, maxA: 0.058, fbA: 0.048, minB: 0.036, maxB: 0.050, fbB: 0.042 }
+      { boneA: 'LeftLeg', boneB: 'LeftFoot', kind: 'leg', side: 'left', minA: 0.060, maxA: 0.080, fbA: 0.068, minB: 0.042, maxB: 0.058, fbB: 0.048 },
+      { boneA: 'RightLeg', boneB: 'RightFoot', kind: 'leg', side: 'right', minA: 0.060, maxA: 0.080, fbA: 0.068, minB: 0.042, maxB: 0.058, fbB: 0.048 },
+      // Upper Arms & Forearms (tagged kind: 'arm' & side: 'left'|'right' — ONLY collide with sleeve/cape vertices, NEVER snag skirts or pants!)
+      { boneA: 'LeftArm', boneB: 'LeftForeArm', kind: 'arm', side: 'left', minA: 0.042, maxA: 0.058, fbA: 0.048, minB: 0.036, maxB: 0.050, fbB: 0.042 },
+      { boneA: 'RightArm', boneB: 'RightForeArm', kind: 'arm', side: 'right', minA: 0.042, maxA: 0.058, fbA: 0.048, minB: 0.036, maxB: 0.050, fbB: 0.042 },
+      { boneA: 'LeftForeArm', boneB: 'LeftHand', kind: 'arm', side: 'left', minA: 0.036, maxA: 0.048, fbA: 0.041, minB: 0.026, maxB: 0.036, fbB: 0.030 },
+      { boneA: 'RightForeArm', boneB: 'RightHand', kind: 'arm', side: 'right', minA: 0.036, maxA: 0.048, fbA: 0.041, minB: 0.026, maxB: 0.036, fbB: 0.030 }
     ];
 
     for (const p of basePairs) {
@@ -929,6 +933,7 @@ export class AvatarSurfaceBVH {
           radiusA: radiusKnee,
           radiusB: radiusKnee,
           kind: p.kind,
+          side: p.side,
           backOffsetM: p.backOffsetM,
           yOffsetM: p.yOffsetM,
           anchorBone: p.anchorBone
@@ -948,6 +953,7 @@ export class AvatarSurfaceBVH {
         radiusA,
         radiusB,
         kind: p.kind,
+        side: p.side,
         backOffsetM: p.backOffsetM,
         yOffsetM: p.yOffsetM,
         anchorBone: p.anchorBone
@@ -986,16 +992,16 @@ export class AvatarSurfaceBVH {
    * front skirt cloth behind the knee!
    *
    * Output layout (stride 8 floats per cloth vertex):
-   *   [hitX, hitY, hitZ, normalX, normalY, normalZ, skinDispX, skinDispZ]
+   *   [hitX, hitY, hitZ, normalX, normalY, normalZ, skinDispX, skinDispY, skinDispZ]
    */
   public extractClothSurfaceContacts(
     clothPositions: Float32Array,
-    searchRadiusM = 0.095,
+    searchRadiusM = 0.085,
     outwardDirs?: Float32Array | null,
     hipsYawRad = 0
   ): Float32Array {
     const nVerts = Math.floor(clothPositions.length / 3);
-    const contacts = new Float32Array(nVerts * 8);
+    const contacts = new Float32Array(nVerts * 9);
     if (this.disposed || nVerts === 0) return contacts;
 
     const posAttr = this.bakedGeometry.attributes.position as THREE.BufferAttribute;
@@ -1008,6 +1014,12 @@ export class AvatarSurfaceBVH {
     const sinYaw = Math.sin(hipsYawRad);
 
     for (let i = 0; i < nVerts; i++) {
+      // Skip sleeve vertices marked with zero-length outwardDirs sentinel (handled cleanly by side-masked arm capsules)
+      if (hasOutDirs && outwardDirs) {
+        const oxS = outwardDirs[i * 2];
+        const ozS = outwardDirs[i * 2 + 1];
+        if (oxS * oxS + ozS * ozS < 0.04) continue;
+      }
       const i3 = i * 3;
       const vx = clothPositions[i3];
       const vy = clothPositions[i3 + 1];
@@ -1090,19 +1102,23 @@ export class AvatarSurfaceBVH {
         }
       }
 
-      // Compute exact triangle centroid displacement from previous frame (skin velocity for friction)
+      // Compute exact 3D triangle centroid displacement from previous frame (full X/Y/Z skin velocity for sticking!)
       let svx = 0;
+      let svy = 0;
       let svz = 0;
       if (this.hasPrevPositions && c3 + 2 < prevArr.length) {
         svx =
           (posArr[a3] - prevArr[a3] + (posArr[b3] - prevArr[b3]) + (posArr[c3] - prevArr[c3])) / 3;
+        svy =
+          (posArr[a3 + 1] - prevArr[a3 + 1] + (posArr[b3 + 1] - prevArr[b3 + 1]) + (posArr[c3 + 1] - prevArr[c3 + 1])) / 3;
         svz =
           (posArr[a3 + 2] - prevArr[a3 + 2] + (posArr[b3 + 2] - prevArr[b3 + 2]) + (posArr[c3 + 2] - prevArr[c3 + 2])) / 3;
         if (Math.abs(svx) > 0.065) svx = 0;
+        if (Math.abs(svy) > 0.065) svy = 0;
         if (Math.abs(svz) > 0.065) svz = 0;
       }
 
-      const o = i * 8;
+      const o = i * 9;
       contacts[o] = hitX;
       contacts[o + 1] = hitY;
       contacts[o + 2] = hitZ;
@@ -1110,7 +1126,8 @@ export class AvatarSurfaceBVH {
       contacts[o + 4] = _faceN.y;
       contacts[o + 5] = _faceN.z;
       contacts[o + 6] = svx;
-      contacts[o + 7] = svz;
+      contacts[o + 7] = svy;
+      contacts[o + 8] = svz;
     }
 
     return contacts;
@@ -1182,7 +1199,7 @@ export class AvatarSurfaceBVH {
    */
   public projectClothOutsideSurface(
     clothPositions: Float32Array,
-    clearanceM = 0.0105,
+    clearanceM = 0.0025,
     indices?: Uint32Array | null,
     outwardDirs?: Float32Array | null,
     hipsYawRad = 0,
@@ -1251,6 +1268,12 @@ export class AvatarSurfaceBVH {
     };
 
     const projectSingleVertex = (i: number, recordNear: boolean) => {
+      // Skip sleeve vertices marked with zero-length outwardDirs sentinel (collided via arm bone capsules)
+      if (hasOutDirs && outwardDirs) {
+        const oxS = outwardDirs[i * 2];
+        const ozS = outwardDirs[i * 2 + 1];
+        if (oxS * oxS + ozS * ozS < 0.04) return;
+      }
       const i3 = i * 3;
       const vx = clothPositions[i3];
       const vy = clothPositions[i3 + 1];
@@ -1303,7 +1326,7 @@ export class AvatarSurfaceBVH {
         if (exitAhead) {
           const forwardGap = (exitAhead.x - vx) * outX + (exitAhead.z - vz) * outZ;
           if (forwardGap > -clearanceM && forwardGap < 0.22) {
-            const margin = clearanceM + 0.005;
+            const margin = clearanceM + 0.0012;
             clothPositions[i3] = exitAhead.x + outX * margin;
             clothPositions[i3 + 1] = Math.max(0.02, vy);
             clothPositions[i3 + 2] = exitAhead.z + outZ * margin;
@@ -1319,7 +1342,7 @@ export class AvatarSurfaceBVH {
         if (isLowerLimbZone) {
           const exitPt = this.findOutwardLimbExitPoint(vx, vy, vz, outX, outZ, cosYaw, sinYaw);
           if (exitPt) {
-            const margin = clearanceM + 0.005;
+            const margin = clearanceM + 0.0012;
             clothPositions[i3] = exitPt.x + outX * margin;
             clothPositions[i3 + 1] = Math.max(0.02, exitPt.y);
             clothPositions[i3 + 2] = exitPt.z + outZ * margin;
@@ -1437,8 +1460,8 @@ export class AvatarSurfaceBVH {
 
     // Pass 2: Near-Surface Triangle Anti-Slice Pass (only inspects triangles touching near-skin vertices!)
     if (indices && indices.length >= 3) {
-      const midClearance = clearanceM * 1.12;
-      const midSearch = Math.max(0.042, clearanceM * 4.0);
+      const midClearance = clearanceM * 1.04;
+      const midSearch = Math.max(0.032, clearanceM * 4.5);
       const longEdgeSq = 0.00048; // ~2.2cm chord threshold
       let anyLifted = false;
       const beforePass2 = projectedCount;

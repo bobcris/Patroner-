@@ -411,7 +411,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const activeIndicesRef = useRef<Uint32Array | null>(null);
   const activeOutwardDirsRef = useRef<Float32Array | null>(null);
   const collisionClearanceMRef = useRef<number>(
-    ((DEFAULT_FABRIC_PHYSICS_OVERRIDE.collisionThicknessMm ?? 9.5) * 0.001)
+    ((DEFAULT_FABRIC_PHYSICS_OVERRIDE.collisionThicknessMm ?? 2.5) * 0.001)
   );
   const riggedAvatarPresetRef = useRef<RiggedAvatarPresetId>('rpm-female');
 
@@ -435,8 +435,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     ...DEFAULT_FABRIC_PHYSICS_OVERRIDE
   });
   collisionClearanceMRef.current = Math.max(
-    0.004,
-    Math.min(0.024, (physicsOverride.collisionThicknessMm ?? 9.5) * 0.001)
+    0.0015,
+    Math.min(0.02, (physicsOverride.collisionThicknessMm ?? 2.5) * 0.001)
   );
   const [construction, setConstruction] = useState<GarmentConstructionOverride>({
     ...DEFAULT_GARMENT_CONSTRUCTION

@@ -363,7 +363,7 @@ export class ThreeRendererAdapter implements RendererPort {
     topstitchHex: '#C8A054',
     strengthenActive: false,
     frozenActive: false,
-    thicknessMm: 1.4,
+    thicknessMm: 0.6,
     arrangedExploded: false
   };
 
@@ -1336,7 +1336,7 @@ export class ThreeRendererAdapter implements RendererPort {
     this.garmentInnerShellMesh.visible = showThick;
     if (!showThick) return;
 
-    const thickOffsetM = Math.max(0.0022, this.appearance.thicknessMm * 0.0022);
+    const thickOffsetM = Math.max(0.0008, this.appearance.thicknessMm * 0.001);
     const nVerts = frame.positions.length / 3;
     let attr = this.garmentInnerShellGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
     if (!attr || attr.count !== nVerts) {

@@ -769,11 +769,11 @@ export const SimulationSettingsModal: React.FC = React.memo(() => {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-4 pt-2 border-t border-neutral-200">
                 <SliderRow
                   label="Skin Clearance"
-                  valueText={`${(sim.physicsOverride.collisionThicknessMm ?? 10.5).toFixed(1)} mm`}
-                  min={3}
-                  max={20}
+                  valueText={`${(sim.physicsOverride.collisionThicknessMm ?? 2.5).toFixed(1)} mm`}
+                  min={1.5}
+                  max={16}
                   step={0.5}
-                  value={sim.physicsOverride.collisionThicknessMm ?? 10.5}
+                  value={sim.physicsOverride.collisionThicknessMm ?? 2.5}
                   onChange={v => sim.updatePhysicsOverride({ collisionThicknessMm: v })}
                   testId="sim3d-settings-clearance"
                 />

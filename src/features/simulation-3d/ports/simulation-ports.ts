@@ -129,7 +129,12 @@ export type GarmentArchetypeId =
   | 'draped-tunic'
   | 'couture-cape'
   | 'wrap-gown'
-  | 'ballgown';
+  | 'ballgown'
+  | 'tailored-pants'
+  | 'joggers'
+  | 'crew-tshirt'
+  | 'sweatshirt'
+  | 'tailored-suit';
 
 export type TextilePrintFinishId =
   | 'solid'
@@ -226,6 +231,8 @@ export interface SkeletonColliderCapsule {
   /** Optional tapered end radius at point B (meters) for anatomically accurate thigh/calf/torso volumes */
   readonly radiusB?: number;
   readonly kind?: 'torso' | 'leg' | 'arm';
+  /** Anatomical body side for per-region collision masking (prevents left/right limb cross-grabbing) */
+  readonly side?: 'center' | 'left' | 'right';
 }
 
 export interface AvatarBoneAnchorTransform {
@@ -244,6 +251,24 @@ export interface AvatarBoneAnchorTransform {
  * 3D mesh via open-source `three-mesh-bvh` (`MeshBVH.raycastFirst`).
  * Used by the cloth solver to draft and tailor every garment directly onto the avatar's exact body.
  */
+export interface AvatarLimbSegmentRest {
+  readonly a: readonly [number, number, number];
+  readonly b: readonly [number, number, number];
+  readonly radiusA: number;
+  readonly radiusB: number;
+}
+
+export interface AvatarLimbSegments {
+  readonly leftThigh: AvatarLimbSegmentRest;
+  readonly leftShin: AvatarLimbSegmentRest;
+  readonly rightThigh: AvatarLimbSegmentRest;
+  readonly rightShin: AvatarLimbSegmentRest;
+  readonly leftArm: AvatarLimbSegmentRest;
+  readonly leftForeArm: AvatarLimbSegmentRest;
+  readonly rightArm: AvatarLimbSegmentRest;
+  readonly rightForeArm: AvatarLimbSegmentRest;
+}
+
 export interface AvatarBodyProfile {
   readonly avatarKey: string;
   readonly sliceCount: number;
@@ -267,6 +292,8 @@ export interface AvatarBodyProfile {
   readonly waistRadiusM: number;
   readonly hipRadiusM: number;
   readonly bustRadiusM: number;
+  /** Exact rest-pose world limb bone axes & radii for articulated pants, sleeves, and suits */
+  readonly limbSegments?: AvatarLimbSegments;
 }
 
 export interface SkeletonColliderFrame {
@@ -274,7 +301,7 @@ export interface SkeletonColliderFrame {
   readonly hipsDelta: readonly [number, number, number];
   /** Live yaw rotation of torso/hips around vertical Y axis (radians) */
   readonly hipsYawRad: number;
-  /** World-space bone capsules (torso, thighs, shins, upper arms) for real-time cloth collision */
+  /** World-space bone capsules (torso, thighs, shins, upper arms, forearms) for real-time cloth collision */
   readonly capsules: readonly SkeletonColliderCapsule[];
   /** Vertical alignment offset from nominal garment waist (1.04m) to avatar's live anatomical waist */
   readonly waistOffsetY?: number;
@@ -282,7 +309,7 @@ export interface SkeletonColliderFrame {
   readonly bodyFitScale?: number;
   /** Live world-space pelvis center for smooth core body envelope collision */
   readonly pelvisCenter?: readonly [number, number, number];
-  /** Live world-space upper chest / shoulder anchor center for dresses, corsets, and capes */
+  /** Live world-space upper chest / shoulder anchor center for dresses, corsets, shirts, and jackets */
   readonly chestCenter?: readonly [number, number, number];
   /** Vertical offset from nominal dress/cape neckline (1.38m) to avatar's real collarbone height */
   readonly chestOffsetY?: number;
@@ -296,6 +323,15 @@ export interface SkeletonColliderFrame {
   readonly bustAnchor?: AvatarBoneAnchorTransform;
   /** Exact 3D rigid bone anchor transform for collar/cape garments (Neck/Spine2) */
   readonly collarAnchor?: AvatarBoneAnchorTransform;
+  /** Exact 3D rigid limb bone anchors for articulated trousers, sleeves, sweatshirts, and suits */
+  readonly leftThighAnchor?: AvatarBoneAnchorTransform;
+  readonly leftShinAnchor?: AvatarBoneAnchorTransform;
+  readonly rightThighAnchor?: AvatarBoneAnchorTransform;
+  readonly rightShinAnchor?: AvatarBoneAnchorTransform;
+  readonly leftArmAnchor?: AvatarBoneAnchorTransform;
+  readonly leftForeArmAnchor?: AvatarBoneAnchorTransform;
+  readonly rightArmAnchor?: AvatarBoneAnchorTransform;
+  readonly rightForeArmAnchor?: AvatarBoneAnchorTransform;
   /**
    * Live per-vertex exact `three-mesh-bvh` triangle surface contact field (stride 8 floats/vertex):
    * [hitX, hitY, hitZ, normalX, normalY, normalZ, skinVelX, skinVelZ].
@@ -672,11 +708,11 @@ export const DEFAULT_FABRIC_PHYSICS_OVERRIDE: FabricPhysicsOverride = {
   bendingStiffness: 1.0,
   bucklingRatio: 0.48,
   bucklingStiffness: 0.48,
-  collisionThicknessMm: 10.5,
+  collisionThicknessMm: 2.5,
   damping: 1.0,
-  friction: 0.45,
+  friction: 0.65,
   seamTension: 1.0,
-  thicknessMm: 1.4,
+  thicknessMm: 0.6,
   colorwayHex: null,
   printFinish: 'solid',
   topstitchHex: '#C8A054'

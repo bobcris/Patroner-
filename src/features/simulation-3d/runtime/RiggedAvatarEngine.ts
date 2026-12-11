@@ -226,6 +226,14 @@ export class RiggedAvatarEngine {
   private restWaistAnchor: RestBoneAnchor | null = null;
   private restBustAnchor: RestBoneAnchor | null = null;
   private restCollarAnchor: RestBoneAnchor | null = null;
+  private restLeftThighAnchor: RestBoneAnchor | null = null;
+  private restLeftShinAnchor: RestBoneAnchor | null = null;
+  private restRightThighAnchor: RestBoneAnchor | null = null;
+  private restRightShinAnchor: RestBoneAnchor | null = null;
+  private restLeftArmAnchor: RestBoneAnchor | null = null;
+  private restLeftForeArmAnchor: RestBoneAnchor | null = null;
+  private restRightArmAnchor: RestBoneAnchor | null = null;
+  private restRightForeArmAnchor: RestBoneAnchor | null = null;
   private prevPelvisPos = new THREE.Vector3(0, 0.94, 0);
   private prevHipsYaw = 0;
   private hasPrevPelvis = false;
@@ -415,6 +423,14 @@ export class RiggedAvatarEngine {
     this.restWaistAnchor = null;
     this.restBustAnchor = null;
     this.restCollarAnchor = null;
+    this.restLeftThighAnchor = null;
+    this.restLeftShinAnchor = null;
+    this.restRightThighAnchor = null;
+    this.restRightShinAnchor = null;
+    this.restLeftArmAnchor = null;
+    this.restLeftForeArmAnchor = null;
+    this.restRightArmAnchor = null;
+    this.restRightForeArmAnchor = null;
 
     if (this.skeletonHelper) {
       this.container.remove(this.skeletonHelper);
@@ -941,6 +957,14 @@ export class RiggedAvatarEngine {
       this.restWaistAnchor = captureAnchor(hipsBone ?? this.boneByCanonical.get('Spine'));
       this.restBustAnchor = captureAnchor(chestBone ?? hipsBone);
       this.restCollarAnchor = captureAnchor(this.boneByCanonical.get('Neck') ?? chestBone ?? hipsBone);
+      this.restLeftThighAnchor = captureAnchor(this.boneByCanonical.get('LeftUpLeg'));
+      this.restLeftShinAnchor = captureAnchor(this.boneByCanonical.get('LeftLeg'));
+      this.restRightThighAnchor = captureAnchor(this.boneByCanonical.get('RightUpLeg'));
+      this.restRightShinAnchor = captureAnchor(this.boneByCanonical.get('RightLeg'));
+      this.restLeftArmAnchor = captureAnchor(this.boneByCanonical.get('LeftArm'));
+      this.restLeftForeArmAnchor = captureAnchor(this.boneByCanonical.get('LeftForeArm'));
+      this.restRightArmAnchor = captureAnchor(this.boneByCanonical.get('RightArm'));
+      this.restRightForeArmAnchor = captureAnchor(this.boneByCanonical.get('RightForeArm'));
 
       try {
         // Temporarily lift arms outward (+54 deg) during the 4ms anatomical body scan so hanging
@@ -957,7 +981,7 @@ export class RiggedAvatarEngine {
         wrapper.updateMatrixWorld(true);
 
         this.surfaceBvh = new AvatarSurfaceBVH(wrapper);
-        this.bodyProfile = this.surfaceBvh.scanBodyProfile(
+        const scannedProfile = this.surfaceBvh.scanBodyProfile(
           `${this.presetId}:${label}`,
           this.boneByCanonical
         );
@@ -969,6 +993,56 @@ export class RiggedAvatarEngine {
           armBones[i].quaternion.copy(savedArmQuats[i]);
         }
         wrapper.updateMatrixWorld(true);
+
+        // Capture exact rest-pose limb segment axes in the restored Idle pose (matches rest*Anchor quaternions 1:1)
+        const findCapRadii = (
+          bA: string,
+          bB: string,
+          fbA: number,
+          fbB: number
+        ): readonly [number, number] => {
+          const hit = this.calibratedCapsules.find(c => c.boneA === bA && c.boneB === bB);
+          return hit ? [hit.radiusA, hit.radiusB] : [fbA, fbB];
+        };
+        const buildRestSeg = (
+          bA: string,
+          bB: string,
+          fbPtA: readonly [number, number, number],
+          fbPtB: readonly [number, number, number],
+          fbRadA: number,
+          fbRadB: number
+        ) => {
+          const boneA = this.boneByCanonical.get(bA);
+          const boneB = this.boneByCanonical.get(bB);
+          const [radiusA, radiusB] = findCapRadii(bA, bB, fbRadA, fbRadB);
+          if (boneA && boneB) {
+            boneA.getWorldPosition(_vecA);
+            boneB.getWorldPosition(_vecB);
+            if (Number.isFinite(_vecA.x) && Number.isFinite(_vecB.x) && _vecA.distanceToSquared(_vecB) > 0.002) {
+              return {
+                a: [_vecA.x, _vecA.y, _vecA.z] as const,
+                b: [_vecB.x, _vecB.y, _vecB.z] as const,
+                radiusA,
+                radiusB
+              };
+            }
+          }
+          return { a: fbPtA, b: fbPtB, radiusA, radiusB };
+        };
+
+        const shW = scannedProfile.shoulderHalfWidthM;
+        const limbSegments = {
+          leftThigh: buildRestSeg('LeftUpLeg', 'LeftLeg', [0.09, scannedProfile.hipY, 0], [0.09, scannedProfile.kneeY, 0], 0.082, 0.068),
+          leftShin: buildRestSeg('LeftLeg', 'LeftFoot', [0.09, scannedProfile.kneeY, 0], [0.09, scannedProfile.ankleY, 0], 0.066, 0.046),
+          rightThigh: buildRestSeg('RightUpLeg', 'RightLeg', [-0.09, scannedProfile.hipY, 0], [-0.09, scannedProfile.kneeY, 0], 0.082, 0.068),
+          rightShin: buildRestSeg('RightLeg', 'RightFoot', [-0.09, scannedProfile.kneeY, 0], [-0.09, scannedProfile.ankleY, 0], 0.066, 0.046),
+          leftArm: buildRestSeg('LeftArm', 'LeftForeArm', [shW, scannedProfile.collarY - 0.03, 0], [shW + 0.08, scannedProfile.waistY + 0.08, 0], 0.048, 0.042),
+          leftForeArm: buildRestSeg('LeftForeArm', 'LeftHand', [shW + 0.08, scannedProfile.waistY + 0.08, 0], [shW + 0.12, scannedProfile.hipY - 0.03, 0.03], 0.041, 0.030),
+          rightArm: buildRestSeg('RightArm', 'RightForeArm', [-shW, scannedProfile.collarY - 0.03, 0], [-(shW + 0.08), scannedProfile.waistY + 0.08, 0], 0.048, 0.042),
+          rightForeArm: buildRestSeg('RightForeArm', 'RightHand', [-(shW + 0.08), scannedProfile.waistY + 0.08, 0], [-(shW + 0.12), scannedProfile.hipY - 0.03, 0.03], 0.041, 0.030)
+        };
+        this.bodyProfile = { ...scannedProfile, limbSegments };
+
         this.surfaceBvh.updateAnimatedSurface(
           this.hasRestHips
             ? [this.restHipsWorld.x, this.restHipsWorld.y, this.restHipsWorld.z]
@@ -1334,7 +1408,8 @@ export class RiggedAvatarEngine {
           bz: _vecB.z,
           radius: spec.radiusA,
           radiusB: spec.radiusB,
-          kind: spec.kind
+          kind: spec.kind,
+          side: spec.side ?? 'center'
         });
       }
     } else {
@@ -1349,6 +1424,11 @@ export class RiggedAvatarEngine {
           Number.isFinite(_vecB.x) &&
           _vecA.distanceToSquared(_vecB) > 0.0004
         ) {
+          const pairSide: 'center' | 'left' | 'right' = pair.boneA.startsWith('Left')
+            ? 'left'
+            : pair.boneA.startsWith('Right')
+              ? 'right'
+              : 'center';
           capsules.push({
             ax: _vecA.x,
             ay: _vecA.y,
@@ -1357,7 +1437,8 @@ export class RiggedAvatarEngine {
             by: _vecB.y,
             bz: _vecB.z,
             radius: pair.radius,
-            kind: pair.kind
+            kind: pair.kind,
+            side: pairSide
           });
         }
       }
@@ -1414,6 +1495,14 @@ export class RiggedAvatarEngine {
       waistAnchor: this.buildLiveBoneAnchor(this.restWaistAnchor),
       bustAnchor: this.buildLiveBoneAnchor(this.restBustAnchor),
       collarAnchor: this.buildLiveBoneAnchor(this.restCollarAnchor),
+      leftThighAnchor: this.buildLiveBoneAnchor(this.restLeftThighAnchor),
+      leftShinAnchor: this.buildLiveBoneAnchor(this.restLeftShinAnchor),
+      rightThighAnchor: this.buildLiveBoneAnchor(this.restRightThighAnchor),
+      rightShinAnchor: this.buildLiveBoneAnchor(this.restRightShinAnchor),
+      leftArmAnchor: this.buildLiveBoneAnchor(this.restLeftArmAnchor),
+      leftForeArmAnchor: this.buildLiveBoneAnchor(this.restLeftForeArmAnchor),
+      rightArmAnchor: this.buildLiveBoneAnchor(this.restRightArmAnchor),
+      rightForeArmAnchor: this.buildLiveBoneAnchor(this.restRightForeArmAnchor),
       surfaceContacts,
       pelvisFrameDelta,
       pelvisYawDelta
