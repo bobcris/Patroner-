@@ -37,6 +37,7 @@ import type {
 } from '../ports/simulation-ports';
 import { ClothSimKernel } from '../worker/cloth-sim-kernel';
 import type { ClothWorkerRequest, ClothWorkerResponse } from '../worker/cloth-sim.worker';
+import type { Pattern2DDocument } from './pattern-2d-cad-engine';
 
 /**
  * Asynchronous ClothSolverPort Adapter.
@@ -365,6 +366,16 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
     return this.requestFrame(
       requestId => ({ type: 'SET_AVATAR_BODY_PROFILE', requestId, profile }),
       k => k.setAvatarBodyProfile(profile)
+    );
+  }
+
+  public setPattern2DDocument(
+    doc: Pattern2DDocument | null,
+    arrangedExploded?: boolean
+  ): Promise<SimulationFrameOutput | null> {
+    return this.requestFrame(
+      requestId => ({ type: 'SET_PATTERN_2D_DOCUMENT', requestId, doc, arrangedExploded }),
+      k => k.setPattern2DDocument(doc, arrangedExploded)
     );
   }
 

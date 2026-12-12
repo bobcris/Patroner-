@@ -689,15 +689,22 @@ export class AvatarSurfaceBVH {
       const baseCz = evalSpineZ(y);
 
       // Torso & hip side X-clip to completely ignore outstretched or lowered arms/hands/deltoid caps beside the body
+      // Critically: at waist height (waistY ± 0.08m), hanging elbows sit right around ±16–19cm while the natural
+      // waist is much narrower (~11–14cm). Smoothly cinch maxTorsoSideX through the waist band so waist rays NEVER hit elbows!
       const aboveArmpit = y > waistY + 0.05;
       const nearUpperBust = y > bustY - 0.01;
+      const waistDist = Math.abs(y - waistY);
+      const waistPinchT = Math.max(0, 1 - waistDist / 0.11);
       const hipSideMaxX = Math.max(shoulderHalfWidthM * 0.96, legSpanHalf * 2.15, 0.155);
+      const waistSafeMaxX = Math.max(0.115, Math.min(shoulderHalfWidthM * 0.72, hipSideMaxX * 0.76));
+      const baseLowerMaxX = Math.min(0.195, hipSideMaxX);
+      const waistBlendedMaxX = baseLowerMaxX + (waistSafeMaxX - baseLowerMaxX) * waistPinchT;
       const maxTorsoSideX = nearUpperBust
         ? shoulderHalfWidthM *
           (0.68 - Math.min(0.26, ((y - (bustY - 0.01)) / Math.max(0.05, collarY - bustY)) * 0.24))
         : aboveArmpit
           ? shoulderHalfWidthM * 0.72
-          : Math.min(0.195, hipSideMaxX);
+          : waistBlendedMaxX;
 
       const rawHitsX = new Float32Array(angleCount);
       const rawHitsZ = new Float32Array(angleCount);
@@ -724,7 +731,7 @@ export class AvatarSurfaceBVH {
           const hz = hit.point.z;
           // Guard against rays hitting far-side arm or opposite-side geometry
           const projAlong = (hx - baseCx) * sinT + (hz - baseCz) * cosT;
-          const armReject = Math.abs(hx - baseCx) > maxTorsoSideX + 0.008;
+          const armReject = Math.abs(hx - baseCx) > maxTorsoSideX + 0.006;
           if (projAlong > 0.025 && !armReject) {
             rawHitsX[a] = hx;
             rawHitsZ[a] = hz;

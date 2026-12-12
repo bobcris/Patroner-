@@ -6,6 +6,7 @@
 import type { BodyMeasurements, DesignSpecification, PatternPiece } from '../../../types';
 import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types';
 import type { AvatarPoseId } from '../../../engine/simulation';
+import type { Pattern2DDocument } from '../runtime/pattern-2d-cad-engine';
 
 export type SimulationVisualizationMode =
   | 'pbr-fabric'
@@ -775,6 +776,8 @@ export interface SimulationConfig {
   readonly strengthenActive?: boolean;
   readonly frozenActive?: boolean;
   readonly arrangedExploded?: boolean;
+  /** Optional CLO3D-grade 2D Pattern & Sewing document compiled directly via Constrained Delaunay 2D->3D */
+  readonly pattern2DDocument?: Pattern2DDocument | null;
 }
 
 export interface SimulationMetrics {
@@ -872,6 +875,10 @@ export interface ClothSolverPort {
   setWind(wind: WindVectorConfig): void;
   setSkeletonColliders(frame: SkeletonColliderFrame | null): void;
   setAvatarBodyProfile(profile: AvatarBodyProfile | null): Promise<SimulationFrameOutput | null>;
+  setPattern2DDocument(
+    doc: Pattern2DDocument | null,
+    arrangedExploded?: boolean
+  ): Promise<SimulationFrameOutput | null>;
   runAutoFitSettle(iterations?: number): Promise<SimulationFrameOutput | null>;
   reset(): Promise<SimulationFrameOutput | null>;
   dispose(): void;

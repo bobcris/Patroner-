@@ -42,6 +42,7 @@ import type {
   WetBrushStroke,
   WindVectorConfig
 } from '../ports/simulation-ports';
+import type { Pattern2DDocument } from '../runtime/pattern-2d-cad-engine';
 
 export type ClothWorkerRequest =
   | { type: 'INIT'; requestId: number; config: SimulationConfig; pins: readonly ClothPin[] }
@@ -88,6 +89,12 @@ export type ClothWorkerRequest =
   | { type: 'SET_WIND'; wind: WindVectorConfig }
   | { type: 'SET_SKELETON_COLLIDERS'; frame: SkeletonColliderFrame | null }
   | { type: 'SET_AVATAR_BODY_PROFILE'; requestId: number; profile: AvatarBodyProfile | null }
+  | {
+      type: 'SET_PATTERN_2D_DOCUMENT';
+      requestId: number;
+      doc: Pattern2DDocument | null;
+      arrangedExploded?: boolean;
+    }
   | { type: 'AUTO_FIT_SETTLE'; requestId: number; iterations?: number }
   | { type: 'RESET'; requestId: number };
 
@@ -292,6 +299,10 @@ self.onmessage = (event: MessageEvent<ClothWorkerRequest>) => {
     }
     case 'SET_AVATAR_BODY_PROFILE': {
       postFrame(msg.requestId, kernel.setAvatarBodyProfile(msg.profile));
+      break;
+    }
+    case 'SET_PATTERN_2D_DOCUMENT': {
+      postFrame(msg.requestId, kernel.setPattern2DDocument(msg.doc, msg.arrangedExploded));
       break;
     }
     case 'AUTO_FIT_SETTLE': {

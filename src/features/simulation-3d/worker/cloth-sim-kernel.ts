@@ -86,6 +86,8 @@ import {
   type SmoothCoulombResult,
   type TriangleFemRestData
 } from './nedo-physics-kernels';
+import type { Pattern2DDocument } from '../runtime/pattern-2d-cad-engine';
+import { compilePattern2DDocumentTo3DMesh } from './pattern-2d-mesh-builder';
 
 interface SpringConstraint {
   readonly a: number;
@@ -548,6 +550,8 @@ export class ClothSimKernel {
   private gridCols = 36;
   private gridRings = 24;
   private isSplitPanelTopology = false;
+  private isPattern2DTopology = false;
+  private planarRestPositions: Float32Array | null = null;
   private simTimeSec = 0;
   private iterationCount = 0;
   private revisionId = 0;
@@ -683,6 +687,39 @@ export class ClothSimKernel {
     if (!this.config) return null;
     this.iterationCount = 0;
     this.grabHandle = null;
+    if (this.arrangedExploded) {
+      this.buildSplitPanelGarmentMesh(this.config);
+    } else {
+      this.buildGarmentMesh(this.config);
+    }
+    if (this.skeletonColliders && !this.isSplitPanelTopology) {
+      this.alignMeshToSkeletonFrame(this.skeletonColliders);
+    }
+    this.applyPins();
+    this.recomputeNormals();
+    this.computeFitFieldMaps();
+    return this.buildFrameOutput(true, 0);
+  }
+
+  public setPattern2DDocument(
+    doc: Pattern2DDocument | null,
+    arrangedExploded?: boolean
+  ): SimulationFrameOutput | null {
+    if (!this.config) return null;
+    this.config = {
+      ...this.config,
+      pattern2DDocument: doc,
+      arrangedExploded: arrangedExploded !== undefined ? arrangedExploded : this.arrangedExploded
+    };
+    if (arrangedExploded !== undefined) {
+      this.arrangedExploded = arrangedExploded;
+    }
+    this.sewingActive = false;
+    this.sewingProgress = this.arrangedExploded ? 0.0 : 1.0;
+    this.iterationCount = 0;
+    this.grabHandle = null;
+    this.prevFrameCapsules = null;
+
     if (this.arrangedExploded) {
       this.buildSplitPanelGarmentMesh(this.config);
     } else {
@@ -1015,7 +1052,7 @@ export class ClothSimKernel {
       }
     }
 
-    if (smooth > 1e-4 && !this.isSplitPanelTopology) {
+    if (smooth > 1e-4 && !this.isSplitPanelTopology && !this.isPattern2DTopology && !this.isArticulatedTopology) {
       const cols = this.gridCols;
       const rings = this.gridRings;
       const snapshot = new Float32Array(this.positions);
@@ -2203,7 +2240,12 @@ export class ClothSimKernel {
     if (this.skeletonColliders && !this.isSplitPanelTopology) {
       this.alignMeshToSkeletonFrame(this.skeletonColliders);
     }
-    if (!this.isSplitPanelTopology && this.construction.modularDesign?.enabled) {
+    if (
+      !this.isSplitPanelTopology &&
+      !this.isPattern2DTopology &&
+      !this.isArticulatedTopology &&
+      this.construction.modularDesign?.enabled
+    ) {
       this.applyModularDesignCutouts(this.gridRings, this.gridCols);
     }
     this.applyPins();
@@ -2926,10 +2968,12 @@ export class ClothSimKernel {
           }
         }
 
-        // 2s. Live CLO3D Virtual Sewing Seam Springs (zips separated panels shut!)
-        if (this.isSplitPanelTopology && this.sewingActive && this.sewingPairs.length > 0) {
-          const openRatio = Math.max(0, 1 - this.sewingProgress);
-          const sewCompliance = 0.000018 * invSubDtSq;
+        // 2s. Live CLO3D Virtual Sewing Seam Springs (both exploded zip-shut AND tight stitched 2D seams!)
+        const solveExplodedSewing = this.isSplitPanelTopology && this.sewingActive && this.sewingPairs.length > 0;
+        const solveStitched2DSeams = !this.isSplitPanelTopology && this.sewingPairs.length > 0;
+        if (solveExplodedSewing || solveStitched2DSeams) {
+          const openRatio = solveExplodedSewing ? Math.max(0, 1 - this.sewingProgress) : 0;
+          const sewCompliance = (solveExplodedSewing ? 0.000018 : 0.000008) * invSubDtSq;
           for (let k = 0; k < this.sewingPairs.length; k++) {
             const pair = this.sewingPairs[k];
             const wa = invM[pair.a];
@@ -2942,7 +2986,7 @@ export class ClothSimKernel {
             const dy = pos[b3 + 1] - pos[a3 + 1];
             const dz = pos[b3 + 2] - pos[a3 + 2];
             const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            const targetGap = pair.initialGap * openRatio + 0.0005;
+            const targetGap = solveExplodedSewing ? pair.initialGap * openRatio + 0.0005 : 0.0004;
             if (dist <= targetGap || dist < 1e-6) continue;
 
             const lambda = (dist - targetGap) / (wSum + sewCompliance);
@@ -2964,10 +3008,14 @@ export class ClothSimKernel {
         }
       }
 
-      // 2-fem. NeDO C^1 Neo-Hookean Continuum Triangle FEM Membrane (runs once per frame for shear & area preservation)
+      // 2-fem. NeDO C^1 Neo-Hookean Continuum Triangle FEM Membrane (uses exact 2D planar rest geometry when available!)
       if (spParams.femMembrane !== false && s === substeps - 1) {
         if (this.femDirty || !this.femRestData) {
-          this.femRestData = buildTriangleFemRestData(this.restPositions, this.indices, null);
+          this.femRestData = buildTriangleFemRestData(
+            this.planarRestPositions ?? this.restPositions,
+            this.indices,
+            null
+          );
           this.femDirty = false;
         }
         if (this.femRestData.triCount > 0) {
@@ -4018,8 +4066,16 @@ export class ClothSimKernel {
         const a3 = a * 3;
         for (let bIdx = aIdx + 1; bIdx < len; bIdx++) {
           const b = entries[start + bIdx];
-          const diffIdx = a > b ? a - b : b - a;
-          if (diffIdx <= 2 || Math.abs(diffIdx - cols) <= 2) continue;
+          if (this.isPattern2DTopology) {
+            const b3r = b * 3;
+            const rdx = this.restPositions[b3r] - this.restPositions[a3];
+            const rdy = this.restPositions[b3r + 1] - this.restPositions[a3 + 1];
+            const rdz = this.restPositions[b3r + 2] - this.restPositions[a3 + 2];
+            if (rdx * rdx + rdy * rdy + rdz * rdz < minDistSq * 2.5) continue;
+          } else {
+            const diffIdx = a > b ? a - b : b - a;
+            if (diffIdx <= 2 || Math.abs(diffIdx - cols) <= 2) continue;
+          }
 
           const b3 = b * 3;
           const dx = pos[b3] - pos[a3];
@@ -4512,8 +4568,101 @@ export class ClothSimKernel {
     return list;
   }
 
+  private buildMeshFrom2DPatternDocument(
+    config: SimulationConfig,
+    doc: Pattern2DDocument,
+    arrangedExploded: boolean
+  ): void {
+    const compiled = compilePattern2DDocumentTo3DMesh(
+      doc,
+      this.avatarBodyProfile,
+      config.measurements,
+      this.particleDistanceMm,
+      arrangedExploded
+    );
+    const vCount = compiled.vertexCount;
+    this.isSplitPanelTopology = arrangedExploded;
+    this.isPattern2DTopology = true;
+    this.isArticulatedTopology = false;
+    this.planarRestPositions = compiled.planarRestPositions;
+    this.hasSkinTargetHistory = false;
+    this.femDirty = true;
+    this.hasPrevVelY = false;
+    this.datTruncator.invalidate();
+
+    this.vertexRegion = new Uint8Array(0);
+    this.vertexBoneA = new Uint8Array(0);
+    this.vertexBoneB = new Uint8Array(0);
+    this.vertexBoneWeightA = new Float32Array(0);
+    this.vertexMaxDrift = new Float32Array(0);
+    this.vertexLayerOffset = new Float32Array(0);
+    this.gridRings = 16;
+    this.gridCols = 24;
+
+    this.positions = compiled.positions;
+    this.restPositions = compiled.restPositions;
+    this.restOutDirs = compiled.restOutDirs;
+    this.prevPositions = new Float32Array(compiled.positions);
+    this.normals = new Float32Array(vCount * 3);
+    this.uvs = compiled.uvs;
+    this.stressMap = new Float32Array(vCount);
+    this.strainMap = new Float32Array(vCount);
+    this.pressureMap = new Float32Array(vCount);
+    this.easeMap = new Float32Array(vCount);
+    this.vertexPressure = new Float32Array(vCount);
+    this.vertexWetness = new Float32Array(vCount);
+    this.hasLocalWetness = false;
+    this.baseInvMass = compiled.baseInvMass;
+    this.invMass = new Float32Array(compiled.baseInvMass);
+    this.tetherTopVertex = compiled.tetherTopVertex;
+    this.tetherScale = new Float32Array(vCount);
+    this.tetherScale.fill(1.0);
+
+    this.baseIndices = compiled.indices;
+    this.indices = new Uint32Array(compiled.indices);
+    this.cutTriangleMask = new Uint8Array(compiled.indices.length / 3);
+    this.cutTriangleCount = 0;
+    this.applyPhysicalAreaMasses(vCount);
+
+    this.springs = compiled.springs.map(sp => ({
+      a: sp.a,
+      b: sp.b,
+      restLength: sp.restLength,
+      baseRestLength: sp.restLength,
+      compliance: 0.00018,
+      kind: sp.kind
+    }));
+    this.dihedralConstraints = compiled.dihedrals.map(d => ({
+      p1: d.p1,
+      p2: d.p2,
+      p3: d.p3,
+      p4: d.p4,
+      restAngle: 0,
+      baseRestAngle: 0,
+      compliance: 0.002,
+      orientation: d.orientation
+    }));
+    this.seamEdges = compiled.seamEdges;
+    this.sewingPairs = compiled.sewingPairs.map(pair => ({
+      a: pair.a,
+      b: pair.b,
+      initialGap: pair.initialGap
+    }));
+    this.sewingThreadEdges = arrangedExploded ? compiled.sewingThreadEdges : new Uint32Array(0);
+    this.soaDirty = true;
+    this.recomputeSpringCompliances();
+    this.panels = [...compiled.panels];
+  }
+
   private buildGarmentMesh(config: SimulationConfig): void {
+    if (config.pattern2DDocument && config.pattern2DDocument.pieces.length > 0) {
+      this.buildMeshFrom2DPatternDocument(config, config.pattern2DDocument, false);
+      return;
+    }
+
     this.isSplitPanelTopology = false;
+    this.isPattern2DTopology = false;
+    this.planarRestPositions = null;
     this.sewingPairs = [];
     this.sewingThreadEdges = new Uint32Array(0);
     this.hasSkinTargetHistory = false;
@@ -4847,6 +4996,13 @@ export class ClothSimKernel {
    * arrangement rings, linked by live virtual sewing pairs (`sewingPairs` & `sewingThreadEdges`).
    */
   private buildSplitPanelGarmentMesh(config: SimulationConfig): void {
+    if (config.pattern2DDocument && config.pattern2DDocument.pieces.length > 0) {
+      this.buildMeshFrom2DPatternDocument(config, config.pattern2DDocument, true);
+      return;
+    }
+
+    this.isPattern2DTopology = false;
+    this.planarRestPositions = null;
     const archetype = this.resolveArchetype(config);
     if (isArticulatedArchetype(archetype)) {
       this.buildGarmentMesh(config);

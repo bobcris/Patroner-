@@ -68,13 +68,15 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
     ? 'text-neutral-300 hover:bg-neutral-800 hover:text-white'
     : 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950';
 
+  const compactSplit = sim.showPatternMiniMap;
+
   return (
     <div
       data-testid="sim3d-transport-hud"
-      className="pointer-events-none absolute top-2.5 inset-x-3 z-10 flex items-center justify-between gap-1.5"
+      className="pointer-events-none absolute top-2.5 inset-x-3 z-10 flex flex-nowrap items-center justify-between gap-1.5"
     >
       {/* Top-Left Cluster: Drape, Live Sew, Runway Walk, Rig, Twirl, Reset + Surface + 4 Fit Maps */}
-      <div className={`pointer-events-auto flex items-center gap-0.5 border shadow-sm rounded-sm px-1.5 py-1 ${clusterCls}`}>
+      <div className={`pointer-events-auto flex items-center gap-0.5 border shadow-sm rounded-sm px-1.5 py-1 min-w-0 ${clusterCls}`}>
         <button
           type="button"
           data-testid="sim3d-play-pause-btn"
@@ -93,16 +95,18 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
         </button>
 
         {/* One-Click Exact Avatar Auto-Fit & Damped Settle */}
-        <button
-          type="button"
-          data-testid="sim3d-autofit-btn"
-          onClick={sim.autoFitGarment}
-          title="Auto-Fit & Tailor Garment to Active Avatar Surface"
-          className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${idleBtnCls}`}
-        >
-          <Sparkles className="w-3 h-3 text-[#C2593F]" />
-          <span className="hidden 2xl:inline">Auto-Fit</span>
-        </button>
+        {!compactSplit && (
+          <button
+            type="button"
+            data-testid="sim3d-autofit-btn"
+            onClick={sim.autoFitGarment}
+            title="Auto-Fit & Tailor Garment to Active Avatar Surface"
+            className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${idleBtnCls}`}
+          >
+            <Sparkles className="w-3 h-3 text-[#C2593F]" />
+            <span className="hidden 2xl:inline">Auto-Fit</span>
+          </button>
+        )}
 
         {/* CLO3D Live 3D Panel Sewing Trigger */}
         <button
@@ -136,7 +140,7 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
         </button>
 
         {/* X-Ray Skeleton Rig Overlay Quick Toggle */}
-        {sim.riggedAvatarPreset !== 'dress-form' && (
+        {!compactSplit && sim.riggedAvatarPreset !== 'dress-form' && (
           <button
             type="button"
             data-testid="sim3d-hud-rig-btn"
@@ -153,18 +157,20 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
         )}
 
         {/* Centrifugal Twirl Impulse Burst */}
-        <button
-          type="button"
-          data-testid="sim3d-twirl-btn"
-          onClick={() => sim.triggerTwirl(9.5)}
-          title="Centrifugal Runway Twirl Spin Impulse"
-          className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
-            sim.metrics.twirlRpm > 4 ? 'bg-fuchsia-600 text-white hover:bg-fuchsia-700' : idleBtnCls
-          }`}
-        >
-          <RefreshCcw className="w-3 h-3" />
-          <span className="hidden 2xl:inline">Twirl</span>
-        </button>
+        {!compactSplit && (
+          <button
+            type="button"
+            data-testid="sim3d-twirl-btn"
+            onClick={() => sim.triggerTwirl(9.5)}
+            title="Centrifugal Runway Twirl Spin Impulse"
+            className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+              sim.metrics.twirlRpm > 4 ? 'bg-fuchsia-600 text-white hover:bg-fuchsia-700' : idleBtnCls
+            }`}
+          >
+            <RefreshCcw className="w-3 h-3" />
+            <span className="hidden 2xl:inline">Twirl</span>
+          </button>
+        )}
 
         {/* Max-Quality Bake Simulation & 60 FPS Cache Toggle */}
         <button
@@ -207,63 +213,67 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
           <RotateCcw className="w-3.5 h-3.5" />
         </button>
 
-        <div className={`h-4 w-px mx-0.5 ${dividerCls}`} aria-hidden="true" />
+        {!compactSplit && (
+          <>
+            <div className={`h-4 w-px mx-0.5 ${dividerCls}`} aria-hidden="true" />
 
-        {/* CLO3D Surface Render Modes */}
-        <div role="group" aria-label="3D Garment Surface Mode" className="flex items-center gap-0.5">
-          {SURFACE_MODES.map(({ id, label, Icon }) => {
-            const active = sim.visualizationMode === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                data-testid={`sim3d-vis-${id}`}
-                aria-pressed={active}
-                title={label}
-                onClick={() => sim.setVisualizationMode(id)}
-                className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
-                  active
-                    ? isDarkStage
-                      ? 'bg-neutral-100 text-neutral-950'
-                      : 'bg-neutral-900 text-white'
-                    : idleBtnCls
-                }`}
-              >
-                <Icon className="w-3 h-3" />
-                <span className="hidden 2xl:inline">{label}</span>
-              </button>
-            );
-          })}
-        </div>
+            {/* CLO3D Surface Render Modes */}
+            <div role="group" aria-label="3D Garment Surface Mode" className="flex items-center gap-0.5">
+              {SURFACE_MODES.map(({ id, label, Icon }) => {
+                const active = sim.visualizationMode === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    data-testid={`sim3d-vis-${id}`}
+                    aria-pressed={active}
+                    title={label}
+                    onClick={() => sim.setVisualizationMode(id)}
+                    className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                      active
+                        ? isDarkStage
+                          ? 'bg-neutral-100 text-neutral-950'
+                          : 'bg-neutral-900 text-white'
+                        : idleBtnCls
+                    }`}
+                  >
+                    <Icon className="w-3 h-3" />
+                    <span className="hidden 2xl:inline">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
 
-        <div className={`h-4 w-px mx-0.5 ${dividerCls}`} aria-hidden="true" />
+            <div className={`h-4 w-px mx-0.5 ${dividerCls}`} aria-hidden="true" />
 
-        {/* CLO3D 4 Diagnostic Fit Maps */}
-        <div role="group" aria-label="CLO3D Fit Maps" className="flex items-center gap-0.5">
-          <Activity className="w-3 h-3 opacity-45 mr-0.5 hidden sm:block" />
-          {FIT_MAP_MODES.map(mode => {
-            const active = sim.visualizationMode === mode.id;
-            return (
-              <button
-                key={mode.id}
-                type="button"
-                data-testid={`sim3d-vis-${mode.id}`}
-                aria-pressed={active}
-                title={`${mode.label} Fit Map`}
-                onClick={() => sim.setVisualizationMode(mode.id)}
-                className={`h-6 px-1.5 rounded-xs text-[10px] font-mono font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                  active ? 'bg-[#C2593F] text-white' : idleBtnCls
-                }`}
-              >
-                {mode.label}
-              </button>
-            );
-          })}
-        </div>
+            {/* CLO3D 4 Diagnostic Fit Maps */}
+            <div role="group" aria-label="CLO3D Fit Maps" className="flex items-center gap-0.5">
+              <Activity className="w-3 h-3 opacity-45 mr-0.5 hidden sm:block" />
+              {FIT_MAP_MODES.map(mode => {
+                const active = sim.visualizationMode === mode.id;
+                return (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    data-testid={`sim3d-vis-${mode.id}`}
+                    aria-pressed={active}
+                    title={`${mode.label} Fit Map`}
+                    onClick={() => sim.setVisualizationMode(mode.id)}
+                    className={`h-6 px-1.5 rounded-xs text-[10px] font-mono font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                      active ? 'bg-[#C2593F] text-white' : idleBtnCls
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
       </div>
 
-      {/* Top-Right Cluster: Active Tool Flags + 2D Map + Proposal Preview + AC-09 */}
-      <div className={`pointer-events-auto flex items-center gap-1 border shadow-sm rounded-sm px-1.5 py-1 ${clusterCls}`}>
+      {/* Top-Right Cluster: Active Tool Flags + 2D Editor + Proposal Preview + AC-09 + Settings */}
+      <div className={`pointer-events-auto flex items-center gap-1 border shadow-sm rounded-sm px-1.5 py-1 shrink-0 ${clusterCls}`}>
         {sim.strengthenActive && (
           <span className="h-5 px-1.5 rounded-xs bg-amber-500 text-neutral-950 text-[9px] font-mono font-semibold inline-flex items-center">
             STARCH
@@ -286,75 +296,80 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
         )}
 
         {/* Instant Visual Lookbook Snapshot Capture */}
-        <button
-          type="button"
-          data-testid="sim3d-snap-look-btn"
-          onClick={sim.saveVisualSnapshot}
-          title="Capture 3D Lookbook Snapshot"
-          className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${idleBtnCls}`}
-        >
-          <Camera className="w-3 h-3" />
-          <span className="hidden 2xl:inline">Snap</span>
-          {sim.snapshots.length > 0 && (
-            <span className="px-1 rounded-xs bg-[#C2593F] text-white text-[9px] font-mono leading-tight">
-              {sim.snapshots.length}
-            </span>
-          )}
-        </button>
+        {!compactSplit && (
+          <button
+            type="button"
+            data-testid="sim3d-snap-look-btn"
+            onClick={sim.saveVisualSnapshot}
+            title="Capture 3D Lookbook Snapshot"
+            className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${idleBtnCls}`}
+          >
+            <Camera className="w-3 h-3" />
+            <span className="hidden 2xl:inline">Snap</span>
+            {sim.snapshots.length > 0 && (
+              <span className="px-1 rounded-xs bg-[#C2593F] text-white text-[9px] font-mono leading-tight">
+                {sim.snapshots.length}
+              </span>
+            )}
+          </button>
+        )}
 
-        {/* 2D Pattern & Sewing Mini-Map Toggle */}
+        {/* CLO3D 2D Pattern & Sewing Editor Toggle */}
         <button
           type="button"
           data-testid="sim3d-toggle-2d-map"
           aria-pressed={sim.showPatternMiniMap}
           onClick={sim.togglePatternMiniMap}
-          title="Toggle 2D Pattern & Sewing Mini-Map"
+          title="Open CLO3D 2D Pattern Creation, Selection & Sewing Studio"
           className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-            sim.showPatternMiniMap ? 'bg-sky-600 text-white' : idleBtnCls
+            sim.showPatternMiniMap ? 'bg-[#C2593F] text-white' : idleBtnCls
           }`}
         >
           <LayoutGrid className="w-3 h-3" />
           <span>2D</span>
         </button>
 
-        {sim.meshSource === 'proposal-preview' ? (
+        {!compactSplit &&
+          (sim.meshSource === 'proposal-preview' ? (
+            <button
+              type="button"
+              data-testid="sim3d-return-baseline-btn"
+              onClick={sim.returnToBaseline}
+              className="h-6 px-1.5 rounded-xs bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <CornerUpLeft className="w-3 h-3" />
+              <span>Base</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-testid="sim3d-proposal-preview-btn"
+              onClick={sim.enterProposalPreview}
+              title="Opt-in advisory preview of Pattern Atelier proposal"
+              className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${idleBtnCls}`}
+            >
+              <GitBranch className="w-3 h-3" />
+              <span className="hidden 2xl:inline">Proposal</span>
+            </button>
+          ))}
+
+        {!compactSplit && (
           <button
             type="button"
-            data-testid="sim3d-return-baseline-btn"
-            onClick={sim.returnToBaseline}
-            className="h-6 px-1.5 rounded-xs bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            data-testid="sim3d-open-benchmarks-btn"
+            aria-expanded={sim.benchmarksDrawerOpen}
+            onClick={sim.toggleBenchmarksDrawer}
+            title="Analytical Benchmarks & AC-09 Physical Validation"
+            className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+              sim.benchmarksDrawerOpen
+                ? 'bg-neutral-900 text-white border-neutral-900'
+                : 'bg-amber-50 border-amber-300 text-amber-950 hover:bg-amber-100'
+            }`}
           >
-            <CornerUpLeft className="w-3 h-3" />
-            <span>Base</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            data-testid="sim3d-proposal-preview-btn"
-            onClick={sim.enterProposalPreview}
-            title="Opt-in advisory preview of Pattern Atelier proposal"
-            className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${idleBtnCls}`}
-          >
-            <GitBranch className="w-3 h-3" />
-            <span className="hidden 2xl:inline">Proposal</span>
+            <ClipboardCheck className="w-3 h-3" />
+            <span>AC-09</span>
           </button>
         )}
-
-        <button
-          type="button"
-          data-testid="sim3d-open-benchmarks-btn"
-          aria-expanded={sim.benchmarksDrawerOpen}
-          onClick={sim.toggleBenchmarksDrawer}
-          title="Analytical Benchmarks & AC-09 Physical Validation"
-          className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
-            sim.benchmarksDrawerOpen
-              ? 'bg-neutral-900 text-white border-neutral-900'
-              : 'bg-amber-50 border-amber-300 text-amber-950 hover:bg-amber-100'
-          }`}
-        >
-          <ClipboardCheck className="w-3 h-3" />
-          <span>AC-09</span>
-        </button>
 
         <button
           type="button"
@@ -372,7 +387,7 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
           }`}
         >
           <SlidersHorizontal className="w-3 h-3" />
-          <span>Settings</span>
+          <span className={compactSplit ? 'hidden xl:inline' : ''}>Settings</span>
         </button>
       </div>
     </div>

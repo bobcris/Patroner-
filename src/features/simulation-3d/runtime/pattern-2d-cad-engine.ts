@@ -1,0 +1,2102 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * Pure TypeScript CLO3D-Grade 2D Pattern Authoring, Sub-Element Selection (Face / Edge / Vertex),
+ * Segment Sewing, Free Sewing, and Tailored Multi-Panel Pattern Library.
+ *
+ * Units: centimeters (cm) on the 2D drafting board (+X right, +Y down — standard CAD / SVG board).
+ * Zero React / DOM / Three.js dependencies so every CAD mutation, hit-test, curve evaluator,
+ * and sewing calculation runs identically in browsers, Web Workers, and `node:test`.
+ */
+
+import type { BodyMeasurements } from '../../../types';
+import type { GarmentArchetypeId, GarmentConstructionOverride } from '../ports/simulation-ports';
+
+export type Pattern2DToolId =
+  | 'select-face'
+  | 'select-edge'
+  | 'select-vertex'
+  | 'create-polygon'
+  | 'create-rect'
+  | 'add-point'
+  | 'segment-sewing'
+  | 'free-sewing'
+  | 'edit-sewing';
+
+export type Pattern2DArrangementZone =
+  | 'skirt-front'
+  | 'skirt-back-left'
+  | 'skirt-back-right'
+  | 'skirt-back'
+  | 'waistband-front'
+  | 'waistband-back'
+  | 'bodice-front'
+  | 'bodice-back-left'
+  | 'bodice-back-right'
+  | 'bodice-back'
+  | 'sleeve-left'
+  | 'sleeve-right'
+  | 'leg-front-left'
+  | 'leg-front-right'
+  | 'leg-back-left'
+  | 'leg-back-right'
+  | 'jacket-front-left'
+  | 'jacket-front-right'
+  | 'jacket-back'
+  | 'custom-front'
+  | 'custom-back';
+
+export type Pattern2DSeamType = 'standard' | 'turned' | 'elastic-gather';
+
+export interface Pattern2DPoint {
+  readonly x: number; // cm (local to piece)
+  readonly y: number; // cm (local to piece, +Y down toward hem)
+}
+
+export interface Pattern2DVertex {
+  readonly id: string;
+  readonly x: number; // cm (local)
+  readonly y: number; // cm (local)
+  readonly smooth?: boolean;
+}
+
+/**
+ * Edge `i` connects `vertices[i]` -> `vertices[(i + 1) % vertices.length]`.
+ * Optional quadratic Bezier control point (`cpX, cpY` in local cm) creates smooth armholes,
+ * necklines, waist curves, hip curves, and curved hemlines (CLO3D Edit Curvature [C]).
+ */
+export interface Pattern2DEdgeCurve {
+  readonly cpX: number;
+  readonly cpY: number;
+}
+
+export interface Pattern2DPiece {
+  readonly id: string;
+  readonly name: string;
+  readonly code: string;
+  readonly fillHex: string;
+  /** Board placement offset in cm (+X right, +Y down) */
+  readonly boardX: number;
+  readonly boardY: number;
+  /** Clockwise or counter-clockwise closed polygon contour in local cm */
+  readonly vertices: readonly Pattern2DVertex[];
+  /** Optional quadratic Bezier control point per edge index (`edgeIndex -> Pattern2DEdgeCurve`) */
+  readonly edgeCurves: Readonly<Record<number, Pattern2DEdgeCurve>>;
+  /** 3D avatar arrangement zone used by the 2D -> 3D wrapper */
+  readonly arrangementZone: Pattern2DArrangementZone;
+  /** Layer index (0 = base garment, 1 = outer jacket/overlay) */
+  readonly layerIndex: number;
+  /** Top edge indices pinned/anchored to body top landmarks (waist/shoulder) during initial settle */
+  readonly anchorEdgeIndices: readonly number[];
+  /** Optional custom radial wrap angle in degrees for user-created panels */
+  readonly customAzimuthDeg?: number;
+  /** Optional custom vertical center Y in meters (0 = floor) for user-created panels */
+  readonly customHeightM?: number;
+  /** Optional custom radial clearance offset in meters */
+  readonly customRadiusEaseM?: number;
+}
+
+export interface Pattern2DSewingRef {
+  readonly pieceId: string;
+  readonly edgeIndex: number;
+  /** Normalized start parameter along the edge [0..1] (0 for full Segment Sewing) */
+  readonly tStart: number;
+  /** Normalized end parameter along the edge [0..1] (1 for full Segment Sewing) */
+  readonly tEnd: number;
+}
+
+export interface Pattern2DSewingLine {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: 'segment' | 'free';
+  readonly colorHex: string;
+  readonly a: Pattern2DSewingRef;
+  readonly b: Pattern2DSewingRef;
+  /** When true, edge B is traversed in reverse relative to edge A to eliminate crossed/twisted seams */
+  readonly reversed: boolean;
+  readonly seamType: Pattern2DSeamType;
+  /** Target dihedral fold angle in degrees (180 = flat seam, 90 = crisp corner, 0 = pressed crease) */
+  readonly foldAngleDeg: number;
+}
+
+export interface Pattern2DDocument {
+  readonly version: number;
+  readonly archetypeId: Exclude<GarmentArchetypeId, 'auto'>;
+  readonly pieces: readonly Pattern2DPiece[];
+  readonly sewingLines: readonly Pattern2DSewingLine[];
+}
+
+export type Pattern2DSelection =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'face'; readonly pieceId: string }
+  | { readonly kind: 'edge'; readonly pieceId: string; readonly edgeIndex: number }
+  | { readonly kind: 'vertex'; readonly pieceId: string; readonly vertexIndex: number }
+  | { readonly kind: 'sewing'; readonly sewingId: string };
+
+export const CLO_SEWING_PALETTE: readonly string[] = [
+  '#0EA5E9', // Cyan
+  '#F59E0B', // Amber
+  '#10B981', // Emerald
+  '#EC4899', // Rose
+  '#8B5CF6', // Violet
+  '#EF4444', // Coral Red
+  '#14B8A6', // Teal
+  '#F97316', // Orange
+  '#3B82F6', // Cobalt
+  '#84CC16'  // Lime
+];
+
+let uidCounter = 1;
+function nextUid(prefix: string): string {
+  uidCounter += 1;
+  return `${prefix}-${uidCounter}`;
+}
+
+export function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+export function getPieceEdgeCount(piece: Pattern2DPiece): number {
+  return piece.vertices.length;
+}
+
+/**
+ * Evaluates a point in piece-local cm along edge `edgeIndex` at normalized parameter `t in [0, 1]`.
+ */
+export function evaluateEdgePointLocal(
+  piece: Pattern2DPiece,
+  edgeIndex: number,
+  t: number
+): Pattern2DPoint {
+  const n = piece.vertices.length;
+  if (n === 0) return { x: 0, y: 0 };
+  const idx = ((edgeIndex % n) + n) % n;
+  const v0 = piece.vertices[idx];
+  const v1 = piece.vertices[(idx + 1) % n];
+  const u = clamp01(t);
+  const curve = piece.edgeCurves[idx];
+  if (!curve) {
+    return {
+      x: v0.x + (v1.x - v0.x) * u,
+      y: v0.y + (v1.y - v0.y) * u
+    };
+  }
+  const omt = 1 - u;
+  return {
+    x: omt * omt * v0.x + 2 * omt * u * curve.cpX + u * u * v1.x,
+    y: omt * omt * v0.y + 2 * omt * u * curve.cpY + u * u * v1.y
+  };
+}
+
+/**
+ * Evaluates a point in 2D board space (cm) along edge `edgeIndex` at `t in [0, 1]`.
+ */
+export function evaluateEdgePointBoard(
+  piece: Pattern2DPiece,
+  edgeIndex: number,
+  t: number
+): Pattern2DPoint {
+  const local = evaluateEdgePointLocal(piece, edgeIndex, t);
+  return { x: piece.boardX + local.x, y: piece.boardY + local.y };
+}
+
+/**
+ * Evaluates unit tangent vector along edge `edgeIndex` at `t in [0, 1]`.
+ */
+export function evaluateEdgeTangent(
+  piece: Pattern2DPiece,
+  edgeIndex: number,
+  t: number
+): Pattern2DPoint {
+  const n = piece.vertices.length;
+  if (n < 2) return { x: 1, y: 0 };
+  const idx = ((edgeIndex % n) + n) % n;
+  const v0 = piece.vertices[idx];
+  const v1 = piece.vertices[(idx + 1) % n];
+  const u = clamp01(t);
+  const curve = piece.edgeCurves[idx];
+  let tx: number;
+  let ty: number;
+  if (!curve) {
+    tx = v1.x - v0.x;
+    ty = v1.y - v0.y;
+  } else {
+    tx = 2 * (1 - u) * (curve.cpX - v0.x) + 2 * u * (v1.x - curve.cpX);
+    ty = 2 * (1 - u) * (curve.cpY - v0.y) + 2 * u * (v1.y - curve.cpY);
+  }
+  const len = Math.hypot(tx, ty);
+  if (len < 1e-6) return { x: 1, y: 0 };
+  return { x: tx / len, y: ty / len };
+}
+
+/**
+ * Computes accurate arc length (cm) of edge `edgeIndex` over sub-interval `[tStart, tEnd]`.
+ */
+export function computeEdgeArcLengthCm(
+  piece: Pattern2DPiece,
+  edgeIndex: number,
+  tStart = 0,
+  tEnd = 1,
+  samples = 16
+): number {
+  const n = piece.vertices.length;
+  if (n < 2) return 0;
+  const idx = ((edgeIndex % n) + n) % n;
+  const a = clamp01(Math.min(tStart, tEnd));
+  const b = clamp01(Math.max(tStart, tEnd));
+  if (b - a < 1e-6) return 0;
+  if (!piece.edgeCurves[idx]) {
+    const p0 = evaluateEdgePointLocal(piece, idx, a);
+    const p1 = evaluateEdgePointLocal(piece, idx, b);
+    return Math.hypot(p1.x - p0.x, p1.y - p0.y);
+  }
+  let total = 0;
+  let prev = evaluateEdgePointLocal(piece, idx, a);
+  for (let i = 1; i <= samples; i++) {
+    const t = a + ((b - a) * i) / samples;
+    const cur = evaluateEdgePointLocal(piece, idx, t);
+    total += Math.hypot(cur.x - prev.x, cur.y - prev.y);
+    prev = cur;
+  }
+  return total;
+}
+
+/**
+ * Given a start parameter `tStart` and target arc length `targetLenCm` along an edge,
+ * finds the parameter `tEnd` moving in `direction (+1 or -1)` matching `targetLenCm`
+ * (powers CLO3D's Free Sewing blue auto-match length tick!).
+ */
+export function findEdgeParameterForArcLengthCm(
+  piece: Pattern2DPiece,
+  edgeIndex: number,
+  tStart: number,
+  targetLenCm: number,
+  direction: 1 | -1
+): number {
+  const start = clamp01(tStart);
+  const limitT = direction > 0 ? 1 : 0;
+  const maxAvail = computeEdgeArcLengthCm(piece, edgeIndex, start, limitT, 24);
+  if (targetLenCm <= 0) return start;
+  if (targetLenCm >= maxAvail) return limitT;
+
+  let lo = 0;
+  let hi = 1;
+  for (let iter = 0; iter < 16; iter++) {
+    const mid = (lo + hi) * 0.5;
+    const candidateT = start + (limitT - start) * mid;
+    const len = computeEdgeArcLengthCm(piece, edgeIndex, start, candidateT, 16);
+    if (len < targetLenCm) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return clamp01(start + (limitT - start) * ((lo + hi) * 0.5));
+}
+
+/**
+ * Evaluates a dense closed polyline (in local cm) representing the curved contour of a piece.
+ */
+export function samplePieceContourLocal(
+  piece: Pattern2DPiece,
+  samplesPerCurvedEdge = 8
+): Pattern2DPoint[] {
+  const pts: Pattern2DPoint[] = [];
+  const n = piece.vertices.length;
+  for (let i = 0; i < n; i++) {
+    const steps = piece.edgeCurves[i] ? Math.max(2, samplesPerCurvedEdge) : 1;
+    for (let s = 0; s < steps; s++) {
+      pts.push(evaluateEdgePointLocal(piece, i, s / steps));
+    }
+  }
+  return pts;
+}
+
+/**
+ * Computes axis-aligned bounding box of a piece in local cm (including curved edges).
+ */
+export function getPieceLocalBoundsCm(piece: Pattern2DPiece): {
+  readonly minX: number;
+  readonly minY: number;
+  readonly maxX: number;
+  readonly maxY: number;
+  readonly width: number;
+  readonly height: number;
+} {
+  const pts = samplePieceContourLocal(piece, 8);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  if (!Number.isFinite(minX)) {
+    return { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 };
+  }
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: Math.max(1e-3, maxX - minX),
+    height: Math.max(1e-3, maxY - minY)
+  };
+}
+
+/**
+ * Computes signed area of a 2D polygon in cm^2 (positive for CW in SVG +Y-down coords).
+ */
+export function computePolygonAreaCm2(pts: readonly Pattern2DPoint[]): number {
+  let area = 0;
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    area += a.x * b.y - b.x * a.y;
+  }
+  return area * 0.5;
+}
+
+/**
+ * Exact ray-casting point-in-polygon test in 2D.
+ */
+export function isPointInPolygon2D(x: number, y: number, poly: readonly Pattern2DPoint[]): boolean {
+  let inside = false;
+  const n = poly.length;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = poly[i].x;
+    const yi = poly[i].y;
+    const xj = poly[j].x;
+    const yj = poly[j].y;
+    const intersect =
+      yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Projects a board-space point `(bx, by)` onto edge `edgeIndex` of `piece`, returning
+ * closest parameter `t in [0, 1]`, distance in cm, and closest board point.
+ */
+export function projectPointOntoEdgeBoard(
+  piece: Pattern2DPiece,
+  edgeIndex: number,
+  bx: number,
+  by: number
+): { readonly t: number; readonly distCm: number; readonly point: Pattern2DPoint } {
+  const n = piece.vertices.length;
+  const idx = ((edgeIndex % n) + n) % n;
+  const curve = piece.edgeCurves[idx];
+  if (!curve) {
+    const a = evaluateEdgePointBoard(piece, idx, 0);
+    const b = evaluateEdgePointBoard(piece, idx, 1);
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    const t = lenSq > 1e-8 ? clamp01(((bx - a.x) * dx + (by - a.y) * dy) / lenSq) : 0;
+    const px = a.x + dx * t;
+    const py = a.y + dy * t;
+    return { t, distCm: Math.hypot(bx - px, by - py), point: { x: px, y: py } };
+  }
+
+  let bestT = 0;
+  let bestDistSq = Infinity;
+  const samples = 24;
+  for (let i = 0; i <= samples; i++) {
+    const t = i / samples;
+    const p = evaluateEdgePointBoard(piece, idx, t);
+    const d2 = (bx - p.x) * (bx - p.x) + (by - p.y) * (by - p.y);
+    if (d2 < bestDistSq) {
+      bestDistSq = d2;
+      bestT = t;
+    }
+  }
+  // Local golden refinement
+  let step = 1 / samples;
+  for (let r = 0; r < 6; r++) {
+    step *= 0.5;
+    for (const cand of [clamp01(bestT - step), clamp01(bestT + step)]) {
+      const p = evaluateEdgePointBoard(piece, idx, cand);
+      const d2 = (bx - p.x) * (bx - p.x) + (by - p.y) * (by - p.y);
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        bestT = cand;
+      }
+    }
+  }
+  const bestPt = evaluateEdgePointBoard(piece, idx, bestT);
+  return { t: bestT, distCm: Math.sqrt(bestDistSq), point: bestPt };
+}
+
+export interface Pattern2DEdgeHit {
+  readonly pieceId: string;
+  readonly edgeIndex: number;
+  readonly t: number;
+  readonly distCm: number;
+  readonly pointBoard: Pattern2DPoint;
+}
+
+export interface Pattern2DVertexHit {
+  readonly pieceId: string;
+  readonly vertexIndex: number;
+  readonly distCm: number;
+  readonly pointBoard: Pattern2DPoint;
+}
+
+/**
+ * Hit-tests vertices across all pieces in board cm.
+ */
+export function hitTestPattern2DVertex(
+  doc: Pattern2DDocument,
+  bx: number,
+  by: number,
+  toleranceCm = 2.4
+): Pattern2DVertexHit | null {
+  let best: Pattern2DVertexHit | null = null;
+  for (const piece of doc.pieces) {
+    for (let i = 0; i < piece.vertices.length; i++) {
+      const v = piece.vertices[i];
+      const px = piece.boardX + v.x;
+      const py = piece.boardY + v.y;
+      const d = Math.hypot(bx - px, by - py);
+      if (d <= toleranceCm && (!best || d < best.distCm)) {
+        best = { pieceId: piece.id, vertexIndex: i, distCm: d, pointBoard: { x: px, y: py } };
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Hit-tests edges across all pieces in board cm.
+ */
+export function hitTestPattern2DEdge(
+  doc: Pattern2DDocument,
+  bx: number,
+  by: number,
+  toleranceCm = 2.2
+): Pattern2DEdgeHit | null {
+  let best: Pattern2DEdgeHit | null = null;
+  for (const piece of doc.pieces) {
+    for (let e = 0; e < piece.vertices.length; e++) {
+      const proj = projectPointOntoEdgeBoard(piece, e, bx, by);
+      if (proj.distCm <= toleranceCm && (!best || proj.distCm < best.distCm)) {
+        best = {
+          pieceId: piece.id,
+          edgeIndex: e,
+          t: proj.t,
+          distCm: proj.distCm,
+          pointBoard: proj.point
+        };
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Hit-tests pattern faces (interiors) across all pieces (top-most piece first).
+ */
+export function hitTestPattern2DFace(
+  doc: Pattern2DDocument,
+  bx: number,
+  by: number
+): Pattern2DPiece | null {
+  for (let i = doc.pieces.length - 1; i >= 0; i--) {
+    const piece = doc.pieces[i];
+    const poly = samplePieceContourLocal(piece, 8);
+    if (isPointInPolygon2D(bx - piece.boardX, by - piece.boardY, poly)) {
+      return piece;
+    }
+  }
+  return null;
+}
+
+/**
+ * Hit-tests existing 2D sewing lines (either on the sewn edge highlights or the dashed connecting bridge).
+ */
+export function hitTestPattern2DSewing(
+  doc: Pattern2DDocument,
+  bx: number,
+  by: number,
+  toleranceCm = 2.4
+): Pattern2DSewingLine | null {
+  const byId = new Map(doc.pieces.map(p => [p.id, p]));
+  let best: Pattern2DSewingLine | null = null;
+  let bestDist = toleranceCm;
+
+  for (const seam of doc.sewingLines) {
+    const pA = byId.get(seam.a.pieceId);
+    const pB = byId.get(seam.b.pieceId);
+    if (!pA || !pB) continue;
+
+    // Check proximity to sub-segment A
+    const projA = projectPointOntoEdgeBoard(pA, seam.a.edgeIndex, bx, by);
+    const minTA = Math.min(seam.a.tStart, seam.a.tEnd) - 0.04;
+    const maxTA = Math.max(seam.a.tStart, seam.a.tEnd) + 0.04;
+    if (projA.t >= minTA && projA.t <= maxTA && projA.distCm < bestDist) {
+      bestDist = projA.distCm;
+      best = seam;
+    }
+
+    // Check proximity to sub-segment B
+    const projB = projectPointOntoEdgeBoard(pB, seam.b.edgeIndex, bx, by);
+    const minTB = Math.min(seam.b.tStart, seam.b.tEnd) - 0.04;
+    const maxTB = Math.max(seam.b.tStart, seam.b.tEnd) + 0.04;
+    if (projB.t >= minTB && projB.t <= maxTB && projB.distCm < bestDist) {
+      bestDist = projB.distCm;
+      best = seam;
+    }
+
+    // Check proximity to dashed sewing bridge midpoint line
+    const midA = evaluateEdgePointBoard(pA, seam.a.edgeIndex, (seam.a.tStart + seam.a.tEnd) * 0.5);
+    const midB = evaluateEdgePointBoard(pB, seam.b.edgeIndex, (seam.b.tStart + seam.b.tEnd) * 0.5);
+    const dx = midB.x - midA.x;
+    const dy = midB.y - midA.y;
+    const lenSq = dx * dx + dy * dy;
+    const u = lenSq > 1e-6 ? clamp01(((bx - midA.x) * dx + (by - midA.y) * dy) / lenSq) : 0;
+    const dBridge = Math.hypot(bx - (midA.x + dx * u), by - (midA.y + dy * u));
+    if (dBridge < bestDist) {
+      bestDist = dBridge;
+      best = seam;
+    }
+  }
+  return best;
+}
+
+// ─── PURE DOCUMENT MUTATORS (FACE / EDGE / VERTEX / CREATION / SEWING) ────────────
+
+export function movePattern2DPieceOnBoard(
+  doc: Pattern2DDocument,
+  pieceId: string,
+  dxCm: number,
+  dyCm: number
+): Pattern2DDocument {
+  return {
+    ...doc,
+    version: doc.version + 1,
+    pieces: doc.pieces.map(p =>
+      p.id === pieceId ? { ...p, boardX: p.boardX + dxCm, boardY: p.boardY + dyCm } : p
+    )
+  };
+}
+
+export function movePattern2DVertex(
+  doc: Pattern2DDocument,
+  pieceId: string,
+  vertexIndex: number,
+  nextLocalX: number,
+  nextLocalY: number
+): Pattern2DDocument {
+  return {
+    ...doc,
+    version: doc.version + 1,
+    pieces: doc.pieces.map(piece => {
+      if (piece.id !== pieceId) return piece;
+      const n = piece.vertices.length;
+      if (vertexIndex < 0 || vertexIndex >= n) return piece;
+      const oldV = piece.vertices[vertexIndex];
+      const dx = nextLocalX - oldV.x;
+      const dy = nextLocalY - oldV.y;
+      const nextVerts = piece.vertices.map((v, idx) =>
+        idx === vertexIndex ? { ...v, x: nextLocalX, y: nextLocalY } : v
+      );
+      // Smoothly shift adjacent curve control points by half the vertex delta so curves follow naturally
+      const nextCurves: Record<number, Pattern2DEdgeCurve> = { ...piece.edgeCurves };
+      const prevEdge = (vertexIndex - 1 + n) % n;
+      if (nextCurves[vertexIndex]) {
+        nextCurves[vertexIndex] = {
+          cpX: nextCurves[vertexIndex].cpX + dx * 0.5,
+          cpY: nextCurves[vertexIndex].cpY + dy * 0.5
+        };
+      }
+      if (nextCurves[prevEdge]) {
+        nextCurves[prevEdge] = {
+          cpX: nextCurves[prevEdge].cpX + dx * 0.5,
+          cpY: nextCurves[prevEdge].cpY + dy * 0.5
+        };
+      }
+      return { ...piece, vertices: nextVerts, edgeCurves: nextCurves };
+    })
+  };
+}
+
+export function movePattern2DEdge(
+  doc: Pattern2DDocument,
+  pieceId: string,
+  edgeIndex: number,
+  dxCm: number,
+  dyCm: number
+): Pattern2DDocument {
+  return {
+    ...doc,
+    version: doc.version + 1,
+    pieces: doc.pieces.map(piece => {
+      if (piece.id !== pieceId) return piece;
+      const n = piece.vertices.length;
+      if (n < 3) return piece;
+      const i0 = ((edgeIndex % n) + n) % n;
+      const i1 = (i0 + 1) % n;
+      const nextVerts = piece.vertices.map((v, idx) =>
+        idx === i0 || idx === i1 ? { ...v, x: v.x + dxCm, y: v.y + dyCm } : v
+      );
+      const nextCurves: Record<number, Pattern2DEdgeCurve> = { ...piece.edgeCurves };
+      if (nextCurves[i0]) {
+        nextCurves[i0] = {
+          cpX: nextCurves[i0].cpX + dxCm,
+          cpY: nextCurves[i0].cpY + dyCm
+        };
+      }
+      const prevEdge = (i0 - 1 + n) % n;
+      if (nextCurves[prevEdge]) {
+        nextCurves[prevEdge] = {
+          cpX: nextCurves[prevEdge].cpX + dxCm * 0.5,
+          cpY: nextCurves[prevEdge].cpY + dyCm * 0.5
+        };
+      }
+      const nextEdge = i1;
+      if (nextCurves[nextEdge]) {
+        nextCurves[nextEdge] = {
+          cpX: nextCurves[nextEdge].cpX + dxCm * 0.5,
+          cpY: nextCurves[nextEdge].cpY + dyCm * 0.5
+        };
+      }
+      return { ...piece, vertices: nextVerts, edgeCurves: nextCurves };
+    })
+  };
+}
+
+export function setPattern2DEdgeCurveControl(
+  doc: Pattern2DDocument,
+  pieceId: string,
+  edgeIndex: number,
+  control: Pattern2DEdgeCurve | null
+): Pattern2DDocument {
+  return {
+    ...doc,
+    version: doc.version + 1,
+    pieces: doc.pieces.map(piece => {
+      if (piece.id !== pieceId) return piece;
+      const n = piece.vertices.length;
+      const idx = ((edgeIndex % n) + n) % n;
+      const nextCurves: Record<number, Pattern2DEdgeCurve> = { ...piece.edgeCurves };
+      if (control === null) {
+        delete nextCurves[idx];
+      } else {
+        nextCurves[idx] = control;
+      }
+      return { ...piece, edgeCurves: nextCurves };
+    })
+  };
+}
+
+/**
+ * Splits an edge at parameter `t` by inserting a new vertex (de Casteljau subdivision for curves!),
+ * and automatically remaps all existing sewing line indices & anchor edges cleanly.
+ */
+export function insertVertexOnPattern2DEdge(
+  doc: Pattern2DDocument,
+  pieceId: string,
+  edgeIndex: number,
+  t = 0.5
+): Pattern2DDocument {
+  const piece = doc.pieces.find(p => p.id === pieceId);
+  if (!piece || piece.vertices.length < 3) return doc;
+  const n = piece.vertices.length;
+  const idx = ((edgeIndex % n) + n) % n;
+  const u = Math.max(0.05, Math.min(0.95, t));
+
+  const v0 = piece.vertices[idx];
+  const v1 = piece.vertices[(idx + 1) % n];
+  const midPt = evaluateEdgePointLocal(piece, idx, u);
+  const newVertex: Pattern2DVertex = {
+    id: nextUid('v'),
+    x: Number(midPt.x.toFixed(2)),
+    y: Number(midPt.y.toFixed(2)),
+    smooth: Boolean(piece.edgeCurves[idx])
+  };
+
+  const nextVerts = [
+    ...piece.vertices.slice(0, idx + 1),
+    newVertex,
+    ...piece.vertices.slice(idx + 1)
+  ];
+
+  // Remap edgeCurves with exact de Casteljau quadratic subdivision
+  const nextCurves: Record<number, Pattern2DEdgeCurve> = {};
+  for (const [kStr, curve] of Object.entries(piece.edgeCurves)) {
+    const k = Number(kStr);
+    if (k < idx) {
+      nextCurves[k] = curve;
+    } else if (k === idx) {
+      nextCurves[idx] = {
+        cpX: v0.x + (curve.cpX - v0.x) * u,
+        cpY: v0.y + (curve.cpY - v0.y) * u
+      };
+      nextCurves[idx + 1] = {
+        cpX: curve.cpX + (v1.x - curve.cpX) * u,
+        cpY: curve.cpY + (v1.y - curve.cpY) * u
+      };
+    } else {
+      nextCurves[k + 1] = curve;
+    }
+  }
+
+  const nextAnchorEdges: number[] = [];
+  for (const ae of piece.anchorEdgeIndices) {
+    if (ae < idx) nextAnchorEdges.push(ae);
+    else if (ae === idx) nextAnchorEdges.push(idx, idx + 1);
+    else nextAnchorEdges.push(ae + 1);
+  }
+
+  const remapRef = (ref: Pattern2DSewingRef): Pattern2DSewingRef => {
+    if (ref.pieceId !== pieceId) return ref;
+    if (ref.edgeIndex > idx) return { ...ref, edgeIndex: ref.edgeIndex + 1 };
+    if (ref.edgeIndex === idx) {
+      const mid = (ref.tStart + ref.tEnd) * 0.5;
+      if (mid <= u) {
+        return {
+          ...ref,
+          edgeIndex: idx,
+          tStart: clamp01(ref.tStart / u),
+          tEnd: clamp01(ref.tEnd / u)
+        };
+      }
+      return {
+        ...ref,
+        edgeIndex: idx + 1,
+        tStart: clamp01((ref.tStart - u) / (1 - u)),
+        tEnd: clamp01((ref.tEnd - u) / (1 - u))
+      };
+    }
+    return ref;
+  };
+
+  return {
+    ...doc,
+    version: doc.version + 1,
+    pieces: doc.pieces.map(p =>
+      p.id === pieceId
+        ? { ...p, vertices: nextVerts, edgeCurves: nextCurves, anchorEdgeIndices: nextAnchorEdges }
+        : p
+    ),
+    sewingLines: doc.sewingLines.map(s => ({
+      ...s,
+      a: remapRef(s.a),
+      b: remapRef(s.b)
+    }))
+  };
+}
+
+export function deleteVertexFromPattern2DPiece(
+  doc: Pattern2DDocument,
+  pieceId: string,
+  vertexIndex: number
+): Pattern2DDocument {
+  const piece = doc.pieces.find(p => p.id === pieceId);
+  if (!piece || piece.vertices.length <= 3) return doc;
+  const n = piece.vertices.length;
+  const idx = ((vertexIndex % n) + n) % n;
+  const nextVerts = piece.vertices.filter((_, i) => i !== idx);
+
+  const nextCurves: Record<number, Pattern2DEdgeCurve> = {};
+  for (const [kStr, curve] of Object.entries(piece.edgeCurves)) {
+    const k = Number(kStr);
+    if (k < idx - 1) nextCurves[k] = curve;
+    else if (k > idx) nextCurves[k - 1] = curve;
+  }
+
+  const nextAnchors = piece.anchorEdgeIndices
+    .filter(e => e !== idx)
+    .map(e => (e > idx ? e - 1 : e));
+
+  const nextSewing = doc.sewingLines
+    .filter(
+      s =>
+        !(s.a.pieceId === pieceId && (s.a.edgeIndex === idx || s.a.edgeIndex === (idx - 1 + n) % n)) &&
+        !(s.b.pieceId === pieceId && (s.b.edgeIndex === idx || s.b.edgeIndex === (idx - 1 + n) % n))
+    )
+    .map(s => ({
+      ...s,
+      a:
+        s.a.pieceId === pieceId && s.a.edgeIndex > idx
+          ? { ...s.a, edgeIndex: s.a.edgeIndex - 1 }
+          : s.a,
+      b:
+        s.b.pieceId === pieceId && s.b.edgeIndex > idx
+          ? { ...s.b, edgeIndex: s.b.edgeIndex - 1 }
+          : s.b
+    }));
+
+  return {
+    ...doc,
+    version: doc.version + 1,
+    pieces: doc.pieces.map(p =>
+      p.id === pieceId
+        ? { ...p, vertices: nextVerts, edgeCurves: nextCurves, anchorEdgeIndices: nextAnchors }
+        : p
+    ),
+    sewingLines: nextSewing
+  };
+}
+
+export function createPattern2DRectanglePiece(
+  doc: Pattern2DDocument,
+  xCm: number,
+  yCm: number,
+  widthCm: number,
+  heightCm: number,
+  name?: string,
+  arrangementZone: Pattern2DArrangementZone = 'custom-front'
+): { readonly doc: Pattern2DDocument; readonly pieceId: string } {
+  const w = Math.max(6, Math.abs(widthCm));
+  const h = Math.max(6, Math.abs(heightCm));
+  const minX = widthCm >= 0 ? xCm : xCm + widthCm;
+  const minY = heightCm >= 0 ? yCm : yCm + heightCm;
+  const id = nextUid('piece');
+  const idxNum = doc.pieces.length + 1;
+  const piece: Pattern2DPiece = {
+    id,
+    name: name ?? `Panel ${idxNum}`,
+    code: `P-${String(idxNum).padStart(2, '0')}`,
+    fillHex: '#F3EFE6',
+    boardX: Number(minX.toFixed(1)),
+    boardY: Number(minY.toFixed(1)),
+    vertices: [
+      { id: nextUid('v'), x: 0, y: 0 },
+      { id: nextUid('v'), x: Number(w.toFixed(1)), y: 0 },
+      { id: nextUid('v'), x: Number(w.toFixed(1)), y: Number(h.toFixed(1)) },
+      { id: nextUid('v'), x: 0, y: Number(h.toFixed(1)) }
+    ],
+    edgeCurves: {},
+    arrangementZone,
+    layerIndex: 0,
+    anchorEdgeIndices: [0]
+  };
+  return {
+    pieceId: id,
+    doc: {
+      ...doc,
+      version: doc.version + 1,
+      pieces: [...doc.pieces, piece]
+    }
+  };
+}
+
+export function createPattern2DPolygonPiece(
+  doc: Pattern2DDocument,
+  boardPoints: readonly Pattern2DPoint[],
+  name?: string,
+  arrangementZone: Pattern2DArrangementZone = 'custom-front'
+): { readonly doc: Pattern2DDocument; readonly pieceId: string } | null {
+  if (boardPoints.length < 3) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  for (const pt of boardPoints) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+  }
+  const localPts = boardPoints.map(pt => ({
+    x: Number((pt.x - minX).toFixed(2)),
+    y: Number((pt.y - minY).toFixed(2))
+  }));
+  // Normalize winding to clockwise in SVG +Y-down coordinates (positive signed area)
+  const area = computePolygonAreaCm2(localPts);
+  if (Math.abs(area) < 4) return null;
+  const ordered = area < 0 ? [...localPts].reverse() : localPts;
+
+  const id = nextUid('piece');
+  const idxNum = doc.pieces.length + 1;
+  const piece: Pattern2DPiece = {
+    id,
+    name: name ?? `Custom Panel ${idxNum}`,
+    code: `C-${String(idxNum).padStart(2, '0')}`,
+    fillHex: '#EFECE4',
+    boardX: Number(minX.toFixed(1)),
+    boardY: Number(minY.toFixed(1)),
+    vertices: ordered.map(pt => ({ id: nextUid('v'), x: pt.x, y: pt.y })),
+    edgeCurves: {},
+    arrangementZone,
+    layerIndex: 0,
+    anchorEdgeIndices: [0]
+  };
+  return {
+    pieceId: id,
+    doc: {
+      ...doc,
+      version: doc.version + 1,
+      pieces: [...doc.pieces, piece]
+    }
+  };
+}
+
+export function duplicatePattern2DPiece(
+  doc: Pattern2DDocument,
+  pieceId: string,
+  mirrorX = false
+): { readonly doc: Pattern2DDocument; readonly pieceId: string } | null {
+  const src = doc.pieces.find(p => p.id === pieceId);
+  if (!src) return null;
+  const bounds = getPieceLocalBoundsCm(src);
+  const newId = nextUid('piece');
+  const nextVerts = mirrorX
+    ? [...src.vertices]
+        .reverse()
+        .map(v => ({ ...v, id: nextUid('v'), x: Number((bounds.maxX - v.x).toFixed(2)) }))
+    : src.vertices.map(v => ({ ...v, id: nextUid('v') }));
+
+  const nextCurves: Record<number, Pattern2DEdgeCurve> = {};
+  const n = src.vertices.length;
+  for (const [kStr, c] of Object.entries(src.edgeCurves)) {
+    const k = Number(kStr);
+    if (!mirrorX) {
+      nextCurves[k] = { ...c };
+    } else {
+      const mirroredIdx = (n - 2 - k + n) % n;
+      nextCurves[mirroredIdx] = {
+        cpX: Number((bounds.maxX - c.cpX).toFixed(2)),
+        cpY: c.cpY
+      };
+    }
+  }
+
+  const mirroredZone: Pattern2DArrangementZone =
+    mirrorX && src.arrangementZone === 'skirt-back-left'
+      ? 'skirt-back-right'
+      : mirrorX && src.arrangementZone === 'skirt-back-right'
+        ? 'skirt-back-left'
+        : mirrorX && src.arrangementZone === 'sleeve-left'
+          ? 'sleeve-right'
+          : mirrorX && src.arrangementZone === 'sleeve-right'
+            ? 'sleeve-left'
+            : mirrorX && src.arrangementZone === 'leg-front-left'
+              ? 'leg-front-right'
+              : mirrorX && src.arrangementZone === 'leg-front-right'
+                ? 'leg-front-left'
+                : src.arrangementZone;
+
+  const copy: Pattern2DPiece = {
+    ...src,
+    id: newId,
+    name: mirrorX ? `${src.name} (Mirror)` : `${src.name} Copy`,
+    code: `${src.code}-2`,
+    boardX: Number((src.boardX + bounds.width + 6).toFixed(1)),
+    vertices: nextVerts,
+    edgeCurves: nextCurves,
+    arrangementZone: mirroredZone
+  };
+  return {
+    pieceId: newId,
+    doc: {
+      ...doc,
+      version: doc.version + 1,
+      pieces: [...doc.pieces, copy]
+    }
+  };
+}
+
+export function deletePattern2DPiece(doc: Pattern2DDocument, pieceId: string): Pattern2DDocument {
+  if (doc.pieces.length <= 1) return doc;
+  return {
+    ...doc,
+    version: doc.version + 1,
+    pieces: doc.pieces.filter(p => p.id !== pieceId),
+    sewingLines: doc.sewingLines.filter(s => s.a.pieceId !== pieceId && s.b.pieceId !== pieceId)
+  };
+}
+
+export function updatePattern2DPieceMeta(
+  doc: Pattern2DDocument,
+  pieceId: string,
+  patch: Partial<Pick<Pattern2DPiece, 'name' | 'arrangementZone' | 'layerIndex' | 'customAzimuthDeg' | 'customHeightM'>>
+): Pattern2DDocument {
+  return {
+    ...doc,
+    version: doc.version + 1,
+    pieces: doc.pieces.map(p => (p.id === pieceId ? { ...p, ...patch } : p))
+  };
+}
+
+export function addPattern2DSewingLine(
+  doc: Pattern2DDocument,
+  spec: {
+    readonly kind: 'segment' | 'free';
+    readonly a: Pattern2DSewingRef;
+    readonly b: Pattern2DSewingRef;
+    readonly reversed?: boolean;
+    readonly label?: string;
+    readonly seamType?: Pattern2DSeamType;
+  }
+): { readonly doc: Pattern2DDocument; readonly sewingId: string } {
+  const id = nextUid('sew');
+  const colorHex = CLO_SEWING_PALETTE[doc.sewingLines.length % CLO_SEWING_PALETTE.length];
+  const pA = doc.pieces.find(p => p.id === spec.a.pieceId);
+  const pB = doc.pieces.find(p => p.id === spec.b.pieceId);
+  // Auto-detect opposite winding on adjacent panels: for two clockwise panels side-by-side,
+  // a right-side edge runs top->bottom while a left-side edge runs bottom->top, so reversed=true aligns top-to-top!
+  let autoReversed = spec.reversed;
+  if (autoReversed === undefined && pA && pB && spec.kind === 'segment') {
+    const tanA = evaluateEdgeTangent(pA, spec.a.edgeIndex, 0.5);
+    const tanB = evaluateEdgeTangent(pB, spec.b.edgeIndex, 0.5);
+    const dot = tanA.x * tanB.x + tanA.y * tanB.y;
+    autoReversed = dot < 0;
+  }
+
+  const sewing: Pattern2DSewingLine = {
+    id,
+    label:
+      spec.label ??
+      `${spec.kind === 'free' ? 'Free' : 'Seg'} ${pA?.code ?? 'A'}↔${pB?.code ?? 'B'}`,
+    kind: spec.kind,
+    colorHex,
+    a: { ...spec.a, tStart: clamp01(spec.a.tStart), tEnd: clamp01(spec.a.tEnd) },
+    b: { ...spec.b, tStart: clamp01(spec.b.tStart), tEnd: clamp01(spec.b.tEnd) },
+    reversed: Boolean(autoReversed),
+    seamType: spec.seamType ?? 'standard',
+    foldAngleDeg: 180
+  };
+  return {
+    sewingId: id,
+    doc: {
+      ...doc,
+      version: doc.version + 1,
+      sewingLines: [...doc.sewingLines, sewing]
+    }
+  };
+}
+
+export function updatePattern2DSewingLine(
+  doc: Pattern2DDocument,
+  sewingId: string,
+  patch: Partial<Pick<Pattern2DSewingLine, 'reversed' | 'seamType' | 'foldAngleDeg' | 'label'>>
+): Pattern2DDocument {
+  return {
+    ...doc,
+    version: doc.version + 1,
+    sewingLines: doc.sewingLines.map(s => (s.id === sewingId ? { ...s, ...patch } : s))
+  };
+}
+
+export function deletePattern2DSewingLine(
+  doc: Pattern2DDocument,
+  sewingId: string
+): Pattern2DDocument {
+  return {
+    ...doc,
+    version: doc.version + 1,
+    sewingLines: doc.sewingLines.filter(s => s.id !== sewingId)
+  };
+}
+
+// ─── DETAILED TAILORED 2D GARMENT PATTERN LIBRARY (CLO3D BLOCKS) ───────────────────
+
+function makeVerts(coords: readonly (readonly [number, number])[]): Pattern2DVertex[] {
+  return coords.map(([x, y], idx) => ({
+    id: `v${idx}`,
+    x: Number(x.toFixed(2)),
+    y: Number(y.toFixed(2))
+  }));
+}
+
+/**
+ * Generates an anatomically drafted, multi-panel 2D Pattern Document with true contoured waist/hip/armscye
+ * Bezier curves and CLO3D color-coded sewing lines for every garment archetype.
+ */
+export function buildTailored2DPatternDocument(
+  archetype: Exclude<GarmentArchetypeId, 'auto'>,
+  measurements: BodyMeasurements,
+  construction: GarmentConstructionOverride
+): Pattern2DDocument {
+  const waistCm = Math.max(58, Math.min(120, measurements.waist || 70));
+  const hipCm = Math.max(78, Math.min(140, measurements.lowHip || 96));
+  const bustCm = Math.max(76, Math.min(130, measurements.bust || 90));
+  const skirtLenCm = Math.max(
+    34,
+    Math.min(92, (measurements.skirtLength || 60) + (construction.hemDeltaCm || 0))
+  );
+  const flare = Math.max(0.55, Math.min(1.85, construction.flareScale || 1.0));
+  const easeCm = Math.max(-2, Math.min(8, construction.fitEaseCm || 0));
+
+  // 1. TAILORED MIDI / PENCIL / KNIFE-PLEAT SKIRT — 4 True Tailored Panels!
+  //    (Front Skirt + Back Left Skirt + Back Right Skirt + Contoured Front/Back Waistband)
+  if (
+    archetype === 'midi-skirt' ||
+    archetype === 'pencil-skirt' ||
+    archetype === 'knife-pleat'
+  ) {
+    const isPencil = archetype === 'pencil-skirt';
+    const isPleated = archetype === 'knife-pleat';
+
+    const frontWaistW = waistCm * 0.505 + easeCm * 0.35;
+    const frontHipW = hipCm * 0.51 + easeCm * 0.45;
+    const hemMultiplier = isPencil ? 0.92 : isPleated ? 1.42 * flare : 1.16 * flare;
+    const frontHemW = Math.max(frontHipW * 0.88, frontHipW * hemMultiplier);
+    const hipDropCm = 19.5;
+    const wbHeightCm = 4.2;
+    const bodyLenCm = Math.max(28, skirtLenCm - wbHeightCm);
+
+    const halfW = frontWaistW * 0.5;
+    const halfH = frontHipW * 0.5;
+    const halfHem = frontHemW * 0.5;
+    const cxF = Math.max(halfW, halfH, halfHem) + 2;
+
+    // Front Skirt Panel (CW in +Y down: Top-Left -> Top-Right -> Right-Hip -> Right-Hem -> Left-Hem -> Left-Hip)
+    const frontSkirt: Pattern2DPiece = {
+      id: 'pat-skirt-front',
+      name: 'Front Skirt',
+      code: 'SK-F',
+      fillHex: '#F7F4EE',
+      boardX: 8,
+      boardY: 16,
+      vertices: makeVerts([
+        [cxF - halfW, 0],                   // 0: Waist Left
+        [cxF + halfW, 0],                   // 1: Waist Right
+        [cxF + halfH, hipDropCm],           // 2: Hip Right
+        [cxF + halfHem, bodyLenCm],         // 3: Hem Right
+        [cxF - halfHem, bodyLenCm],         // 4: Hem Left
+        [cxF - halfH, hipDropCm]            // 5: Hip Left
+      ]),
+      edgeCurves: {
+        // Gentle anatomical concave waist dip (+1.2cm down at center front)
+        0: { cpX: cxF, cpY: 1.4 },
+        // Sculpted convex hip curve right
+        1: { cpX: cxF + halfH * 1.035, cpY: hipDropCm * 0.48 },
+        // Gently curved hem sweep
+        3: { cpX: cxF, cpY: bodyLenCm + (isPencil ? 0.4 : 1.8) },
+        // Sculpted convex hip curve left
+        5: { cpX: cxF - halfH * 1.035, cpY: hipDropCm * 0.48 }
+      },
+      arrangementZone: 'skirt-front',
+      layerIndex: 0,
+      anchorEdgeIndices: [0]
+    };
+
+    // Back Skirt Split into True Left & Right Panels with Center-Back Seam (Zipper) + Lumbar Shaping
+    const backHalfWaist = (waistCm * 0.495 + easeCm * 0.35) * 0.5;
+    const backHalfHip = (hipCm * 0.49 + easeCm * 0.45) * 0.5;
+    const backHalfHem = Math.max(backHalfHip * 0.88, backHalfHip * hemMultiplier);
+    const padB = Math.max(backHalfWaist, backHalfHip, backHalfHem) + 1;
+
+    const backLeft: Pattern2DPiece = {
+      id: 'pat-skirt-back-l',
+      name: 'Back Skirt Left',
+      code: 'SK-BL',
+      fillHex: '#F2EEE6',
+      boardX: Number((8 + cxF * 2 + 8).toFixed(1)),
+      boardY: 16,
+      vertices: makeVerts([
+        [padB - backHalfWaist, 0],          // 0: Side Waist Left
+        [padB, 0.8],                        // 1: Center Back Waist (slight lumbar dip)
+        [padB, hipDropCm],                  // 2: Center Back Hip
+        [padB, bodyLenCm],                  // 3: Center Back Hem
+        [padB - backHalfHem, bodyLenCm],    // 4: Side Hem Left
+        [padB - backHalfHip, hipDropCm]     // 5: Side Hip Left
+      ]),
+      edgeCurves: {
+        0: { cpX: padB - backHalfWaist * 0.5, cpY: 1.1 },
+        3: { cpX: padB - backHalfHem * 0.5, cpY: bodyLenCm + (isPencil ? 0.3 : 1.4) },
+        5: { cpX: padB - backHalfHip * 1.04, cpY: hipDropCm * 0.48 }
+      },
+      arrangementZone: 'skirt-back-left',
+      layerIndex: 0,
+      anchorEdgeIndices: [0]
+    };
+
+    const backRight: Pattern2DPiece = {
+      id: 'pat-skirt-back-r',
+      name: 'Back Skirt Right',
+      code: 'SK-BR',
+      fillHex: '#F2EEE6',
+      boardX: Number((8 + cxF * 2 + 8 + padB + 6).toFixed(1)),
+      boardY: 16,
+      vertices: makeVerts([
+        [0, 0.8],                           // 0: Center Back Waist
+        [backHalfWaist, 0],                 // 1: Side Waist Right
+        [backHalfHip, hipDropCm],           // 2: Side Hip Right
+        [backHalfHem, bodyLenCm],           // 3: Side Hem Right
+        [0, bodyLenCm],                     // 4: Center Back Hem
+        [0, hipDropCm]                      // 5: Center Back Hip
+      ]),
+      edgeCurves: {
+        0: { cpX: backHalfWaist * 0.5, cpY: 1.1 },
+        1: { cpX: backHalfHip * 1.04, cpY: hipDropCm * 0.48 },
+        3: { cpX: backHalfHem * 0.5, cpY: bodyLenCm + (isPencil ? 0.3 : 1.4) }
+      },
+      arrangementZone: 'skirt-back-right',
+      layerIndex: 0,
+      anchorEdgeIndices: [0]
+    };
+
+    // Contoured Front Waistband Panel (sits snugly along the waist!)
+    const wbFront: Pattern2DPiece = {
+      id: 'pat-wb-front',
+      name: 'Waistband Front',
+      code: 'WB-F',
+      fillHex: '#ECE6DA',
+      boardX: Number((8 + cxF - halfW).toFixed(1)),
+      boardY: 6,
+      vertices: makeVerts([
+        [0, 0],
+        [frontWaistW, 0],
+        [frontWaistW, wbHeightCm],
+        [0, wbHeightCm]
+      ]),
+      edgeCurves: {
+        0: { cpX: frontWaistW * 0.5, cpY: 1.4 },
+        2: { cpX: frontWaistW * 0.5, cpY: wbHeightCm + 1.4 }
+      },
+      arrangementZone: 'waistband-front',
+      layerIndex: 0,
+      anchorEdgeIndices: [0]
+    };
+
+    // Contoured Back Waistband Panel (wraps smoothly from +PI/2 through Center Back to -PI/2)
+    const backWaistW = backHalfWaist * 2;
+    const wbBack: Pattern2DPiece = {
+      id: 'pat-wb-back',
+      name: 'Waistband Back',
+      code: 'WB-B',
+      fillHex: '#ECE6DA',
+      boardX: Number((8 + cxF * 2 + 8 + (padB - backHalfWaist)).toFixed(1)),
+      boardY: 6,
+      vertices: makeVerts([
+        [0, 0],
+        [backWaistW, 0],
+        [backWaistW, wbHeightCm],
+        [0, wbHeightCm]
+      ]),
+      edgeCurves: {
+        0: { cpX: backWaistW * 0.5, cpY: 1.6 },
+        2: { cpX: backWaistW * 0.5, cpY: wbHeightCm + 1.6 }
+      },
+      arrangementZone: 'waistband-back',
+      layerIndex: 0,
+      anchorEdgeIndices: [0]
+    };
+
+    const sewingLines: Pattern2DSewingLine[] = [
+      // Right Side Seam (Upper Hip + Lower Skirt)
+      {
+        id: 'sew-side-r-hip',
+        label: 'Right Side Hip Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: frontSkirt.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: backLeft.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-side-r-hem',
+        label: 'Right Side Skirt Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: frontSkirt.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: backLeft.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      // Left Side Seam (Upper Hip + Lower Skirt)
+      {
+        id: 'sew-side-l-hip',
+        label: 'Left Side Hip Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[2],
+        a: { pieceId: frontSkirt.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        b: { pieceId: backRight.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-side-l-hem',
+        label: 'Left Side Skirt Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[2],
+        a: { pieceId: frontSkirt.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        b: { pieceId: backRight.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      // Center Back Zipper Seam (Upper & Lower)
+      {
+        id: 'sew-cb-upper',
+        label: 'Center Back Zipper',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: backLeft.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: backRight.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-cb-lower',
+        label: 'Center Back Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: backLeft.id, edgeIndex: 2, tStart: 0, tEnd: isPencil ? 0.72 : 1 },
+        b: { pieceId: backRight.id, edgeIndex: 4, tStart: isPencil ? 0.28 : 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      // Front Waistband to Front Skirt Waist
+      {
+        id: 'sew-wb-front',
+        label: 'Front Waistband Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: wbFront.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: frontSkirt.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'turned',
+        foldAngleDeg: 180
+      },
+      // Back Waistband to Back Left & Back Right Skirt Waists (Free Sewing 2-to-1)
+      {
+        id: 'sew-wb-back-l',
+        label: 'Back Left Waistband Seam',
+        kind: 'free',
+        colorHex: CLO_SEWING_PALETTE[4],
+        a: { pieceId: wbBack.id, edgeIndex: 2, tStart: 0.5, tEnd: 1 },
+        b: { pieceId: backLeft.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'turned',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-wb-back-r',
+        label: 'Back Right Waistband Seam',
+        kind: 'free',
+        colorHex: CLO_SEWING_PALETTE[5],
+        a: { pieceId: wbBack.id, edgeIndex: 2, tStart: 0, tEnd: 0.5 },
+        b: { pieceId: backRight.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'turned',
+        foldAngleDeg: 180
+      },
+      // Waistband Side Seams (360-degree continuous band closure)
+      {
+        id: 'sew-wb-side-r',
+        label: 'Waistband Right Side',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: wbFront.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: wbBack.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-wb-side-l',
+        label: 'Waistband Left Side',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[2],
+        a: { pieceId: wbFront.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: wbBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      }
+    ];
+
+    return {
+      version: 1,
+      archetypeId: archetype,
+      pieces: [frontSkirt, backLeft, backRight, wbFront, wbBack],
+      sewingLines
+    };
+  }
+
+  // 2. CREWNECK T-SHIRT / SWEATSHIRT — Front Bodice + Back Bodice + Left & Right Set-In Sleeves!
+  if (archetype === 'crew-tshirt' || archetype === 'sweatshirt') {
+    const isSweat = archetype === 'sweatshirt';
+    const chestHalf = (bustCm * (isSweat ? 0.56 : 0.51) + easeCm * 0.5) * 0.5;
+    const hemHalf = chestHalf * (isSweat ? 0.94 : 0.98);
+    const shoulderHalf = Math.max(chestHalf * 0.86, 19.5);
+    const neckHalf = 8.2;
+    const bodyLen = Math.max(48, (isSweat ? 64 : 58) + (construction.hemDeltaCm || 0) * 0.6);
+    const armholeDrop = isSweat ? 24 : 21;
+    const cx = chestHalf + 2;
+
+    const frontTorso: Pattern2DPiece = {
+      id: 'pat-tee-front',
+      name: isSweat ? 'Sweatshirt Front' : 'T-Shirt Front',
+      code: 'TP-F',
+      fillHex: '#F7F4EE',
+      boardX: 6,
+      boardY: 10,
+      vertices: makeVerts([
+        [cx - neckHalf, 0],                // 0: Neck Left
+        [cx + neckHalf, 0],                // 1: Neck Right
+        [cx + shoulderHalf, 3.2],          // 2: Shoulder Right
+        [cx + chestHalf, armholeDrop],     // 3: Underarm Right
+        [cx + hemHalf, bodyLen],           // 4: Hem Right
+        [cx - hemHalf, bodyLen],           // 5: Hem Left
+        [cx - chestHalf, armholeDrop],     // 6: Underarm Left
+        [cx - shoulderHalf, 3.2]           // 7: Shoulder Left
+      ]),
+      edgeCurves: {
+        0: { cpX: cx, cpY: 8.5 }, // Front crew neckline curve
+        2: { cpX: cx + shoulderHalf * 0.84, cpY: armholeDrop * 0.72 }, // Right armscye
+        6: { cpX: cx - shoulderHalf * 0.84, cpY: armholeDrop * 0.72 }  // Left armscye
+      },
+      arrangementZone: 'bodice-front',
+      layerIndex: 0,
+      anchorEdgeIndices: [1, 7]
+    };
+
+    const backTorso: Pattern2DPiece = {
+      id: 'pat-tee-back',
+      name: isSweat ? 'Sweatshirt Back' : 'T-Shirt Back',
+      code: 'TP-B',
+      fillHex: '#F2EEE6',
+      boardX: Number((6 + cx * 2 + 8).toFixed(1)),
+      boardY: 10,
+      vertices: makeVerts([
+        [cx - neckHalf, 0],
+        [cx + neckHalf, 0],
+        [cx + shoulderHalf, 3.2],
+        [cx + chestHalf, armholeDrop],
+        [cx + hemHalf, bodyLen],
+        [cx - hemHalf, bodyLen],
+        [cx - chestHalf, armholeDrop],
+        [cx - shoulderHalf, 3.2]
+      ]),
+      edgeCurves: {
+        0: { cpX: cx, cpY: 2.6 }, // Higher back neckline curve
+        2: { cpX: cx + shoulderHalf * 0.88, cpY: armholeDrop * 0.70 },
+        6: { cpX: cx - shoulderHalf * 0.88, cpY: armholeDrop * 0.70 }
+      },
+      arrangementZone: 'bodice-back',
+      layerIndex: 0,
+      anchorEdgeIndices: [1, 7]
+    };
+
+    const sleeveLen = isSweat ? 56 : 22;
+    const capH = isSweat ? 11.5 : 13;
+    const bicepHalf = isSweat ? 19.5 : 16.5;
+    const cuffHalf = isSweat ? 11.5 : 14.5;
+    const sx = bicepHalf + 1;
+
+    const makeSleeve = (id: string, name: string, code: string, boardX: number, zone: 'sleeve-left' | 'sleeve-right'): Pattern2DPiece => ({
+      id,
+      name,
+      code,
+      fillHex: '#EFECE4',
+      boardX,
+      boardY: Number((14 + bodyLen + 8).toFixed(1)),
+      vertices: makeVerts([
+        [sx, 0],                           // 0: Cap Apex
+        [sx + bicepHalf, capH],            // 1: Underarm Back
+        [sx + cuffHalf, capH + sleeveLen], // 2: Cuff Back
+        [sx - cuffHalf, capH + sleeveLen], // 3: Cuff Front
+        [sx - bicepHalf, capH]             // 4: Underarm Front
+      ]),
+      edgeCurves: {
+        0: { cpX: sx + bicepHalf * 0.56, cpY: capH * 0.14 },
+        4: { cpX: sx - bicepHalf * 0.56, cpY: capH * 0.14 }
+      },
+      arrangementZone: zone,
+      layerIndex: 0,
+      anchorEdgeIndices: [0, 4]
+    });
+
+    const leftSleeve = makeSleeve('pat-sleeve-l', 'Left Sleeve', 'SL-L', 10, 'sleeve-left');
+    const rightSleeve = makeSleeve('pat-sleeve-r', 'Right Sleeve', 'SL-R', Number((10 + sx * 2 + 12).toFixed(1)), 'sleeve-right');
+
+    const sewingLines: Pattern2DSewingLine[] = [
+      // Shoulders
+      {
+        id: 'sew-sh-r',
+        label: 'Right Shoulder Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: frontTorso.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: backTorso.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-sh-l',
+        label: 'Left Shoulder Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: frontTorso.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+        b: { pieceId: backTorso.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      // Side Seams
+      {
+        id: 'sew-side-r',
+        label: 'Right Side Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: frontTorso.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: backTorso.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-side-l',
+        label: 'Left Side Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[2],
+        a: { pieceId: frontTorso.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        b: { pieceId: backTorso.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      // Sleeve Underarms (self-seam closing each sleeve tube)
+      {
+        id: 'sew-sl-l-under',
+        label: 'Left Sleeve Underarm',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[4],
+        a: { pieceId: leftSleeve.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: leftSleeve.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-sl-r-under',
+        label: 'Right Sleeve Underarm',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[5],
+        a: { pieceId: rightSleeve.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: rightSleeve.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      // Armscye to Sleeve Cap Sewing
+      {
+        id: 'sew-arm-l-f',
+        label: 'Left Front Armhole',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[6],
+        a: { pieceId: frontTorso.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        b: { pieceId: leftSleeve.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        reversed: false,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-arm-l-b',
+        label: 'Left Back Armhole',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[6],
+        a: { pieceId: backTorso.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: leftSleeve.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: false,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-arm-r-f',
+        label: 'Right Front Armhole',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[7],
+        a: { pieceId: frontTorso.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: rightSleeve.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: false,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-arm-r-b',
+        label: 'Right Back Armhole',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[7],
+        a: { pieceId: backTorso.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        b: { pieceId: rightSleeve.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        reversed: false,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      }
+    ];
+
+    return {
+      version: 1,
+      archetypeId: archetype,
+      pieces: [frontTorso, backTorso, leftSleeve, rightSleeve],
+      sewingLines
+    };
+  }
+
+  // 3. TAILORED PANTS / JOGGERS — True 4-Panel Trouser Draft (Front L/R + Back L/R with J-Crotch Curves!)
+  if (archetype === 'tailored-pants' || archetype === 'joggers') {
+    const isJoggers = archetype === 'joggers';
+    const waistQuarter = (waistCm + easeCm) * 0.25;
+    const hipQuarter = (hipCm + (isJoggers ? 8 : 4) + easeCm) * 0.25;
+    const crotchDrop = 26;
+    const legLen = Math.max(72, 96 + (construction.hemDeltaCm || 0));
+    const hemHalf = isJoggers ? 13 : 18.5;
+    const kneeY = crotchDrop + (legLen - crotchDrop) * 0.45;
+    const frontExt = 4.5;
+    const backExt = 7.8;
+
+    const makeFrontLeg = (id: string, name: string, code: string, boardX: number, isLeft: boolean): Pattern2DPiece => {
+      const sign = isLeft ? 1 : -1;
+      const ox = isLeft ? 4 : hipQuarter + frontExt + 4;
+      const verts = isLeft
+        ? makeVerts([
+            [ox, 0],                                    // 0: Outseam Waist
+            [ox + waistQuarter, 0.8],                   // 1: CF Waist
+            [ox + hipQuarter, crotchDrop * 0.72],       // 2: CF Fly Curve
+            [ox + hipQuarter + frontExt, crotchDrop],   // 3: Crotch Point
+            [ox + hipQuarter * 0.75 + hemHalf * 0.5, legLen], // 4: Inseam Hem
+            [ox + hipQuarter * 0.75 - hemHalf * 0.5, legLen], // 5: Outseam Hem
+            [ox - 1.2, crotchDrop]                      // 6: Outseam Hip
+          ])
+        : makeVerts([
+            [ox - waistQuarter, 0.8],
+            [ox, 0],
+            [ox + 1.2, crotchDrop],
+            [ox - hipQuarter * 0.75 + hemHalf * 0.5, legLen],
+            [ox - hipQuarter * 0.75 - hemHalf * 0.5, legLen],
+            [ox - hipQuarter - frontExt, crotchDrop],
+            [ox - hipQuarter, crotchDrop * 0.72]
+          ]);
+      return {
+        id,
+        name,
+        code,
+        fillHex: '#F7F4EE',
+        boardX,
+        boardY: 10,
+        vertices: verts,
+        edgeCurves: isLeft
+          ? {
+              2: { cpX: ox + hipQuarter + 0.5, cpY: crotchDrop * 0.96 },
+              3: { cpX: ox + hipQuarter * 0.96, cpY: kneeY },
+              6: { cpX: ox - 1.8 * sign, cpY: crotchDrop * 0.52 }
+            }
+          : {
+              0: { cpX: ox - waistQuarter * 0.5, cpY: 0.9 },
+              1: { cpX: ox + 1.8, cpY: crotchDrop * 0.52 },
+              5: { cpX: ox - hipQuarter - 0.5, cpY: crotchDrop * 0.96 }
+            },
+        arrangementZone: isLeft ? 'leg-front-left' : 'leg-front-right',
+        layerIndex: 0,
+        anchorEdgeIndices: [0]
+      };
+    };
+
+    const makeBackLeg = (id: string, name: string, code: string, boardX: number, isLeft: boolean): Pattern2DPiece => {
+      const ox = isLeft ? 4 : hipQuarter + backExt + 4;
+      const verts = isLeft
+        ? makeVerts([
+            [ox, 0.5],
+            [ox + waistQuarter + 1.5, -1.2],
+            [ox + hipQuarter + 1.2, crotchDrop * 0.72],
+            [ox + hipQuarter + backExt, crotchDrop + 0.8],
+            [ox + hipQuarter * 0.75 + (hemHalf + 1.5) * 0.5, legLen],
+            [ox + hipQuarter * 0.75 - (hemHalf + 1.5) * 0.5, legLen],
+            [ox - 1.5, crotchDrop]
+          ])
+        : makeVerts([
+            [ox - waistQuarter - 1.5, -1.2],
+            [ox, 0.5],
+            [ox + 1.5, crotchDrop],
+            [ox - hipQuarter * 0.75 + (hemHalf + 1.5) * 0.5, legLen],
+            [ox - hipQuarter * 0.75 - (hemHalf + 1.5) * 0.5, legLen],
+            [ox - hipQuarter - backExt, crotchDrop + 0.8],
+            [ox - hipQuarter - 1.2, crotchDrop * 0.72]
+          ]);
+      return {
+        id,
+        name,
+        code,
+        fillHex: '#F2EEE6',
+        boardX,
+        boardY: 10,
+        vertices: verts,
+        edgeCurves: isLeft
+          ? {
+              2: { cpX: ox + hipQuarter + 1.5, cpY: crotchDrop * 1.02 },
+              6: { cpX: ox - 2.2, cpY: crotchDrop * 0.5 }
+            }
+          : {
+              1: { cpX: ox + 2.2, cpY: crotchDrop * 0.5 },
+              5: { cpX: ox - hipQuarter - 1.5, cpY: crotchDrop * 1.02 }
+            },
+        arrangementZone: isLeft ? 'leg-back-left' : 'leg-back-right',
+        layerIndex: 0,
+        anchorEdgeIndices: [0]
+      };
+    };
+
+    const frontL = makeFrontLeg('pat-leg-fl', 'Front Left Leg', 'TR-FL', 6, true);
+    const frontR = makeFrontLeg('pat-leg-fr', 'Front Right Leg', 'TR-FR', 42, false);
+    const backL = makeBackLeg('pat-leg-bl', 'Back Left Leg', 'TR-BL', 80, true);
+    const backR = makeBackLeg('pat-leg-br', 'Back Right Leg', 'TR-BR', 120, false);
+
+    const sewingLines: Pattern2DSewingLine[] = [
+      // Center Front Fly & Rise
+      {
+        id: 'sew-cf-rise',
+        label: 'Center Front Fly',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: frontL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: frontR.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-cf-crotch',
+        label: 'Front Crotch Curve',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: frontL.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: frontR.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      // Center Back Seat Curve
+      {
+        id: 'sew-cb-rise',
+        label: 'Center Back Rise',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: backL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: backR.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-cb-crotch',
+        label: 'Back Seat Curve',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: backL.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: backR.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      // Left Leg Inseam & Outseam
+      {
+        id: 'sew-l-inseam',
+        label: 'Left Inseam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: frontL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: backL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: false,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-l-outseam',
+        label: 'Left Outseam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[2],
+        a: { pieceId: frontL.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        b: { pieceId: backL.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        reversed: false,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      // Right Leg Inseam & Outseam
+      {
+        id: 'sew-r-inseam',
+        label: 'Right Inseam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[4],
+        a: { pieceId: frontR.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        b: { pieceId: backR.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        reversed: false,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-r-outseam',
+        label: 'Right Outseam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[5],
+        a: { pieceId: frontR.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: backR.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        reversed: false,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      }
+    ];
+
+    return {
+      version: 1,
+      archetypeId: archetype,
+      pieces: [frontL, frontR, backL, backR],
+      sewingLines
+    };
+  }
+
+  // 4. DEFAULT COUTURE BODICE / DRESS / GOWN / TOP / SUIT — Sculpted Bodice + Skirt Panels!
+  const isCrop = archetype === 'cropped-top' || archetype === 'corset-peplum';
+  const isGown = archetype === 'wrap-gown' || archetype === 'ballgown';
+  const chestHalf = (bustCm * 0.505 + easeCm * 0.35) * 0.5;
+  const waistHalf = (waistCm * 0.505 + easeCm * 0.35) * 0.5;
+  const hipHalf = (hipCm * 0.51 + easeCm * 0.45) * 0.5;
+  const bodiceH = 38;
+  const skirtH = isCrop ? 0 : Math.max(40, (isGown ? 92 : 56) + (construction.hemDeltaCm || 0));
+  const hemHalf = hipHalf * (isGown ? 1.48 * flare : 1.24 * flare);
+  const cxB = chestHalf + 2;
+
+  const frontBodice: Pattern2DPiece = {
+    id: 'pat-bodice-f',
+    name: 'Front Bodice',
+    code: 'BD-F',
+    fillHex: '#F7F4EE',
+    boardX: 10,
+    boardY: 8,
+    vertices: makeVerts([
+      [cxB - chestHalf * 0.44, 0],       // 0: Neck Left
+      [cxB + chestHalf * 0.44, 0],       // 1: Neck Right
+      [cxB + chestHalf * 0.78, 3.0],     // 2: Shoulder Right
+      [cxB + chestHalf, 16.5],           // 3: Armhole Bottom Right
+      [cxB + waistHalf, bodiceH],        // 4: Waist Right
+      [cxB - waistHalf, bodiceH],        // 5: Waist Left
+      [cxB - chestHalf, 16.5],           // 6: Armhole Bottom Left
+      [cxB - chestHalf * 0.78, 3.0]      // 7: Shoulder Left
+    ]),
+    edgeCurves: {
+      0: { cpX: cxB, cpY: 9.5 }, // Sweetheart / scoop front neckline
+      2: { cpX: cxB + chestHalf * 0.76, cpY: 13.5 },
+      3: { cpX: cxB + (chestHalf + waistHalf) * 0.49, cpY: bodiceH * 0.74 },
+      5: { cpX: cxB - (chestHalf + waistHalf) * 0.49, cpY: bodiceH * 0.74 },
+      6: { cpX: cxB - chestHalf * 0.76, cpY: 13.5 }
+    },
+    arrangementZone: 'bodice-front',
+    layerIndex: 0,
+    anchorEdgeIndices: [1, 7]
+  };
+
+  const backBodice: Pattern2DPiece = {
+    id: 'pat-bodice-b',
+    name: 'Back Bodice',
+    code: 'BD-B',
+    fillHex: '#F2EEE6',
+    boardX: Number((10 + cxB * 2 + 10).toFixed(1)),
+    boardY: 8,
+    vertices: makeVerts([
+      [cxB - chestHalf * 0.42, 0],
+      [cxB + chestHalf * 0.42, 0],
+      [cxB + chestHalf * 0.76, 3.0],
+      [cxB + chestHalf * 0.96, 16.5],
+      [cxB + waistHalf * 0.96, bodiceH],
+      [cxB - waistHalf * 0.96, bodiceH],
+      [cxB - chestHalf * 0.96, 16.5],
+      [cxB - chestHalf * 0.76, 3.0]
+    ]),
+    edgeCurves: {
+      0: { cpX: cxB, cpY: 3.5 },
+      2: { cpX: cxB + chestHalf * 0.78, cpY: 13.5 },
+      6: { cpX: cxB - chestHalf * 0.78, cpY: 13.5 }
+    },
+    arrangementZone: 'bodice-back',
+    layerIndex: 0,
+    anchorEdgeIndices: [1, 7]
+  };
+
+  const pieces: Pattern2DPiece[] = [frontBodice, backBodice];
+  const sewingLines: Pattern2DSewingLine[] = [
+    {
+      id: 'sew-bd-sh-r',
+      label: 'Right Shoulder Seam',
+      kind: 'segment',
+      colorHex: CLO_SEWING_PALETTE[1],
+      a: { pieceId: frontBodice.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+      b: { pieceId: backBodice.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+      reversed: true,
+      seamType: 'standard',
+      foldAngleDeg: 180
+    },
+    {
+      id: 'sew-bd-sh-l',
+      label: 'Left Shoulder Seam',
+      kind: 'segment',
+      colorHex: CLO_SEWING_PALETTE[1],
+      a: { pieceId: frontBodice.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+      b: { pieceId: backBodice.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+      reversed: true,
+      seamType: 'standard',
+      foldAngleDeg: 180
+    },
+    {
+      id: 'sew-bd-side-r',
+      label: 'Bodice Right Side',
+      kind: 'segment',
+      colorHex: CLO_SEWING_PALETTE[0],
+      a: { pieceId: frontBodice.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+      b: { pieceId: backBodice.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+      reversed: true,
+      seamType: 'standard',
+      foldAngleDeg: 180
+    },
+    {
+      id: 'sew-bd-side-l',
+      label: 'Bodice Left Side',
+      kind: 'segment',
+      colorHex: CLO_SEWING_PALETTE[2],
+      a: { pieceId: frontBodice.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+      b: { pieceId: backBodice.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+      reversed: true,
+      seamType: 'standard',
+      foldAngleDeg: 180
+    }
+  ];
+
+  if (!isCrop && skirtH > 0) {
+    const cxS = Math.max(waistHalf, hipHalf, hemHalf) + 2;
+    const frontDressSkirt: Pattern2DPiece = {
+      id: 'pat-dress-sk-f',
+      name: 'Front Skirt',
+      code: 'DS-F',
+      fillHex: '#F7F4EE',
+      boardX: 6,
+      boardY: Number((8 + bodiceH + 8).toFixed(1)),
+      vertices: makeVerts([
+        [cxS - waistHalf, 0],
+        [cxS + waistHalf, 0],
+        [cxS + hipHalf, 19],
+        [cxS + hemHalf, skirtH],
+        [cxS - hemHalf, skirtH],
+        [cxS - hipHalf, 19]
+      ]),
+      edgeCurves: {
+        0: { cpX: cxS, cpY: 1.0 },
+        1: { cpX: cxS + hipHalf * 1.03, cpY: 9.5 },
+        3: { cpX: cxS, cpY: skirtH + 2.0 },
+        5: { cpX: cxS - hipHalf * 1.03, cpY: 9.5 }
+      },
+      arrangementZone: 'skirt-front',
+      layerIndex: 0,
+      anchorEdgeIndices: []
+    };
+
+    const backDressSkirt: Pattern2DPiece = {
+      id: 'pat-dress-sk-b',
+      name: 'Back Skirt',
+      code: 'DS-B',
+      fillHex: '#F2EEE6',
+      boardX: Number((6 + cxS * 2 + 8).toFixed(1)),
+      boardY: Number((8 + bodiceH + 8).toFixed(1)),
+      vertices: makeVerts([
+        [cxS - waistHalf * 0.96, 0],
+        [cxS + waistHalf * 0.96, 0],
+        [cxS + hipHalf * 0.96, 19],
+        [cxS + hemHalf * 0.98, skirtH],
+        [cxS - hemHalf * 0.98, skirtH],
+        [cxS - hipHalf * 0.96, 19]
+      ]),
+      edgeCurves: {
+        0: { cpX: cxS, cpY: 1.0 },
+        1: { cpX: cxS + hipHalf * 1.0, cpY: 9.5 },
+        3: { cpX: cxS, cpY: skirtH + 2.0 },
+        5: { cpX: cxS - hipHalf * 1.0, cpY: 9.5 }
+      },
+      arrangementZone: 'skirt-back',
+      layerIndex: 0,
+      anchorEdgeIndices: []
+    };
+
+    pieces.push(frontDressSkirt, backDressSkirt);
+    sewingLines.push(
+      {
+        id: 'sew-waist-f',
+        label: 'Front Waist Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[4],
+        a: { pieceId: frontBodice.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        b: { pieceId: frontDressSkirt.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-waist-b',
+        label: 'Back Waist Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[5],
+        a: { pieceId: backBodice.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        b: { pieceId: backDressSkirt.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-sk-side-r-hi',
+        label: 'Skirt Right Hip',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[6],
+        a: { pieceId: frontDressSkirt.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: backDressSkirt.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-sk-side-r-lo',
+        label: 'Skirt Right Side',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[6],
+        a: { pieceId: frontDressSkirt.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: backDressSkirt.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-sk-side-l-hi',
+        label: 'Skirt Left Hip',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[7],
+        a: { pieceId: frontDressSkirt.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        b: { pieceId: backDressSkirt.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      {
+        id: 'sew-sk-side-l-lo',
+        label: 'Skirt Left Side',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[7],
+        a: { pieceId: frontDressSkirt.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        b: { pieceId: backDressSkirt.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      }
+    );
+  }
+
+  return {
+    version: 1,
+    archetypeId: archetype,
+    pieces,
+    sewingLines
+  };
+}

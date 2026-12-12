@@ -14,7 +14,7 @@ import { SimulationSceneTree } from './SimulationSceneTree';
 import { SimulationTransportHud } from './SimulationTransportHud';
 import { CloStudioToolRail } from './CloStudioToolRail';
 import { CloFitMapLegend, CloStudioBottomDock } from './CloStudioBottomDock';
-import { CloPatternMiniMap } from './CloPatternMiniMap';
+import { Clo2DPatternEditor } from './Clo2DPatternEditor';
 import { FitBenchmarksDrawer } from './FitBenchmarksDrawer';
 import { SimulationSettingsModal } from './SimulationSettingsModal';
 
@@ -208,7 +208,8 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           (target.tagName === 'INPUT' ||
             target.tagName === 'TEXTAREA' ||
             target.tagName === 'SELECT' ||
-            target.isContentEditable)
+            target.isContentEditable ||
+            Boolean(target.closest('[data-testid="clo-2d-pattern-editor"]')))
         ) {
           return;
         }
@@ -988,9 +989,6 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
 
           {!compactSplitMode && <CloStudioToolRail />}
 
-          {/* Floating Synchronized 2D Pattern & Color-Coded Sewing Mini-Map */}
-          {!compactSplitMode && <CloPatternMiniMap />}
-
           {/* Floating Live 3D Tape Measure Readout Chips (positioned clear of 2-col rail) */}
           {sim.tapeMeasures.length > 0 && (
             <div
@@ -1082,6 +1080,9 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
             </div>
           )}
         </div>
+
+        {/* CLO3D Side-by-Side 2D Pattern Creation, Selection & Sewing Editor */}
+        {!compactSplitMode && sim.showPatternMiniMap && <Clo2DPatternEditor />}
 
         <FitBenchmarksDrawer />
         <SimulationSettingsModal />

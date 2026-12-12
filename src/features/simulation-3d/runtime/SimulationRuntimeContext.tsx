@@ -112,6 +112,31 @@ import {
   type BakePlaybackSpeed,
   type BakeSettings
 } from './cloth-bake-cache';
+import { isArticulatedArchetype } from '../worker/garment-topology-builder';
+import {
+  buildTailored2DPatternDocument,
+  type Pattern2DDocument,
+  type Pattern2DSelection,
+  type Pattern2DToolId
+} from './pattern-2d-cad-engine';
+import type { GarmentArchetypeId } from '../ports/simulation-ports';
+
+function resolveEffectivePatternArchetype(
+  constructionArchetype: GarmentArchetypeId,
+  garmentCategory: string,
+  silhouette: string
+): Exclude<GarmentArchetypeId, 'auto'> {
+  if (constructionArchetype && constructionArchetype !== 'auto') return constructionArchetype;
+  const cat = garmentCategory.toLowerCase();
+  const sil = silhouette.toLowerCase();
+  if (cat.includes('pant') || cat.includes('trouser')) return 'tailored-pants';
+  if (cat.includes('dress') || sil.includes('dress')) return 'atelier-dress';
+  if (cat.includes('jacket') || cat.includes('suit')) return 'tailored-suit';
+  if (cat.includes('shirt') || cat.includes('top') || cat.includes('blouse')) return 'crew-tshirt';
+  if (sil.includes('pencil')) return 'pencil-skirt';
+  if (sil.includes('pleat')) return 'knife-pleat';
+  return 'midi-skirt';
+}
 
 export type SimulationSettingsTab = 'performance' | 'solver' | 'collision' | 'viewport';
 
@@ -234,6 +259,13 @@ export interface SimulationRuntimeContextValue {
   readonly bakePlaybackPlaying: boolean;
   readonly bakePlaybackSpeed: BakePlaybackSpeed;
   readonly bakePlaybackLoop: boolean;
+
+  // CLO3D Interactive 2D Pattern CAD & Sewing Studio
+  readonly pattern2DDocument: Pattern2DDocument;
+  readonly pattern2DTool: Pattern2DToolId;
+  readonly pattern2DSelection: Pattern2DSelection;
+  readonly pattern2DAutoSync: boolean;
+  readonly pattern2DCustomEdited: boolean;
 
   readonly togglePlayPause: () => void;
   readonly setIsRunning: (running: boolean) => void;
@@ -385,6 +417,15 @@ export interface SimulationRuntimeContextValue {
   readonly setBakePlaybackSpeed: (speed: BakePlaybackSpeed) => void;
   readonly toggleBakePlaybackLoop: () => void;
   readonly downloadBakedMdd: () => void;
+  readonly setPattern2DTool: (tool: Pattern2DToolId) => void;
+  readonly setPattern2DSelection: (sel: Pattern2DSelection) => void;
+  readonly setPattern2DAutoSync: (enabled: boolean) => void;
+  readonly updatePattern2DDocument: (
+    updater: (prev: Pattern2DDocument) => Pattern2DDocument,
+    options?: { readonly immediateSync?: boolean }
+  ) => void;
+  readonly syncPattern2DTo3D: (explode?: boolean) => Promise<void>;
+  readonly resetPattern2DFromArchetype: () => void;
   readonly attachRenderer: (renderer: RendererPort | null) => void;
   readonly setRendererCapabilities: (report: RendererCapabilityReport) => void;
 }
@@ -716,6 +757,74 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     : 'none';
   const hasActiveProposalInAtelier = Boolean(proposalSummary?.summary.hasActiveProposal);
 
+  // CLO3D Interactive 2D Pattern & Sewing Document state
+  const resolvedPatternArchetype = useMemo<Exclude<GarmentArchetypeId, 'auto'>>(
+    () =>
+      resolveEffectivePatternArchetype(
+        construction.archetype,
+        currentSpec.garmentCategory,
+        currentSpec.silhouette
+      ),
+    [construction.archetype, currentSpec.garmentCategory, currentSpec.silhouette]
+  );
+
+  const [pattern2DDocument, setPattern2DDocumentState] = useState<Pattern2DDocument>(() =>
+    buildTailored2DPatternDocument(
+      resolveEffectivePatternArchetype(
+        construction.archetype,
+        currentSpec.garmentCategory,
+        currentSpec.silhouette
+      ),
+      effectiveMeasurements,
+      construction
+    )
+  );
+  const pattern2DDocumentRef = useRef<Pattern2DDocument>(pattern2DDocument);
+  pattern2DDocumentRef.current = pattern2DDocument;
+  const [pattern2DTool, setPattern2DTool] = useState<Pattern2DToolId>('select-face');
+  const [pattern2DSelection, setPattern2DSelection] = useState<Pattern2DSelection>({ kind: 'none' });
+  const [pattern2DAutoSync, setPattern2DAutoSync] = useState<boolean>(true);
+  const pattern2DAutoSyncRef = useRef<boolean>(pattern2DAutoSync);
+  pattern2DAutoSyncRef.current = pattern2DAutoSync;
+  const [pattern2DCustomEdited, setPattern2DCustomEdited] = useState<boolean>(false);
+  const pattern2DCustomEditedRef = useRef<boolean>(pattern2DCustomEdited);
+  pattern2DCustomEditedRef.current = pattern2DCustomEdited;
+  const pattern2DSyncTimerRef = useRef<number | null>(null);
+  const lastPatternAutoSeedKeyRef = useRef<string>(
+    `${resolvedPatternArchetype}|${currentMeasSig}|${constructionGeoSig}`
+  );
+
+  useEffect(() => {
+    const seedKey = `${resolvedPatternArchetype}|${currentMeasSig}|${constructionGeoSig}`;
+    if (seedKey === lastPatternAutoSeedKeyRef.current) return;
+    lastPatternAutoSeedKeyRef.current = seedKey;
+    const freshDoc = buildTailored2DPatternDocument(
+      resolvedPatternArchetype,
+      effectiveMeasurements,
+      construction
+    );
+    pattern2DDocumentRef.current = freshDoc;
+    pattern2DCustomEditedRef.current = false;
+    setPattern2DDocumentState(freshDoc);
+    setPattern2DCustomEdited(false);
+    setPattern2DSelection({ kind: 'none' });
+  }, [
+    resolvedPatternArchetype,
+    currentMeasSig,
+    constructionGeoSig,
+    effectiveMeasurements,
+    construction
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (pattern2DSyncTimerRef.current !== null) {
+        window.clearTimeout(pattern2DSyncTimerRef.current);
+        pattern2DSyncTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const proposalProvenance = useMemo<ProposalMeshProvenance>(() => {
     const staleReasons: string[] = [];
     if (meshSource === 'proposal-preview' && previewSnapshotOrigin) {
@@ -777,6 +886,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     activeRevisionRef.current = revId;
     stepInFlightRef.current = false;
 
+    const usePattern2DForMesh =
+      pattern2DCustomEditedRef.current ||
+      (!isArticulatedArchetype(resolvedPatternArchetype) && !construction.modularDesign?.enabled);
+
     const config: SimulationConfig = {
       revisionId: revId,
       garmentCategory: currentSpec.garmentCategory,
@@ -800,7 +913,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       wind,
       strengthenActive,
       frozenActive,
-      arrangedExploded
+      arrangedExploded,
+      pattern2DDocument: usePattern2DForMesh ? pattern2DDocumentRef.current : null
     };
 
     const initialFrame = await solver.initialize(config, pins);
@@ -1592,6 +1706,149 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setIsRunning(true);
     }
   }, [arrangedExploded, selectedFabric, setIsRunning]);
+
+  const applyPattern2DDocumentToSolver = useCallback(
+    async (doc: Pattern2DDocument, explode?: boolean) => {
+      const solver = solverRef.current;
+      if (!solver) return;
+      if (bakeStatusRef.current !== 'idle') {
+        clearBakeCacheInternal(false);
+      }
+      const nextExploded = explode !== undefined ? explode : arrangedExploded;
+      if (explode !== undefined && explode !== arrangedExploded) {
+        setArrangedExploded(explode);
+      }
+      if (explode) {
+        setIsRunning(false);
+        setSceneVisibility(prev => {
+          const updated = { ...prev, showArrangementPoints: true };
+          rendererRef.current?.setSceneVisibility(updated);
+          return updated;
+        });
+      }
+
+      const frame = await solver.setPattern2DDocument(doc, nextExploded);
+      if (!frame) return;
+
+      let readyFrame = frame;
+      if (readyFrame.indices) {
+        activeIndicesRef.current = readyFrame.indices;
+      }
+      if (readyFrame.outwardDirs) {
+        activeOutwardDirsRef.current = readyFrame.outwardDirs;
+      }
+      lastCorrectedPositionsRef.current = null;
+
+      const renderer = rendererRef.current;
+      if (renderer && riggedAvatarPresetRef.current !== 'dress-form' && !nextExploded) {
+        const skelFrame = renderer.getSkeletonColliderFrame(
+          readyFrame.positions,
+          activeOutwardDirsRef.current
+        );
+        if (skelFrame) {
+          solver.setSkeletonColliders(skelFrame);
+          const settled = await solver.runAutoFitSettle(4);
+          if (settled) {
+            readyFrame = {
+              ...readyFrame,
+              ...settled,
+              indices: readyFrame.indices,
+              uvs: readyFrame.uvs,
+              seamEdges: readyFrame.seamEdges,
+              sewingThreadEdges: readyFrame.sewingThreadEdges,
+              panels: readyFrame.panels,
+              outwardDirs: readyFrame.outwardDirs
+            };
+          }
+        }
+        const nProj = renderer.projectClothOutsideAvatarSurface(
+          readyFrame.positions,
+          collisionClearanceMRef.current,
+          activeIndicesRef.current,
+          activeOutwardDirsRef.current
+        );
+        if (nProj > 0) {
+          lastCorrectedPositionsRef.current = new Float32Array(readyFrame.positions);
+        }
+      }
+
+      latestPositionsRef.current = readyFrame.positions;
+      setLatestFrame(readyFrame);
+      setMetrics(readyFrame.metrics);
+      if (readyFrame.panels) {
+        setPanels(readyFrame.panels);
+      }
+      if (renderer) {
+        renderer.updateGarmentMesh(readyFrame, selectedFabricRef.current, {
+          ...appearanceRef.current,
+          arrangedExploded: nextExploded
+        });
+      }
+    },
+    [arrangedExploded, clearBakeCacheInternal, setIsRunning, setLatestFrame]
+  );
+
+  const syncPattern2DTo3D = useCallback(
+    async (explode?: boolean) => {
+      if (pattern2DSyncTimerRef.current !== null) {
+        window.clearTimeout(pattern2DSyncTimerRef.current);
+        pattern2DSyncTimerRef.current = null;
+      }
+      pattern2DCustomEditedRef.current = true;
+      setPattern2DCustomEdited(true);
+      await applyPattern2DDocumentToSolver(pattern2DDocumentRef.current, explode);
+    },
+    [applyPattern2DDocumentToSolver]
+  );
+
+  const updatePattern2DDocument = useCallback(
+    (
+      updater: (prev: Pattern2DDocument) => Pattern2DDocument,
+      options?: { readonly immediateSync?: boolean }
+    ) => {
+      const next = updater(pattern2DDocumentRef.current);
+      if (next === pattern2DDocumentRef.current) return;
+      pattern2DDocumentRef.current = next;
+      pattern2DCustomEditedRef.current = true;
+      setPattern2DDocumentState(next);
+      setPattern2DCustomEdited(true);
+
+      if (pattern2DAutoSyncRef.current || options?.immediateSync) {
+        if (pattern2DSyncTimerRef.current !== null) {
+          window.clearTimeout(pattern2DSyncTimerRef.current);
+          pattern2DSyncTimerRef.current = null;
+        }
+        if (options?.immediateSync) {
+          void applyPattern2DDocumentToSolver(next);
+        } else {
+          pattern2DSyncTimerRef.current = window.setTimeout(() => {
+            pattern2DSyncTimerRef.current = null;
+            void applyPattern2DDocumentToSolver(pattern2DDocumentRef.current);
+          }, 95);
+        }
+      }
+    },
+    [applyPattern2DDocumentToSolver]
+  );
+
+  const resetPattern2DFromArchetype = useCallback(() => {
+    const freshDoc = buildTailored2DPatternDocument(
+      resolvedPatternArchetype,
+      effectiveMeasurements,
+      construction
+    );
+    pattern2DDocumentRef.current = freshDoc;
+    pattern2DCustomEditedRef.current = false;
+    setPattern2DDocumentState(freshDoc);
+    setPattern2DCustomEdited(false);
+    setPattern2DSelection({ kind: 'none' });
+    void applyPattern2DDocumentToSolver(freshDoc, false);
+  }, [
+    resolvedPatternArchetype,
+    effectiveMeasurements,
+    construction,
+    applyPattern2DDocumentToSolver
+  ]);
 
   const toggleWalkCycle = useCallback(() => {
     setWalkCycleActive(prev => {
@@ -2898,6 +3155,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       walkCycleActive,
       arrangedExploded,
       showPatternMiniMap,
+      pattern2DDocument,
+      pattern2DTool,
+      pattern2DSelection,
+      pattern2DAutoSync,
+      pattern2DCustomEdited,
       selectedFabricId,
       selectedFabric,
       fabricCatalog: ENHANCED_PRESET_FABRICS,
@@ -3123,6 +3385,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setBakePlaybackSpeed,
       toggleBakePlaybackLoop,
       downloadBakedMdd,
+      setPattern2DTool,
+      setPattern2DSelection,
+      setPattern2DAutoSync,
+      updatePattern2DDocument,
+      syncPattern2DTo3D,
+      resetPattern2DFromArchetype,
       attachRenderer,
       setRendererCapabilities: setCapabilities
     }),
@@ -3136,6 +3404,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       walkCycleActive,
       arrangedExploded,
       showPatternMiniMap,
+      pattern2DDocument,
+      pattern2DTool,
+      pattern2DSelection,
+      pattern2DAutoSync,
+      pattern2DCustomEdited,
       selectedFabricId,
       selectedFabric,
       physicsOverride,
@@ -3332,6 +3605,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setBakePlaybackSpeed,
       toggleBakePlaybackLoop,
       downloadBakedMdd,
+      updatePattern2DDocument,
+      syncPattern2DTo3D,
+      resetPattern2DFromArchetype,
       attachRenderer
     ]
   );

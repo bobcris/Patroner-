@@ -2074,7 +2074,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
 
       {/* Compact Always-Available Bottom Dock Bar */}
       <div
-        className={`pointer-events-auto flex items-center gap-1 rounded-sm border shadow-sm px-1.5 py-1 ${shellCls}`}
+        className={`pointer-events-auto flex items-center gap-1 max-w-[calc(100%-16px)] overflow-x-auto rounded-sm border shadow-sm px-1.5 py-1 ${shellCls}`}
       >
         {tabs.map(({ id, label, Icon }) => {
           const active = expanded && activeTab === id;
@@ -2084,8 +2084,10 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
               type="button"
               data-testid={`sim3d-dock-tab-${id}`}
               aria-expanded={active}
+              aria-label={label}
+              title={label}
               onClick={() => openTab(id)}
-              className={`h-7 px-2.5 rounded-xs text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+              className={`h-7 ${sim.showPatternMiniMap ? 'px-2' : 'px-2.5'} rounded-xs text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                 active
                   ? 'bg-[#C2593F] text-white'
                   : isDarkStage
@@ -2094,41 +2096,45 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
-              <span>{label}</span>
+              {!sim.showPatternMiniMap && <span>{label}</span>}
             </button>
           );
         })}
 
-        <div
-          className={`h-4 w-px mx-1 ${isDarkStage ? 'bg-neutral-700' : 'bg-neutral-200'}`}
-          aria-hidden="true"
-        />
+        {!sim.showPatternMiniMap && (
+          <>
+            <div
+              className={`h-4 w-px mx-1 shrink-0 ${isDarkStage ? 'bg-neutral-700' : 'bg-neutral-200'}`}
+              aria-hidden="true"
+            />
 
-        {/* Compact Camera Presets */}
-        <div role="group" aria-label="Camera View Presets" className="hidden md:flex items-center gap-0.5">
-          {CAMERA_PRESETS.map(preset => (
-            <button
-              key={preset.id}
-              type="button"
-              data-testid={`sim3d-cam-${preset.id}`}
-              onClick={() => sim.setCameraPreset(preset.id)}
-              className={`h-6 px-1.5 rounded-xs text-[10px] font-mono cursor-pointer ${
-                isDarkStage
-                  ? 'text-neutral-400 hover:bg-neutral-800 hover:text-white'
-                  : 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950'
-              }`}
-            >
-              {preset.label}
-            </button>
-          ))}
-        </div>
+            {/* Compact Camera Presets */}
+            <div role="group" aria-label="Camera View Presets" className="hidden md:flex items-center gap-0.5 shrink-0">
+              {CAMERA_PRESETS.map(preset => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  data-testid={`sim3d-cam-${preset.id}`}
+                  onClick={() => sim.setCameraPreset(preset.id)}
+                  className={`h-6 px-1.5 rounded-xs text-[10px] font-mono cursor-pointer ${
+                    isDarkStage
+                      ? 'text-neutral-400 hover:bg-neutral-800 hover:text-white'
+                      : 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
 
         <button
           type="button"
           data-testid="sim3d-dock-collapse-btn"
           aria-label={expanded ? 'Collapse studio dock' : 'Expand studio dock'}
           onClick={() => setExpanded(prev => !prev)}
-          className={`h-7 w-7 rounded-xs flex items-center justify-center cursor-pointer ${
+          className={`h-7 w-7 rounded-xs flex items-center justify-center cursor-pointer shrink-0 ${
             isDarkStage ? 'hover:bg-neutral-800' : 'hover:bg-neutral-100'
           }`}
         >
