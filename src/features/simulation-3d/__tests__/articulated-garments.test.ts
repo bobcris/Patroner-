@@ -33,6 +33,7 @@ function buildSyntheticAvatarProfile(): AvatarBodyProfile {
     }
   }
   return {
+    avatarKey: 'test-avatar',
     yMin,
     yMax,
     sliceCount,
@@ -44,6 +45,7 @@ function buildSyntheticAvatarProfile(): AvatarBodyProfile {
     bustY: 1.24,
     waistY: 1.04,
     hipY: 0.86,
+    crotchY: 0.77,
     kneeY: 0.49,
     ankleY: 0.09,
     shoulderHalfWidthM: 0.175,
@@ -68,15 +70,21 @@ function makeConfig(archetype: GarmentArchetypeId): SimulationConfig {
     revisionId: 1,
     garmentCategory: 'dress',
     silhouette: 'tailored',
-    poseId: 'A_POSE',
+    poseId: 'TAILORED_STAND',
     fabric: ENHANCED_PRESET_FABRICS[0],
     measurements: {
+      unit: 'cm',
       bust: 90,
       waist: 70,
+      highHip: 86,
       lowHip: 96,
+      waistToHip: 21,
       skirtLength: 64
     },
     meshSource: 'baseline',
+    pieces: [],
+    gravityY: -9.81,
+    substeps: 6,
     construction: {
       ...DEFAULT_GARMENT_CONSTRUCTION,
       archetype
@@ -102,13 +110,13 @@ function makeWalkSkeletonFrame(phaseRad: number): SkeletonColliderFrame {
     hipsYawRad: Math.sin(phaseRad) * 0.06,
     pelvisCenter: [0, 0.9 + bounceY, 0],
     chestCenter: [0, 1.24 + bounceY, 0],
-    hipsAnchor: {
+    waistAnchor: {
       restPos: [0, 0.9, 0],
       restQuat: idQ,
       livePos: [0, 0.9 + bounceY, 0],
       liveQuat: idQ
     },
-    chestAnchor: {
+    bustAnchor: {
       restPos: [0, 1.24, 0],
       restQuat: idQ,
       livePos: [0, 1.24 + bounceY, 0],
@@ -173,13 +181,13 @@ function makeWalkSkeletonFrame(phaseRad: number): SkeletonColliderFrame {
 
 test('All 5 articulated garments build valid multi-part meshes with distinct legs/sleeves and zero NaN', () => {
   const profile = buildSyntheticAvatarProfile();
-  const archetypes: readonly GarmentArchetypeId[] = [
+  const archetypes = [
     'tailored-pants',
     'joggers',
     'crew-tshirt',
     'sweatshirt',
     'tailored-suit'
-  ];
+  ] as const;
 
   for (const arch of archetypes) {
     assert.equal(isArticulatedArchetype(arch), true);
@@ -187,7 +195,7 @@ test('All 5 articulated garments build valid multi-part meshes with distinct leg
     kernel.setAvatarBodyProfile(profile);
     const frame = kernel.initialize(makeConfig(arch), []);
     assert.ok(frame.positions.length > 300, `Expected non-trivial mesh for ${arch}`);
-    assert.ok(frame.indices.length > 300, `Expected triangles for ${arch}`);
+    assert.ok(frame.indices && frame.indices.length > 300, `Expected triangles for ${arch}`);
     for (let i = 0; i < frame.positions.length; i++) {
       assert.ok(Number.isFinite(frame.positions[i]), `Non-finite vertex in ${arch}`);
     }
@@ -263,18 +271,23 @@ test('Touching cloth vertices stay thin (~2.5mm) and stick to moving 3D avatar s
   const y0 = init.positions[targetIdx * 3 + 1];
   const z0 = init.positions[targetIdx * 3 + 2];
 
-  // Build stride-9 surface contact placing skin right at the vertex with 3D motion (+X, +Y, 0)
+  // Build stride-9 surface contacts across all front-chest vertices touching skin with 3D motion (+X, +Y, 0)
   const contacts = new Float32Array(nVerts * 9);
-  const o = targetIdx * 9;
-  contacts[o] = x0;
-  contacts[o + 1] = y0;
-  contacts[o + 2] = z0; // touching right at skin plane
-  contacts[o + 3] = 0;
-  contacts[o + 4] = 0;
-  contacts[o + 5] = 1; // +Z outward normal
-  contacts[o + 6] = 0.008; // +8mm X skin motion
-  contacts[o + 7] = 0.006; // +6mm Y upward skin motion
-  contacts[o + 8] = 0;
+  for (let i = 0; i < nVerts; i++) {
+    const z = init.positions[i * 3 + 2];
+    if (z > 0.05) {
+      const o = i * 9;
+      contacts[o] = init.positions[i * 3];
+      contacts[o + 1] = init.positions[i * 3 + 1];
+      contacts[o + 2] = z; // touching right at skin plane
+      contacts[o + 3] = 0;
+      contacts[o + 4] = 0;
+      contacts[o + 5] = 1; // +Z outward normal
+      contacts[o + 6] = 0.008; // +8mm X skin motion
+      contacts[o + 7] = 0.006; // +6mm Y upward skin motion
+      contacts[o + 8] = 0;
+    }
+  }
 
   kernel.setSkeletonColliders({
     hipsDelta: [0, 0, 0],

@@ -112,6 +112,9 @@ export interface CalibratedCapsuleSpec {
   readonly backOffsetM?: number;
   readonly yOffsetM?: number;
   readonly anchorBone?: string;
+  /** Exact morphed-mesh perpendicular offset in boneA/boneB local orientation space (meters) */
+  readonly localOffsetA?: readonly [number, number, number];
+  readonly localOffsetB?: readonly [number, number, number];
 }
 
 const _segA = new THREE.Vector3();
@@ -904,10 +907,10 @@ export class AvatarSurfaceBVH {
       { boneA: 'LeftLeg', boneB: 'LeftFoot', kind: 'leg', side: 'left', minA: 0.060, maxA: 0.080, fbA: 0.068, minB: 0.042, maxB: 0.058, fbB: 0.048 },
       { boneA: 'RightLeg', boneB: 'RightFoot', kind: 'leg', side: 'right', minA: 0.060, maxA: 0.080, fbA: 0.068, minB: 0.042, maxB: 0.058, fbB: 0.048 },
       // Upper Arms & Forearms (tagged kind: 'arm' & side: 'left'|'right' — ONLY collide with sleeve/cape vertices, NEVER snag skirts or pants!)
-      { boneA: 'LeftArm', boneB: 'LeftForeArm', kind: 'arm', side: 'left', minA: 0.042, maxA: 0.058, fbA: 0.048, minB: 0.036, maxB: 0.050, fbB: 0.042 },
-      { boneA: 'RightArm', boneB: 'RightForeArm', kind: 'arm', side: 'right', minA: 0.042, maxA: 0.058, fbA: 0.048, minB: 0.036, maxB: 0.050, fbB: 0.042 },
-      { boneA: 'LeftForeArm', boneB: 'LeftHand', kind: 'arm', side: 'left', minA: 0.036, maxA: 0.048, fbA: 0.041, minB: 0.026, maxB: 0.036, fbB: 0.030 },
-      { boneA: 'RightForeArm', boneB: 'RightHand', kind: 'arm', side: 'right', minA: 0.036, maxA: 0.048, fbA: 0.041, minB: 0.026, maxB: 0.036, fbB: 0.030 }
+      { boneA: 'LeftArm', boneB: 'LeftForeArm', kind: 'arm', side: 'left', minA: 0.034, maxA: 0.048, fbA: 0.040, minB: 0.028, maxB: 0.042, fbB: 0.034 },
+      { boneA: 'RightArm', boneB: 'RightForeArm', kind: 'arm', side: 'right', minA: 0.034, maxA: 0.048, fbA: 0.040, minB: 0.028, maxB: 0.042, fbB: 0.034 },
+      { boneA: 'LeftForeArm', boneB: 'LeftHand', kind: 'arm', side: 'left', minA: 0.028, maxA: 0.040, fbA: 0.033, minB: 0.021, maxB: 0.031, fbB: 0.025 },
+      { boneA: 'RightForeArm', boneB: 'RightHand', kind: 'arm', side: 'right', minA: 0.028, maxA: 0.040, fbA: 0.033, minB: 0.021, maxB: 0.031, fbB: 0.025 }
     ];
 
     for (const p of basePairs) {
@@ -1014,11 +1017,19 @@ export class AvatarSurfaceBVH {
     const sinYaw = Math.sin(hipsYawRad);
 
     for (let i = 0; i < nVerts; i++) {
-      // Skip sleeve vertices marked with zero-length outwardDirs sentinel (handled cleanly by side-masked arm capsules)
+      // outwardDirs length encoding:
+      //   len < 0.2 (lenSq < 0.04)  -> Sleeves (skip body BVH completely; collided via side-masked arm capsules)
+      //   0.2 <= len < 0.74 (lenSq < 0.55) -> Bifurcated trouser leg tube (same-side hits only, NO skirt cross-raycast)
+      //   len >= 0.74 -> Torso / pelvis / skirt / dress
+      let isLegTube = false;
+      let rawOx = 0;
+      let rawOz = 1;
       if (hasOutDirs && outwardDirs) {
-        const oxS = outwardDirs[i * 2];
-        const ozS = outwardDirs[i * 2 + 1];
-        if (oxS * oxS + ozS * ozS < 0.04) continue;
+        rawOx = outwardDirs[i * 2];
+        rawOz = outwardDirs[i * 2 + 1];
+        const outLenSq = rawOx * rawOx + rawOz * rawOz;
+        if (outLenSq < 0.04) continue;
+        isLegTube = outLenSq < 0.55;
       }
       const i3 = i * 3;
       const vx = clothPositions[i3];
@@ -1029,10 +1040,16 @@ export class AvatarSurfaceBVH {
       const hit = this.bvh.closestPointToPoint(_pt, _hitTarget, 0, searchRadiusM);
       if (!hit || hit.faceIndex < 0) continue;
 
+      const localVx = (vx - this.bodyCenterX) * cosYaw - (vz - this.bodyCenterZ) * sinYaw;
+      const localHitX = (hit.point.x - this.bodyCenterX) * cosYaw - (hit.point.z - this.bodyCenterZ) * sinYaw;
+
+      // Bifurcated trouser legs MUST NEVER collide with skin triangles on the opposite leg!
+      if (isLegTube && Math.abs(localVx) > 0.012 && localVx * localHitX < -0.0002) {
+        continue;
+      }
+
       // Fallback lateral arm filter ONLY when mesh had no skin-weight mask
       if (!this.hasSkinWeightMask) {
-        const localVx = (vx - this.bodyCenterX) * cosYaw - (vz - this.bodyCenterZ) * sinYaw;
-        const localHitX = (hit.point.x - this.bodyCenterX) * cosYaw - (hit.point.z - this.bodyCenterZ) * sinYaw;
         const hitLatX = Math.abs(localHitX);
         if (vy > this.waistY + 0.04) {
           if (Math.abs(localVx) < this.bustArmpitHalfX + 0.045 && hitLatX > this.bustArmpitHalfX) {
@@ -1066,30 +1083,33 @@ export class AvatarSurfaceBVH {
       let outX = 0;
       let outZ = 1;
       if (hasOutDirs && outwardDirs) {
-        const ox = outwardDirs[i * 2];
-        const oz = outwardDirs[i * 2 + 1];
+        const invOutLen = isLegTube ? 2.0 : 1.0;
+        const ox = rawOx * invOutLen;
+        const oz = rawOz * invOutLen;
         outX = ox * cosYaw + oz * sinYaw;
         outZ = -ox * sinYaw + oz * cosYaw;
       }
 
-      // Guard against internal recessed joint faces pointing inward toward body spine
-      const radX = hit.point.x - this.bodyCenterX;
-      const radZ = hit.point.z - this.bodyCenterZ;
-      const radLen = Math.hypot(radX, radZ);
-      if (vy > this.pelvisY - 0.14 && radLen > 0.03 && radLen < this.maxCoreTorsoRadius) {
-        const rdx = radX / radLen;
-        const rdz = radZ / radLen;
-        if (_faceN.x * rdx + _faceN.z * rdz < -0.35) {
-          _faceN.set(rdx, _faceN.y * 0.25, rdz).normalize();
+      // Guard against internal recessed joint faces pointing inward toward body spine (skirts/torso ONLY;
+      // inner-thigh leg triangles legitimately point inward toward the thigh gap!)
+      if (!isLegTube) {
+        const radX = hit.point.x - this.bodyCenterX;
+        const radZ = hit.point.z - this.bodyCenterZ;
+        const radLen = Math.hypot(radX, radZ);
+        if (vy > this.pelvisY - 0.14 && radLen > 0.03 && radLen < this.maxCoreTorsoRadius) {
+          const rdx = radX / radLen;
+          const rdz = radZ / radLen;
+          if (_faceN.x * rdx + _faceN.z * rdz < -0.35) {
+            _faceN.set(rdx, _faceN.y * 0.25, rdz).normalize();
+          }
         }
       }
 
-      // Side-aware limb guard: in the thigh/knee zone, if closest leg triangle
-      // faces OPPOSITE to the cloth panel's anatomical side, raycast to the true EXTERIOR skin exit!
+      // Side-aware limb guard for single-tube skirts/dresses ONLY (never run on bifurcated trouser leg tubes!)
       let hitX = hit.point.x;
       let hitY = hit.point.y;
       let hitZ = hit.point.z;
-      if (hasOutDirs && vy < this.pelvisY + 0.02 && _faceN.x * outX + _faceN.z * outZ < -0.08) {
+      if (!isLegTube && hasOutDirs && vy < this.pelvisY + 0.02 && _faceN.x * outX + _faceN.z * outZ < -0.08) {
         const exitPt = this.findOutwardLimbExitPoint(vx, vy, vz, outX, outZ, cosYaw, sinYaw);
         if (exitPt) {
           hitX = exitPt.x;
@@ -1232,7 +1252,8 @@ export class AvatarSurfaceBVH {
     const resolveNormalForHit = (
       faceIndex: number,
       hitPoint: THREE.Vector3,
-      queryY: number
+      queryY: number,
+      allowTorsoRadialOverride = true
     ): boolean => {
       const f3 = faceIndex * 3;
       const ia = indexArr ? indexArr[f3] : f3;
@@ -1254,25 +1275,32 @@ export class AvatarSurfaceBVH {
       if (nLen < 1e-8) return false;
       _faceN.multiplyScalar(1 / nLen);
 
-      const radX = hitPoint.x - this.bodyCenterX;
-      const radZ = hitPoint.z - this.bodyCenterZ;
-      const radLen = Math.hypot(radX, radZ);
-      if (queryY > this.pelvisY - 0.14 && radLen > 0.03 && radLen < this.maxCoreTorsoRadius) {
-        const rdx = radX / radLen;
-        const rdz = radZ / radLen;
-        if (_faceN.x * rdx + _faceN.z * rdz < -0.35) {
-          _faceN.set(rdx, _faceN.y * 0.25, rdz).normalize();
+      if (allowTorsoRadialOverride) {
+        const radX = hitPoint.x - this.bodyCenterX;
+        const radZ = hitPoint.z - this.bodyCenterZ;
+        const radLen = Math.hypot(radX, radZ);
+        if (queryY > this.pelvisY - 0.14 && radLen > 0.03 && radLen < this.maxCoreTorsoRadius) {
+          const rdx = radX / radLen;
+          const rdz = radZ / radLen;
+          if (_faceN.x * rdx + _faceN.z * rdz < -0.35) {
+            _faceN.set(rdx, _faceN.y * 0.25, rdz).normalize();
+          }
         }
       }
       return true;
     };
 
     const projectSingleVertex = (i: number, recordNear: boolean) => {
-      // Skip sleeve vertices marked with zero-length outwardDirs sentinel (collided via arm bone capsules)
+      // Skip sleeve vertices (lenSq < 0.04) and detect bifurcated trouser legs (0.04 <= lenSq < 0.55)
+      let isLegTube = false;
+      let rawOx = 0;
+      let rawOz = 1;
       if (hasOutDirs && outwardDirs) {
-        const oxS = outwardDirs[i * 2];
-        const ozS = outwardDirs[i * 2 + 1];
-        if (oxS * oxS + ozS * ozS < 0.04) return;
+        rawOx = outwardDirs[i * 2];
+        rawOz = outwardDirs[i * 2 + 1];
+        const outLenSq = rawOx * rawOx + rawOz * rawOz;
+        if (outLenSq < 0.04) return;
+        isLegTube = outLenSq < 0.55;
       }
       const i3 = i * 3;
       const vx = clothPositions[i3];
@@ -1284,13 +1312,19 @@ export class AvatarSurfaceBVH {
       const hit = this.bvh.closestPointToPoint(_pt, _hitTarget, 0, searchRadius);
       if (!hit || hit.faceIndex < 0) return;
 
+      const localVx = (vx - this.bodyCenterX) * cosYaw - (vz - this.bodyCenterZ) * sinYaw;
+      const localHitX = (hit.point.x - this.bodyCenterX) * cosYaw - (hit.point.z - this.bodyCenterZ) * sinYaw;
+
+      // Bifurcated pant legs MUST NEVER project onto the opposite avatar leg!
+      if (isLegTube && Math.abs(localVx) > 0.012 && localVx * localHitX < -0.0002) {
+        return;
+      }
+
       if (recordNear && hit.distance < nearSkinRadius) {
         nearMask[i] = 1;
       }
 
       if (!this.hasSkinWeightMask) {
-        const localVx = (vx - this.bodyCenterX) * cosYaw - (vz - this.bodyCenterZ) * sinYaw;
-        const localHitX = (hit.point.x - this.bodyCenterX) * cosYaw - (hit.point.z - this.bodyCenterZ) * sinYaw;
         const hitLatX = Math.abs(localHitX);
         if (vy > this.waistY + 0.04) {
           if (Math.abs(localVx) < this.bustArmpitHalfX + 0.045 && hitLatX > this.bustArmpitHalfX) {
@@ -1301,13 +1335,14 @@ export class AvatarSurfaceBVH {
         }
       }
 
-      if (!resolveNormalForHit(hit.faceIndex, hit.point, vy)) return;
+      if (!resolveNormalForHit(hit.faceIndex, hit.point, vy, !isLegTube)) return;
 
       let outX = 0;
       let outZ = 1;
       if (hasOutDirs && outwardDirs) {
-        const ox = outwardDirs[i * 2];
-        const oz = outwardDirs[i * 2 + 1];
+        const invOutLen = isLegTube ? 2.0 : 1.0;
+        const ox = rawOx * invOutLen;
+        const oz = rawOz * invOutLen;
         outX = ox * cosYaw + oz * sinYaw;
         outZ = -ox * sinYaw + oz * cosYaw;
       }
@@ -1317,7 +1352,8 @@ export class AvatarSurfaceBVH {
         (vy - hit.point.y) * _faceN.y +
         (vz - hit.point.z) * _faceN.z;
 
-      const isLowerLimbZone = hasOutDirs && vy < this.pelvisY + 0.02 && vy > 0.14;
+      // Skirt/dress knee-crossing raycast MUST NEVER run on bifurcated trouser leg tubes!
+      const isLowerLimbZone = hasOutDirs && !isLegTube && vy < this.pelvisY + 0.02 && vy > 0.14;
       const normalOpposesPanel = _faceN.x * outX + _faceN.z * outZ < 0.05;
 
       // Side-aware knee/thigh crossing raycast ONLY when vertex is actually penetrating or facing the wrong limb side!
@@ -1362,8 +1398,8 @@ export class AvatarSurfaceBVH {
         return;
       }
 
-      // Guard: never push a lower-body vertex backward onto the wrong side of a knee/thigh
-      if (hasOutDirs && vy < this.pelvisY + 0.14 && _faceN.x * outX + _faceN.z * outZ < -0.15) {
+      // Guard: never push a lower-body skirt/dress vertex backward onto the wrong side of a knee/thigh
+      if (!isLegTube && hasOutDirs && vy < this.pelvisY + 0.14 && _faceN.x * outX + _faceN.z * outZ < -0.15) {
         return;
       }
 
@@ -1387,13 +1423,30 @@ export class AvatarSurfaceBVH {
       midClearance: number,
       midSearch: number
     ) => {
+      let isLegTubeTri = false;
+      if (hasOutDirs && outwardDirs) {
+        const lA = outwardDirs[ia * 2] * outwardDirs[ia * 2] + outwardDirs[ia * 2 + 1] * outwardDirs[ia * 2 + 1];
+        const lB = outwardDirs[ib * 2] * outwardDirs[ib * 2] + outwardDirs[ib * 2 + 1] * outwardDirs[ib * 2 + 1];
+        const lC =
+          ic !== null
+            ? outwardDirs[ic * 2] * outwardDirs[ic * 2] + outwardDirs[ic * 2 + 1] * outwardDirs[ic * 2 + 1]
+            : lA;
+        if (lA < 0.04 || lB < 0.04 || lC < 0.04) return; // Skip sleeve triangles
+        isLegTubeTri = lA < 0.55 || lB < 0.55 || lC < 0.55;
+      }
+
       _midPt.set(mx, my, mz);
       const hit = this.bvh.closestPointToPoint(_midPt, _hitTarget, 0, midSearch);
       if (!hit || hit.faceIndex < 0) return;
 
+      const localMx = (mx - this.bodyCenterX) * cosYaw - (mz - this.bodyCenterZ) * sinYaw;
+      const localHitX = (hit.point.x - this.bodyCenterX) * cosYaw - (hit.point.z - this.bodyCenterZ) * sinYaw;
+
+      if (isLegTubeTri && Math.abs(localMx) > 0.012 && localMx * localHitX < -0.0002) {
+        return;
+      }
+
       if (!this.hasSkinWeightMask) {
-        const localMx = (mx - this.bodyCenterX) * cosYaw - (mz - this.bodyCenterZ) * sinYaw;
-        const localHitX = (hit.point.x - this.bodyCenterX) * cosYaw - (hit.point.z - this.bodyCenterZ) * sinYaw;
         const hitLatX = Math.abs(localHitX);
         if (my > this.waistY + 0.04) {
           if (Math.abs(localMx) < this.bustArmpitHalfX + 0.045 && hitLatX > this.bustArmpitHalfX) {
@@ -1404,9 +1457,9 @@ export class AvatarSurfaceBVH {
         }
       }
 
-      if (!resolveNormalForHit(hit.faceIndex, hit.point, my)) return;
+      if (!resolveNormalForHit(hit.faceIndex, hit.point, my, !isLegTubeTri)) return;
 
-      if (hasOutDirs && outwardDirs && my < this.pelvisY + 0.14) {
+      if (!isLegTubeTri && hasOutDirs && outwardDirs && my < this.pelvisY + 0.14) {
         const avgOx =
           ic !== null
             ? (outwardDirs[ia * 2] + outwardDirs[ib * 2] + outwardDirs[ic * 2]) / 3
@@ -1460,9 +1513,9 @@ export class AvatarSurfaceBVH {
 
     // Pass 2: Near-Surface Triangle Anti-Slice Pass (only inspects triangles touching near-skin vertices!)
     if (indices && indices.length >= 3) {
-      const midClearance = clearanceM * 1.04;
-      const midSearch = Math.max(0.032, clearanceM * 4.5);
-      const longEdgeSq = 0.00048; // ~2.2cm chord threshold
+      const midClearance = Math.max(clearanceM + 0.0014, clearanceM * 1.35);
+      const midSearch = Math.max(0.034, clearanceM * 5.0);
+      const longEdgeSq = fastMode ? 0.00034 : 0.00026; // ~1.6–1.8cm chord threshold prevents bust/knee slicing
       let anyLifted = false;
       const beforePass2 = projectedCount;
 
@@ -1484,13 +1537,7 @@ export class AvatarSurfaceBVH {
         const bx = clothPositions[b3], by = clothPositions[b3 + 1], bz = clothPositions[b3 + 2];
         const cx = clothPositions[c3], cy = clothPositions[c3 + 1], cz = clothPositions[c3 + 2];
 
-        // In fastMode ('balanced-fast'), focus Pass 2 triangle anti-slice on dynamic legs/knees/glutes
-        // while static upper-torso triangles rely on Pass 1 exact vertex BVH projection (~60% fewer BVH queries)
-        if (fastMode && ay > this.pelvisY + 0.08 && by > this.pelvisY + 0.08 && cy > this.pelvisY + 0.08) {
-          continue;
-        }
-
-        // Centroid check covers interior triangle slicing against knees/thighs/glutes in 1 query
+        // Centroid check covers interior triangle slicing against curved bust, shoulders, knees & thighs in 1 query
         projectSampleOnTri(
           (ax + bx + cx) / 3,
           (ay + by + cy) / 3,

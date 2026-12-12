@@ -60,6 +60,8 @@ const _invParentWorldQuat = new THREE.Quaternion();
 const _worldDeltaQuat = new THREE.Quaternion();
 const _box3 = new THREE.Box3();
 const _boxCenter = new THREE.Vector3();
+const _localOffVec = new THREE.Vector3();
+const _boneWorldQuat = new THREE.Quaternion();
 
 interface RestBoneAnchor {
   readonly bone: THREE.Bone;
@@ -994,6 +996,23 @@ export class RiggedAvatarEngine {
         }
         wrapper.updateMatrixWorld(true);
 
+        // Measure exact morphed visual arm centerlines & perpendicular radii from SkinnedMesh.getVertexPosition
+        // so female/runway/athletic morph targets never leave sleeves or arm colliders offset from visible arms!
+        const measuredArms = this.measureMorphedArmSegments(wrapper);
+        if (measuredArms.size > 0) {
+          this.calibratedCapsules = this.calibratedCapsules.map(spec => {
+            const m = measuredArms.get(`${spec.boneA}->${spec.boneB}`);
+            if (!m) return spec;
+            return {
+              ...spec,
+              radiusA: m.radiusA,
+              radiusB: m.radiusB,
+              localOffsetA: m.localOffsetA,
+              localOffsetB: m.localOffsetB
+            };
+          });
+        }
+
         // Capture exact rest-pose limb segment axes in the restored Idle pose (matches rest*Anchor quaternions 1:1)
         const findCapRadii = (
           bA: string,
@@ -1012,6 +1031,15 @@ export class RiggedAvatarEngine {
           fbRadA: number,
           fbRadB: number
         ) => {
+          const measured = measuredArms.get(`${bA}->${bB}`);
+          if (measured) {
+            return {
+              a: measured.visualA,
+              b: measured.visualB,
+              radiusA: measured.radiusA,
+              radiusB: measured.radiusB
+            };
+          }
           const boneA = this.boneByCanonical.get(bA);
           const boneB = this.boneByCanonical.get(bB);
           const [radiusA, radiusB] = findCapRadii(bA, bB, fbRadA, fbRadB);
@@ -1061,6 +1089,247 @@ export class RiggedAvatarEngine {
       this.lastError = err instanceof Error ? err.message : 'Failed to load rigged GLB avatar';
       return this.getStatus();
     }
+  }
+
+  /**
+   * Samples the actual morphed + skinned body SkinnedMeshes (`getVertexPosition`) in the restored
+   * Idle pose to compute the TRUE visual arm centerline & perpendicular skin radius for upper/lower arms.
+   * Eliminates morph-target bone offset (e.g., MakeHuman/MPFB female/runway morphs narrowing shoulders/arms
+   * relative to neutral skeleton bones) so sleeves & arm colliders wrap 100% coaxially around visible skin!
+   */
+  private measureMorphedArmSegments(
+    root: THREE.Object3D
+  ): Map<
+    string,
+    {
+      readonly visualA: readonly [number, number, number];
+      readonly visualB: readonly [number, number, number];
+      readonly radiusA: number;
+      readonly radiusB: number;
+      readonly localOffsetA: readonly [number, number, number];
+      readonly localOffsetB: readonly [number, number, number];
+    }
+  > {
+    const results = new Map<
+      string,
+      {
+        readonly visualA: readonly [number, number, number];
+        readonly visualB: readonly [number, number, number];
+        readonly radiusA: number;
+        readonly radiusB: number;
+        readonly localOffsetA: readonly [number, number, number];
+        readonly localOffsetB: readonly [number, number, number];
+      }
+    >();
+
+    const skinnedMeshes: THREE.SkinnedMesh[] = [];
+    root.traverseVisible(obj => {
+      const sm = obj as THREE.SkinnedMesh;
+      if (sm.isSkinnedMesh && sm.skeleton && !isNonBodyAccessoryMeshName(sm.name)) {
+        sm.skeleton.update();
+        skinnedMeshes.push(sm);
+      }
+    });
+    if (skinnedMeshes.length === 0) return results;
+
+    interface ArmSpec {
+      readonly boneA: string;
+      readonly boneB: string;
+      readonly minR: number;
+      readonly maxR: number;
+    }
+    const pairs: readonly ArmSpec[] = [
+      { boneA: 'LeftArm', boneB: 'LeftForeArm', minR: 0.030, maxR: 0.068 },
+      { boneA: 'LeftForeArm', boneB: 'LeftHand', minR: 0.024, maxR: 0.056 },
+      { boneA: 'RightArm', boneB: 'RightForeArm', minR: 0.030, maxR: 0.068 },
+      { boneA: 'RightForeArm', boneB: 'RightHand', minR: 0.024, maxR: 0.056 }
+    ];
+
+    interface RawMeasure {
+      readonly bonePosA: THREE.Vector3;
+      readonly bonePosB: THREE.Vector3;
+      readonly quatA: THREE.Quaternion;
+      readonly quatB: THREE.Quaternion;
+      visualA: THREE.Vector3;
+      visualB: THREE.Vector3;
+      readonly proxPts: THREE.Vector3[];
+      readonly distPts: THREE.Vector3[];
+      readonly minR: number;
+      readonly maxR: number;
+    }
+    const rawMap = new Map<string, RawMeasure>();
+
+    const tmpV = new THREE.Vector3();
+    const ab = new THREE.Vector3();
+    const rel = new THREE.Vector3();
+
+    for (const pair of pairs) {
+      const bA = this.boneByCanonical.get(pair.boneA);
+      const bB = this.boneByCanonical.get(pair.boneB);
+      if (!bA || !bB) continue;
+
+      const bonePosA = new THREE.Vector3();
+      const bonePosB = new THREE.Vector3();
+      const quatA = new THREE.Quaternion();
+      const quatB = new THREE.Quaternion();
+      bA.getWorldPosition(bonePosA);
+      bB.getWorldPosition(bonePosB);
+      bA.getWorldQuaternion(quatA).normalize();
+      bB.getWorldQuaternion(quatB).normalize();
+
+      ab.subVectors(bonePosB, bonePosA);
+      const abLenSq = ab.lengthSq();
+      if (abLenSq < 0.008) continue;
+
+      let pSumX = 0, pSumY = 0, pSumZ = 0, pCnt = 0;
+      let dSumX = 0, dSumY = 0, dSumZ = 0, dCnt = 0;
+      const proxPts: THREE.Vector3[] = [];
+      const distPts: THREE.Vector3[] = [];
+
+      for (const sm of skinnedMeshes) {
+        const posAttr = sm.geometry?.attributes?.position;
+        const skinIdx = sm.geometry?.attributes?.skinIndex;
+        const skinW = sm.geometry?.attributes?.skinWeight;
+        if (!posAttr || !skinIdx || !skinW) continue;
+
+        const matchFlags = new Uint8Array(sm.skeleton.bones.length);
+        let anyMatch = false;
+        for (let bi = 0; bi < sm.skeleton.bones.length; bi++) {
+          const can = canonicalizeBoneName(sm.skeleton.bones[bi]?.name ?? '');
+          if (can === pair.boneA || can === pair.boneB) {
+            matchFlags[bi] = 1;
+            anyMatch = true;
+          }
+        }
+        if (!anyMatch) continue;
+
+        const count = posAttr.count;
+        for (let vi = 0; vi < count; vi++) {
+          let w = 0;
+          const i0 = Math.round(skinIdx.getX(vi));
+          const i1 = Math.round(skinIdx.getY(vi));
+          const i2 = Math.round(skinIdx.getZ(vi));
+          const i3 = Math.round(skinIdx.getW(vi));
+          if (i0 >= 0 && i0 < matchFlags.length && matchFlags[i0]) w += skinW.getX(vi);
+          if (i1 >= 0 && i1 < matchFlags.length && matchFlags[i1]) w += skinW.getY(vi);
+          if (i2 >= 0 && i2 < matchFlags.length && matchFlags[i2]) w += skinW.getZ(vi);
+          if (i3 >= 0 && i3 < matchFlags.length && matchFlags[i3]) w += skinW.getW(vi);
+          if (w < 0.4) continue;
+
+          sm.getVertexPosition(vi, tmpV);
+          tmpV.applyMatrix4(sm.matrixWorld);
+
+          rel.subVectors(tmpV, bonePosA);
+          const t = rel.dot(ab) / abLenSq;
+          if (t >= 0.14 && t <= 0.44) {
+            const px = tmpV.x - (bonePosA.x + ab.x * t);
+            const py = tmpV.y - (bonePosA.y + ab.y * t);
+            const pz = tmpV.z - (bonePosA.z + ab.z * t);
+            if (px * px + py * py + pz * pz < 0.018) {
+              pSumX += px;
+              pSumY += py;
+              pSumZ += pz;
+              pCnt++;
+              proxPts.push(tmpV.clone());
+            }
+          } else if (t >= 0.56 && t <= 0.86) {
+            const dx = tmpV.x - (bonePosA.x + ab.x * t);
+            const dy = tmpV.y - (bonePosA.y + ab.y * t);
+            const dz = tmpV.z - (bonePosA.z + ab.z * t);
+            if (dx * dx + dy * dy + dz * dz < 0.018) {
+              dSumX += dx;
+              dSumY += dy;
+              dSumZ += dz;
+              dCnt++;
+              distPts.push(tmpV.clone());
+            }
+          }
+        }
+      }
+
+      if (pCnt >= 8 && dCnt >= 8) {
+        const offA = new THREE.Vector3(pSumX / pCnt, pSumY / pCnt, pSumZ / pCnt);
+        const offB = new THREE.Vector3(dSumX / dCnt, dSumY / dCnt, dSumZ / dCnt);
+        if (offA.length() > 0.075) offA.setLength(0.075);
+        if (offB.length() > 0.075) offB.setLength(0.075);
+
+        rawMap.set(`${pair.boneA}->${pair.boneB}`, {
+          bonePosA,
+          bonePosB,
+          quatA,
+          quatB,
+          visualA: bonePosA.clone().add(offA),
+          visualB: bonePosB.clone().add(offB),
+          proxPts,
+          distPts,
+          minR: pair.minR,
+          maxR: pair.maxR
+        });
+      }
+    }
+
+    // Enforce exact C0 continuity at left & right elbows so upper-arm and forearm join seamlessly!
+    for (const [upperKey, lowerKey] of [
+      ['LeftArm->LeftForeArm', 'LeftForeArm->LeftHand'],
+      ['RightArm->RightForeArm', 'RightForeArm->RightHand']
+    ] as const) {
+      const up = rawMap.get(upperKey);
+      const lo = rawMap.get(lowerKey);
+      if (up && lo) {
+        const elbowMid = up.visualB.clone().add(lo.visualA).multiplyScalar(0.5);
+        up.visualB.copy(elbowMid);
+        lo.visualA.copy(elbowMid);
+      }
+    }
+
+    const computeP90Radius = (
+      pts: readonly THREE.Vector3[],
+      segA: THREE.Vector3,
+      segB: THREE.Vector3,
+      minR: number,
+      maxR: number
+    ): number => {
+      const axis = segB.clone().sub(segA);
+      const lenSq = Math.max(1e-6, axis.lengthSq());
+      const dists: number[] = [];
+      for (let k = 0; k < pts.length; k++) {
+        const p = pts[k];
+        const t = Math.max(
+          0,
+          Math.min(
+            1,
+            ((p.x - segA.x) * axis.x + (p.y - segA.y) * axis.y + (p.z - segA.z) * axis.z) / lenSq
+          )
+        );
+        const qx = segA.x + axis.x * t;
+        const qy = segA.y + axis.y * t;
+        const qz = segA.z + axis.z * t;
+        dists.push(Math.hypot(p.x - qx, p.y - qy, p.z - qz));
+      }
+      dists.sort((x, y) => x - y);
+      const p90 = dists[Math.min(dists.length - 1, Math.floor(dists.length * 0.90))] ?? minR;
+      return Math.max(minR, Math.min(maxR, p90));
+    };
+
+    for (const [key, m] of rawMap.entries()) {
+      const radA = computeP90Radius(m.proxPts, m.visualA, m.visualB, m.minR, m.maxR);
+      const radB = computeP90Radius(m.distPts, m.visualA, m.visualB, m.minR, m.maxR);
+      const invQA = m.quatA.clone().invert();
+      const invQB = m.quatB.clone().invert();
+      const locOffA = m.visualA.clone().sub(m.bonePosA).applyQuaternion(invQA);
+      const locOffB = m.visualB.clone().sub(m.bonePosB).applyQuaternion(invQB);
+
+      results.set(key, {
+        visualA: [m.visualA.x, m.visualA.y, m.visualA.z],
+        visualB: [m.visualB.x, m.visualB.y, m.visualB.z],
+        radiusA: radA,
+        radiusB: radB,
+        localOffsetA: [locOffA.x, locOffA.y, locOffA.z],
+        localOffsetB: [locOffB.x, locOffB.y, locOffB.z]
+      });
+    }
+
+    return results;
   }
 
   private activateBoundAction(nextAction: THREE.AnimationAction): void {
@@ -1383,6 +1652,22 @@ export class RiggedAvatarEngine {
           const midZ = (_vecA.z + _vecB.z) * 0.5;
           _vecA.set(midX + (_vecA.x - midX) * 0.65, midY + (_vecA.y - midY) * 0.65, midZ + (_vecA.z - midZ) * 0.65);
           _vecB.set(midX + (_vecB.x - midX) * 0.65, midY + (_vecB.y - midY) * 0.65, midZ + (_vecB.z - midZ) * 0.65);
+        }
+
+        // Apply exact morphed-mesh bone-local perpendicular offsets (keeps arm colliders 100% coaxial on morphed avatars!)
+        if (spec.localOffsetA) {
+          bA.getWorldQuaternion(_boneWorldQuat).normalize();
+          _localOffVec
+            .set(spec.localOffsetA[0], spec.localOffsetA[1], spec.localOffsetA[2])
+            .applyQuaternion(_boneWorldQuat);
+          _vecA.add(_localOffVec);
+        }
+        if (spec.localOffsetB) {
+          bB.getWorldQuaternion(_boneWorldQuat).normalize();
+          _localOffVec
+            .set(spec.localOffsetB[0], spec.localOffsetB[1], spec.localOffsetB[2])
+            .applyQuaternion(_boneWorldQuat);
+          _vecB.add(_localOffVec);
         }
 
         // Apply live yaw-rotated front/back/vertical offset for pelvis/glute, upper-back & knee patella spheres

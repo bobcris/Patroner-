@@ -207,23 +207,23 @@ export interface ArticulatedSpringSpec {
 
 export interface ArticulatedGarmentMeshData {
   readonly vertexCount: number;
-  readonly positions: Float32Array;
-  readonly restPositions: Float32Array;
+  readonly positions: Float32Array<ArrayBuffer>;
+  readonly restPositions: Float32Array<ArrayBuffer>;
   /** [ox, oz] per vertex; (0, 0) sentinel marks sleeve vertices so torso BVH skips them */
-  readonly restOutDirs: Float32Array;
-  readonly uvs: Float32Array;
-  readonly baseInvMass: Float32Array;
-  readonly tetherTopVertex: Int32Array;
-  readonly vertexRegion: Uint8Array;
-  readonly vertexBoneA: Uint8Array;
-  readonly vertexBoneB: Uint8Array;
-  readonly vertexBoneWeightA: Float32Array;
+  readonly restOutDirs: Float32Array<ArrayBuffer>;
+  readonly uvs: Float32Array<ArrayBuffer>;
+  readonly baseInvMass: Float32Array<ArrayBuffer>;
+  readonly tetherTopVertex: Int32Array<ArrayBuffer>;
+  readonly vertexRegion: Uint8Array<ArrayBuffer>;
+  readonly vertexBoneA: Uint8Array<ArrayBuffer>;
+  readonly vertexBoneB: Uint8Array<ArrayBuffer>;
+  readonly vertexBoneWeightA: Float32Array<ArrayBuffer>;
   /** Per-vertex max allowable drift from animated skinned surface (meters) */
-  readonly vertexMaxDrift: Float32Array;
+  readonly vertexMaxDrift: Float32Array<ArrayBuffer>;
   /** Per-vertex extra layer collision clearance (meters; > 0 for Layer 1 suit blazer over trousers) */
-  readonly vertexLayerOffset: Float32Array;
-  readonly indices: Uint32Array;
-  readonly seamEdges: Uint32Array;
+  readonly vertexLayerOffset: Float32Array<ArrayBuffer>;
+  readonly indices: Uint32Array<ArrayBuffer>;
+  readonly seamEdges: Uint32Array<ArrayBuffer>;
   readonly springs: readonly ArticulatedSpringSpec[];
   readonly panels: readonly GarmentPanelDescriptor[];
 }
@@ -356,15 +356,22 @@ class ArticulatedMeshAccumulator {
     return idx;
   }
 
-  public addSpring(a: number, b: number, kind: ArticulatedSpringSpec['kind']): void {
+  public addSpring(
+    a: number,
+    b: number,
+    kind: ArticulatedSpringSpec['kind'],
+    restLengthOverride?: number
+  ): void {
     const a3 = a * 3;
     const b3 = b * 3;
     const dx = this.pos[b3] - this.pos[a3];
     const dy = this.pos[b3 + 1] - this.pos[a3 + 1];
     const dz = this.pos[b3 + 2] - this.pos[a3 + 2];
     const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    if (dist < 1e-5) return;
-    this.springs.push({ a, b, restLength: dist, kind });
+    if (dist < 1e-5 && restLengthOverride === undefined) return;
+    const restLength =
+      restLengthOverride !== undefined ? Math.max(0.002, Math.min(dist, restLengthOverride)) : dist;
+    this.springs.push({ a, b, restLength, kind });
   }
 
   /**
@@ -439,7 +446,9 @@ class ArticulatedMeshAccumulator {
     ringVerts: readonly number[],
     targetStart: number,
     targetEnd: number,
-    maxStitchDistM: number
+    maxStitchDistM: number,
+    snapBlend = 0,
+    seamRestLengthM?: number
   ): void {
     const maxDistSq = maxStitchDistM * maxStitchDistM;
     for (let k = 0; k < ringVerts.length; k++) {
@@ -448,11 +457,14 @@ class ArticulatedMeshAccumulator {
       const vx = this.pos[v3];
       const vy = this.pos[v3 + 1];
       const vz = this.pos[v3 + 2];
+      const sideSign = vx >= 0 ? 1 : -1;
       let bestIdx = -1;
       let bestDistSq = maxDistSq;
       for (let t = targetStart; t < targetEnd; t++) {
         const t3 = t * 3;
-        const dx = this.pos[t3] - vx;
+        const tx = this.pos[t3];
+        if (Math.abs(vx) > 0.03 && tx * sideSign < 0.01) continue;
+        const dx = tx - vx;
         const dy = this.pos[t3 + 1] - vy;
         const dz = this.pos[t3 + 2] - vz;
         const dSq = dx * dx + dy * dy + dz * dz;
@@ -462,7 +474,13 @@ class ArticulatedMeshAccumulator {
         }
       }
       if (bestIdx >= 0) {
-        this.addSpring(v, bestIdx, 'seam');
+        if (snapBlend > 0) {
+          const t3 = bestIdx * 3;
+          this.pos[v3] = vx + (this.pos[t3] - vx) * snapBlend;
+          this.pos[v3 + 1] = vy + (this.pos[t3 + 1] - vy) * snapBlend;
+          this.pos[v3 + 2] = vz + (this.pos[t3 + 2] - vz) * snapBlend;
+        }
+        this.addSpring(v, bestIdx, 'seam', seamRestLengthM);
       }
     }
   }
@@ -495,7 +513,7 @@ class ArticulatedMeshAccumulator {
 /**
  * Helper: builds an anatomically coaxial tubular limb sleeve or pant leg along a 2-segment
  * skeletal chain (`upperSeg`: A->B, `lowerSeg`: B->C) with smooth elbow/knee filleting,
- * zero-twist orthonormal framing, and 2-bone smooth skinning weights.
+ * zero-twist orthonormal framing, natural deltoid/crotch shaping, and 2-bone smooth skinning weights.
  */
 function appendTwoSegmentLimbTube(
   acc: ArticulatedMeshAccumulator,
@@ -504,7 +522,7 @@ function appendTwoSegmentLimbTube(
     readonly lowerSeg: AvatarLimbSegmentRest;
     readonly rings: number;
     readonly cols: number;
-    /** Start offset along upper segment (-0.12 pulls sleeve cap neatly into shoulder) */
+    /** Normalized chain parameter for ring 0 (0.0 = hip/shoulder joint, 0.5 = knee/elbow) */
     readonly startT: number;
     /** End normalized chain parameter: 0.5 = knee/elbow, 1.0 = ankle/wrist */
     readonly endT: number;
@@ -519,6 +537,18 @@ function appendTwoSegmentLimbTube(
     readonly evalRadius: (uAlong: number, theta: number, baseLimbR: number) => number;
     readonly evalMaxDrift: (uAlong: number) => number;
     readonly pinTopRing: boolean;
+    /** Optional sleeve shoulder ceiling Y so sleeve caps curve smoothly over the deltoid without sticking up */
+    readonly shoulderCapMaxY?: number;
+    /** Optional sleeve armscye torso-tuck target X so sleeve top ring meets torso armhole cleanly */
+    readonly armscyeTargetX?: number;
+    /** Optional top-ring contour blending for seamless trouser hip-to-thigh transition */
+    readonly shapeVertex?: (
+      uAlong: number,
+      theta: number,
+      x: number,
+      y: number,
+      z: number
+    ) => { readonly x: number; readonly y: number; readonly z: number };
   }
 ): { readonly startVert: number; readonly endVert: number; readonly topRingVerts: number[] } {
   const { upperSeg, lowerSeg, rings, cols } = opts;
@@ -555,7 +585,6 @@ function appendTwoSegmentLimbTube(
     readonly sideY: number;
     readonly sideZ: number;
   } => {
-    // Reference vector: +Z (front of avatar) projected orthogonal to bone axis
     let refX = 0;
     let refY = 0;
     let refZ = 1;
@@ -574,7 +603,6 @@ function appendTwoSegmentLimbTube(
     fy /= fLen;
     fz /= fLen;
 
-    // side = axis x fwd (right-handed so theta=0 is +Z front, theta=pi/2 is +X left)
     let sx = ay * fz - az * fy;
     let sy = az * fx - ax * fz;
     let sz = ax * fy - ay * fx;
@@ -583,7 +611,6 @@ function appendTwoSegmentLimbTube(
     sy /= sLen;
     sz /= sLen;
 
-    // Orient sideX consistently toward +X for vertical legs so outward winding matches Three.js front faces
     if (!opts.isSleeve && sx < 0) {
       sx = -sx;
       sy = -sy;
@@ -594,7 +621,6 @@ function appendTwoSegmentLimbTube(
 
   for (let r = 0; r <= rings; r++) {
     const uAlong = r / rings;
-    // Map uAlong in [0, 1] to chain parameter sChain in [startT, endT] where 0..0.5 is upperSeg, 0.5..1.0 is lowerSeg
     const sChain = opts.startT + (opts.endT - opts.startT) * uAlong;
 
     let cx: number, cy: number, cz: number;
@@ -602,7 +628,7 @@ function appendTwoSegmentLimbTube(
     let baseLimbR: number;
 
     if (sChain <= 0.5) {
-      const tLocal = sChain * 2; // may be slightly negative at shoulder cap
+      const tLocal = sChain * 2;
       cx = a[0] + uDx * tLocal;
       cy = a[1] + uDy * tLocal;
       cz = a[2] + uDz * tLocal;
@@ -635,10 +661,11 @@ function appendTwoSegmentLimbTube(
     let boneA = opts.upperBone;
     let boneB = opts.upperBone;
     let boneW = 1.0;
-    if (sChain < 0.12) {
+    const topBlendEnd = opts.startT + 0.14;
+    if (sChain < topBlendEnd) {
       boneA = opts.parentBone;
       boneB = opts.upperBone;
-      boneW = 1.0 - smoothstep(opts.startT, 0.12, sChain);
+      boneW = (1.0 - smoothstep(opts.startT, topBlendEnd, sChain)) * 0.68;
     } else if (sChain > 0.36 && sChain < 0.64) {
       boneA = opts.upperBone;
       boneB = opts.lowerBone;
@@ -650,7 +677,6 @@ function appendTwoSegmentLimbTube(
     }
 
     const driftM = opts.evalMaxDrift(uAlong);
-    const isPinned = opts.pinTopRing && r === 0;
 
     for (let cIdx = 0; cIdx < cols; cIdx++) {
       const uFrac = cIdx / cols;
@@ -660,15 +686,15 @@ function appendTwoSegmentLimbTube(
 
       let rad = opts.evalRadius(uAlong, theta, baseLimbR);
 
-      // For trouser legs: prevent left/right inner-thigh overlap across x = 0 at crotch/upper thigh!
+      // For trouser legs: strictly prevent left/right inner-thigh overlap across x = 0!
       if (!opts.isSleeve) {
         const rxCand = cx + (frame.sideX * sinT + frame.fwdX * cosT) * rad;
-        if (opts.isLeftSide && rxCand < 0.004) {
-          const maxAllow = Math.max(baseLimbR + 0.006, cx - 0.004);
-          if (Math.abs(sinT) > 0.2) rad = Math.min(rad, maxAllow);
-        } else if (!opts.isLeftSide && rxCand > -0.004) {
-          const maxAllow = Math.max(baseLimbR + 0.006, -cx - 0.004);
-          if (Math.abs(sinT) > 0.2) rad = Math.min(rad, maxAllow);
+        if (opts.isLeftSide && rxCand < 0.005) {
+          const maxAllow = Math.max(baseLimbR + 0.003, cx - 0.005);
+          if (Math.abs(sinT) > 0.15) rad = Math.min(rad, maxAllow);
+        } else if (!opts.isLeftSide && rxCand > -0.005) {
+          const maxAllow = Math.max(baseLimbR + 0.003, -cx - 0.005);
+          if (Math.abs(sinT) > 0.15) rad = Math.min(rad, maxAllow);
         }
       }
 
@@ -676,21 +702,50 @@ function appendTwoSegmentLimbTube(
       const dirY = frame.sideY * sinT + frame.fwdY * cosT;
       const dirZ = frame.sideZ * sinT + frame.fwdZ * cosT;
 
-      const x = cx + dirX * rad;
-      const y = Math.max(0.04, cy + dirY * rad);
-      const z = cz + dirZ * rad;
+      let x = cx + dirX * rad;
+      let y = Math.max(0.04, cy + dirY * rad);
+      let z = cz + dirZ * rad;
 
-      // Sleeves use (0, 0) outward sentinel so torso BVH skips them cleanly; legs use local radial outward!
+      // Anatomical sleeve cap rounding: curve the top deltoid dome smoothly into the armhole
+      // so sleeves NEVER protrude above the shoulder like spiky square pads!
+      if (opts.isSleeve && uAlong < 0.34) {
+        const capW = 1 - smoothstep(0, 0.34, uAlong);
+        if (opts.shoulderCapMaxY !== undefined && y > opts.shoulderCapMaxY) {
+          y = opts.shoulderCapMaxY + (y - opts.shoulderCapMaxY) * (1 - capW * 0.92);
+        }
+        // Tuck the very top sleeve ring smoothly inward toward the torso shoulder line (armscye)
+        if (opts.armscyeTargetX !== undefined && r <= 1) {
+          const tuckW = r === 0 ? 0.52 : 0.22;
+          const isOuter = opts.isLeftSide ? x > opts.armscyeTargetX : x < opts.armscyeTargetX;
+          if (isOuter && dirY > -0.15) {
+            x = x + (opts.armscyeTargetX - x) * tuckW * smoothstep(-0.15, 0.6, dirY);
+          }
+        }
+      }
+
+      if (opts.shapeVertex) {
+        const shaped = opts.shapeVertex(uAlong, theta, x, y, z);
+        x = shaped.x;
+        y = Math.max(0.04, shaped.y);
+        z = shaped.z;
+      }
+
+      // Keep sleeve top ring dynamic (invMass = 1.0) so tight 4mm armhole seam springs pull it
+      // flush onto the torso shoulder line with ZERO dark shoulder notch!
+      const isPinned = Boolean(opts.pinTopRing && r === 0);
+
+      // Sleeves use (0, 0) sentinel (skip body BVH); bifurcated trouser legs use length-0.5 local radial outward
+      // so AvatarSurfaceBVH enforces same-side collision and never runs skirt cross-leg raycasts!
       let ox = 0;
       let oz = 0;
       if (!opts.isSleeve) {
         const horizLen = Math.hypot(dirX, dirZ);
         if (horizLen > 1e-4) {
-          ox = dirX / horizLen;
-          oz = dirZ / horizLen;
+          ox = (dirX / horizLen) * 0.5;
+          oz = (dirZ / horizLen) * 0.5;
         } else {
-          ox = sinT;
-          oz = cosT;
+          ox = sinT * 0.5;
+          oz = cosT * 0.5;
         }
       }
 
@@ -723,7 +778,10 @@ function appendTwoSegmentLimbTube(
 }
 
 /**
- * Helper: appends complete tailored trousers or athletic joggers (pelvis rise + left & right leg tubes).
+ * Helper: appends complete tailored trousers or athletic joggers using true **seamless bifurcated
+ * topology**: the pelvis/rise terminates right at the crotch split height (`crotchSplitY`), and
+ * both leg tubes begin cleanly at `crotchSplitY` and stitch directly along the pelvis bottom ring
+ * so there is ZERO hanging pelvis flap or overlapping double-layer thigh shelf!
  */
 function appendTrousersAssembly(
   acc: ArticulatedMeshAccumulator,
@@ -740,19 +798,24 @@ function appendTrousersAssembly(
 
   const waistY = profile ? profile.waistY : 1.04;
   const hipY = profile ? profile.hipY : 0.87;
-  const crotchY = profile ? profile.crotchY : 0.78;
+  const crotchY = profile && Number.isFinite(profile.crotchY) ? profile.crotchY : hipY - 0.09;
   const ankleY = profile ? profile.ankleY : 0.09;
 
-  const pelvisRings = particleDistanceMm === 8 ? 10 : particleDistanceMm === 12 ? 8 : 6;
-  const pelvisCols = particleDistanceMm === 8 ? 36 : particleDistanceMm === 12 ? 28 : 22;
+  const pelvisRings = particleDistanceMm === 8 ? 12 : particleDistanceMm === 12 ? 9 : 7;
+  const pelvisCols = particleDistanceMm === 8 ? 40 : particleDistanceMm === 12 ? 32 : 24;
   const legRings = particleDistanceMm === 8 ? 22 : particleDistanceMm === 12 ? 17 : 13;
   const legCols = particleDistanceMm === 8 ? 22 : particleDistanceMm === 12 ? 18 : 14;
 
-  const pelvisTopY = waistY + (style === 'joggers' ? 0.005 : 0.015);
-  const pelvisBotY = Math.max(crotchY - 0.012, hipY - 0.11);
+  const pelvisTopY = waistY + (style === 'joggers' ? 0.004 : 0.012);
+  // Compute exact crotch bifurcation height right at anatomical crotch so pelvis covers the entire rise
+  const thighTopY = Math.min(limbs.leftThigh.a[1], limbs.rightThigh.a[1]);
+  const thighBotY = Math.max(limbs.leftThigh.b[1], limbs.rightThigh.b[1]);
+  const crotchSplitY = clamp(crotchY, thighBotY + 0.14, Math.min(hipY - 0.075, thighTopY - 0.04));
+  const pelvisBotY = crotchSplitY - 0.012;
 
   const pelvisStart = acc.pos.length / 3;
   const trisBefore = acc.indices.length / 3;
+  const pelvisBottomRing: number[] = [];
 
   for (let r = 0; r <= pelvisRings; r++) {
     const vFrac = r / pelvisRings;
@@ -760,21 +823,21 @@ function appendTrousersAssembly(
     const isWaist = r === 0;
     const baseEase =
       style === 'joggers'
-        ? 0.014 + 0.020 * smoothstep(0.1, 0.9, vFrac) + fitEaseM
-        : 0.011 + 0.011 * smoothstep(0.15, 0.85, vFrac) + fitEaseM;
+        ? 0.004 + 0.008 * smoothstep(0.15, 0.9, vFrac) + fitEaseM
+        : 0.003 + 0.004 * smoothstep(0.2, 0.85, vFrac) + fitEaseM;
 
     for (let c = 0; c < pelvisCols; c++) {
       const uFrac = c / pelvisCols;
       const theta = uFrac * Math.PI * 2;
       const sinT = Math.sin(theta);
       const cosT = Math.cos(theta);
-      // Slight inward saddle shaping near front/back center at the bottom crotch line
-      const centerMask = Math.pow(Math.abs(cosT), 2.5);
-      const crotchTuck = vFrac > 0.65 ? -0.006 * centerMask * smoothstep(0.65, 1, vFrac) : 0;
-      const pt = sampleTorsoSurface(profile, config.measurements, y, theta, Math.max(0.008, baseEase + crotchTuck));
+      const centerMask = Math.pow(Math.abs(cosT), 2.8);
+      // Natural tailored rise saddle tuck at front/back center right at crotch bifurcation
+      const crotchTuck = vFrac > 0.6 ? -0.004 * centerMask * smoothstep(0.6, 1, vFrac) : 0;
+      const pt = sampleTorsoSurface(profile, config.measurements, y, theta, Math.max(0.0025, baseEase + crotchTuck));
       const uSeamless = uFrac <= 0.5 ? uFrac * 2.0 : (1.0 - uFrac) * 2.0;
 
-      acc.addVertex({
+      const idx = acc.addVertex({
         x: pt.x,
         y: pt.y,
         z: pt.z,
@@ -788,46 +851,75 @@ function appendTrousersAssembly(
         boneA: GARMENT_BONE.WAIST,
         boneB: GARMENT_BONE.WAIST,
         boneW: 1.0,
-        maxDrift: isWaist ? 0.008 : 0.018 + 0.016 * vFrac,
+        maxDrift: isWaist ? 0.008 : 0.015 + 0.012 * vFrac,
         layerOffset: 0
       });
+      if (r === pelvisRings) pelvisBottomRing.push(idx);
     }
   }
-  const pelvisEnd = acc.pos.length / 3;
   const pelvisSeams = new Set<number>([
     0,
     Math.floor(pelvisCols * 0.25),
     Math.floor(pelvisCols * 0.5),
     Math.floor(pelvisCols * 0.75)
   ]);
-  acc.wireGrid(pelvisStart, pelvisRings, pelvisCols, true, pelvisSeams, true);
+  acc.wireGrid(pelvisStart, pelvisRings, pelvisCols, true, pelvisSeams, false);
+  // Mark top waistband as seam line (NOT the internal crotch bifurcation ring!)
+  for (let c = 0; c < pelvisCols; c++) {
+    acc.seamEdges.push(pelvisStart + c, pelvisStart + ((c + 1) % pelvisCols));
+  }
   const pelvisTris = acc.indices.length / 3 - trisBefore;
 
-  // Compute target endT along leg chain (1.0 = ankle, hemDeltaCm shortens/lengthens cleanly)
+  // Start trouser legs 2.4cm ABOVE pelvisBotY so pelvis and leg tubes overlap cleanly with ZERO hip gap during Walk!
+  const legAnchorTopY = crotchSplitY + 0.016;
+  const solveLegStartT = (thigh: AvatarLimbSegmentRest): number => {
+    const dy = thigh.b[1] - thigh.a[1];
+    if (Math.abs(dy) < 0.05) return 0.06;
+    const tLocal = (legAnchorTopY - thigh.a[1]) / dy;
+    return clamp(tLocal * 0.5, 0.0, 0.22);
+  };
+
   const legLenM = Math.max(0.45, hipY - ankleY);
   const endT = clamp(0.95 + hemDeltaM / legLenM, 0.42, 0.99);
 
   const evalLegRadius = (uAlong: number, theta: number, baseLimbR: number): number => {
     if (style === 'joggers') {
-      // Generous thigh & knee ease with snug ribbed ankle cuff
       const cuffTaper = smoothstep(0.84, 1.0, uAlong);
-      const baggyEase = 0.034 - 0.008 * uAlong + fitEaseM;
-      const cuffEase = 0.012;
+      const baggyEase = 0.013 - 0.004 * uAlong + fitEaseM;
+      const cuffEase = 0.0035;
       const ease = baggyEase * (1 - cuffTaper) + cuffEase * cuffTaper;
-      return baseLimbR + Math.max(0.010, ease * flareScale);
+      return baseLimbR + Math.max(0.003, ease * flareScale);
     }
-    // Tailored straight-leg trouser with subtle front/back crease
-    const crease = Math.pow(Math.abs(Math.cos(theta)), 6) * 0.005 * (1 - uAlong * 0.3);
-    const straightFlare = 0.018 + 0.012 * Math.pow(uAlong, 1.15) * flareScale + fitEaseM;
-    return baseLimbR + Math.max(0.011, straightFlare) + crease;
+    const crease = Math.pow(Math.abs(Math.cos(theta)), 6) * 0.0025 * (1 - uAlong * 0.3);
+    const straightFlare = 0.0045 + 0.009 * Math.pow(uAlong, 1.15) * flareScale + fitEaseM;
+    return baseLimbR + Math.max(0.003, straightFlare) + crease;
   };
 
   const evalLegDrift = (uAlong: number): number => {
     if (style === 'joggers') {
       const cuffLock = smoothstep(0.86, 1.0, uAlong);
-      return (0.024 + 0.028 * Math.sin(uAlong * Math.PI)) * (1 - cuffLock * 0.55);
+      return (0.022 + 0.026 * Math.sin(uAlong * Math.PI)) * (1 - cuffLock * 0.55);
     }
-    return 0.020 + 0.026 * uAlong;
+    return 0.018 + 0.024 * uAlong;
+  };
+
+  // Helper: smoothly pull the upper leg collar flush onto the lower pelvis contour so pelvis & legs merge seamlessly!
+  const makeLegTopShaper = (isLeftSide: boolean) => {
+    return (uAlong: number, _theta: number, x: number, y: number, z: number) => {
+      if (uAlong > 0.14) return { x, y, z };
+      const blend = 1 - smoothstep(0, 0.14, uAlong);
+      const targetY = y + (legAnchorTopY - y) * blend * 0.85;
+      const isOuter = isLeftSide ? x > 0.015 : x < -0.015;
+      if (!isOuter) return { x, y: targetY, z };
+      const bodyTheta = Math.atan2(x, z);
+      const easePelvis = style === 'joggers' ? 0.009 + fitEaseM : 0.005 + fitEaseM;
+      const surf = sampleTorsoSurface(profile, config.measurements, targetY, bodyTheta, Math.max(0.0025, easePelvis));
+      return {
+        x: x + (surf.x - x) * blend * 0.78,
+        y: targetY,
+        z: z + (surf.z - z) * blend * 0.78
+      };
+    };
   };
 
   const legTrisBefore = acc.indices.length / 3;
@@ -836,7 +928,7 @@ function appendTrousersAssembly(
     lowerSeg: limbs.leftShin,
     rings: legRings,
     cols: legCols,
-    startT: -0.04,
+    startT: solveLegStartT(limbs.leftThigh),
     endT,
     region: GARMENT_REGION.LEFT_LEG,
     parentBone: GARMENT_BONE.WAIST,
@@ -848,16 +940,16 @@ function appendTrousersAssembly(
     uvOffsetU: 0,
     evalRadius: evalLegRadius,
     evalMaxDrift: evalLegDrift,
-    pinTopRing: false
+    pinTopRing: false,
+    shapeVertex: makeLegTopShaper(true)
   });
-  acc.stitchRingToPart(leftLeg.topRingVerts, pelvisStart, pelvisEnd, 0.14);
 
   const rightLeg = appendTwoSegmentLimbTube(acc, {
     upperSeg: limbs.rightThigh,
     lowerSeg: limbs.rightShin,
     rings: legRings,
     cols: legCols,
-    startT: -0.04,
+    startT: solveLegStartT(limbs.rightThigh),
     endT,
     region: GARMENT_REGION.RIGHT_LEG,
     parentBone: GARMENT_BONE.WAIST,
@@ -869,16 +961,61 @@ function appendTrousersAssembly(
     uvOffsetU: 0.5,
     evalRadius: evalLegRadius,
     evalMaxDrift: evalLegDrift,
-    pinTopRing: false
+    pinTopRing: false,
+    shapeVertex: makeLegTopShaper(false)
   });
-  acc.stitchRingToPart(rightLeg.topRingVerts, pelvisStart, pelvisEnd, 0.14);
+
+  // Bidirectional seamless bifurcation sewing strictly same-side at matching height (zero gap & low strain!)
+  const stitchVertToRing = (v: number, ring: readonly number[], maxDistM: number) => {
+    const v3 = v * 3;
+    const vx = acc.pos[v3], vy = acc.pos[v3 + 1], vz = acc.pos[v3 + 2];
+    let best = -1;
+    let bestSq = maxDistM * maxDistM;
+    for (let k = 0; k < ring.length; k++) {
+      const t = ring[k];
+      const t3 = t * 3;
+      const dx = acc.pos[t3] - vx, dy = acc.pos[t3 + 1] - vy, dz = acc.pos[t3 + 2] - vz;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq < bestSq) {
+        bestSq = dSq;
+        best = t;
+      }
+    }
+    if (best >= 0) {
+      acc.addSpring(v, best, 'seam');
+    }
+  };
+
+  const leftUpperBand: number[] = [];
+  const rightUpperBand: number[] = [];
+  const bandVertCount = Math.min(legCols * 3, leftLeg.endVert - leftLeg.startVert);
+  for (let k = 0; k < bandVertCount; k++) {
+    leftUpperBand.push(leftLeg.startVert + k);
+    rightUpperBand.push(rightLeg.startVert + k);
+  }
+  const pelvisLeftRing = pelvisBottomRing.filter(pv => acc.pos[pv * 3] >= -0.008);
+  const pelvisRightRing = pelvisBottomRing.filter(pv => acc.pos[pv * 3] <= 0.008);
+
+  for (let c = 0; c < pelvisBottomRing.length; c++) {
+    const pv = pelvisBottomRing[c];
+    const px = acc.pos[pv * 3];
+    if (px >= 0) stitchVertToRing(pv, leftUpperBand, 0.11);
+    if (px <= 0) stitchVertToRing(pv, rightUpperBand, 0.11);
+  }
+  for (let k = 0; k < leftLeg.topRingVerts.length; k++) {
+    stitchVertToRing(leftLeg.topRingVerts[k], pelvisLeftRing, 0.11);
+  }
+  for (let k = 0; k < rightLeg.topRingVerts.length; k++) {
+    stitchVertToRing(rightLeg.topRingVerts[k], pelvisRightRing, 0.11);
+  }
 
   const legTris = acc.indices.length / 3 - legTrisBefore;
   return { pelvisTris, legTris };
 }
 
 /**
- * Helper: appends upper-body torso + left/right sleeves for T-Shirt, Sweatshirt, or Suit Blazer Jacket.
+ * Helper: appends upper-body torso + natural set-in left/right sleeves for T-Shirt, Sweatshirt,
+ * or Single-Breasted Tailored Suit Blazer.
  */
 function appendUpperGarmentAssembly(
   acc: ArticulatedMeshAccumulator,
@@ -893,44 +1030,43 @@ function appendUpperGarmentAssembly(
   const hemDeltaM = (construction.hemDeltaCm ?? 0) / 100;
 
   const collarY = profile ? profile.collarY : 1.42;
-  const bustY = profile ? profile.bustY : 1.24;
   const waistY = profile ? profile.waistY : 1.04;
   const hipY = profile ? profile.hipY : 0.87;
   const shW = profile ? profile.shoulderHalfWidthM : 0.165;
 
-  const torsoRings = particleDistanceMm === 8 ? 22 : particleDistanceMm === 12 ? 16 : 12;
-  const torsoCols = particleDistanceMm === 8 ? 38 : particleDistanceMm === 12 ? 30 : 24;
+  // Higher torso circumferential & vertical resolution eliminates bust/ribcage triangle-chord poke-through!
+  const torsoRings = particleDistanceMm === 8 ? 28 : particleDistanceMm === 12 ? 22 : 16;
+  const torsoCols = particleDistanceMm === 8 ? 48 : particleDistanceMm === 12 ? 38 : 28;
   const isLongSleeve = style !== 'tshirt';
   const sleeveRings = isLongSleeve
-    ? particleDistanceMm === 8 ? 16 : particleDistanceMm === 12 ? 12 : 9
+    ? particleDistanceMm === 8 ? 16 : particleDistanceMm === 12 ? 13 : 10
     : particleDistanceMm === 8 ? 9 : particleDistanceMm === 12 ? 7 : 5;
   const sleeveCols = particleDistanceMm === 8 ? 18 : particleDistanceMm === 12 ? 14 : 12;
 
   const isBlazer = style === 'suit-blazer';
-  const layerOffset = isBlazer ? 0.012 : 0;
+  const layerOffset = isBlazer ? 0.005 : 0;
   const torsoRegion = isBlazer ? GARMENT_REGION.JACKET_TORSO : GARMENT_REGION.TORSO;
 
-  const topY = collarY - (style === 'tshirt' ? 0.012 : style === 'sweatshirt' ? 0.005 : 0.002);
+  const topY = collarY - (style === 'tshirt' ? 0.014 : style === 'sweatshirt' ? 0.006 : 0.004);
   const baseBotY =
     style === 'tshirt'
-      ? hipY - 0.025
+      ? hipY - 0.020
       : style === 'sweatshirt'
-        ? hipY - 0.055
-        : hipY - 0.075;
+        ? hipY - 0.048
+        : hipY - 0.068;
   const botY = clamp(baseBotY - (isBlazer ? hemDeltaM * 0.45 : hemDeltaM), 0.55, waistY - 0.04);
 
   const torsoStart = acc.pos.length / 3;
   const trisBefore = acc.indices.length / 3;
 
-  // For suit blazer: open V-front wrap panel (`wrapU = false`) so notched lapel & open front read crisply!
-  const wrapU = !isBlazer;
+  // Closed tailored torso wrap (for suit-blazer: crisp buttoned single-breasted front with V-lapel neckline!)
+  const wrapU = true;
 
   for (let r = 0; r <= torsoRings; r++) {
     const vFrac = r / torsoRings;
     const isCollar = r === 0;
     const isUpperYoke = r <= 1;
 
-    // Smooth torso skinning blend from BUST/COLLAR -> WAIST near the hem
     let boneA: number = GARMENT_BONE.BUST;
     let boneB: number = GARMENT_BONE.BUST;
     let boneW = 1.0;
@@ -945,72 +1081,59 @@ function appendUpperGarmentAssembly(
     }
 
     for (let c = 0; c < torsoCols; c++) {
-      let theta: number;
-      if (wrapU) {
-        theta = (c / torsoCols) * Math.PI * 2;
-      } else {
-        // Blazer open front V-notch: wide lapel V above button stance (vFrac < 0.62), narrow cutaway below
-        const vNotchHalfRad =
-          vFrac < 0.62
-            ? 0.24 * (1 - smoothstep(0, 0.62, vFrac)) + 0.06
-            : 0.06 + 0.14 * smoothstep(0.62, 1.0, vFrac);
-        const span = Math.PI * 2 - vNotchHalfRad * 2;
-        theta = vNotchHalfRad + (c / (torsoCols - 1)) * span;
-      }
-
+      const theta = (c / torsoCols) * Math.PI * 2;
       const sinT = Math.sin(theta);
       const cosT = Math.cos(theta);
       const frontMask = Math.max(0, cosT);
       const sideMask = Math.abs(sinT);
 
-      // Anatomical crewneck / collar scoop at front center, tapering cleanly onto shoulders
+      // Anatomical crewneck / blazer V-lapel neckline scoop tapering smoothly onto shoulders
       let y = topY + (botY - topY) * vFrac;
-      if (vFrac < 0.22) {
-        const nt = 1 - vFrac / 0.22;
+      if (vFrac < 0.28) {
+        const nt = 1 - vFrac / 0.28;
         const neckDrop =
           style === 'tshirt'
-            ? 0.044 * Math.pow(frontMask, 2.0)
+            ? 0.048 * Math.pow(frontMask, 2.2)
             : style === 'sweatshirt'
-              ? 0.032 * Math.pow(frontMask, 2.0)
-              : 0.018 * Math.pow(frontMask, 1.6);
-        const shoulderSlope = 0.028 * Math.pow(sideMask, 1.8);
+              ? 0.032 * Math.pow(frontMask, 2.2)
+              : 0.095 * Math.pow(frontMask, 2.8); // Crisp Savile Row single-breasted V-lapel scoop
+        const shoulderSlope = 0.032 * Math.pow(sideMask, 1.8);
         y -= (neckDrop + shoulderSlope) * nt;
       }
 
-      // Garment-specific tailored radial ease
+      // Thin skin-conforming ease on touching zones (zero inflated predefined shell!)
       let ease: number;
       if (style === 'tshirt') {
-        ease = 0.016 + 0.008 * smoothstep(0.2, 0.9, vFrac) + fitEaseM;
+        ease = 0.004 + 0.0045 * smoothstep(0.30, 0.9, vFrac) + fitEaseM;
       } else if (style === 'sweatshirt') {
         const ribHemCinch = smoothstep(0.84, 1.0, vFrac);
-        const boxyEase = 0.030 + 0.014 * Math.sin(vFrac * Math.PI) + fitEaseM;
-        ease = boxyEase * (1 - ribHemCinch * 0.42);
+        const boxyEase = 0.010 + 0.007 * Math.sin(vFrac * Math.PI) + fitEaseM;
+        ease = boxyEase * (1 - ribHemCinch * 0.55);
       } else {
-        // Structured suit blazer: padded shoulder line + tailored waist suppression + Layer 1 clearance over pants!
+        // Tailored suit blazer: crisp single-breasted wool silhouette + Layer 1 clearance over trousers
         const waistProximity = Math.exp(-Math.pow((y - waistY) / 0.11, 2));
-        const lowerLayerClearance = smoothstep(0.45, 0.85, vFrac) * 0.015;
-        ease = 0.024 - 0.007 * waistProximity + lowerLayerClearance + fitEaseM;
+        const lowerLayerClearance = smoothstep(0.45, 0.85, vFrac) * 0.0065;
+        ease = 0.0085 - 0.0025 * waistProximity + lowerLayerClearance + fitEaseM;
       }
 
-      const pt = sampleTorsoSurface(profile, config.measurements, y, theta, Math.max(0.010, ease));
+      const pt = sampleTorsoSurface(profile, config.measurements, y, theta, Math.max(0.003, ease));
       let x = pt.x;
-      const z = pt.z;
+      let zOut = pt.z;
 
-      // Expand upper shoulder cap smoothly to meet sleeve armscye without gaps
-      if (vFrac < 0.26 && sideMask > 0.55) {
-        const shoulderBlend = (1 - smoothstep(0.02, 0.26, vFrac)) * smoothstep(0.55, 0.96, sideMask);
-        const targetCapX = Math.sign(sinT) * (shW + (isBlazer ? 0.026 : style === 'sweatshirt' ? 0.022 : 0.014));
-        x = x + (targetCapX - x) * shoulderBlend * 0.72;
+      // Subtle tailored shoulder extension to meet armscye smoothly (NO bloated pads!)
+      if (vFrac < 0.24 && sideMask > 0.58) {
+        const shoulderBlend = (1 - smoothstep(0.02, 0.24, vFrac)) * smoothstep(0.58, 0.96, sideMask);
+        const targetCapX = Math.sign(sinT) * (shW + (isBlazer ? 0.008 : style === 'sweatshirt' ? 0.006 : 0.002));
+        x = x + (targetCapX - x) * shoulderBlend * 0.55;
       }
 
-      // Structured blazer notched lapel roll at front opening edges
-      let zOut = z;
-      if (isBlazer && (c <= 1 || c >= torsoCols - 2) && vFrac > 0.08 && vFrac < 0.62) {
-        const lapelRoll = Math.sin(((vFrac - 0.08) / 0.54) * Math.PI) * 0.012;
-        zOut += lapelRoll;
+      // Subtle sculpted lapel ridge along upper V-front of suit blazer
+      if (isBlazer && frontMask > 0.72 && vFrac > 0.04 && vFrac < 0.42) {
+        const lapelEdge = Math.sin(Math.min(1, (1 - frontMask) / 0.28) * Math.PI);
+        zOut += lapelEdge * 0.004 * (1 - smoothstep(0.28, 0.42, vFrac));
       }
 
-      const uFrac = wrapU ? c / torsoCols : c / (torsoCols - 1);
+      const uFrac = c / torsoCols;
       const uSeamless = uFrac <= 0.5 ? uFrac * 2.0 : (1.0 - uFrac) * 2.0;
 
       acc.addVertex({
@@ -1027,43 +1150,54 @@ function appendUpperGarmentAssembly(
         boneA,
         boneB,
         boneW,
-        maxDrift: isUpperYoke ? 0.012 : style === 'sweatshirt' ? 0.032 + 0.028 * vFrac : 0.022 + 0.028 * vFrac,
+        maxDrift: isUpperYoke ? 0.012 : style === 'sweatshirt' ? 0.030 + 0.026 * vFrac : 0.022 + 0.025 * vFrac,
         layerOffset
       });
     }
   }
   const torsoEnd = acc.pos.length / 3;
   const torsoSeams = new Set<number>(
-    wrapU
-      ? [0, Math.floor(torsoCols * 0.25), Math.floor(torsoCols * 0.5), Math.floor(torsoCols * 0.75)]
-      : [0, Math.floor(torsoCols * 0.25), Math.floor(torsoCols * 0.5), Math.floor(torsoCols * 0.75), torsoCols - 1]
+    isBlazer
+      ? [
+          0,
+          Math.floor(torsoCols * 0.14),
+          Math.floor(torsoCols * 0.25),
+          Math.floor(torsoCols * 0.5),
+          Math.floor(torsoCols * 0.75),
+          Math.floor(torsoCols * 0.86)
+        ]
+      : [0, Math.floor(torsoCols * 0.25), Math.floor(torsoCols * 0.5), Math.floor(torsoCols * 0.75)]
   );
   acc.wireGrid(torsoStart, torsoRings, torsoCols, wrapU, torsoSeams, true);
   const torsoTris = acc.indices.length / 3 - trisBefore;
 
-  // Build Left & Right Sleeves coaxially around exact avatar arm segments
-  const sleeveEndT = style === 'tshirt' ? 0.25 : style === 'sweatshirt' ? 0.94 : 0.91;
+  // Build Left & Right Set-In Sleeves coaxially around exact avatar arm segments
+  const sleeveEndT = style === 'tshirt' ? 0.23 : style === 'sweatshirt' ? 0.93 : 0.90;
   const evalSleeveRadius = (uAlong: number, _theta: number, baseLimbR: number): number => {
     if (style === 'tshirt') {
-      return baseLimbR + Math.max(0.013, 0.017 + 0.004 * uAlong + fitEaseM * 0.5);
+      return baseLimbR + Math.max(0.0035, 0.0045 + 0.002 * uAlong + fitEaseM * 0.4);
     }
     if (style === 'sweatshirt') {
       const cuffTaper = smoothstep(0.84, 1.0, uAlong);
-      const roomy = 0.026 + 0.005 * Math.sin(uAlong * Math.PI) + fitEaseM * 0.6;
-      return baseLimbR + roomy * (1 - cuffTaper) + 0.011 * cuffTaper;
+      const roomy = 0.010 + 0.003 * Math.sin(uAlong * Math.PI) + fitEaseM * 0.5;
+      return baseLimbR + roomy * (1 - cuffTaper) + 0.0035 * cuffTaper;
     }
-    // Tailored suit jacket sleeve: crisp shoulder cap ease tapering smoothly to tailored wrist
-    const shoulderCap = (1 - smoothstep(0, 0.22, uAlong)) * 0.009;
-    return baseLimbR + Math.max(0.013, 0.019 + shoulderCap + fitEaseM * 0.4);
+    // Tailored suit jacket sleeve: crisp thin tailored fit down to wrist
+    return baseLimbR + Math.max(0.004, 0.0065 + fitEaseM * 0.35);
   };
 
   const evalSleeveDrift = (uAlong: number): number => {
     if (style === 'sweatshirt') {
       const cuffLock = smoothstep(0.85, 1.0, uAlong);
-      return (0.014 + 0.022 * Math.sin(uAlong * Math.PI)) * (1 - cuffLock * 0.5);
+      return (0.012 + 0.016 * Math.sin(uAlong * Math.PI)) * (1 - cuffLock * 0.5);
     }
-    return 0.012 + 0.016 * uAlong;
+    return 0.010 + 0.013 * uAlong;
   };
+
+  // Natural curved deltoid ceiling so sleeve caps sit flush with the shoulder slope (zero spiky horns!)
+  const leftShoulderCapY = limbs.leftArm.a[1] + limbs.leftArm.radiusA * 0.56;
+  const rightShoulderCapY = limbs.rightArm.a[1] + limbs.rightArm.radiusA * 0.56;
+  const armscyeX = shW - 0.004;
 
   const sleeveTrisBefore = acc.indices.length / 3;
   const leftSleeve = appendTwoSegmentLimbTube(acc, {
@@ -1071,7 +1205,7 @@ function appendUpperGarmentAssembly(
     lowerSeg: limbs.leftForeArm,
     rings: sleeveRings,
     cols: sleeveCols,
-    startT: -0.07,
+    startT: -0.015,
     endT: sleeveEndT,
     region: GARMENT_REGION.LEFT_ARM,
     parentBone: GARMENT_BONE.BUST,
@@ -1079,20 +1213,22 @@ function appendUpperGarmentAssembly(
     lowerBone: GARMENT_BONE.LEFT_FOREARM,
     isSleeve: true,
     isLeftSide: true,
-    layerOffset: isBlazer ? 0.004 : 0,
+    layerOffset: isBlazer ? 0.003 : 0,
     uvOffsetU: 0.25,
     evalRadius: evalSleeveRadius,
     evalMaxDrift: evalSleeveDrift,
-    pinTopRing: false
+    pinTopRing: false,
+    shoulderCapMaxY: leftShoulderCapY,
+    armscyeTargetX: armscyeX
   });
-  acc.stitchRingToPart(leftSleeve.topRingVerts, torsoStart, torsoEnd, 0.14);
+  acc.stitchRingToPart(leftSleeve.topRingVerts, torsoStart, torsoEnd, 0.11, 0.85);
 
   const rightSleeve = appendTwoSegmentLimbTube(acc, {
     upperSeg: limbs.rightArm,
     lowerSeg: limbs.rightForeArm,
     rings: sleeveRings,
     cols: sleeveCols,
-    startT: -0.07,
+    startT: -0.015,
     endT: sleeveEndT,
     region: GARMENT_REGION.RIGHT_ARM,
     parentBone: GARMENT_BONE.BUST,
@@ -1100,13 +1236,15 @@ function appendUpperGarmentAssembly(
     lowerBone: GARMENT_BONE.RIGHT_FOREARM,
     isSleeve: true,
     isLeftSide: false,
-    layerOffset: isBlazer ? 0.004 : 0,
+    layerOffset: isBlazer ? 0.003 : 0,
     uvOffsetU: 0.75,
     evalRadius: evalSleeveRadius,
     evalMaxDrift: evalSleeveDrift,
-    pinTopRing: false
+    pinTopRing: false,
+    shoulderCapMaxY: rightShoulderCapY,
+    armscyeTargetX: -armscyeX
   });
-  acc.stitchRingToPart(rightSleeve.topRingVerts, torsoStart, torsoEnd, 0.14);
+  acc.stitchRingToPart(rightSleeve.topRingVerts, torsoStart, torsoEnd, 0.11, 0.85);
 
   const sleeveTris = acc.indices.length / 3 - sleeveTrisBefore;
   return { torsoTris, sleeveTris };
@@ -1144,25 +1282,31 @@ export function buildArticulatedGarmentMesh(
         pieceId: 'trouser-pelvis',
         pieceCode: 'PT-01-W',
         name: `${labelPrefix} Waist & Rise`,
+        vertexStart: 0,
         vertexCount: Math.floor(acc.pos.length / 9),
+        triangleStart: 0,
         triangleCount: pelvisTris,
-        visible: true
+        colorHex: '#6B7280'
       },
       {
         pieceId: 'trouser-left-leg',
         pieceCode: 'PT-02-L',
         name: `${labelPrefix} Left Leg`,
+        vertexStart: Math.floor(acc.pos.length / 9),
         vertexCount: Math.floor(acc.pos.length / 9),
+        triangleStart: pelvisTris,
         triangleCount: halfLeg,
-        visible: true
+        colorHex: '#4B5563'
       },
       {
         pieceId: 'trouser-right-leg',
         pieceCode: 'PT-03-R',
         name: `${labelPrefix} Right Leg`,
+        vertexStart: Math.floor((acc.pos.length * 2) / 9),
         vertexCount: Math.floor(acc.pos.length / 9),
+        triangleStart: pelvisTris + halfLeg,
         triangleCount: legTris - halfLeg,
-        visible: true
+        colorHex: '#374151'
       }
     );
   } else if (archetype === 'crew-tshirt' || archetype === 'sweatshirt') {
@@ -1183,25 +1327,31 @@ export function buildArticulatedGarmentMesh(
         pieceId: 'top-torso',
         pieceCode: 'TP-01-B',
         name: `${labelPrefix} Body`,
+        vertexStart: 0,
         vertexCount: Math.floor(acc.pos.length / 6),
+        triangleStart: 0,
         triangleCount: torsoTris,
-        visible: true
+        colorHex: '#6B7280'
       },
       {
         pieceId: 'top-left-sleeve',
         pieceCode: 'TP-02-L',
         name: `${labelPrefix} Left Sleeve`,
+        vertexStart: Math.floor(acc.pos.length / 6),
         vertexCount: Math.floor(acc.pos.length / 12),
+        triangleStart: torsoTris,
         triangleCount: halfSleeve,
-        visible: true
+        colorHex: '#4B5563'
       },
       {
         pieceId: 'top-right-sleeve',
         pieceCode: 'TP-03-R',
         name: `${labelPrefix} Right Sleeve`,
+        vertexStart: Math.floor((acc.pos.length * 3) / 12),
         vertexCount: Math.floor(acc.pos.length / 12),
+        triangleStart: torsoTris + halfSleeve,
         triangleCount: sleeveTris - halfSleeve,
-        visible: true
+        colorHex: '#374151'
       }
     );
   } else {
@@ -1224,30 +1374,37 @@ export function buildArticulatedGarmentMesh(
       particleDistanceMm,
       'suit-blazer'
     );
+    const trouserTris = trousers.pelvisTris + trousers.legTris;
     panels.push(
       {
         pieceId: 'suit-blazer-body',
         pieceCode: 'SU-01-J',
         name: 'Tailored Blazer Body',
+        vertexStart: Math.floor(acc.pos.length / 6),
         vertexCount: Math.floor(acc.pos.length / 12),
+        triangleStart: trouserTris,
         triangleCount: blazer.torsoTris,
-        visible: true
+        colorHex: '#374151'
       },
       {
         pieceId: 'suit-blazer-sleeves',
         pieceCode: 'SU-02-S',
         name: 'Tailored Blazer Sleeves',
+        vertexStart: Math.floor((acc.pos.length * 3) / 12),
         vertexCount: Math.floor(acc.pos.length / 12),
+        triangleStart: trouserTris + blazer.torsoTris,
         triangleCount: blazer.sleeveTris,
-        visible: true
+        colorHex: '#4B5563'
       },
       {
         pieceId: 'suit-trousers',
         pieceCode: 'SU-03-P',
         name: 'Tailored Suit Trousers',
+        vertexStart: 0,
         vertexCount: Math.floor(acc.pos.length / 6),
-        triangleCount: trousers.pelvisTris + trousers.legTris,
-        visible: true
+        triangleStart: 0,
+        triangleCount: trouserTris,
+        colorHex: '#1F2937'
       }
     );
   }

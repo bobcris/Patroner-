@@ -2509,6 +2509,10 @@ export class ClothSimKernel {
       }
       if (!this.hasSkinTargetHistory) {
         this.prevSkinTargetPos.set(sTarget.subarray(0, nVerts * 3));
+        // On first frame after spawning/switching an articulated garment (even mid-Walk!),
+        // align all cloth vertices coaxially to the live animated limbs immediately so sleeves/legs never spawn offset!
+        pos.set(sTarget.subarray(0, nVerts * 3));
+        prev.set(sTarget.subarray(0, nVerts * 3));
         this.hasSkinTargetHistory = true;
       }
     }
@@ -2572,10 +2576,10 @@ export class ClothSimKernel {
             const reg = regions[i];
             const followW =
               reg === GARMENT_REGION.LEFT_ARM || reg === GARMENT_REGION.RIGHT_ARM
-                ? 0.82
+                ? 0.90
                 : reg === GARMENT_REGION.LEFT_LEG || reg === GARMENT_REGION.RIGHT_LEG
-                  ? 0.76
-                  : 0.52;
+                  ? 0.84
+                  : 0.58;
             const sdx = dFrameX * invSub * followW;
             const sdy = dFrameY * invSub * followW;
             const sdz = dFrameZ * invSub * followW;
@@ -3207,8 +3211,13 @@ export class ClothSimKernel {
         let y = pos[i3 + 1];
         let z = pos[i3 + 2];
 
-        // Side-awareness guard: below waist, NEVER apply a stale/opposite-side BVH normal that pulls front cloth behind a knee
-        if (y < pelvisY + 0.14 && hasRestOutDirs) {
+        // Side-awareness guard for single-tube skirts/dresses ONLY (never skip inner-thigh trouser leg contacts!)
+        const isLegVert =
+          this.isArticulatedTopology &&
+          i < this.vertexRegion.length &&
+          (this.vertexRegion[i] === GARMENT_REGION.LEFT_LEG ||
+            this.vertexRegion[i] === GARMENT_REGION.RIGHT_LEG);
+        if (!isLegVert && y < pelvisY + 0.14 && hasRestOutDirs) {
           const ox = this.restOutDirs[i * 2];
           const oz = this.restOutDirs[i * 2 + 1];
           const liveOutX = ox * cosHipsYaw + oz * sinHipsYaw;
@@ -3423,8 +3432,10 @@ export class ClothSimKernel {
             let ny = dy / dist;
             let nz = dz / dist;
 
+            const isLegRegion =
+              vRegion === GARMENT_REGION.LEFT_LEG || vRegion === GARMENT_REGION.RIGHT_LEG;
             const sideDot = nx * outDirX + nz * outDirZ;
-            if (kindCode !== 2 && sideDot < 0.16) {
+            if (kindCode !== 2 && !isLegRegion && sideDot < 0.16) {
               if (strictHardPush || sideDot < -0.02) {
                 const pushR = minR + 0.0012;
                 x = qx + outDirX * pushR;
@@ -3616,9 +3627,9 @@ export class ClothSimKernel {
         }
       }
 
-      // 3b. Substepped Structural Edge-Midpoint Leg Capsule Repulsion (SoA structural springs only!)
+      // 3b. Substepped Structural Edge-Midpoint Limb Capsule Repulsion (legs + sleeves!)
       if (activeCapCount > 0 && s === substeps - 1) {
-        const edgeClearance = skelClearance + 0.004;
+        const edgeClearance = skelClearance + 0.003;
         const nStruct = this.structuralSpringCount;
         const structIdx = this.structuralSpringIndices;
         for (let e = 0; e < nStruct; e++) {
@@ -3631,18 +3642,22 @@ export class ClothSimKernel {
           const a3 = idxA * 3;
           const b3 = idxB * 3;
           const my = (pos[a3 + 1] + pos[b3 + 1]) * 0.5;
-          if (my > pelvisY + 0.04) continue;
-          const mx = (pos[a3] + pos[b3]) * 0.5;
-          const mz = (pos[a3 + 2] + pos[b3 + 2]) * 0.5;
 
           const edgeRegion =
             this.isArticulatedTopology && idxA < this.vertexRegion.length
               ? this.vertexRegion[idxA]
               : -1;
+          const isSleeveEdge =
+            edgeRegion === GARMENT_REGION.LEFT_ARM || edgeRegion === GARMENT_REGION.RIGHT_ARM;
+          if (!isSleeveEdge && my > pelvisY + 0.04) continue;
+
+          const mx = (pos[a3] + pos[b3]) * 0.5;
+          const mz = (pos[a3 + 2] + pos[b3 + 2]) * 0.5;
 
           for (let c = 0; c < activeCapCount; c++) {
-            if (this.capKindCode[c] !== 1) continue;
-            if (edgeRegion >= 0 && !canRegionCollideWithCapsule(edgeRegion, 1, this.capSideCode[c])) {
+            const capKind = this.capKindCode[c];
+            if (isSleeveEdge ? capKind !== 2 : capKind !== 1) continue;
+            if (edgeRegion >= 0 && !canRegionCollideWithCapsule(edgeRegion, capKind, this.capSideCode[c])) {
               continue;
             }
             if (my < this.capMinY[c] || my > this.capMaxY[c]) continue;
@@ -3670,8 +3685,9 @@ export class ClothSimKernel {
             if (distSq < minR * minR) {
               const dist = Math.sqrt(Math.max(1e-10, distSq));
               let nx = dx / dist;
+              let ny = isSleeveEdge ? dy / dist : 0;
               let nz = dz / dist;
-              if (hasRestOutDirs) {
+              if (!isSleeveEdge && hasRestOutDirs) {
                 const ox = (this.restOutDirs[idxA * 2] + this.restOutDirs[idxB * 2]) * 0.5;
                 const oz = (this.restOutDirs[idxA * 2 + 1] + this.restOutDirs[idxB * 2 + 1]) * 0.5;
                 const liveOutX = ox * cosHipsYaw + oz * sinHipsYaw;
@@ -3684,13 +3700,16 @@ export class ClothSimKernel {
               }
               const lift = minR - dist;
               const lx = nx * lift;
+              const ly = ny * lift;
               const lz = nz * lift;
               if (wa > 0) {
                 pos[a3] += lx;
+                if (isSleeveEdge) pos[a3 + 1] = Math.max(0.02, pos[a3 + 1] + ly);
                 pos[a3 + 2] += lz;
               }
               if (wb > 0) {
                 pos[b3] += lx;
+                if (isSleeveEdge) pos[b3 + 1] = Math.max(0.02, pos[b3 + 1] + ly);
                 pos[b3 + 2] += lz;
               }
             }
