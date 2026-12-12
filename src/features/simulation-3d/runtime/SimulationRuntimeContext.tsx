@@ -101,6 +101,17 @@ import {
   resolveLockstepSyncState
 } from './sim-params-math';
 import { WorkerClothSolverAdapter } from './WorkerClothSolverAdapter';
+import {
+  ClothBakeCache,
+  DEFAULT_BAKE_SETTINGS,
+  buildMaxQualityBakeSolverParams,
+  clampBakeSettings,
+  encodeBakeCacheToMdd,
+  type BakeCacheSummary,
+  type BakeModeStatus,
+  type BakePlaybackSpeed,
+  type BakeSettings
+} from './cloth-bake-cache';
 
 export type SimulationSettingsTab = 'performance' | 'solver' | 'collision' | 'viewport';
 
@@ -214,6 +225,15 @@ export interface SimulationRuntimeContextValue {
   readonly renderFrameMs: number;
   readonly simFps: number;
   readonly latestFrame: SimulationFrameOutput | null;
+
+  // Cloth Simulation Bake Cache & 60 FPS Scrubbable Playback
+  readonly bakeBarOpen: boolean;
+  readonly bakeSettings: BakeSettings;
+  readonly bakeSummary: BakeCacheSummary;
+  readonly bakeCurrentFrame: number;
+  readonly bakePlaybackPlaying: boolean;
+  readonly bakePlaybackSpeed: BakePlaybackSpeed;
+  readonly bakePlaybackLoop: boolean;
 
   readonly togglePlayPause: () => void;
   readonly setIsRunning: (running: boolean) => void;
@@ -352,6 +372,19 @@ export interface SimulationRuntimeContextValue {
   readonly downloadGarmentObj: () => void;
   readonly downloadGarmentGlb: () => void;
   readonly downloadTexturePng: () => void;
+  readonly setBakeBarOpen: (open: boolean) => void;
+  readonly toggleBakeBar: () => void;
+  readonly updateBakeSettings: (patch: Partial<BakeSettings>) => void;
+  readonly startBakeSimulation: (override?: Partial<BakeSettings>) => void;
+  readonly cancelBakeSimulation: () => void;
+  readonly clearBakeCache: () => void;
+  readonly toggleBakePlayback: () => void;
+  readonly setBakePlaybackPlaying: (playing: boolean) => void;
+  readonly scrubBakeFrame: (frameIndex: number) => void;
+  readonly stepBakeFrame: (delta: number) => void;
+  readonly setBakePlaybackSpeed: (speed: BakePlaybackSpeed) => void;
+  readonly toggleBakePlaybackLoop: () => void;
+  readonly downloadBakedMdd: () => void;
   readonly attachRenderer: (renderer: RendererPort | null) => void;
   readonly setRendererCapabilities: (report: RendererCapabilityReport) => void;
 }
@@ -564,6 +597,73 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   }, []);
   const fps = renderFps > 0 ? renderFps : simFps;
 
+  // Cloth Simulation Bake Cache state & zero-allocation playback refs
+  const bakeCacheRef = useRef<ClothBakeCache>(new ClothBakeCache());
+  const bakeRunIdRef = useRef<number>(0);
+  const bakeStatusRef = useRef<BakeModeStatus>('idle');
+  const bakePlaybackRafRef = useRef<number | null>(null);
+  const bakeLastPlayMsRef = useRef<number>(0);
+  const bakePlayheadFloatRef = useRef<number>(0);
+  const bakeLastUiFrameRef = useRef<number>(-1);
+  const [bakeBarOpen, setBakeBarOpen] = useState<boolean>(false);
+  const [bakeSettings, setBakeSettingsState] = useState<BakeSettings>(() => ({
+    ...DEFAULT_BAKE_SETTINGS
+  }));
+  const bakeSettingsRef = useRef<BakeSettings>(bakeSettings);
+  bakeSettingsRef.current = bakeSettings;
+  const [bakeSummary, setBakeSummary] = useState<BakeCacheSummary>(() =>
+    bakeCacheRef.current.getSummary('idle', DEFAULT_BAKE_SETTINGS.frameCount)
+  );
+  const [bakeCurrentFrame, setBakeCurrentFrame] = useState<number>(0);
+  const [bakePlaybackPlaying, setBakePlaybackPlayingState] = useState<boolean>(false);
+  const bakePlaybackPlayingRef = useRef<boolean>(false);
+  const [bakePlaybackSpeed, setBakePlaybackSpeedState] = useState<BakePlaybackSpeed>(1);
+  const bakePlaybackSpeedRef = useRef<BakePlaybackSpeed>(1);
+  const [bakePlaybackLoop, setBakePlaybackLoopState] = useState<boolean>(true);
+  const bakePlaybackLoopRef = useRef<boolean>(true);
+  const poseIdRef = useRef<ExtendedAvatarPoseId>(poseId);
+  poseIdRef.current = poseId;
+  const avatarMotionClipRef = useRef<AvatarMotionClipId>(avatarMotionClip);
+  avatarMotionClipRef.current = avatarMotionClip;
+
+  const stopBakePlaybackLoop = useCallback(() => {
+    if (bakePlaybackRafRef.current !== null) {
+      window.cancelAnimationFrame(bakePlaybackRafRef.current);
+      bakePlaybackRafRef.current = null;
+    }
+    bakePlaybackPlayingRef.current = false;
+    setBakePlaybackPlayingState(false);
+  }, []);
+
+  const clearBakeCacheInternal = useCallback(
+    (restoreAvatarTimer = true) => {
+      bakeRunIdRef.current += 1;
+      stopBakePlaybackLoop();
+      bakeCacheRef.current.clear();
+      bakeStatusRef.current = 'idle';
+      bakePlayheadFloatRef.current = 0;
+      bakeLastUiFrameRef.current = -1;
+      setBakeCurrentFrame(0);
+      setBakeSummary(
+        bakeCacheRef.current.getSummary('idle', bakeSettingsRef.current.frameCount)
+      );
+      if (restoreAvatarTimer && !isRunningRef.current) {
+        rendererRef.current?.setSimLockstepActive(false);
+      }
+    },
+    [stopBakePlaybackLoop]
+  );
+
+  useEffect(() => {
+    return () => {
+      bakeRunIdRef.current += 1;
+      if (bakePlaybackRafRef.current !== null) {
+        window.cancelAnimationFrame(bakePlaybackRafRef.current);
+        bakePlaybackRafRef.current = null;
+      }
+    };
+  }, []);
+
   const selectedFabric = useMemo<EnhancedFabricProperty>(() => {
     return (
       ENHANCED_PRESET_FABRICS.find(f => f.id === selectedFabricId) ?? ENHANCED_PRESET_FABRICS[0]
@@ -670,6 +770,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const initializeSolverForCurrentState = useCallback(async () => {
     const solver = solverRef.current;
     if (!solver) return;
+    if (bakeStatusRef.current !== 'idle') {
+      clearBakeCacheInternal(false);
+    }
     const revId = ++revisionCounterRef.current;
     activeRevisionRef.current = revId;
     stepInFlightRef.current = false;
@@ -1048,6 +1151,22 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
   const setIsRunning = useCallback(
     (running: boolean) => {
+      if (running) {
+        if (bakeStatusRef.current === 'baking') {
+          bakeRunIdRef.current += 1;
+          bakeStatusRef.current =
+            bakeCacheRef.current.getFrameCount() >= 2 ? 'ready' : 'idle';
+          setBakeSummary(
+            bakeCacheRef.current.getSummary(
+              bakeStatusRef.current,
+              bakeSettingsRef.current.frameCount
+            )
+          );
+        }
+        if (bakePlaybackPlayingRef.current) {
+          stopBakePlaybackLoop();
+        }
+      }
       isRunningRef.current = running;
       setIsRunningState(running);
       rendererRef.current?.setSimLockstepActive(
@@ -1065,12 +1184,367 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         }
       }
     },
-    [scheduleNextStep]
+    [scheduleNextStep, stopBakePlaybackLoop]
+  );
+
+  const applyBakedSampleAtFloat = useCallback((frameFloat: number, loop: boolean): number => {
+    const sample = bakeCacheRef.current.sampleAtFrameFloat(frameFloat, loop);
+    if (!sample) return 0;
+    bakePlayheadFloatRef.current = sample.frameFloat;
+    rendererRef.current?.applyBakedClothFrame(
+      sample.positions,
+      sample.normals,
+      sample.avatarNormTime,
+      sample.walkPhaseRad
+    );
+    if (sample.frameIndex !== bakeLastUiFrameRef.current) {
+      bakeLastUiFrameRef.current = sample.frameIndex;
+      setBakeCurrentFrame(sample.frameIndex);
+    }
+    return sample.frameFloat;
+  }, []);
+
+  const setBakePlaybackPlaying = useCallback(
+    (playing: boolean) => {
+      if (bakeStatusRef.current !== 'ready' || bakeCacheRef.current.getFrameCount() < 2) {
+        stopBakePlaybackLoop();
+        return;
+      }
+      if (!playing) {
+        stopBakePlaybackLoop();
+        return;
+      }
+      // Pause live cloth solver so baked playback owns the viewport at locked 60 FPS
+      if (isRunningRef.current) {
+        isRunningRef.current = false;
+        setIsRunningState(false);
+      }
+      rendererRef.current?.setSimLockstepActive(true);
+
+      const maxIdx = bakeCacheRef.current.getFrameCount() - 1;
+      if (!bakePlaybackLoopRef.current && bakePlayheadFloatRef.current >= maxIdx - 0.01) {
+        bakePlayheadFloatRef.current = 0;
+      }
+
+      if (bakePlaybackRafRef.current !== null) {
+        window.cancelAnimationFrame(bakePlaybackRafRef.current);
+      }
+      bakePlaybackPlayingRef.current = true;
+      setBakePlaybackPlayingState(true);
+      bakeLastPlayMsRef.current = performance.now();
+
+      const tick = (nowMs: number) => {
+        if (!bakePlaybackPlayingRef.current || bakeStatusRef.current !== 'ready') {
+          bakePlaybackRafRef.current = null;
+          return;
+        }
+        const dtSec = Math.min(0.05, Math.max(0.001, (nowMs - bakeLastPlayMsRef.current) / 1000));
+        bakeLastPlayMsRef.current = nowMs;
+
+        const cache = bakeCacheRef.current;
+        const count = cache.getFrameCount();
+        if (count < 2) {
+          stopBakePlaybackLoop();
+          return;
+        }
+        const nextFloat =
+          bakePlayheadFloatRef.current + dtSec * cache.getFps() * bakePlaybackSpeedRef.current;
+        const loop = bakePlaybackLoopRef.current;
+        if (!loop && nextFloat >= count - 1) {
+          applyBakedSampleAtFloat(count - 1, false);
+          stopBakePlaybackLoop();
+          return;
+        }
+        applyBakedSampleAtFloat(nextFloat, loop);
+        bakePlaybackRafRef.current = window.requestAnimationFrame(tick);
+      };
+      bakePlaybackRafRef.current = window.requestAnimationFrame(tick);
+    },
+    [applyBakedSampleAtFloat, stopBakePlaybackLoop]
+  );
+
+  const toggleBakePlayback = useCallback(() => {
+    setBakePlaybackPlaying(!bakePlaybackPlayingRef.current);
+  }, [setBakePlaybackPlaying]);
+
+  const scrubBakeFrame = useCallback(
+    (frameIndex: number) => {
+      if (bakeStatusRef.current !== 'ready') return;
+      stopBakePlaybackLoop();
+      if (isRunningRef.current) {
+        isRunningRef.current = false;
+        setIsRunningState(false);
+      }
+      rendererRef.current?.setSimLockstepActive(true);
+      applyBakedSampleAtFloat(frameIndex, false);
+    },
+    [applyBakedSampleAtFloat, stopBakePlaybackLoop]
+  );
+
+  const stepBakeFrame = useCallback(
+    (delta: number) => {
+      const count = bakeCacheRef.current.getFrameCount();
+      if (bakeStatusRef.current !== 'ready' || count === 0) return;
+      const cur = Math.round(bakePlayheadFloatRef.current);
+      const next = bakePlaybackLoopRef.current
+        ? ((cur + delta) % count + count) % count
+        : Math.max(0, Math.min(count - 1, cur + delta));
+      scrubBakeFrame(next);
+    },
+    [scrubBakeFrame]
+  );
+
+  const setBakePlaybackSpeed = useCallback((speed: BakePlaybackSpeed) => {
+    bakePlaybackSpeedRef.current = speed;
+    setBakePlaybackSpeedState(speed);
+  }, []);
+
+  const toggleBakePlaybackLoop = useCallback(() => {
+    const next = !bakePlaybackLoopRef.current;
+    bakePlaybackLoopRef.current = next;
+    setBakePlaybackLoopState(next);
+  }, []);
+
+  const updateBakeSettings = useCallback((patch: Partial<BakeSettings>) => {
+    setBakeSettingsState(prev => {
+      const next = clampBakeSettings(patch, prev);
+      bakeSettingsRef.current = next;
+      if (bakeStatusRef.current === 'idle') {
+        setBakeSummary(bakeCacheRef.current.getSummary('idle', next.frameCount));
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleBakeBar = useCallback(() => {
+    setBakeBarOpen(prev => !prev);
+  }, []);
+
+  const cancelBakeSimulation = useCallback(() => {
+    if (bakeStatusRef.current !== 'baking') return;
+    bakeRunIdRef.current += 1;
+    const recorded = bakeCacheRef.current.getFrameCount();
+    if (recorded >= 10) {
+      // Preserve partial bake cleanly so user can inspect or scrub what already baked
+      bakeStatusRef.current = 'ready';
+      setBakeSummary(
+        bakeCacheRef.current.getSummary('ready', bakeSettingsRef.current.frameCount)
+      );
+      applyBakedSampleAtFloat(recorded - 1, false);
+    } else {
+      clearBakeCacheInternal(true);
+    }
+  }, [applyBakedSampleAtFloat, clearBakeCacheInternal]);
+
+  const clearBakeCache = useCallback(() => {
+    clearBakeCacheInternal(true);
+  }, [clearBakeCacheInternal]);
+
+  const startBakeSimulation = useCallback(
+    (override?: Partial<BakeSettings>) => {
+      const solver = solverRef.current;
+      if (!solver) return;
+
+      const effective = override
+        ? clampBakeSettings(override, bakeSettingsRef.current)
+        : bakeSettingsRef.current;
+      if (override) {
+        bakeSettingsRef.current = effective;
+        setBakeSettingsState(effective);
+      }
+
+      // Stop live simulation & any active baked playback before offline bake begins
+      if (isRunningRef.current) {
+        isRunningRef.current = false;
+        setIsRunningState(false);
+      }
+      stopBakePlaybackLoop();
+      setBakeBarOpen(true);
+
+      const myRunId = ++bakeRunIdRef.current;
+      const revId = activeRevisionRef.current;
+      const isRigged = riggedAvatarPresetRef.current !== 'dress-form';
+      const dtSec = 1 / effective.fps;
+
+      bakeStatusRef.current = 'baking';
+      bakePlayheadFloatRef.current = 0;
+      bakeLastUiFrameRef.current = -1;
+      setBakeCurrentFrame(0);
+
+      const cache = bakeCacheRef.current;
+      cache.beginRecording({
+        fps: effective.fps,
+        avatarPresetId: riggedAvatarPresetRef.current,
+        avatarMotionClip: avatarMotionClipRef.current,
+        poseId: poseIdRef.current
+      });
+      setBakeSummary(cache.getSummary('baking', effective.frameCount));
+
+      // Lock avatar to exact deterministic per-frame stepping during offline bake
+      rendererRef.current?.setSimLockstepActive(true);
+
+      // Temporarily elevate cloth solver to Maximum Couture precision during offline bake
+      // (and restore user's live interactive solver params cleanly once baking finishes/cancels!)
+      const useMaxQuality = effective.maxQualitySolver;
+      const liveSolverParamsSnapshot = { ...solverParamsRef.current };
+      if (useMaxQuality) {
+        solver.setSolverParams(buildMaxQualityBakeSolverParams(liveSolverParamsSnapshot));
+      }
+
+      void (async () => {
+        const yieldFrame = () =>
+          new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+
+        try {
+          // Wait briefly if a live step was already in flight so worker frames stay ordered
+          let waitGuard = 0;
+          while (stepInFlightRef.current && waitGuard < 40) {
+            if (bakeRunIdRef.current !== myRunId) return;
+            await yieldFrame();
+            waitGuard++;
+          }
+
+          const totalFrames = effective.frameCount;
+          const startFrame = latestFrameRef.current;
+          let recorded = 0;
+          if (startFrame && startFrame.positions.length > 0) {
+            const initNormT = rendererRef.current?.getAvatarMotionNormTime() ?? 0;
+            recorded = cache.appendFrame(
+              startFrame.positions,
+              startFrame.normals,
+              initNormT,
+              startFrame.metrics.walkPhaseRad,
+              0
+            );
+            setBakeCurrentFrame(0);
+            setBakeSummary(cache.getSummary('baking', totalFrames));
+          }
+
+          let lastUiYieldMs = performance.now();
+          const useFullBvh = effective.highFidelityBvh || useMaxQuality;
+
+          for (let f = recorded; f < totalFrames; f++) {
+            if (bakeRunIdRef.current !== myRunId || activeRevisionRef.current !== revId) {
+              return;
+            }
+            const activeRenderer = rendererRef.current;
+            const activeSolver = solverRef.current;
+            if (!activeSolver) return;
+
+            const normT =
+              activeRenderer && isRigged ? activeRenderer.advanceAvatarForSimStep(dtSec) : 0;
+
+            const skipSurfaceContacts = !useFullBvh && f % 2 === 1;
+            const rawSkel =
+              activeRenderer?.getSkeletonColliderFrame(
+                latestPositionsRef.current,
+                activeOutwardDirsRef.current,
+                skipSurfaceContacts
+              ) ?? null;
+
+            let skelFrame = rawSkel;
+            if (rawSkel) {
+              const synced = lastCorrectedPositionsRef.current;
+              lastCorrectedPositionsRef.current = null;
+              if (synced || skipSurfaceContacts) {
+                skelFrame = {
+                  ...rawSkel,
+                  ...(synced ? { syncedPositions: synced } : {}),
+                  ...(skipSurfaceContacts ? { reuseSurfaceContacts: true } : {})
+                };
+              }
+            }
+
+            stepInFlightRef.current = true;
+            const frame = await activeSolver.step(revId, dtSec, skelFrame);
+            stepInFlightRef.current = false;
+
+            if (bakeRunIdRef.current !== myRunId || activeRevisionRef.current !== revId || !frame) {
+              return;
+            }
+
+            if (frame.indices) activeIndicesRef.current = frame.indices;
+            if (frame.outwardDirs) activeOutwardDirsRef.current = frame.outwardDirs;
+
+            if (activeRenderer && isRigged) {
+              const nProj = activeRenderer.projectClothOutsideAvatarSurface(
+                frame.positions,
+                collisionClearanceMRef.current,
+                activeIndicesRef.current,
+                activeOutwardDirsRef.current,
+                !useFullBvh
+              );
+              if (nProj > 0) {
+                lastCorrectedPositionsRef.current = new Float32Array(frame.positions);
+              }
+            }
+
+            latestPositionsRef.current = frame.positions;
+            latestFrameRef.current = frame;
+
+            try {
+              cache.appendFrame(
+                frame.positions,
+                frame.normals,
+                normT,
+                frame.metrics.walkPhaseRad,
+                frame.metrics.stepTimeMs
+              );
+            } catch {
+              clearBakeCacheInternal(true);
+              return;
+            }
+
+            const nowMs = performance.now();
+            const shouldRefreshView = f === totalFrames - 1 || nowMs - lastUiYieldMs >= 45;
+            if (shouldRefreshView) {
+              lastUiYieldMs = nowMs;
+              activeRenderer?.updateGarmentMesh(
+                frame,
+                selectedFabricRef.current,
+                appearanceRef.current
+              );
+              setMetrics(frame.metrics);
+              setBakeCurrentFrame(f);
+              setBakeSummary(cache.getSummary('baking', totalFrames));
+              await yieldFrame();
+            }
+          }
+
+          if (bakeRunIdRef.current !== myRunId || activeRevisionRef.current !== revId) {
+            return;
+          }
+
+          bakeStatusRef.current = 'ready';
+          setBakeSummary(cache.getSummary('ready', totalFrames));
+          applyBakedSampleAtFloat(0, true);
+          setBakePlaybackPlaying(true);
+        } finally {
+          stepInFlightRef.current = false;
+          if (useMaxQuality) {
+            solverRef.current?.setSolverParams(solverParamsRef.current);
+          }
+        }
+      })();
+    },
+    [
+      applyBakedSampleAtFloat,
+      clearBakeCacheInternal,
+      setBakePlaybackPlaying,
+      stopBakePlaybackLoop
+    ]
   );
 
   const togglePlayPause = useCallback(() => {
+    if (bakeStatusRef.current === 'ready') {
+      toggleBakePlayback();
+      return;
+    }
+    if (bakeStatusRef.current === 'baking') {
+      return;
+    }
     setIsRunning(!isRunningRef.current);
-  }, [setIsRunning]);
+  }, [setIsRunning, toggleBakePlayback]);
 
   const explodePanelsToArrangement = useCallback(() => {
     const next = !arrangedExploded;
@@ -1152,6 +1626,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   }, []);
 
   const resetSimulation = useCallback(() => {
+    clearBakeCacheInternal(true);
     setIsRunning(false);
     setPendingTackVertex(null);
     setPendingMeasureVertex(null);
@@ -2318,6 +2793,16 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     document.body.removeChild(a);
   }, []);
 
+  const downloadBakedMdd = useCallback(() => {
+    const cache = bakeCacheRef.current;
+    if (cache.getFrameCount() === 0 || cache.getVertexCount() === 0) return;
+    const buffer = encodeBakeCacheToMdd(cache);
+    triggerDownloadBlob(
+      new Blob([buffer], { type: 'application/octet-stream' }),
+      `patroner-cloth-bake-${cache.getFrameCount()}f-${cache.getFps()}fps.mdd`
+    );
+  }, []);
+
   const attachRenderer = useCallback(
     (renderer: RendererPort | null) => {
       rendererRef.current = renderer;
@@ -2489,6 +2974,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       renderFrameMs,
       simFps,
       latestFrame,
+      bakeBarOpen,
+      bakeSettings,
+      bakeSummary,
+      bakeCurrentFrame,
+      bakePlaybackPlaying,
+      bakePlaybackSpeed,
+      bakePlaybackLoop,
       togglePlayPause,
       setIsRunning,
       resetSimulation,
@@ -2618,6 +3110,19 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       downloadGarmentObj,
       downloadGarmentGlb,
       downloadTexturePng,
+      setBakeBarOpen,
+      toggleBakeBar,
+      updateBakeSettings,
+      startBakeSimulation,
+      cancelBakeSimulation,
+      clearBakeCache,
+      toggleBakePlayback,
+      setBakePlaybackPlaying,
+      scrubBakeFrame,
+      stepBakeFrame,
+      setBakePlaybackSpeed,
+      toggleBakePlaybackLoop,
+      downloadBakedMdd,
       attachRenderer,
       setRendererCapabilities: setCapabilities
     }),
@@ -2705,6 +3210,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       renderFrameMs,
       simFps,
       latestFrame,
+      bakeBarOpen,
+      bakeSettings,
+      bakeSummary,
+      bakeCurrentFrame,
+      bakePlaybackPlaying,
+      bakePlaybackSpeed,
+      bakePlaybackLoop,
       togglePlayPause,
       setIsRunning,
       resetSimulation,
@@ -2808,6 +3320,18 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       downloadGarmentObj,
       downloadGarmentGlb,
       downloadTexturePng,
+      toggleBakeBar,
+      updateBakeSettings,
+      startBakeSimulation,
+      cancelBakeSimulation,
+      clearBakeCache,
+      toggleBakePlayback,
+      setBakePlaybackPlaying,
+      scrubBakeFrame,
+      stepBakeFrame,
+      setBakePlaybackSpeed,
+      toggleBakePlaybackLoop,
+      downloadBakedMdd,
       attachRenderer
     ]
   );

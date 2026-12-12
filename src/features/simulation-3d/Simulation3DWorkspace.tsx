@@ -1046,13 +1046,21 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
                 <span className="font-semibold">{sim.fps} FPS</span>
                 <span className="opacity-35" aria-hidden="true">|</span>
                 <span className="opacity-75">
-                  {sim.isRunning ? `${sim.metrics.stepTimeMs.toFixed(1)}ms` : 'Paused'}
+                  {sim.bakeSummary.status === 'baking'
+                    ? `Baking ${sim.bakeSummary.frameCount}/${sim.bakeSummary.targetFrameCount}`
+                    : sim.bakeSummary.status === 'ready'
+                      ? 'Baked · 60Hz'
+                      : sim.isRunning
+                        ? `${sim.metrics.stepTimeMs.toFixed(1)}ms`
+                        : 'Paused'}
                 </span>
                 <span className="hidden sm:inline opacity-35" aria-hidden="true">·</span>
                 <span className="hidden sm:inline opacity-75">
-                  {sim.particleDistanceMm}mm · {sim.solverParams.substeps}×{sim.solverParams.constraintIterations}
+                  {sim.bakeSummary.status === 'ready'
+                    ? `${sim.bakeSummary.frameCount}f · ${sim.bakeSummary.fps}fps`
+                    : `${sim.particleDistanceMm}mm · ${sim.solverParams.substeps}×${sim.solverParams.constraintIterations}`}
                 </span>
-                {sim.adaptiveBoostActive && (
+                {sim.adaptiveBoostActive && sim.bakeSummary.status === 'idle' && (
                   <span className="text-[#C2593F] font-semibold">· Auto</span>
                 )}
               </button>

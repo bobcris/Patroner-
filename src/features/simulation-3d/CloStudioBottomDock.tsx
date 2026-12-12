@@ -58,6 +58,7 @@ import {
 } from './runtime/avatar-rig-math';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
 import { CreativeBrushBar } from './CreativeBrushBar';
+import { SimulationBakeTimelineBar } from './SimulationBakeTimelineBar';
 
 const AVATAR_ARCHETYPE_SVG: Readonly<Record<RiggedAvatarPresetMeta['archetype'], string>> = {
   female: 'M16 4.5a2.6 2.6 0 1 1 0 5.2a2.6 2.6 0 0 1 0-5.2M12 11.5h8l2.5 6.5m-13 0l2.5-6.5m1 0l-1.5 6.5l3 1.5l-1.5 8m4-8l1.5 8m-2.5-16l1.5 6.5l-3 1.5',
@@ -468,6 +469,9 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
       data-testid="sim3d-bottom-dock"
       className="pointer-events-none absolute bottom-2.5 inset-x-3 z-10 flex flex-col items-center gap-1.5"
     >
+      {/* Floating Max-Quality Bake & 60 FPS Timeline Bar (stacks cleanly with zero overlap) */}
+      <SimulationBakeTimelineBar />
+
       {/* Floating Visual Contextual Brush Palette (auto-stacks cleanly above dock with zero overlap) */}
       <CreativeBrushBar />
 

@@ -24,7 +24,8 @@ import {
   Camera,
   Bone,
   Sparkles,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Clapperboard
 } from 'lucide-react';
 import type { SimulationVisualizationMode } from './ports/simulation-ports';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
@@ -100,7 +101,7 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
           className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${idleBtnCls}`}
         >
           <Sparkles className="w-3 h-3 text-[#C2593F]" />
-          <span className="hidden xl:inline">Auto-Fit</span>
+          <span className="hidden 2xl:inline">Auto-Fit</span>
         </button>
 
         {/* CLO3D Live 3D Panel Sewing Trigger */}
@@ -163,6 +164,37 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
         >
           <RefreshCcw className="w-3 h-3" />
           <span className="hidden 2xl:inline">Twirl</span>
+        </button>
+
+        {/* Max-Quality Bake Simulation & 60 FPS Cache Toggle */}
+        <button
+          type="button"
+          data-testid="sim3d-bake-toggle-btn"
+          aria-pressed={sim.bakeBarOpen || sim.bakeSummary.status !== 'idle'}
+          onClick={sim.toggleBakeBar}
+          title="Bake Cloth Simulation on Max Quality for Smooth 60 FPS Playback"
+          className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+            sim.bakeSummary.status === 'baking'
+              ? 'bg-[#C2593F] text-white'
+              : sim.bakeSummary.status === 'ready'
+                ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                : sim.bakeBarOpen
+                  ? isDarkStage
+                    ? 'bg-neutral-100 text-neutral-950'
+                    : 'bg-neutral-900 text-white'
+                  : idleBtnCls
+          }`}
+        >
+          <Clapperboard className="w-3 h-3" />
+          <span>
+            {sim.bakeSummary.status === 'baking'
+              ? `${Math.round(
+                  (sim.bakeSummary.frameCount / Math.max(1, sim.bakeSummary.targetFrameCount)) * 100
+                )}%`
+              : sim.bakeSummary.status === 'ready'
+                ? 'Baked'
+                : 'Bake'}
+          </span>
         </button>
 
         <button
@@ -314,7 +346,7 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
           aria-expanded={sim.benchmarksDrawerOpen}
           onClick={sim.toggleBenchmarksDrawer}
           title="Analytical Benchmarks & AC-09 Physical Validation"
-          className={`h-6 px-2 rounded-xs border text-[10px] font-mono font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+          className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
             sim.benchmarksDrawerOpen
               ? 'bg-neutral-900 text-white border-neutral-900'
               : 'bg-amber-50 border-amber-300 text-amber-950 hover:bg-amber-100'
@@ -331,7 +363,7 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
           aria-expanded={sim.settingsMenuOpen}
           onClick={() => sim.openSettingsMenu()}
           title="3D Simulation Performance, Solver & Collision Settings"
-          className={`h-6 px-2 rounded-xs border text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+          className={`h-6 px-1.5 rounded-xs border text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
             sim.settingsMenuOpen
               ? 'bg-[#C2593F] text-white border-[#C2593F]'
               : isDarkStage

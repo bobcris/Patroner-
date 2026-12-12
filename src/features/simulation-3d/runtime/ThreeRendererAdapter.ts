@@ -1330,6 +1330,60 @@ export class ThreeRendererAdapter implements RendererPort {
     this.requestRender();
   }
 
+  /**
+   * Zero-allocation baked cache playback upload: updates cloth vertex & normal GPU buffers in-place
+   * and synchronizes the rigged avatar or dress-form walk pose to the exact baked timestamp.
+   */
+  public applyBakedClothFrame(
+    positions: Float32Array,
+    normals: Float32Array,
+    avatarNormTime: number,
+    walkPhaseRad: number
+  ): void {
+    if (this.disposed || !this.garmentGeo) return;
+    const posAttr = this.garmentGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!posAttr || posAttr.array.length !== positions.length) return;
+
+    (posAttr.array as Float32Array).set(positions);
+    posAttr.needsUpdate = true;
+
+    const normAttr = this.garmentGeo.getAttribute('normal') as THREE.BufferAttribute | undefined;
+    if (normAttr && normAttr.array.length === normals.length) {
+      (normAttr.array as Float32Array).set(normals);
+      normAttr.needsUpdate = true;
+    }
+    this.garmentBvhDirty = true;
+
+    if (this.lastFrame) {
+      this.updateThickInnerShell(
+        {
+          ...this.lastFrame,
+          positions,
+          normals
+        },
+        false
+      );
+    }
+
+    if (this.riggedAvatar.isActiveRiggedAvatar()) {
+      this.riggedAvatar.scrubNormalizedTime(avatarNormTime);
+    } else if (this.lastPoseId === 'CATWALK_WALK' && this.lastMeasurements) {
+      this.updateAvatarMeasurements(
+        this.lastMeasurements,
+        this.lastPoseId,
+        this.avatarStyle,
+        walkPhaseRad
+      );
+    }
+
+    this.updateSeamLinesGeometry(positions);
+    this.updateTackLinesGeometry(positions);
+    this.updateTrimPositions(positions, normals);
+    this.updateTapeMeasureGeometry(positions);
+    this.updateChalkStrokesGeometry(positions);
+    this.requestRender();
+  }
+
   private updateThickInnerShell(frame: SimulationFrameOutput, topologyChanged = false): void {
     if (!this.garmentInnerShellMesh || !this.garmentInnerShellGeo) return;
     const showThick = this.visualizationMode === 'thick-surface' && this.visibility.showGarment;
@@ -2426,8 +2480,8 @@ export class ThreeRendererAdapter implements RendererPort {
     }
   }
 
-  public advanceAvatarForSimStep(dtSec: number): void {
-    if (this.disposed || !this.riggedAvatar.isActiveRiggedAvatar()) return;
+  public advanceAvatarForSimStep(dtSec: number): number {
+    if (this.disposed || !this.riggedAvatar.isActiveRiggedAvatar()) return 0;
     const now = performance.now();
     this.lastAvatarTickMs = now;
     const normT = this.riggedAvatar.update(this.avatarMotionPlaying ? dtSec : 0);
@@ -2435,6 +2489,12 @@ export class ThreeRendererAdapter implements RendererPort {
       this.lastAvatarTimeReportMs = now;
       this.avatarMotionTimeCb(normT);
     }
+    return normT;
+  }
+
+  public getAvatarMotionNormTime(): number {
+    if (this.disposed || !this.riggedAvatar.isActiveRiggedAvatar()) return 0;
+    return this.riggedAvatar.update(0);
   }
 
   public getSkeletonColliderFrame(

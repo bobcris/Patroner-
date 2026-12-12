@@ -967,8 +967,17 @@ export interface RendererPort {
   setAvatarMotionTimeCallback(cb: ((normTime: number) => void) | null): void;
   /** Locks avatar animation advancement to the cloth simulation step to eliminate animation-vs-cloth lag. */
   setSimLockstepActive(active: boolean): void;
-  /** Advances the rigged avatar skeleton by exact `dtSec` right before extracting colliders for a cloth step. */
-  advanceAvatarForSimStep(dtSec: number): void;
+  /** Advances the rigged avatar skeleton by exact `dtSec` right before extracting colliders for a cloth step, returning normalized clip time [0..1). */
+  advanceAvatarForSimStep(dtSec: number): number;
+  /** Reads the active rigged avatar clip normalized time [0..1) without advancing it. */
+  getAvatarMotionNormTime(): number;
+  /** Zero-allocation baked cloth & synchronized avatar playback frame upload. */
+  applyBakedClothFrame(
+    positions: Float32Array,
+    normals: Float32Array,
+    avatarNormTime: number,
+    walkPhaseRad: number
+  ): void;
   getSkeletonColliderFrame(
     clothPositions?: Float32Array | null,
     outwardDirs?: Float32Array | null,
