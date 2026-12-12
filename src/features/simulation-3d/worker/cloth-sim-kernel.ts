@@ -77,6 +77,15 @@ import {
   evaluateArticulatedSkinTarget,
   isArticulatedArchetype
 } from './garment-topology-builder';
+import {
+  DatCollisionTruncator,
+  buildTriangleFemRestData,
+  computeAdaptiveGravityDeltaY,
+  computeSmoothCoulombFriction,
+  solveFemMembranePass,
+  type SmoothCoulombResult,
+  type TriangleFemRestData
+} from './nedo-physics-kernels';
 
 interface SpringConstraint {
   readonly a: number;
@@ -515,6 +524,20 @@ export class ClothSimKernel {
 
   // Reusable per-vertex accumulator for computeFitFieldMaps
   private fitCounts = new Uint16Array(0);
+
+  // NeDO Solver state: adaptive warm-start velocity history, Continuum FEM Dm^-1 rest data,
+  // DAT separating-plane collision truncator, and zero-alloc C^1 Coulomb friction scratch
+  private prevVelY = new Float32Array(0);
+  private hasPrevVelY = false;
+  private femRestData: TriangleFemRestData | null = null;
+  private femDirty = true;
+  private readonly datTruncator = new DatCollisionTruncator();
+  private readonly coulombScratch: SmoothCoulombResult = {
+    rvx: 0,
+    rvy: 0,
+    rvz: 0,
+    isSticking: false
+  };
 
   private sewingPairs: SewingPair[] = [];
   private panels: GarmentPanelDescriptor[] = [];
@@ -1452,6 +1475,8 @@ export class ClothSimKernel {
     this.cutTriangleMask.fill(0);
     this.cutTriangleCount = 0;
     this.indices = new Uint32Array(this.baseIndices);
+    this.femDirty = true;
+    this.datTruncator.invalidate();
     this.recomputeNormals();
     this.computeFitFieldMaps();
     return this.buildFrameOutput(true, 0);
@@ -1470,6 +1495,8 @@ export class ClothSimKernel {
     }
     this.cutTriangleCount = cutCount;
     this.indices = new Uint32Array(kept);
+    this.femDirty = true;
+    this.datTruncator.invalidate();
   }
 
   /**
@@ -2701,9 +2728,17 @@ export class ClothSimKernel {
         }
       }
 
-      // 1. Verlet integration + gravity world + wetness + skin-contact adhesion + wind + puff + twirl
+      // 1. Verlet integration + NeDO adaptive warm-start + gravity + wetness + skin adhesion + wind + puff + twirl
       const touchMask = this.vertexTouchingSkin;
       const hasTouchMask = touchMask.length >= nVerts;
+      const useAdaptiveInit = spParams.adaptiveInit !== false && !isZeroG && !isUnderwater;
+      if (this.prevVelY.length < nVerts) {
+        this.prevVelY = new Float32Array(nVerts);
+        this.hasPrevVelY = false;
+      }
+      const prevVelYArr = this.prevVelY;
+      const invSubDt = 1 / Math.max(1e-6, subDt);
+
       for (let i = 0; i < nVerts; i++) {
         if (invM[i] <= 0) continue;
         const i3 = i * 3;
@@ -2717,8 +2752,10 @@ export class ClothSimKernel {
         // Touching points adhere strongly to the avatar skin instead of bouncing or creeping down
         const localDamp = isTouching ? baseDamp * 0.58 : baseDamp;
 
+        const rawStepY = y - prev[i3 + 1];
+        const curVelY = rawStepY * invSubDt;
         const vxRaw = (x - prev[i3]) * localDamp;
-        const vyRaw = (y - prev[i3 + 1]) * localDamp;
+        const vyRaw = rawStepY * localDamp;
         const vzRaw = (z - prev[i3 + 2]) * localDamp;
 
         // CLO3D Aerodynamic Normal Drag: lightweight Silk flutters & catches air; heavy Denim drops straight
@@ -2734,10 +2771,16 @@ export class ClothSimKernel {
         prev[i3 + 1] = y;
         prev[i3 + 2] = z;
 
-        // Wet cloth is up to +65% heavier under gravity; skin-adhered points resist downward slip
+        // Wet cloth is up to +65% heavier under gravity; NeDO adaptive warm-start eliminates
+        // downward bounce/sag on skin-supported vertices while preserving full free-fall gravity!
         let ax = 0;
-        let ay = gravityY * (1 + wet * 0.65) * (isTouching ? 0.14 : 1.0);
+        let ay = gravityY * (1 + wet * 0.65);
         let az = 0;
+        const gravDispY =
+          useAdaptiveInit && isTouching
+            ? computeAdaptiveGravityDeltaY(curVelY, prevVelYArr[i], ay, subDt, this.hasPrevVelY)
+            : ay * (isTouching ? 0.14 : 1.0) * subDtSq;
+        prevVelYArr[i] = curVelY;
 
         if (windActive) {
           const dot = windX * nxV + windZ * nzV;
@@ -2745,8 +2788,10 @@ export class ClothSimKernel {
             (0.44 * fProf.airDragMult * Math.max(0.15, spParams.airDrag)) /
             Math.max(0.32, gsmFactor * (1 + wet * 0.45));
           ax += (windX * 0.28 + nxV * dot * 0.72) * aeroScale;
-          ay += nyV * dot * 0.35 * aeroScale;
+          ay = nyV * dot * 0.35 * aeroScale;
           az += (windZ * 0.28 + nzV * dot * 0.72) * aeroScale;
+        } else {
+          ay = 0;
         }
 
         // Dreamy floating micro-currents in Zero-G & Underwater modes
@@ -2776,7 +2821,7 @@ export class ClothSimKernel {
         }
 
         pos[i3] = x + vx + ax * subDtSq;
-        pos[i3 + 1] = y + vy + ay * subDtSq;
+        pos[i3 + 1] = y + vy + gravDispY + ay * subDtSq;
         pos[i3 + 2] = z + vz + az * subDtSq;
 
         // Keep top-edge suspension anchored vertically during live split-panel sewing
@@ -2784,6 +2829,7 @@ export class ClothSimKernel {
           pos[i3 + 1] = this.restPositions[i3 + 1];
         }
       }
+      this.hasPrevVelY = true;
 
       // 1b. Live CLO3D Tactile Grab & Pull (coupled to fabric stretch, GSM inertia & stiffness!)
       if (grab && grab.vertexIndex >= 0 && grab.vertexIndex < nVerts) {
@@ -2915,6 +2961,29 @@ export class ClothSimKernel {
               pos[b3 + 2] -= cz * wb;
             }
           }
+        }
+      }
+
+      // 2-fem. NeDO C^1 Neo-Hookean Continuum Triangle FEM Membrane (runs once per frame for shear & area preservation)
+      if (spParams.femMembrane !== false && s === substeps - 1) {
+        if (this.femDirty || !this.femRestData) {
+          this.femRestData = buildTriangleFemRestData(this.restPositions, this.indices, null);
+          this.femDirty = false;
+        }
+        if (this.femRestData.triCount > 0) {
+          const effShearStiff = Math.max(
+            0.2,
+            fProf.shearStiffness * ov.shearStiffness * spParams.stretchStiffness * (this.strengthenActive ? 2.2 : 1.0)
+          );
+          const effAreaStiff = Math.max(
+            0.25,
+            0.5 * (fProf.stretchWarp * ov.warpStretch + fProf.stretchWeft * ov.weftStretch) *
+              spParams.stretchStiffness *
+              (this.strengthenActive ? 2.4 : 1.0)
+          );
+          const femShearComp = 0.00028 / effShearStiff;
+          const femAreaComp = 0.00014 / effAreaStiff;
+          solveFemMembranePass(pos, invM, this.femRestData, invSubDtSq, femShearComp, femAreaComp, 0.48);
         }
       }
 
@@ -3084,9 +3153,27 @@ export class ClothSimKernel {
         }
       }
 
-      // 2c. Zero-Alloc Spatial-Hash Cloth Self-Collision (runs on final substep for speed & crisp folds)
+      // 2c. NeDO Divide and Truncate (DAT) Separating-Plane Self-Collision (or fast vertex hash fallback)
       if (cons.selfCollision && s === substeps - 1 && !this.isSplitPanelTopology) {
-        this.resolveSelfCollision(spParams.selfCollisionOffsetMm * 0.001 + ov.thicknessMm * 0.0005);
+        const selfMinDist = spParams.selfCollisionOffsetMm * 0.001 + ov.thicknessMm * 0.0005;
+        if (spParams.datCollision !== false) {
+          // `prev` holds the exact start-of-substep positions; `pos` holds proposed positions.
+          // Pass restPositions & vertexLayerOffset so same-layer adjacent rings/seams are excluded in O(1)
+          // while genuine self-folds and multi-layer suit contacts stay crisply separated!
+          this.datTruncator.truncateAndSeparate(
+            prev,
+            pos,
+            invM,
+            nVerts,
+            this.indices,
+            selfMinDist,
+            0.85,
+            this.restPositions,
+            this.isArticulatedTopology ? this.vertexLayerOffset : undefined
+          );
+        } else {
+          this.resolveSelfCollision(selfMinDist);
+        }
       }
 
       // 2d. Creative 3D Elastic Cinch / Corset Lasso Belts
@@ -3265,21 +3352,25 @@ export class ClothSimKernel {
             const rvx = (x - prev[i3]) - sdx;
             const rvy = (y - prev[i3 + 1]) - sdy;
             const rvz = (z - prev[i3 + 2]) - sdz;
-            const slipSpeedSq = rvx * rvx + rvy * rvy + rvz * rvz;
-            if (slipSpeedSq < staticStickSq) {
-              // True Coulomb Static Stick Lock: touching point moves 1:1 with the avatar skin!
-              prev[i3] = x - sdx;
-              prev[i3 + 1] = y - sdy;
-              prev[i3 + 2] = z - sdz;
-            } else {
-              const kineticRetain =
-                wet > 0.1
-                  ? Math.max(0.04, frictionRetain * 0.12 * (1 - wet * 0.5))
-                  : Math.max(0.06, frictionRetain * 0.22);
-              prev[i3] = x - (sdx + rvx * kineticRetain);
-              prev[i3 + 1] = y - (sdy + rvy * kineticRetain);
-              prev[i3 + 2] = z - (sdz + rvz * kineticRetain);
-            }
+            // NeDO C^1 smooth Huber-Coulomb stick-slip friction (`friction_eps = 0.01`, zero chatter!)
+            const penLoad =
+              (signedDist < effectiveBvhClearance ? effectiveBvhClearance - signedDist : 0) +
+              staticStickThreshold * (1.25 + wet * 0.9);
+            const cRes = computeSmoothCoulombFriction(
+              rvx,
+              rvy,
+              rvz,
+              nx,
+              ny,
+              nz,
+              penLoad,
+              effectiveFriction * (1 + wet * 0.45),
+              Math.max(0.00018, 0.01 * subDt),
+              this.coulombScratch
+            );
+            prev[i3] = x - (sdx + cRes.rvx);
+            prev[i3 + 1] = y - (sdy + cRes.rvy);
+            prev[i3 + 2] = z - (sdz + cRes.rvz);
           } else {
             pos[i3] = x;
             pos[i3 + 1] = y;
@@ -3469,18 +3560,22 @@ export class ClothSimKernel {
             const relVx = (x - prev[i3]) - capSubDx;
             const relVy = (py - prev[i3 + 1]) - capSubDy;
             const relVz = (z - prev[i3 + 2]) - capSubDz;
-            const relSq = relVx * relVx + relVy * relVy + relVz * relVz;
-            if (relSq < staticStickSq) {
-              // Full 3D static stick to moving limb surface
-              prev[i3] = x - capSubDx;
-              prev[i3 + 1] = py - capSubDy;
-              prev[i3 + 2] = z - capSubDz;
-            } else {
-              const damp = Math.max(0.08, frictionRetain * 0.24);
-              prev[i3] = x - (capSubDx + relVx * damp);
-              prev[i3 + 1] = py - (capSubDy + relVy * damp);
-              prev[i3 + 2] = z - (capSubDz + relVz * damp);
-            }
+            // NeDO C^1 smooth Huber-Coulomb stick-slip friction on moving limb capsules
+            const cRes = computeSmoothCoulombFriction(
+              relVx,
+              relVy,
+              relVz,
+              nx,
+              ny,
+              nz,
+              pen + staticStickThreshold * 1.15,
+              effectiveFriction,
+              Math.max(0.00018, 0.01 * subDt),
+              this.coulombScratch
+            );
+            prev[i3] = x - (capSubDx + cRes.rvx);
+            prev[i3 + 1] = py - (capSubDy + cRes.rvy);
+            prev[i3 + 2] = z - (capSubDz + cRes.rvz);
           } else {
             // Within microscopic 2.2mm skin-touching zone: stick gently to limb motion without inflating outward!
             x += capSubDx;
@@ -4422,6 +4517,9 @@ export class ClothSimKernel {
     this.sewingPairs = [];
     this.sewingThreadEdges = new Uint32Array(0);
     this.hasSkinTargetHistory = false;
+    this.femDirty = true;
+    this.hasPrevVelY = false;
+    this.datTruncator.invalidate();
 
     const archetype = this.resolveArchetype(config);
     if (isArticulatedArchetype(archetype)) {
@@ -4755,6 +4853,9 @@ export class ClothSimKernel {
       return;
     }
     this.isSplitPanelTopology = true;
+    this.femDirty = true;
+    this.hasPrevVelY = false;
+    this.datTruncator.invalidate();
     const isShortBlock =
       archetype === 'midi-skirt' ||
       archetype === 'pencil-skirt' ||

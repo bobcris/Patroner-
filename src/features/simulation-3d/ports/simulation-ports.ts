@@ -566,6 +566,12 @@ export interface ClothSolverParams {
   readonly stretchStiffness: number;
   /** Self-collision clearance distance in mm (4.0..24.0) */
   readonly selfCollisionOffsetMm: number;
+  /** NeDO Adaptive Velocity-Change Warm-Start Initialization (zero skin-resting bounce/sag) */
+  readonly adaptiveInit?: boolean;
+  /** NeDO C^1 Neo-Hookean Continuum Triangle FEM Membrane (anisotropy-free shear & area preservation) */
+  readonly femMembrane?: boolean;
+  /** NeDO Divide and Truncate (DAT) Separating-Plane Penetration-Free Self-Collision */
+  readonly datCollision?: boolean;
 }
 
 export interface WindVectorConfig {

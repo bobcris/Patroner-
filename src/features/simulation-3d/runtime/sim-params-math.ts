@@ -21,7 +21,10 @@ export const DEFAULT_CLOTH_SOLVER_PARAMS: ClothSolverParams = {
   gravityY: -9.81,
   airDrag: 1.0,
   stretchStiffness: 1.0,
-  selfCollisionOffsetMm: 11.0
+  selfCollisionOffsetMm: 11.0,
+  adaptiveInit: true,
+  femMembrane: true,
+  datCollision: true
 };
 
 export const DEFAULT_SIMULATION_SETTINGS: SimulationSettingsConfig = {
@@ -63,7 +66,10 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
       gravityY: -9.81,
       airDrag: 1.0,
       stretchStiffness: 1.0,
-      selfCollisionOffsetMm: 11.0
+      selfCollisionOffsetMm: 11.0,
+      adaptiveInit: true,
+      femMembrane: false,
+      datCollision: false
     },
     recommendedSettings: {
       pixelRatioCap: 1.0,
@@ -89,7 +95,10 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
       gravityY: -9.81,
       airDrag: 1.0,
       stretchStiffness: 1.0,
-      selfCollisionOffsetMm: 11.0
+      selfCollisionOffsetMm: 11.0,
+      adaptiveInit: true,
+      femMembrane: true,
+      datCollision: false
     },
     recommendedSettings: {
       pixelRatioCap: 1.0,
@@ -104,7 +113,7 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
   balanced: {
     id: 'balanced',
     label: 'Balanced',
-    description: 'Atelier real-time drape with lockstep swept limb collision',
+    description: 'Atelier real-time drape with NeDO FEM, adaptive warm-start & DAT collision',
     particleDistanceMm: 12,
     selfCollision: true,
     collisionThicknessMm: 2.5,
@@ -115,7 +124,10 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
       gravityY: -9.81,
       airDrag: 1.0,
       stretchStiffness: 1.0,
-      selfCollisionOffsetMm: 11.0
+      selfCollisionOffsetMm: 11.0,
+      adaptiveInit: true,
+      femMembrane: true,
+      datCollision: true
     },
     recommendedSettings: {
       pixelRatioCap: 1.25,
@@ -130,7 +142,7 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
   couture: {
     id: 'couture',
     label: 'Couture',
-    description: 'Fine 8mm mesh with exact full BVH and deep XPBD iterations',
+    description: 'Fine 8mm mesh with full NeDO FEM, DAT separating-plane collision & exact BVH',
     particleDistanceMm: 8,
     selfCollision: true,
     collisionThicknessMm: 2.0,
@@ -141,7 +153,10 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
       gravityY: -9.81,
       airDrag: 1.0,
       stretchStiffness: 1.15,
-      selfCollisionOffsetMm: 10.0
+      selfCollisionOffsetMm: 10.0,
+      adaptiveInit: true,
+      femMembrane: true,
+      datCollision: true
     },
     recommendedSettings: {
       pixelRatioCap: 1.5,
@@ -300,6 +315,9 @@ export function clampClothSolverParams(
   patch: Partial<ClothSolverParams> | undefined,
   base: ClothSolverParams = DEFAULT_CLOTH_SOLVER_PARAMS
 ): ClothSolverParams {
+  const resolveBool = (v: boolean | undefined, fallback: boolean | undefined, def: boolean): boolean =>
+    typeof v === 'boolean' ? v : typeof fallback === 'boolean' ? fallback : def;
+
   if (!patch) {
     return {
       substeps: Math.round(clamp(finiteOr(base.substeps, 6), 2, 12)),
@@ -310,7 +328,10 @@ export function clampClothSolverParams(
       stretchStiffness: Number(clamp(finiteOr(base.stretchStiffness, 1.0), 0.5, 2.0).toFixed(2)),
       selfCollisionOffsetMm: Number(
         clamp(finiteOr(base.selfCollisionOffsetMm, 11.0), 4.0, 24.0).toFixed(1)
-      )
+      ),
+      adaptiveInit: resolveBool(base.adaptiveInit, true, true),
+      femMembrane: resolveBool(base.femMembrane, true, true),
+      datCollision: resolveBool(base.datCollision, true, true)
     };
   }
 
@@ -327,7 +348,10 @@ export function clampClothSolverParams(
     ),
     selfCollisionOffsetMm: Number(
       clamp(finiteOr(patch.selfCollisionOffsetMm, base.selfCollisionOffsetMm), 4.0, 24.0).toFixed(1)
-    )
+    ),
+    adaptiveInit: resolveBool(patch.adaptiveInit, base.adaptiveInit, true),
+    femMembrane: resolveBool(patch.femMembrane, base.femMembrane, true),
+    datCollision: resolveBool(patch.datCollision, base.datCollision, true)
   };
 }
 

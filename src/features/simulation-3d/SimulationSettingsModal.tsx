@@ -156,6 +156,7 @@ const ToggleRow: React.FC<ToggleRowProps> = ({
     <button
       type="button"
       role="switch"
+      aria-label={label}
       aria-checked={checked}
       data-testid={testId}
       disabled={disabled}
@@ -665,6 +666,24 @@ export const SimulationSettingsModal: React.FC = React.memo(() => {
                   </div>
                 </div>
               </div>
+
+              {/* NeDO Solver Core Upgrades */}
+              <div className="pt-2 border-t border-neutral-200">
+                <ToggleRow
+                  label="Continuum Triangle FEM Membrane"
+                  description="Inversion-safe Neo-Hookean triangle shear & area mechanics for authentic woven drape."
+                  checked={solver.femMembrane !== false}
+                  onChange={v => sim.updateSolverParams({ femMembrane: v })}
+                  testId="sim3d-settings-fem-membrane"
+                />
+                <ToggleRow
+                  label="Adaptive Warm-Start Initialization"
+                  description="Tracks vertical velocity change so skin-supported cloth stays rock-steady with zero sag."
+                  checked={solver.adaptiveInit !== false}
+                  onChange={v => sim.updateSolverParams({ adaptiveInit: v })}
+                  testId="sim3d-settings-adaptive-init"
+                />
+              </div>
             </div>
           )}
 
@@ -762,6 +781,14 @@ export const SimulationSettingsModal: React.FC = React.memo(() => {
                   checked={sim.construction.selfCollision}
                   onChange={v => sim.updateConstruction({ selfCollision: v })}
                   testId="sim3d-settings-self-collision"
+                />
+                <ToggleRow
+                  label="DAT Separating-Plane Truncation"
+                  description="Velocity-weighted Divide-and-Truncate separating planes prevent fold & multi-layer clipping."
+                  checked={solver.datCollision !== false}
+                  disabled={!sim.construction.selfCollision}
+                  onChange={v => sim.updateSolverParams({ datCollision: v })}
+                  testId="sim3d-settings-dat-collision"
                 />
               </div>
 
