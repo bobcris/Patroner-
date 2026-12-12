@@ -97,6 +97,8 @@ export interface Pattern2DPiece {
   readonly customHeightM?: number;
   /** Optional custom radial clearance offset in meters */
   readonly customRadiusEaseM?: number;
+  /** When true, flips this piece's 3D triangle winding & outward surface normal (CLO3D Flip Normal [F]) */
+  readonly flippedNormal?: boolean;
 }
 
 export interface Pattern2DSewingRef {
@@ -1016,12 +1018,45 @@ export function deletePattern2DPiece(doc: Pattern2DDocument, pieceId: string): P
 export function updatePattern2DPieceMeta(
   doc: Pattern2DDocument,
   pieceId: string,
-  patch: Partial<Pick<Pattern2DPiece, 'name' | 'arrangementZone' | 'layerIndex' | 'customAzimuthDeg' | 'customHeightM'>>
+  patch: Partial<
+    Pick<
+      Pattern2DPiece,
+      'name' | 'arrangementZone' | 'layerIndex' | 'customAzimuthDeg' | 'customHeightM' | 'flippedNormal'
+    >
+  >
 ): Pattern2DDocument {
   return {
     ...doc,
     version: doc.version + 1,
     pieces: doc.pieces.map(p => (p.id === pieceId ? { ...p, ...patch } : p))
+  };
+}
+
+/** Toggles a single 2D pattern piece's 3D triangle winding & surface normal orientation (CLO3D Flip Normal). */
+export function flipPattern2DPieceNormal(doc: Pattern2DDocument, pieceId: string): Pattern2DDocument {
+  return {
+    ...doc,
+    version: doc.version + 1,
+    pieces: doc.pieces.map(p => (p.id === pieceId ? { ...p, flippedNormal: !p.flippedNormal } : p))
+  };
+}
+
+/** Toggles 3D triangle winding & surface normals on every pattern piece in the document. */
+export function flipAllPattern2DNormals(doc: Pattern2DDocument): Pattern2DDocument {
+  return {
+    ...doc,
+    version: doc.version + 1,
+    pieces: doc.pieces.map(p => ({ ...p, flippedNormal: !p.flippedNormal }))
+  };
+}
+
+/** Removes all sewing lines from the pattern document so panels simulate freely under gravity. */
+export function clearAllPattern2DSewingLines(doc: Pattern2DDocument): Pattern2DDocument {
+  if (doc.sewingLines.length === 0) return doc;
+  return {
+    ...doc,
+    version: doc.version + 1,
+    sewingLines: []
   };
 }
 
@@ -1135,7 +1170,7 @@ export function buildTailored2DPatternDocument(
     const isPencil = archetype === 'pencil-skirt';
     const isPleated = archetype === 'knife-pleat';
 
-    const frontWaistW = waistCm * 0.505 + easeCm * 0.35;
+    const frontWaistW = waistCm * 0.475 + easeCm * 0.25;
     const frontHipW = hipCm * 0.51 + easeCm * 0.45;
     const hemMultiplier = isPencil ? 0.92 : isPleated ? 1.42 * flare : 1.16 * flare;
     const frontHemW = Math.max(frontHipW * 0.88, frontHipW * hemMultiplier);
@@ -1180,7 +1215,7 @@ export function buildTailored2DPatternDocument(
     };
 
     // Back Skirt Split into True Left & Right Panels with Center-Back Seam (Zipper) + Lumbar Shaping
-    const backHalfWaist = (waistCm * 0.495 + easeCm * 0.35) * 0.5;
+    const backHalfWaist = (waistCm * 0.465 + easeCm * 0.25) * 0.5;
     const backHalfHip = (hipCm * 0.49 + easeCm * 0.45) * 0.5;
     const backHalfHem = Math.max(backHalfHip * 0.88, backHalfHip * hemMultiplier);
     const padB = Math.max(backHalfWaist, backHalfHip, backHalfHem) + 1;
@@ -1518,10 +1553,10 @@ export function buildTailored2DPatternDocument(
     const rightSleeve = makeSleeve('pat-sleeve-r', 'Right Sleeve', 'SL-R', Number((10 + sx * 2 + 12).toFixed(1)), 'sleeve-right');
 
     const sewingLines: Pattern2DSewingLine[] = [
-      // Shoulders
+      // Avatar Left Shoulder (+X): Front 2D Right Shoulder (edge 1: neck->sh) <-> Back 2D Left Shoulder (edge 7: sh->neck)
       {
-        id: 'sew-sh-r',
-        label: 'Right Shoulder Seam',
+        id: 'sew-sh-l',
+        label: 'Left Shoulder Seam',
         kind: 'segment',
         colorHex: CLO_SEWING_PALETTE[1],
         a: { pieceId: frontTorso.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
@@ -1530,9 +1565,10 @@ export function buildTailored2DPatternDocument(
         seamType: 'standard',
         foldAngleDeg: 180
       },
+      // Avatar Right Shoulder (-X): Front 2D Left Shoulder (edge 7: sh->neck) <-> Back 2D Right Shoulder (edge 1: neck->sh)
       {
-        id: 'sew-sh-l',
-        label: 'Left Shoulder Seam',
+        id: 'sew-sh-r',
+        label: 'Right Shoulder Seam',
         kind: 'segment',
         colorHex: CLO_SEWING_PALETTE[1],
         a: { pieceId: frontTorso.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
@@ -1541,10 +1577,10 @@ export function buildTailored2DPatternDocument(
         seamType: 'standard',
         foldAngleDeg: 180
       },
-      // Side Seams
+      // Avatar Left Side Seam (+X): Front 2D Right Side (edge 3) <-> Back 2D Left Side (edge 5)
       {
-        id: 'sew-side-r',
-        label: 'Right Side Seam',
+        id: 'sew-side-l',
+        label: 'Left Side Seam',
         kind: 'segment',
         colorHex: CLO_SEWING_PALETTE[0],
         a: { pieceId: frontTorso.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
@@ -1553,9 +1589,10 @@ export function buildTailored2DPatternDocument(
         seamType: 'standard',
         foldAngleDeg: 180
       },
+      // Avatar Right Side Seam (-X): Front 2D Left Side (edge 5) <-> Back 2D Right Side (edge 3)
       {
-        id: 'sew-side-l',
-        label: 'Left Side Seam',
+        id: 'sew-side-r',
+        label: 'Right Side Seam',
         kind: 'segment',
         colorHex: CLO_SEWING_PALETTE[2],
         a: { pieceId: frontTorso.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
@@ -1587,15 +1624,15 @@ export function buildTailored2DPatternDocument(
         seamType: 'standard',
         foldAngleDeg: 180
       },
-      // Armscye to Sleeve Cap Sewing
+      // Avatar Left Armscye (+X) <-> Left Sleeve Cap (Front armhole = edge 2, Back armhole = edge 6)
       {
         id: 'sew-arm-l-f',
         label: 'Left Front Armhole',
         kind: 'segment',
         colorHex: CLO_SEWING_PALETTE[6],
-        a: { pieceId: frontTorso.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        a: { pieceId: frontTorso.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
         b: { pieceId: leftSleeve.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
-        reversed: false,
+        reversed: true,
         seamType: 'standard',
         foldAngleDeg: 180
       },
@@ -1604,20 +1641,21 @@ export function buildTailored2DPatternDocument(
         label: 'Left Back Armhole',
         kind: 'segment',
         colorHex: CLO_SEWING_PALETTE[6],
-        a: { pieceId: backTorso.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        a: { pieceId: backTorso.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
         b: { pieceId: leftSleeve.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
-        reversed: false,
+        reversed: true,
         seamType: 'standard',
         foldAngleDeg: 180
       },
+      // Avatar Right Armscye (-X) <-> Right Sleeve Cap (Front armhole = edge 6, Back armhole = edge 2)
       {
         id: 'sew-arm-r-f',
         label: 'Right Front Armhole',
         kind: 'segment',
         colorHex: CLO_SEWING_PALETTE[7],
-        a: { pieceId: frontTorso.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        a: { pieceId: frontTorso.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
         b: { pieceId: rightSleeve.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
-        reversed: false,
+        reversed: true,
         seamType: 'standard',
         foldAngleDeg: 180
       },
@@ -1626,9 +1664,9 @@ export function buildTailored2DPatternDocument(
         label: 'Right Back Armhole',
         kind: 'segment',
         colorHex: CLO_SEWING_PALETTE[7],
-        a: { pieceId: backTorso.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        a: { pieceId: backTorso.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
         b: { pieceId: rightSleeve.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
-        reversed: false,
+        reversed: true,
         seamType: 'standard',
         foldAngleDeg: 180
       }
@@ -1654,27 +1692,28 @@ export function buildTailored2DPatternDocument(
     const frontExt = 4.5;
     const backExt = 7.8;
 
-    const makeFrontLeg = (id: string, name: string, code: string, boardX: number, isLeft: boolean): Pattern2DPiece => {
-      const sign = isLeft ? 1 : -1;
-      const ox = isLeft ? 4 : hipQuarter + frontExt + 4;
-      const verts = isLeft
+    // Front Right Leg (viewer's Left, -X): 2D Left = Outseam, 2D Right = CF Fly
+    // Front Left Leg  (viewer's Right, +X): 2D Left = CF Fly, 2D Right = Outseam
+    const makeFrontLeg = (id: string, name: string, code: string, boardX: number, isAvatarLeft: boolean): Pattern2DPiece => {
+      const ox = isAvatarLeft ? hipQuarter + frontExt + 4 : 4;
+      const verts = !isAvatarLeft
         ? makeVerts([
-            [ox, 0],                                    // 0: Outseam Waist
-            [ox + waistQuarter, 0.8],                   // 1: CF Waist
-            [ox + hipQuarter, crotchDrop * 0.72],       // 2: CF Fly Curve
-            [ox + hipQuarter + frontExt, crotchDrop],   // 3: Crotch Point
+            [ox, 0],                                          // 0: Outseam Waist (2D Left)
+            [ox + waistQuarter, 0.8],                         // 1: CF Waist (2D Right)
+            [ox + hipQuarter, crotchDrop * 0.72],             // 2: CF Fly
+            [ox + hipQuarter + frontExt, crotchDrop],         // 3: Crotch Point
             [ox + hipQuarter * 0.75 + hemHalf * 0.5, legLen], // 4: Inseam Hem
             [ox + hipQuarter * 0.75 - hemHalf * 0.5, legLen], // 5: Outseam Hem
-            [ox - 1.2, crotchDrop]                      // 6: Outseam Hip
+            [ox - 1.2, crotchDrop]                            // 6: Outseam Hip
           ])
         : makeVerts([
-            [ox - waistQuarter, 0.8],
-            [ox, 0],
-            [ox + 1.2, crotchDrop],
-            [ox - hipQuarter * 0.75 + hemHalf * 0.5, legLen],
-            [ox - hipQuarter * 0.75 - hemHalf * 0.5, legLen],
-            [ox - hipQuarter - frontExt, crotchDrop],
-            [ox - hipQuarter, crotchDrop * 0.72]
+            [ox - waistQuarter, 0.8],                         // 0: CF Waist (2D Left)
+            [ox, 0],                                          // 1: Outseam Waist (2D Right)
+            [ox + 1.2, crotchDrop],                           // 2: Outseam Hip
+            [ox - hipQuarter * 0.75 + hemHalf * 0.5, legLen], // 3: Outseam Hem
+            [ox - hipQuarter * 0.75 - hemHalf * 0.5, legLen], // 4: Inseam Hem
+            [ox - hipQuarter - frontExt, crotchDrop],         // 5: Crotch Point
+            [ox - hipQuarter, crotchDrop * 0.72]              // 6: CF Fly
           ]);
       return {
         id,
@@ -1684,43 +1723,45 @@ export function buildTailored2DPatternDocument(
         boardX,
         boardY: 10,
         vertices: verts,
-        edgeCurves: isLeft
+        edgeCurves: !isAvatarLeft
           ? {
               2: { cpX: ox + hipQuarter + 0.5, cpY: crotchDrop * 0.96 },
               3: { cpX: ox + hipQuarter * 0.96, cpY: kneeY },
-              6: { cpX: ox - 1.8 * sign, cpY: crotchDrop * 0.52 }
+              6: { cpX: ox - 1.8, cpY: crotchDrop * 0.52 }
             }
           : {
-              0: { cpX: ox - waistQuarter * 0.5, cpY: 0.9 },
               1: { cpX: ox + 1.8, cpY: crotchDrop * 0.52 },
+              4: { cpX: ox - hipQuarter * 0.96, cpY: kneeY },
               5: { cpX: ox - hipQuarter - 0.5, cpY: crotchDrop * 0.96 }
             },
-        arrangementZone: isLeft ? 'leg-front-left' : 'leg-front-right',
+        arrangementZone: isAvatarLeft ? 'leg-front-left' : 'leg-front-right',
         layerIndex: 0,
         anchorEdgeIndices: [0]
       };
     };
 
-    const makeBackLeg = (id: string, name: string, code: string, boardX: number, isLeft: boolean): Pattern2DPiece => {
-      const ox = isLeft ? 4 : hipQuarter + backExt + 4;
-      const verts = isLeft
+    // Back Left Leg  (viewer's Left of back view, +X): 2D Left = Outseam, 2D Right = CB Seat
+    // Back Right Leg (viewer's Right of back view, -X): 2D Left = CB Seat, 2D Right = Outseam
+    const makeBackLeg = (id: string, name: string, code: string, boardX: number, isAvatarLeft: boolean): Pattern2DPiece => {
+      const ox = isAvatarLeft ? 4 : hipQuarter + backExt + 4;
+      const verts = isAvatarLeft
         ? makeVerts([
-            [ox, 0.5],
-            [ox + waistQuarter + 1.5, -1.2],
-            [ox + hipQuarter + 1.2, crotchDrop * 0.72],
-            [ox + hipQuarter + backExt, crotchDrop + 0.8],
-            [ox + hipQuarter * 0.75 + (hemHalf + 1.5) * 0.5, legLen],
-            [ox + hipQuarter * 0.75 - (hemHalf + 1.5) * 0.5, legLen],
-            [ox - 1.5, crotchDrop]
+            [ox, 0.5],                                                // 0: Outseam Waist (2D Left)
+            [ox + waistQuarter + 1.5, -1.2],                          // 1: CB Waist (2D Right)
+            [ox + hipQuarter + 1.2, crotchDrop * 0.72],               // 2: CB Rise
+            [ox + hipQuarter + backExt, crotchDrop + 0.8],            // 3: Back Crotch Point
+            [ox + hipQuarter * 0.75 + (hemHalf + 1.5) * 0.5, legLen], // 4: Inseam Hem
+            [ox + hipQuarter * 0.75 - (hemHalf + 1.5) * 0.5, legLen], // 5: Outseam Hem
+            [ox - 1.5, crotchDrop]                                    // 6: Outseam Hip
           ])
         : makeVerts([
-            [ox - waistQuarter - 1.5, -1.2],
-            [ox, 0.5],
-            [ox + 1.5, crotchDrop],
-            [ox - hipQuarter * 0.75 + (hemHalf + 1.5) * 0.5, legLen],
-            [ox - hipQuarter * 0.75 - (hemHalf + 1.5) * 0.5, legLen],
-            [ox - hipQuarter - backExt, crotchDrop + 0.8],
-            [ox - hipQuarter - 1.2, crotchDrop * 0.72]
+            [ox - waistQuarter - 1.5, -1.2],                          // 0: CB Waist (2D Left)
+            [ox, 0.5],                                                // 1: Outseam Waist (2D Right)
+            [ox + 1.5, crotchDrop],                                   // 2: Outseam Hip
+            [ox - hipQuarter * 0.75 + (hemHalf + 1.5) * 0.5, legLen], // 3: Outseam Hem
+            [ox - hipQuarter * 0.75 - (hemHalf + 1.5) * 0.5, legLen], // 4: Inseam Hem
+            [ox - hipQuarter - backExt, crotchDrop + 0.8],            // 5: Back Crotch Point
+            [ox - hipQuarter - 1.2, crotchDrop * 0.72]                // 6: CB Rise
           ]);
       return {
         id,
@@ -1730,7 +1771,7 @@ export function buildTailored2DPatternDocument(
         boardX,
         boardY: 10,
         vertices: verts,
-        edgeCurves: isLeft
+        edgeCurves: isAvatarLeft
           ? {
               2: { cpX: ox + hipQuarter + 1.5, cpY: crotchDrop * 1.02 },
               6: { cpX: ox - 2.2, cpY: crotchDrop * 0.5 }
@@ -1739,26 +1780,26 @@ export function buildTailored2DPatternDocument(
               1: { cpX: ox + 2.2, cpY: crotchDrop * 0.5 },
               5: { cpX: ox - hipQuarter - 1.5, cpY: crotchDrop * 1.02 }
             },
-        arrangementZone: isLeft ? 'leg-back-left' : 'leg-back-right',
+        arrangementZone: isAvatarLeft ? 'leg-back-left' : 'leg-back-right',
         layerIndex: 0,
         anchorEdgeIndices: [0]
       };
     };
 
-    const frontL = makeFrontLeg('pat-leg-fl', 'Front Left Leg', 'TR-FL', 6, true);
-    const frontR = makeFrontLeg('pat-leg-fr', 'Front Right Leg', 'TR-FR', 42, false);
+    const frontR = makeFrontLeg('pat-leg-fr', 'Front Right Leg', 'TR-FR', 6, false);
+    const frontL = makeFrontLeg('pat-leg-fl', 'Front Left Leg', 'TR-FL', 42, true);
     const backL = makeBackLeg('pat-leg-bl', 'Back Left Leg', 'TR-BL', 80, true);
     const backR = makeBackLeg('pat-leg-br', 'Back Right Leg', 'TR-BR', 120, false);
 
     const sewingLines: Pattern2DSewingLine[] = [
-      // Center Front Fly & Rise
+      // Center Front Fly & Rise (TR-FR right edge 1/2 <-> TR-FL left edge 6/5)
       {
         id: 'sew-cf-rise',
         label: 'Center Front Fly',
         kind: 'segment',
         colorHex: CLO_SEWING_PALETTE[1],
-        a: { pieceId: frontL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
-        b: { pieceId: frontR.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        a: { pieceId: frontR.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: frontL.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
         foldAngleDeg: 180
@@ -1768,13 +1809,13 @@ export function buildTailored2DPatternDocument(
         label: 'Front Crotch Curve',
         kind: 'segment',
         colorHex: CLO_SEWING_PALETTE[1],
-        a: { pieceId: frontL.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
-        b: { pieceId: frontR.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        a: { pieceId: frontR.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: frontL.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
         foldAngleDeg: 180
       },
-      // Center Back Seat Curve
+      // Center Back Seat Curve (TR-BL right edge 1/2 <-> TR-BR left edge 6/5)
       {
         id: 'sew-cb-rise',
         label: 'Center Back Rise',
@@ -1797,15 +1838,15 @@ export function buildTailored2DPatternDocument(
         seamType: 'standard',
         foldAngleDeg: 180
       },
-      // Left Leg Inseam & Outseam
+      // Avatar Left Leg (+X): TR-FL Outseam (edges 1, 2) <-> TR-BL Outseam (edges 6, 5)
       {
-        id: 'sew-l-inseam',
-        label: 'Left Inseam',
+        id: 'sew-l-outseam-hip',
+        label: 'Left Outseam Hip',
         kind: 'segment',
         colorHex: CLO_SEWING_PALETTE[0],
-        a: { pieceId: frontL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
-        b: { pieceId: backL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
-        reversed: false,
+        a: { pieceId: frontL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: backL.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        reversed: true,
         seamType: 'standard',
         foldAngleDeg: 180
       },
@@ -1813,22 +1854,34 @@ export function buildTailored2DPatternDocument(
         id: 'sew-l-outseam',
         label: 'Left Outseam',
         kind: 'segment',
-        colorHex: CLO_SEWING_PALETTE[2],
-        a: { pieceId: frontL.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: frontL.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
         b: { pieceId: backL.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
-        reversed: false,
+        reversed: true,
         seamType: 'standard',
         foldAngleDeg: 180
       },
-      // Right Leg Inseam & Outseam
+      // Avatar Left Leg (+X): TR-FL Inseam (edge 4: hem->crotch) <-> TR-BL Inseam (edge 3: crotch->hem)
       {
-        id: 'sew-r-inseam',
-        label: 'Right Inseam',
+        id: 'sew-l-inseam',
+        label: 'Left Inseam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[2],
+        a: { pieceId: frontL.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        b: { pieceId: backL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      // Avatar Right Leg (-X): TR-FR Outseam (edges 6, 5) <-> TR-BR Outseam (edges 1, 2)
+      {
+        id: 'sew-r-outseam-hip',
+        label: 'Right Outseam Hip',
         kind: 'segment',
         colorHex: CLO_SEWING_PALETTE[4],
-        a: { pieceId: frontR.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
-        b: { pieceId: backR.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
-        reversed: false,
+        a: { pieceId: frontR.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        b: { pieceId: backR.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
         seamType: 'standard',
         foldAngleDeg: 180
       },
@@ -1836,10 +1889,22 @@ export function buildTailored2DPatternDocument(
         id: 'sew-r-outseam',
         label: 'Right Outseam',
         kind: 'segment',
-        colorHex: CLO_SEWING_PALETTE[5],
-        a: { pieceId: frontR.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        colorHex: CLO_SEWING_PALETTE[4],
+        a: { pieceId: frontR.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
         b: { pieceId: backR.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
-        reversed: false,
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180
+      },
+      // Avatar Right Leg (-X): TR-FR Inseam (edge 3: crotch->hem) <-> TR-BR Inseam (edge 4: hem->crotch)
+      {
+        id: 'sew-r-inseam',
+        label: 'Right Inseam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[5],
+        a: { pieceId: frontR.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: backR.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        reversed: true,
         seamType: 'standard',
         foldAngleDeg: 180
       }
@@ -1848,7 +1913,7 @@ export function buildTailored2DPatternDocument(
     return {
       version: 1,
       archetypeId: archetype,
-      pieces: [frontL, frontR, backL, backR],
+      pieces: [frontR, frontL, backL, backR],
       sewingLines
     };
   }
@@ -1857,12 +1922,14 @@ export function buildTailored2DPatternDocument(
   const isCrop = archetype === 'cropped-top' || archetype === 'corset-peplum';
   const isGown = archetype === 'wrap-gown' || archetype === 'ballgown';
   const chestHalf = (bustCm * 0.505 + easeCm * 0.35) * 0.5;
-  const waistHalf = (waistCm * 0.505 + easeCm * 0.35) * 0.5;
+  const waistHalf = (waistCm * 0.495 + easeCm * 0.3) * 0.5;
   const hipHalf = (hipCm * 0.51 + easeCm * 0.45) * 0.5;
-  const bodiceH = 38;
+  const shoulderHalf = Math.max(chestHalf * 0.78, 17.5);
+  const armholeDrop = 19.5;
+  const bodiceH = 38.5;
   const skirtH = isCrop ? 0 : Math.max(40, (isGown ? 92 : 56) + (construction.hemDeltaCm || 0));
   const hemHalf = hipHalf * (isGown ? 1.48 * flare : 1.24 * flare);
-  const cxB = chestHalf + 2;
+  const cxB = Math.max(chestHalf, shoulderHalf) + 2;
 
   const frontBodice: Pattern2DPiece = {
     id: 'pat-bodice-f',
@@ -1872,21 +1939,21 @@ export function buildTailored2DPatternDocument(
     boardX: 10,
     boardY: 8,
     vertices: makeVerts([
-      [cxB - chestHalf * 0.44, 0],       // 0: Neck Left
-      [cxB + chestHalf * 0.44, 0],       // 1: Neck Right
-      [cxB + chestHalf * 0.78, 3.0],     // 2: Shoulder Right
-      [cxB + chestHalf, 16.5],           // 3: Armhole Bottom Right
-      [cxB + waistHalf, bodiceH],        // 4: Waist Right
-      [cxB - waistHalf, bodiceH],        // 5: Waist Left
-      [cxB - chestHalf, 16.5],           // 6: Armhole Bottom Left
-      [cxB - chestHalf * 0.78, 3.0]      // 7: Shoulder Left
+      [cxB - 7.8, 0],                    // 0: Neck Right (2D Left)
+      [cxB + 7.8, 0],                    // 1: Neck Left (2D Right)
+      [cxB + shoulderHalf, 3.2],         // 2: Shoulder Left (2D Right)
+      [cxB + chestHalf, armholeDrop],    // 3: Armhole Bottom Left (2D Right)
+      [cxB + waistHalf, bodiceH],        // 4: Waist Left (2D Right)
+      [cxB - waistHalf, bodiceH],        // 5: Waist Right (2D Left)
+      [cxB - chestHalf, armholeDrop],    // 6: Armhole Bottom Right (2D Left)
+      [cxB - shoulderHalf, 3.2]          // 7: Shoulder Right (2D Left)
     ]),
     edgeCurves: {
-      0: { cpX: cxB, cpY: 9.5 }, // Sweetheart / scoop front neckline
-      2: { cpX: cxB + chestHalf * 0.76, cpY: 13.5 },
-      3: { cpX: cxB + (chestHalf + waistHalf) * 0.49, cpY: bodiceH * 0.74 },
-      5: { cpX: cxB - (chestHalf + waistHalf) * 0.49, cpY: bodiceH * 0.74 },
-      6: { cpX: cxB - chestHalf * 0.76, cpY: 13.5 }
+      0: { cpX: cxB, cpY: 9.2 }, // Scoop front neckline
+      2: { cpX: cxB + shoulderHalf * 0.76, cpY: armholeDrop * 0.78 },
+      3: { cpX: cxB + (chestHalf + waistHalf) * 0.49, cpY: bodiceH * 0.76 },
+      5: { cpX: cxB - (chestHalf + waistHalf) * 0.49, cpY: bodiceH * 0.76 },
+      6: { cpX: cxB - shoulderHalf * 0.76, cpY: armholeDrop * 0.78 }
     },
     arrangementZone: 'bodice-front',
     layerIndex: 0,
@@ -1901,19 +1968,19 @@ export function buildTailored2DPatternDocument(
     boardX: Number((10 + cxB * 2 + 10).toFixed(1)),
     boardY: 8,
     vertices: makeVerts([
-      [cxB - chestHalf * 0.42, 0],
-      [cxB + chestHalf * 0.42, 0],
-      [cxB + chestHalf * 0.76, 3.0],
-      [cxB + chestHalf * 0.96, 16.5],
+      [cxB - 7.6, 0],
+      [cxB + 7.6, 0],
+      [cxB + shoulderHalf, 3.2],
+      [cxB + chestHalf * 0.98, armholeDrop],
       [cxB + waistHalf * 0.96, bodiceH],
       [cxB - waistHalf * 0.96, bodiceH],
-      [cxB - chestHalf * 0.96, 16.5],
-      [cxB - chestHalf * 0.76, 3.0]
+      [cxB - chestHalf * 0.98, armholeDrop],
+      [cxB - shoulderHalf, 3.2]
     ]),
     edgeCurves: {
-      0: { cpX: cxB, cpY: 3.5 },
-      2: { cpX: cxB + chestHalf * 0.78, cpY: 13.5 },
-      6: { cpX: cxB - chestHalf * 0.78, cpY: 13.5 }
+      0: { cpX: cxB, cpY: 3.2 },
+      2: { cpX: cxB + shoulderHalf * 0.80, cpY: armholeDrop * 0.76 },
+      6: { cpX: cxB - shoulderHalf * 0.80, cpY: armholeDrop * 0.76 }
     },
     arrangementZone: 'bodice-back',
     layerIndex: 0,
@@ -1922,9 +1989,10 @@ export function buildTailored2DPatternDocument(
 
   const pieces: Pattern2DPiece[] = [frontBodice, backBodice];
   const sewingLines: Pattern2DSewingLine[] = [
+    // Avatar Left Shoulder (+X): Front 2D Right (edge 1) <-> Back 2D Left (edge 7)
     {
-      id: 'sew-bd-sh-r',
-      label: 'Right Shoulder Seam',
+      id: 'sew-bd-sh-l',
+      label: 'Left Shoulder Seam',
       kind: 'segment',
       colorHex: CLO_SEWING_PALETTE[1],
       a: { pieceId: frontBodice.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
@@ -1933,9 +2001,10 @@ export function buildTailored2DPatternDocument(
       seamType: 'standard',
       foldAngleDeg: 180
     },
+    // Avatar Right Shoulder (-X): Front 2D Left (edge 7) <-> Back 2D Right (edge 1)
     {
-      id: 'sew-bd-sh-l',
-      label: 'Left Shoulder Seam',
+      id: 'sew-bd-sh-r',
+      label: 'Right Shoulder Seam',
       kind: 'segment',
       colorHex: CLO_SEWING_PALETTE[1],
       a: { pieceId: frontBodice.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
@@ -1944,9 +2013,10 @@ export function buildTailored2DPatternDocument(
       seamType: 'standard',
       foldAngleDeg: 180
     },
+    // Avatar Left Side (+X): Front 2D Right (edge 3) <-> Back 2D Left (edge 5)
     {
-      id: 'sew-bd-side-r',
-      label: 'Bodice Right Side',
+      id: 'sew-bd-side-l',
+      label: 'Bodice Left Side',
       kind: 'segment',
       colorHex: CLO_SEWING_PALETTE[0],
       a: { pieceId: frontBodice.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
@@ -1955,9 +2025,10 @@ export function buildTailored2DPatternDocument(
       seamType: 'standard',
       foldAngleDeg: 180
     },
+    // Avatar Right Side (-X): Front 2D Left (edge 5) <-> Back 2D Right (edge 3)
     {
-      id: 'sew-bd-side-l',
-      label: 'Bodice Left Side',
+      id: 'sew-bd-side-r',
+      label: 'Bodice Right Side',
       kind: 'segment',
       colorHex: CLO_SEWING_PALETTE[2],
       a: { pieceId: frontBodice.id, edgeIndex: 5, tStart: 0, tEnd: 1 },

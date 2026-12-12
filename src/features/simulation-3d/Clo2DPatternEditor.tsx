@@ -8,6 +8,7 @@ import {
   ArrowLeftRight,
   Copy,
   FlipHorizontal2,
+  FlipVertical2,
   GitCommitHorizontal,
   Link2,
   Maximize2,
@@ -26,6 +27,7 @@ import {
 } from 'lucide-react';
 import {
   addPattern2DSewingLine,
+  clearAllPattern2DSewingLines,
   computeEdgeArcLengthCm,
   computePolygonAreaCm2,
   createPattern2DPolygonPiece,
@@ -37,6 +39,8 @@ import {
   evaluateEdgePointBoard,
   evaluateEdgeTangent,
   findEdgeParameterForArcLengthCm,
+  flipAllPattern2DNormals,
+  flipPattern2DPieceNormal,
   getPieceLocalBoundsCm,
   hitTestPattern2DEdge,
   hitTestPattern2DFace,
@@ -466,6 +470,18 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
       } else if (k === 'b') {
         e.preventDefault();
         sim.setPattern2DTool('edit-sewing');
+      } else if (k === 'f') {
+        e.preventDefault();
+        if (selection.kind === 'face' || selection.kind === 'edge' || selection.kind === 'vertex') {
+          sim.updatePattern2DDocument(
+            prev => flipPattern2DPieceNormal(prev, selection.pieceId),
+            { immediateSync: true }
+          );
+          flashNotice('Flipped surface normal for selected pattern piece.');
+        } else {
+          sim.updatePattern2DDocument(prev => flipAllPattern2DNormals(prev), { immediateSync: true });
+          flashNotice('Flipped 3D surface normals for all pattern pieces.');
+        }
       } else if (k === 'backspace' || k === 'delete') {
         if (selection.kind === 'sewing') {
           e.preventDefault();
@@ -1249,15 +1265,53 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
           </React.Fragment>
         ))}
 
-        <button
-          type="button"
-          data-testid="sim3d-2d-fit-btn"
-          onClick={handleFitView}
-          title="Fit All 2D Patterns to View"
-          className="ml-auto h-6 w-6 rounded-xs bg-white border border-neutral-300 hover:bg-neutral-100 text-neutral-600 flex items-center justify-center cursor-pointer"
-        >
-          <Maximize2 className="w-3 h-3" />
-        </button>
+        <div className="ml-auto flex items-center gap-1">
+          <button
+            type="button"
+            data-testid="sim3d-2d-flip-all-normals-btn"
+            onClick={() => {
+              sim.updatePattern2DDocument(prev => flipAllPattern2DNormals(prev), {
+                immediateSync: true
+              });
+              flashNotice('Flipped 3D surface normals for all pattern pieces.');
+            }}
+            title="Flip 3D Surface Normals of All Pattern Pieces (F)"
+            className="h-6 px-1.5 rounded-xs bg-white border border-neutral-300 hover:bg-neutral-100 text-neutral-700 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+          >
+            <FlipVertical2 className="w-3 h-3 shrink-0" />
+            <span>Flip Normals</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="sim3d-2d-clear-seams-btn"
+            disabled={doc.sewingLines.length === 0}
+            onClick={() => {
+              sim.updatePattern2DDocument(prev => clearAllPattern2DSewingLines(prev), {
+                immediateSync: true
+              });
+              if (selection.kind === 'sewing') {
+                sim.setPattern2DSelection({ kind: 'none' });
+              }
+              flashNotice('Removed all sewing lines — unsewn panels drop freely under gravity.');
+            }}
+            title="Remove All Sewing Lines (Unsewn Cloth Falls Freely)"
+            className="h-6 px-1.5 rounded-xs bg-white border border-rose-200 hover:bg-rose-50 disabled:opacity-40 disabled:cursor-not-allowed text-rose-700 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Trash2 className="w-3 h-3 shrink-0" />
+            <span>Clear Seams</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="sim3d-2d-fit-btn"
+            onClick={handleFitView}
+            title="Fit All 2D Patterns to View"
+            className="h-6 w-6 rounded-xs bg-white border border-neutral-300 hover:bg-neutral-100 text-neutral-600 flex items-center justify-center cursor-pointer"
+          >
+            <Maximize2 className="w-3 h-3" />
+          </button>
+        </div>
       </div>
 
       {/* Interactive Multi-Step Tool Guide Banner (Polygon Creation / Segment Sewing / Free Sewing) */}
@@ -1363,12 +1417,23 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
             const isThinBand = bounds.height < 10;
             const grainHalf = Math.max(4, Math.min(11, bounds.height * 0.2));
 
+            const isFlipped = Boolean(piece.flippedNormal);
+            const fillColor = isFlipped
+              ? isFaceSelected
+                ? '#DCE6F5'
+                : '#E7EDF6'
+              : isFaceSelected
+                ? '#FDEEE8'
+                : isPieceTargeted
+                  ? '#FAF7F2'
+                  : '#FFFFFF';
+
             return (
-              <g key={piece.id} data-piece-id={piece.id}>
+              <g key={piece.id} data-piece-id={piece.id} data-flipped={isFlipped ? 'true' : 'false'}>
                 <path
                   d={pathD}
-                  fill={isFaceSelected ? '#FDEEE8' : isPieceTargeted ? '#FAF7F2' : '#FFFFFF'}
-                  stroke={isFaceSelected ? '#C2593F' : '#2C2926'}
+                  fill={fillColor}
+                  stroke={isFaceSelected ? '#C2593F' : isFlipped ? '#475569' : '#2C2926'}
                   strokeWidth={isFaceSelected ? strokeUnit * 2.1 : strokeUnit * 1.15}
                   strokeLinejoin="round"
                 />
@@ -1396,7 +1461,7 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                   }
                   fontWeight="700"
                   fontFamily="ui-monospace, monospace"
-                  fill={isFaceSelected ? '#9E3E26' : '#2C2926'}
+                  fill={isFaceSelected ? '#9E3E26' : isFlipped ? '#334155' : '#2C2926'}
                   pointerEvents="none"
                 >
                   {piece.code}
@@ -1411,6 +1476,20 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                     pointerEvents="none"
                   >
                     {piece.name}
+                  </text>
+                )}
+                {isFlipped && !isThinBand && (
+                  <text
+                    x={cx}
+                    y={cy + strokeUnit * 15.2}
+                    textAnchor="middle"
+                    fontSize={Math.max(1.9, strokeUnit * 5.2)}
+                    fontWeight="700"
+                    fontFamily="ui-monospace, monospace"
+                    fill="#334155"
+                    pointerEvents="none"
+                  >
+                    NORM REV
                   </text>
                 )}
               </g>
@@ -1879,6 +1958,32 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                   ))}
                 </select>
               </label>
+
+              <button
+                type="button"
+                data-testid="sim3d-2d-flip-normal-btn"
+                aria-pressed={Boolean(selectedPiece.flippedNormal)}
+                onClick={() => {
+                  sim.updatePattern2DDocument(
+                    prev => flipPattern2DPieceNormal(prev, selectedPiece.id),
+                    { immediateSync: true }
+                  );
+                  flashNotice(
+                    selectedPiece.flippedNormal
+                      ? `Restored outward normal on ${selectedPiece.code}.`
+                      : `Flipped 3D surface normal on ${selectedPiece.code}.`
+                  );
+                }}
+                title="Flip 3D Surface Normal of Selected Pattern Piece (F)"
+                className={`h-6 px-1.5 rounded-xs border inline-flex items-center gap-1 text-[10px] font-medium cursor-pointer ${
+                  selectedPiece.flippedNormal
+                    ? 'bg-slate-700 border-slate-800 text-white'
+                    : 'border-neutral-300 bg-white hover:bg-neutral-100 text-neutral-800'
+                }`}
+              >
+                <FlipVertical2 className="w-3 h-3" />
+                <span>{selectedPiece.flippedNormal ? 'Normal: Flipped' : 'Flip Normal'}</span>
+              </button>
 
               <button
                 type="button"

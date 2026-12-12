@@ -344,12 +344,14 @@ export class ThreeRendererAdapter implements RendererPort {
   private simLockstepActive = false;
 
   private garmentMesh: THREE.Mesh | null = null;
+  private garmentBackfaceMesh: THREE.Mesh | null = null;
   private garmentGeo: BvhGeometry | null = null;
   private garmentBvhDirty = false;
   private vertexColorsDryWhite = false;
   private garmentInnerShellMesh: THREE.Mesh | null = null;
   private garmentInnerShellGeo: THREE.BufferGeometry | null = null;
   private garmentMaterial: THREE.MeshPhysicalMaterial | null = null;
+  private garmentBackfaceMaterial: THREE.MeshStandardMaterial | null = null;
   private garmentThickMaterial: THREE.MeshPhysicalMaterial | null = null;
   private garmentMonochromeMaterial: THREE.MeshStandardMaterial | null = null;
   private garmentTranslucentMaterial: THREE.MeshPhysicalMaterial | null = null;
@@ -662,7 +664,15 @@ export class ThreeRendererAdapter implements RendererPort {
       sheen: 0.35,
       sheenRoughness: 0.7,
       bumpScale: 0.004,
-      side: THREE.DoubleSide
+      side: THREE.FrontSide
+    });
+    // CLO3D-style distinct matte cool-slate back-face shader so flipped/inside-out normals stand out immediately!
+    this.garmentBackfaceMaterial = new THREE.MeshStandardMaterial({
+      color: '#5C6778',
+      emissive: '#10151E',
+      roughness: 0.92,
+      metalness: 0.05,
+      side: THREE.BackSide
     });
     this.garmentThickMaterial = new THREE.MeshPhysicalMaterial({
       color: '#ffffff',
@@ -680,7 +690,7 @@ export class ThreeRendererAdapter implements RendererPort {
       color: '#E5E0D6',
       roughness: 0.86,
       metalness: 0.02,
-      side: THREE.DoubleSide
+      side: THREE.FrontSide
     });
     this.garmentTranslucentMaterial = new THREE.MeshPhysicalMaterial({
       color: '#F4F0E8',
@@ -712,6 +722,15 @@ export class ThreeRendererAdapter implements RendererPort {
     garmentMesh.raycast = acceleratedRaycast;
     this.garmentMesh = garmentMesh;
     scene.add(garmentMesh);
+
+    const garmentBackfaceMesh = new THREE.Mesh(this.garmentGeo, this.garmentBackfaceMaterial);
+    garmentBackfaceMesh.name = 'garment-cloth-backface-mesh';
+    garmentBackfaceMesh.castShadow = false;
+    garmentBackfaceMesh.receiveShadow = !isSoftwareGl;
+    garmentBackfaceMesh.visible = this.visibility.showGarment;
+    garmentBackfaceMesh.frustumCulled = false;
+    this.garmentBackfaceMesh = garmentBackfaceMesh;
+    scene.add(garmentBackfaceMesh);
 
     // Real 3D Inner Lining Shell for CLO3D Thick Surface Mode
     this.garmentInnerShellGeo = new THREE.BufferGeometry();
@@ -1583,6 +1602,11 @@ export class ThreeRendererAdapter implements RendererPort {
       this.garmentInnerShellMesh.visible =
         this.visualizationMode === 'thick-surface' && this.visibility.showGarment;
     }
+    if (this.garmentBackfaceMesh) {
+      this.garmentBackfaceMesh.visible =
+        this.visibility.showGarment &&
+        (this.visualizationMode === 'pbr-fabric' || this.visualizationMode === 'monochrome');
+    }
 
     if (this.visualizationMode === 'wireframe') {
       this.garmentMesh.material = this.garmentWireMaterial!;
@@ -2377,6 +2401,11 @@ export class ThreeRendererAdapter implements RendererPort {
     this.visibility = flags;
     this.syncAvatarVisibility();
     if (this.garmentMesh) this.garmentMesh.visible = flags.showGarment;
+    if (this.garmentBackfaceMesh) {
+      this.garmentBackfaceMesh.visible =
+        flags.showGarment &&
+        (this.visualizationMode === 'pbr-fabric' || this.visualizationMode === 'monochrome');
+    }
     if (this.garmentInnerShellMesh) {
       this.garmentInnerShellMesh.visible =
         flags.showGarment && this.visualizationMode === 'thick-surface';
@@ -2934,6 +2963,7 @@ export class ThreeRendererAdapter implements RendererPort {
     this.garmentGeo?.dispose();
     this.garmentInnerShellGeo?.dispose();
     this.garmentMaterial?.dispose();
+    this.garmentBackfaceMaterial?.dispose();
     this.garmentThickMaterial?.dispose();
     this.garmentMonochromeMaterial?.dispose();
     this.garmentTranslucentMaterial?.dispose();

@@ -112,7 +112,6 @@ import {
   type BakePlaybackSpeed,
   type BakeSettings
 } from './cloth-bake-cache';
-import { isArticulatedArchetype } from '../worker/garment-topology-builder';
 import {
   buildTailored2DPatternDocument,
   type Pattern2DDocument,
@@ -888,7 +887,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
     const usePattern2DForMesh =
       pattern2DCustomEditedRef.current ||
-      (!isArticulatedArchetype(resolvedPatternArchetype) && !construction.modularDesign?.enabled);
+      (resolvedPatternArchetype !== 'tailored-suit' && !construction.modularDesign?.enabled);
 
     const config: SimulationConfig = {
       revisionId: revId,

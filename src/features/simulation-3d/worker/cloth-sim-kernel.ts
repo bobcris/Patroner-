@@ -2433,7 +2433,7 @@ export class ClothSimKernel {
     const fProf = resolveCloFabricProfile(this.fabric);
     const effectiveGsm = this.fabric.gsm * ov.weightScale;
     const gsmFactor = Math.min(1.85, Math.max(0.32, effectiveGsm / 300));
-    const gravityScale = this.isSplitPanelTopology && !this.sewingActive ? 0.08 : 1.0;
+    const gravityScale = this.isSplitPanelTopology && !this.sewingActive ? 0.0 : 1.0;
 
     const envGravityBase = spParams.gravityY;
     let envDragBoost = 0;
@@ -3346,13 +3346,13 @@ export class ClothSimKernel {
         let y = pos[i3 + 1];
         let z = pos[i3 + 2];
 
-        // Side-awareness guard for single-tube skirts/dresses ONLY (never skip inner-thigh trouser leg contacts!)
+        // Side-awareness guard for legacy single-tube skirts/dresses ONLY (never override 2D patterns or articulated legs!)
         const isLegVert =
           this.isArticulatedTopology &&
           i < this.vertexRegion.length &&
           (this.vertexRegion[i] === GARMENT_REGION.LEFT_LEG ||
             this.vertexRegion[i] === GARMENT_REGION.RIGHT_LEG);
-        if (!isLegVert && y < pelvisY + 0.14 && hasRestOutDirs) {
+        if (!this.isPattern2DTopology && !isLegVert && y < pelvisY + 0.14 && hasRestOutDirs) {
           const ox = this.restOutDirs[i * 2];
           const oz = this.restOutDirs[i * 2 + 1];
           const liveOutX = ox * cosHipsYaw + oz * sinHipsYaw;
@@ -3372,15 +3372,18 @@ export class ClothSimKernel {
             : 0;
         const effectiveBvhClearance = bvhClearance + layerExtra;
         const signedDist = (x - hx) * nx + (y - hy) * ny + (z - hz) * nz;
-        const contactBand = effectiveBvhClearance + 0.0024;
+        // For 2D pattern physics: ZERO Velcro suction outside true skin contact (unsewn panels fall cleanly!)
+        const contactBand = this.isPattern2DTopology ? effectiveBvhClearance : effectiveBvhClearance + 0.0024;
         if (signedDist < contactBand) {
           if (hasTouchMask) {
             touchMask[i] = 1;
           }
+          let pen = 0;
           if (signedDist < effectiveBvhClearance) {
-            const pen = effectiveBvhClearance - signedDist;
+            pen = effectiveBvhClearance - signedDist;
             x += nx * pen;
-            y = Math.max(0.02, y + ny * pen * 0.78);
+            // Full upward normal support on shoulders/hips for pin-free 2D garments
+            y = Math.max(0.02, y + ny * pen * (this.isPattern2DTopology ? 1.0 : 0.78));
             z += nz * pen;
           }
 
@@ -3389,7 +3392,6 @@ export class ClothSimKernel {
             const sdy = contactStride === 9 ? surfContacts[o + 7] * invSubsteps : 0;
             const sdz = surfContacts[o + (contactStride === 9 ? 8 : 7)] * invSubsteps;
 
-            // Stick touching point onto moving avatar skin in full 3D!
             x += sdx;
             y = Math.max(0.02, y + sdy);
             z += sdz;
@@ -3400,10 +3402,10 @@ export class ClothSimKernel {
             const rvx = (x - prev[i3]) - sdx;
             const rvy = (y - prev[i3 + 1]) - sdy;
             const rvz = (z - prev[i3 + 2]) - sdz;
-            // NeDO C^1 smooth Huber-Coulomb stick-slip friction (`friction_eps = 0.01`, zero chatter!)
-            const penLoad =
-              (signedDist < effectiveBvhClearance ? effectiveBvhClearance - signedDist : 0) +
-              staticStickThreshold * (1.25 + wet * 0.9);
+            // Genuine Coulomb friction proportional to real normal penetration load `pen` (zero glue when N = 0!)
+            const penLoad = this.isPattern2DTopology
+              ? pen
+              : pen + staticStickThreshold * (1.25 + wet * 0.9);
             const cRes = computeSmoothCoulombFriction(
               rvx,
               rvy,
@@ -3492,12 +3494,21 @@ export class ClothSimKernel {
         const hasArticulatedMeta = this.isArticulatedTopology && i < this.vertexRegion.length;
         const vRegion = hasArticulatedMeta ? this.vertexRegion[i] : 0;
         const vLayerOff = hasArticulatedMeta ? this.vertexLayerOffset[i] : 0;
+        const is2DSleeveVert =
+          this.isPattern2DTopology &&
+          hasRestOutDirs &&
+          this.restOutDirs[i * 2] === 0 &&
+          this.restOutDirs[i * 2 + 1] === 0;
 
         for (let c = 0; c < activeCapCount; c++) {
           const kindCode = this.capKindCode[c];
           // Per-region anatomical collision masking (left leg ignores right leg, sleeves ignore torso/legs, torso ignores arms!)
           if (hasArticulatedMeta && !canRegionCollideWithCapsule(vRegion, kindCode, this.capSideCode[c])) {
             continue;
+          }
+          if (this.isPattern2DTopology) {
+            if (kindCode === 2 && !is2DSleeveVert) continue;
+            if (kindCode === 1 && is2DSleeveVert) continue;
           }
           // Fast Y-AABB rejection skips ~75% of body capsules per vertex!
           if (py < this.capMinY[c] || py > this.capMaxY[c]) continue;
@@ -3524,15 +3535,15 @@ export class ClothSimKernel {
           const distSq = dx * dx + dy * dy + dz * dz;
           const taperedRadius = this.capRadA[c] + this.capRadDelta[c] * t;
           const minR = taperedRadius + skelClearance + vLayerOff;
-          // Microscopic 2.2mm contact sticking band ONLY — zero inflated hovering barrier!
-          const contactStickBand = 0.0022;
+          // ZERO Velcro suction band on 2D pattern physics (only collide on true geometric penetration!)
+          const contactStickBand = this.isPattern2DTopology ? 0 : 0.0022;
           const barrierR = minR + contactStickBand;
 
           if (distSq >= barrierR * barrierR) continue;
           if (strictHardPush && distSq >= minR * minR) continue;
 
-          // Lazy outward panel direction computation (only on actual contact proximity!)
-          if (!outDirComputed) {
+          // Lazy outward panel direction computation (legacy non-2D topologies only)
+          if (!this.isPattern2DTopology && !outDirComputed) {
             outDirComputed = true;
             let skelCosYaw = cosHipsYaw;
             let skelSinYaw = sinHipsYaw;
@@ -3574,7 +3585,7 @@ export class ClothSimKernel {
             const isLegRegion =
               vRegion === GARMENT_REGION.LEFT_LEG || vRegion === GARMENT_REGION.RIGHT_LEG;
             const sideDot = nx * outDirX + nz * outDirZ;
-            if (kindCode !== 2 && !isLegRegion && sideDot < 0.16) {
+            if (!this.isPattern2DTopology && kindCode !== 2 && !isLegRegion && sideDot < 0.16) {
               if (strictHardPush || sideDot < -0.02) {
                 const pushR = minR + 0.0012;
                 x = qx + outDirX * pushR;
@@ -3599,7 +3610,8 @@ export class ClothSimKernel {
 
             const pen = minR - dist;
             x += nx * pen + capSubDx;
-            py = Math.max(0.02, py + ny * pen * 0.42 + capSubDy);
+            // Full vertical support on shoulder/clavicle capsules for pin-free 2D garments
+            py = Math.max(0.02, py + ny * pen * (this.isPattern2DTopology ? 1.0 : 0.42) + capSubDy);
             z += nz * pen + capSubDz;
             pos[i3] = x;
             pos[i3 + 1] = py;
@@ -3608,7 +3620,8 @@ export class ClothSimKernel {
             const relVx = (x - prev[i3]) - capSubDx;
             const relVy = (py - prev[i3 + 1]) - capSubDy;
             const relVz = (z - prev[i3 + 2]) - capSubDz;
-            // NeDO C^1 smooth Huber-Coulomb stick-slip friction on moving limb capsules
+            // Genuine Coulomb friction proportional to normal penetration `pen` (zero artificial glue!)
+            const penLoad = this.isPattern2DTopology ? pen : pen + staticStickThreshold * 1.15;
             const cRes = computeSmoothCoulombFriction(
               relVx,
               relVy,
@@ -3616,7 +3629,7 @@ export class ClothSimKernel {
               nx,
               ny,
               nz,
-              pen + staticStickThreshold * 1.15,
+              penLoad,
               effectiveFriction,
               Math.max(0.00018, 0.01 * subDt),
               this.coulombScratch
@@ -3624,8 +3637,8 @@ export class ClothSimKernel {
             prev[i3] = x - (capSubDx + cRes.rvx);
             prev[i3 + 1] = py - (capSubDy + cRes.rvy);
             prev[i3 + 2] = z - (capSubDz + cRes.rvz);
-          } else {
-            // Within microscopic 2.2mm skin-touching zone: stick gently to limb motion without inflating outward!
+          } else if (!this.isPattern2DTopology) {
+            // Legacy microscopic 2.2mm skin-touching zone for articulated topologies
             x += capSubDx;
             py = Math.max(0.02, py + capSubDy);
             z += capSubDz;
@@ -3705,10 +3718,14 @@ export class ClothSimKernel {
         const wet = Math.min(1, Math.max(this.vertexWetness[i], rainWet));
 
         const isArticulatedSleeve =
-          this.isArticulatedTopology &&
-          i < this.vertexRegion.length &&
-          (this.vertexRegion[i] === GARMENT_REGION.LEFT_ARM ||
-            this.vertexRegion[i] === GARMENT_REGION.RIGHT_ARM);
+          (this.isArticulatedTopology &&
+            i < this.vertexRegion.length &&
+            (this.vertexRegion[i] === GARMENT_REGION.LEFT_ARM ||
+              this.vertexRegion[i] === GARMENT_REGION.RIGHT_ARM)) ||
+          (this.isPattern2DTopology &&
+            hasRestOutDirs &&
+            this.restOutDirs[i * 2] === 0 &&
+            this.restOutDirs[i * 2 + 1] === 0);
 
         if (hasBvhContacts || skelCapsules) {
           if (hasBvhContacts && !isArticulatedSleeve) {
@@ -3724,8 +3741,74 @@ export class ClothSimKernel {
           if (activeCapCount > 0) {
             resolveSkeletonCapsulesForVertex(i, i3, false);
           }
+        } else if (this.isPattern2DTopology) {
+          // Parametric Dress Form true 3D sloped-normal collision (ZERO Velcro! Unsewn panels fall freely,
+          // while sewn waistbands rest genuinely on hips and sewn dresses rest genuinely on sloped shoulders!)
+          if (y <= 1.445) {
+            const { rx, rz } = evaluateAvatarRadiusAtY(y, measurements);
+            const poseOff = evaluatePoseCenterOffsetAtY(y, poseId, this.walkPhaseRad);
+            const cx = poseOff.cx;
+            const cz = poseOff.cz;
+            const lx = x - cx;
+            const lz = z - cz;
+            const targetRx = rx + minClearanceM;
+            const targetRz = rz * poseOff.zScale + minClearanceM;
+            const normSq = (lx * lx) / (targetRx * targetRx) + (lz * lz) / (targetRz * targetRz);
+
+            if (normSq < 1.0 && normSq > 1e-8) {
+              if (hasTouchMask) {
+                touchMask[i] = 1;
+              }
+              const rNorm = Math.sqrt(normSq);
+              // Compute true 3D surface slope dR/dy so hips & shoulders provide authentic upward normal support!
+              const up = evaluateAvatarRadiusAtY(Math.min(1.46, y + 0.015), measurements);
+              const dn = evaluateAvatarRadiusAtY(Math.max(0.02, y - 0.015), measurements);
+              const dRdy = ((up.rx - dn.rx) + (up.rz - dn.rz)) * 0.5 / 0.03;
+              let nx = lx / (targetRx * targetRx);
+              let nz = lz / (targetRz * targetRz);
+              const hLen = Math.max(1e-5, Math.hypot(nx, nz));
+              nx /= hLen;
+              nz /= hLen;
+              let ny = Math.max(-0.45, Math.min(0.85, -dRdy));
+              const n3Len = Math.max(1e-5, Math.hypot(nx, ny, nz));
+              nx /= n3Len;
+              ny /= n3Len;
+              nz /= n3Len;
+
+              const scale = 1.0 / rNorm;
+              const pushedX = cx + lx * scale;
+              const pushedZ = cz + lz * scale;
+              const radPen = Math.hypot(pushedX - x, pushedZ - z);
+              x = pushedX;
+              z = pushedZ;
+              // Upward shelf support whenever radius shrinks upward (waist->hip shelf & shoulder slope!)
+              const nextY = ny > 0.04 ? Math.max(0.02, y + ny * radPen) : pos[i3 + 1];
+              pos[i3] = x;
+              pos[i3 + 1] = nextY;
+              pos[i3 + 2] = z;
+
+              const rvx = x - prev[i3];
+              const rvy = nextY - prev[i3 + 1];
+              const rvz = z - prev[i3 + 2];
+              const cRes = computeSmoothCoulombFriction(
+                rvx,
+                rvy,
+                rvz,
+                nx,
+                ny,
+                nz,
+                radPen,
+                effectiveFriction * (1 + wet * 0.4),
+                Math.max(0.00018, 0.01 * subDt),
+                this.coulombScratch
+              );
+              prev[i3] = x - cRes.rvx;
+              prev[i3 + 1] = nextY - cRes.rvy;
+              prev[i3 + 2] = z - cRes.rvz;
+            }
+          }
         } else {
-          // Parametric Dress Form analytical elliptical collision (thin + sticky!)
+          // Legacy Parametric Dress Form analytical elliptical collision
           const { rx, rz } = evaluateAvatarRadiusAtY(y, measurements);
           const poseOff = evaluatePoseCenterOffsetAtY(y, poseId, this.walkPhaseRad);
           const cx = poseOff.cx;
@@ -3830,7 +3913,7 @@ export class ClothSimKernel {
               let nx = dx / dist;
               let ny = isSleeveEdge ? dy / dist : 0;
               let nz = dz / dist;
-              if (!isSleeveEdge && hasRestOutDirs) {
+              if (!this.isPattern2DTopology && !isSleeveEdge && hasRestOutDirs) {
                 const ox = (this.restOutDirs[idxA * 2] + this.restOutDirs[idxB * 2]) * 0.5;
                 const oz = (this.restOutDirs[idxA * 2 + 1] + this.restOutDirs[idxB * 2 + 1]) * 0.5;
                 const liveOutX = ox * cosHipsYaw + oz * sinHipsYaw;
@@ -3907,14 +3990,55 @@ export class ClothSimKernel {
               pos[b3 + 2] -= cz * wb;
             }
           }
+          // Keep stitched 2D sewing loops tightly closed post-collision so waistbands & shoulder seams hold cleanly under gravity
+          if (
+            this.sewingPairs.length > 0 &&
+            (!this.isSplitPanelTopology || this.sewingActive)
+          ) {
+            const openRatioPost = this.isSplitPanelTopology ? Math.max(0, 1 - this.sewingProgress) : 0;
+            for (let k = 0; k < this.sewingPairs.length; k++) {
+              const pair = this.sewingPairs[k];
+              const wa = invM[pair.a];
+              const wb = invM[pair.b];
+              const wSum = wa + wb;
+              if (wSum <= 0) continue;
+              const a3 = pair.a * 3;
+              const b3 = pair.b * 3;
+              const dx = pos[b3] - pos[a3];
+              const dy = pos[b3 + 1] - pos[a3 + 1];
+              const dz = pos[b3 + 2] - pos[a3 + 2];
+              const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+              const targetGap = this.isSplitPanelTopology ? pair.initialGap * openRatioPost + 0.0005 : 0.0004;
+              if (dist <= targetGap || dist < 1e-6) continue;
+              const lambda = ((dist - targetGap) / wSum) * 0.78;
+              const invDist = 1 / dist;
+              const cx = dx * invDist * lambda;
+              const cy = dy * invDist * lambda;
+              const cz = dz * invDist * lambda;
+              if (wa > 0) {
+                pos[a3] += cx * wa;
+                pos[a3 + 1] += cy * wa;
+                pos[a3 + 2] += cz * wa;
+              }
+              if (wb > 0) {
+                pos[b3] -= cx * wb;
+                pos[b3 + 1] -= cy * wb;
+                pos[b3 + 2] -= cz * wb;
+              }
+            }
+          }
           for (let i = 0; i < nVerts; i++) {
             if (invM[i] > 0) {
               const i3 = i * 3;
               const isArtSleeve =
-                this.isArticulatedTopology &&
-                i < this.vertexRegion.length &&
-                (this.vertexRegion[i] === GARMENT_REGION.LEFT_ARM ||
-                  this.vertexRegion[i] === GARMENT_REGION.RIGHT_ARM);
+                (this.isArticulatedTopology &&
+                  i < this.vertexRegion.length &&
+                  (this.vertexRegion[i] === GARMENT_REGION.LEFT_ARM ||
+                    this.vertexRegion[i] === GARMENT_REGION.RIGHT_ARM)) ||
+                (this.isPattern2DTopology &&
+                  hasRestOutDirs &&
+                  this.restOutDirs[i * 2] === 0 &&
+                  this.restOutDirs[i * 2 + 1] === 0);
               if (activeCapCount > 0) {
                 resolveSkeletonCapsulesForVertex(i, i3, true);
               }

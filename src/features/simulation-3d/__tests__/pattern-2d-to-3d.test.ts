@@ -15,6 +15,7 @@ import {
 import {
   addPattern2DSewingLine,
   buildTailored2DPatternDocument,
+  clearAllPattern2DSewingLines,
   computeEdgeArcLengthCm,
   createPattern2DPolygonPiece,
   createPattern2DRectanglePiece,
@@ -23,6 +24,8 @@ import {
   duplicatePattern2DPiece,
   evaluateEdgePointBoard,
   findEdgeParameterForArcLengthCm,
+  flipAllPattern2DNormals,
+  flipPattern2DPieceNormal,
   hitTestPattern2DEdge,
   hitTestPattern2DFace,
   hitTestPattern2DSewing,
@@ -338,3 +341,193 @@ test('ClothSimKernel simulates 2D-compiled multi-panel skirt cleanly and zips ex
     assert.ok(Number.isFinite(sewnFrame.positions[i]), 'Live-sewn 2D->3D cloth coordinates must remain finite');
   }
 });
+
+test('Zero hidden anchors/tethers: removing sewing lines causes cloth to genuinely drop under gravity', () => {
+  const dressSewn = buildTailored2DPatternDocument(
+    'atelier-dress',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const compiledSewn = compilePattern2DDocumentTo3DMesh(dressSewn, null, SAMPLE_MEASUREMENTS, 20, false);
+
+  // Verify ZERO hardcoded baseInvMass = 0 anchors and ZERO invisible tetherTopVertex harnesses!
+  for (let i = 0; i < compiledSewn.vertexCount; i++) {
+    assert.ok(compiledSewn.baseInvMass[i] > 0, `Vertex ${i} must not be artificially pinned (invMass = 0)`);
+    assert.equal(compiledSewn.tetherTopVertex[i], -1, `Vertex ${i} must not have an invisible tether harness`);
+  }
+
+  const meanY = (positions: Float32Array): number => {
+    let sum = 0;
+    const count = positions.length / 3;
+    for (let i = 0; i < count; i++) sum += positions[i * 3 + 1];
+    return sum / Math.max(1, count);
+  };
+
+  // Run unsewn dress (all sewing lines deleted) for 70 frames -> panels must fall dramatically under gravity!
+  const dressUnsewn = clearAllPattern2DSewingLines(dressSewn);
+  assert.equal(dressUnsewn.sewingLines.length, 0);
+
+  const kernelUnsewn = new ClothSimKernel();
+  const unsewnInit = kernelUnsewn.initialize(makeBaseSimConfig(dressUnsewn, false), []);
+  const startMeanY = meanY(unsewnInit.positions);
+  let unsewnEnd = unsewnInit;
+  for (let f = 0; f < 70; f++) {
+    unsewnEnd = kernelUnsewn.step(1, 1 / 60) ?? unsewnEnd;
+  }
+  const unsewnDrop = startMeanY - meanY(unsewnEnd.positions);
+  assert.ok(
+    unsewnDrop > 0.30,
+    `Expected unsewn dress panels to fall freely (>0.30m drop), but only dropped ${unsewnDrop.toFixed(3)}m`
+  );
+
+  // Run sewn dress for 70 frames -> shoulder & waist seams keep it hanging naturally on the avatar!
+  const kernelSewn = new ClothSimKernel();
+  const sewnInit = kernelSewn.initialize(makeBaseSimConfig(dressSewn, false), []);
+  const sewnStartY = meanY(sewnInit.positions);
+  let sewnEnd = sewnInit;
+  for (let f = 0; f < 70; f++) {
+    sewnEnd = kernelSewn.step(1, 1 / 60) ?? sewnEnd;
+  }
+  const sewnDrop = sewnStartY - meanY(sewnEnd.positions);
+  assert.ok(
+    sewnDrop < unsewnDrop * 0.45 && meanY(sewnEnd.positions) > 0.72,
+    `Expected sewn dress to stay supported on shoulders (meanY=${meanY(sewnEnd.positions).toFixed(3)}m, drop=${sewnDrop.toFixed(3)}m vs unsewn drop=${unsewnDrop.toFixed(3)}m)`
+  );
+});
+
+test('3D sewing topology has zero crossed/mirrored back, shoulder, armhole, or trouser seams', () => {
+  // 1. Atelier Dress: Front & Back shoulders, side seams, and waist seams must align flush with zero mirroring!
+  const dressDoc = buildTailored2DPatternDocument(
+    'atelier-dress',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const dressMesh = compilePattern2DDocumentTo3DMesh(dressDoc, null, SAMPLE_MEASUREMENTS, 20, false);
+  const avgDressGap =
+    dressMesh.sewingPairs.reduce((s, p) => s + p.initialGap, 0) / Math.max(1, dressMesh.sewingPairs.length);
+  assert.ok(
+    avgDressGap < 0.085,
+    `Dress seams must align cleanly without mirrored back twist (avgGap=${avgDressGap.toFixed(4)}m)`
+  );
+  for (const pair of dressMesh.sewingPairs) {
+    const ax = dressMesh.positions[pair.a * 3];
+    const bx = dressMesh.positions[pair.b * 3];
+    if (pair.sewingId === 'sew-bd-sh-l' || pair.sewingId === 'sew-bd-side-l') {
+      assert.ok(ax > 0.02 && bx > 0.02, `Left seam ${pair.sewingId} must lie on +X side (ax=${ax.toFixed(3)}, bx=${bx.toFixed(3)})`);
+    }
+    if (pair.sewingId === 'sew-bd-sh-r' || pair.sewingId === 'sew-bd-side-r') {
+      assert.ok(ax < -0.02 && bx < -0.02, `Right seam ${pair.sewingId} must lie on -X side (ax=${ax.toFixed(3)}, bx=${bx.toFixed(3)})`);
+    }
+    if (pair.sewingId === 'sew-waist-b' || pair.sewingId === 'sew-waist-f') {
+      assert.ok(
+        Math.abs(ax - bx) < 0.06,
+        `Waist seam ${pair.sewingId} must not X-twist (|ax - bx|=${Math.abs(ax - bx).toFixed(3)}m)`
+      );
+    }
+  }
+
+  // 2. Crew T-Shirt: Shoulders & left/right set-in sleeves must align on matching anatomical sides!
+  const teeDoc = buildTailored2DPatternDocument(
+    'crew-tshirt',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const teeMesh = compilePattern2DDocumentTo3DMesh(teeDoc, null, SAMPLE_MEASUREMENTS, 20, false);
+  for (const pair of teeMesh.sewingPairs) {
+    const ax = teeMesh.positions[pair.a * 3];
+    const bx = teeMesh.positions[pair.b * 3];
+    if (pair.sewingId === 'sew-arm-l-f' || pair.sewingId === 'sew-arm-l-b' || pair.sewingId === 'sew-sh-l') {
+      assert.ok(ax > 0.02 && bx > 0.02, `T-shirt left seam ${pair.sewingId} must stay on +X (ax=${ax.toFixed(3)}, bx=${bx.toFixed(3)})`);
+    }
+    if (pair.sewingId === 'sew-arm-r-f' || pair.sewingId === 'sew-arm-r-b' || pair.sewingId === 'sew-sh-r') {
+      assert.ok(ax < -0.02 && bx < -0.02, `T-shirt right seam ${pair.sewingId} must stay on -X (ax=${ax.toFixed(3)}, bx=${bx.toFixed(3)})`);
+    }
+  }
+
+  // 3. Tailored Pants: Outseams, inseams, CF fly, and CB seat must stay uncrossed!
+  const pantsDoc = buildTailored2DPatternDocument(
+    'tailored-pants',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const pantsMesh = compilePattern2DDocumentTo3DMesh(pantsDoc, null, SAMPLE_MEASUREMENTS, 20, false);
+  const avgPantsGap =
+    pantsMesh.sewingPairs.reduce((s, p) => s + p.initialGap, 0) / Math.max(1, pantsMesh.sewingPairs.length);
+  assert.ok(
+    avgPantsGap < 0.095,
+    `Tailored pants seams must align cleanly without leg/crotch crossing (avgGap=${avgPantsGap.toFixed(4)}m)`
+  );
+});
+
+test('Auto-outward triangle winding and Flip Normal / Flip All Normals invert 3D face orientation', () => {
+  const doc = buildTailored2DPatternDocument(
+    'atelier-dress',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+
+  const computePanelOutwardScore = (
+    mesh: ReturnType<typeof compilePattern2DDocumentTo3DMesh>,
+    panelIndex: number
+  ): number => {
+    const panel = mesh.panels[panelIndex];
+    let score = 0;
+    const triStart = panel.triangleStart * 3;
+    const triEnd = triStart + panel.triangleCount * 3;
+    for (let t = triStart; t < triEnd; t += 3) {
+      const a = mesh.indices[t] * 3;
+      const b = mesh.indices[t + 1] * 3;
+      const c = mesh.indices[t + 2] * 3;
+      const abx = mesh.positions[b] - mesh.positions[a];
+      const aby = mesh.positions[b + 1] - mesh.positions[a + 1];
+      const abz = mesh.positions[b + 2] - mesh.positions[a + 2];
+      const acx = mesh.positions[c] - mesh.positions[a];
+      const acy = mesh.positions[c + 1] - mesh.positions[a + 1];
+      const acz = mesh.positions[c + 2] - mesh.positions[a + 2];
+      const nx = aby * acz - abz * acy;
+      const nz = abx * acy - aby * acx;
+      const cx = (mesh.positions[a] + mesh.positions[b] + mesh.positions[c]) / 3;
+      const cz = (mesh.positions[a + 2] + mesh.positions[b + 2] + mesh.positions[c + 2]) / 3;
+      score += nx * cx + nz * cz;
+    }
+    return score;
+  };
+
+  // Default: EVERY piece must have outward-facing normals (score > 0)
+  const baseMesh = compilePattern2DDocumentTo3DMesh(doc, null, SAMPLE_MEASUREMENTS, 20, false);
+  for (let p = 0; p < baseMesh.panels.length; p++) {
+    const sc = computePanelOutwardScore(baseMesh, p);
+    assert.ok(sc > 0, `Default panel ${baseMesh.panels[p].pieceCode} must face outward (score=${sc.toFixed(5)})`);
+  }
+
+  // Flip single piece (`pat-bodice-f`) -> only panel 0 inverts (< 0), all others stay outward (> 0)
+  const flippedFrontDoc = flipPattern2DPieceNormal(doc, doc.pieces[0].id);
+  const flippedFrontMesh = compilePattern2DDocumentTo3DMesh(
+    flippedFrontDoc,
+    null,
+    SAMPLE_MEASUREMENTS,
+    20,
+    false
+  );
+  assert.ok(computePanelOutwardScore(flippedFrontMesh, 0) < 0, 'Flipped BD-F must face inward');
+  for (let p = 1; p < flippedFrontMesh.panels.length; p++) {
+    assert.ok(computePanelOutwardScore(flippedFrontMesh, p) > 0, `Unflipped panel ${p} must remain outward`);
+  }
+
+  // Flip all -> every piece reverses relative to base
+  const flippedAllDoc = flipAllPattern2DNormals(doc);
+  const flippedAllMesh = compilePattern2DDocumentTo3DMesh(
+    flippedAllDoc,
+    null,
+    SAMPLE_MEASUREMENTS,
+    20,
+    false
+  );
+  for (let p = 0; p < flippedAllMesh.panels.length; p++) {
+    assert.ok(
+      computePanelOutwardScore(flippedAllMesh, p) < 0,
+      `All-flipped panel ${flippedAllMesh.panels[p].pieceCode} must face inward`
+    );
+  }
+});
+

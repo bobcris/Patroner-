@@ -970,6 +970,9 @@ export class AvatarSurfaceBVH {
       { boneA: 'LeftUpLeg', boneB: 'RightUpLeg', kind: 'torso', side: 'center', minA: 0.076, maxA: 0.098, fbA: 0.088, minB: 0.076, maxB: 0.098, fbB: 0.088, backOffsetM: -0.018, yOffsetM: 0.012, anchorBone: 'Hips' },
       // Upper-back / Shoulder-blade horizontal cross-bar (inner clavicle/scapula span ONLY so it NEVER protrudes into armpits!)
       { boneA: 'LeftShoulder', boneB: 'RightShoulder', kind: 'torso', side: 'center', minA: 0.058, maxA: 0.078, fbA: 0.066, minB: 0.058, maxB: 0.078, fbB: 0.066, backOffsetM: -0.014, yOffsetM: -0.040, anchorBone: 'Spine2' },
+      // Anatomical Left & Right Clavicle / Shoulder-Bridge Shelves (supports pin-free sewn dresses, tops & sleeves naturally!)
+      { boneA: 'Neck', boneB: 'LeftArm', kind: 'torso', side: 'center', minA: 0.042, maxA: 0.058, fbA: 0.048, minB: 0.040, maxB: 0.056, fbB: 0.046, yOffsetM: -0.008 },
+      { boneA: 'Neck', boneB: 'RightArm', kind: 'torso', side: 'center', minA: 0.042, maxA: 0.058, fbA: 0.048, minB: 0.040, maxB: 0.056, fbB: 0.046, yOffsetM: -0.008 },
       // Tapered upper thighs (tagged left/right for per-region pant-leg collision masking)
       { boneA: 'LeftUpLeg', boneB: 'LeftLeg', kind: 'leg', side: 'left', minA: 0.072, maxA: 0.094, fbA: 0.082, minB: 0.062, maxB: 0.082, fbB: 0.070 },
       { boneA: 'RightUpLeg', boneB: 'RightLeg', kind: 'leg', side: 'right', minA: 0.072, maxA: 0.094, fbA: 0.082, minB: 0.062, maxB: 0.082, fbB: 0.070 },
