@@ -664,6 +664,16 @@ export interface FabricPhysicsOverride {
   readonly weftStretch: number;
   readonly shearStiffness: number;
   readonly bendingStiffness: number;
+  /** Independent Warp flexural bending multiplier (0.25..2.5, default 1.0) */
+  readonly bendWarpScale?: number;
+  /** Independent Weft flexural bending multiplier (0.25..2.5, default 1.0) */
+  readonly bendWeftScale?: number;
+  /** Elastic springback / recovery multiplier (0.35..1.5, default 1.0) */
+  readonly elasticRecoveryScale?: number;
+  /** Global fabric thermal/wash shrinkage % (-8..+12, default 0) */
+  readonly shrinkagePct?: number;
+  /** Global virtual sewing seam pull strength multiplier (0.15..2.0, default 1.0) */
+  readonly globalSeamStrength?: number;
   /** CLO3D Buckling Ratio (0.05..0.95): threshold where compressed cloth transitions into sharp folds */
   readonly bucklingRatio?: number;
   /** CLO3D Buckling Stiffness (0.05..0.95): fraction of bending stiffness retained after buckling */
@@ -713,6 +723,11 @@ export const DEFAULT_FABRIC_PHYSICS_OVERRIDE: FabricPhysicsOverride = {
   weftStretch: 1.0,
   shearStiffness: 1.0,
   bendingStiffness: 1.0,
+  bendWarpScale: 1.0,
+  bendWeftScale: 1.0,
+  elasticRecoveryScale: 1.0,
+  shrinkagePct: 0,
+  globalSeamStrength: 1.0,
   bucklingRatio: 0.48,
   bucklingStiffness: 0.48,
   collisionThicknessMm: 2.5,

@@ -24,6 +24,10 @@ import type {
   ParticleDistanceMm
 } from './ports/simulation-ports';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
+import {
+  FABRIC_LIBRARY_CATEGORIES,
+  getSimulationFabricById
+} from '../../engine/fabric/simulation-fabric-library';
 
 const POSE_OPTIONS: ReadonlyArray<{ id: ExtendedAvatarPoseId; label: string }> = [
   { id: 'CANONICAL_A_POSE', label: 'Canonical A-Pose' },
@@ -561,12 +565,117 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   className="w-full h-1 accent-[#C2593F] cursor-pointer"
                 />
               </label>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] font-mono">
+                  <span className="text-neutral-600">Warp / Weft Bend</span>
+                  <span className="tabular-nums font-medium text-neutral-900">
+                    {Math.round((sim.physicsOverride.bendWarpScale ?? 1) * 100)}% /{' '}
+                    {Math.round((sim.physicsOverride.bendWeftScale ?? 1) * 100)}%
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input
+                    type="range"
+                    aria-label="Warp bending stiffness"
+                    data-testid="sim3d-param-bend-warp"
+                    min={0.25}
+                    max={2.5}
+                    step={0.05}
+                    value={sim.physicsOverride.bendWarpScale ?? 1.0}
+                    onChange={e =>
+                      sim.updatePhysicsOverride({ bendWarpScale: Number(e.target.value) })
+                    }
+                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                  />
+                  <input
+                    type="range"
+                    aria-label="Weft bending stiffness"
+                    data-testid="sim3d-param-bend-weft"
+                    min={0.25}
+                    max={2.5}
+                    step={0.05}
+                    value={sim.physicsOverride.bendWeftScale ?? 1.0}
+                    onChange={e =>
+                      sim.updatePhysicsOverride({ bendWeftScale: Number(e.target.value) })
+                    }
+                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                  />
+                </div>
+              </label>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] font-mono">
+                  <span className="text-neutral-600">Elastic Recovery</span>
+                  <span className="tabular-nums font-medium text-neutral-900">
+                    {Math.round((sim.physicsOverride.elasticRecoveryScale ?? 1.0) * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Fabric elastic recovery"
+                  data-testid="sim3d-param-elastic-recovery"
+                  min={0.35}
+                  max={1.5}
+                  step={0.05}
+                  value={sim.physicsOverride.elasticRecoveryScale ?? 1.0}
+                  onChange={e =>
+                    sim.updatePhysicsOverride({ elasticRecoveryScale: Number(e.target.value) })
+                  }
+                  className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                />
+              </label>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] font-mono">
+                  <span className="text-neutral-600">Shrinkage / Ease</span>
+                  <span className="tabular-nums font-medium text-neutral-900">
+                    {(sim.physicsOverride.shrinkagePct ?? 0) > 0 ? '+' : ''}
+                    {sim.physicsOverride.shrinkagePct ?? 0}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Fabric shrinkage percentage"
+                  data-testid="sim3d-param-shrinkage"
+                  min={-12}
+                  max={12}
+                  step={1}
+                  value={sim.physicsOverride.shrinkagePct ?? 0}
+                  onChange={e =>
+                    sim.updatePhysicsOverride({ shrinkagePct: Number(e.target.value) })
+                  }
+                  className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                />
+              </label>
+
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] font-mono">
+                  <span className="text-neutral-600">Global Seam Strength</span>
+                  <span className="tabular-nums font-medium text-neutral-900">
+                    {Math.round((sim.physicsOverride.globalSeamStrength ?? 1.0) * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Global sewing seam strength"
+                  data-testid="sim3d-param-global-seam-strength"
+                  min={0.1}
+                  max={1.25}
+                  step={0.05}
+                  value={sim.physicsOverride.globalSeamStrength ?? 1.0}
+                  onChange={e =>
+                    sim.updatePhysicsOverride({ globalSeamStrength: Number(e.target.value) })
+                  }
+                  className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                />
+              </label>
             </div>
           </div>
         )}
       </section>
 
-      {/* 2. Unified Six-Fabric Catalog Selector */}
+      {/* 2. Categorized 24-Fabric Textile Physics Catalog Selector */}
       <section className="pt-3 border-t border-neutral-100 space-y-2">
         <label className="block space-y-1">
           <span className="text-[11px] font-semibold text-neutral-500 tracking-wide block">
@@ -579,40 +688,68 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
             onChange={e => sim.setSelectedFabricId(e.target.value)}
             className="w-full px-2 py-1.5 text-xs bg-neutral-50 border border-neutral-300 rounded-xs text-neutral-900 focus:outline-none focus:border-neutral-900"
           >
-            {sim.fabricCatalog.map(fab => (
-              <option key={fab.id} value={fab.id}>
-                {fab.name} ({fab.gsm} gsm)
-              </option>
-            ))}
+            {FABRIC_LIBRARY_CATEGORIES.map(cat => {
+              const items = sim.fabricCatalog.filter(
+                fab => getSimulationFabricById(fab.id)?.category === cat.id
+              );
+              if (items.length === 0) return null;
+              return (
+                <optgroup key={cat.id} label={cat.label}>
+                  {items.map(fab => (
+                    <option key={fab.id} value={fab.id}>
+                      {fab.name} ({fab.gsm} gsm)
+                    </option>
+                  ))}
+                </optgroup>
+              );
+            })}
           </select>
         </label>
 
-        <dl className="grid grid-cols-2 gap-2 text-[11px] pt-1">
-          <div>
-            <dt className="text-neutral-500">Weight</dt>
-            <dd className="font-mono tabular-nums text-neutral-900 font-medium">
-              {sim.selectedFabric.gsm} gsm
-            </dd>
-          </div>
-          <div>
-            <dt className="text-neutral-500">Drape Coeff</dt>
-            <dd className="font-mono tabular-nums text-neutral-900 font-medium">
-              {(sim.selectedFabric.directional.bias.drapeCoefficient ?? 0.5).toFixed(2)}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-neutral-500">Warp Modulus</dt>
-            <dd className="font-mono tabular-nums text-neutral-900 font-medium">
-              {sim.selectedFabric.directional.warp.tensileModulusN ?? 450} N
-            </dd>
-          </div>
-          <div>
-            <dt className="text-neutral-500">Stretch Class</dt>
-            <dd className="text-neutral-900 capitalize truncate">
-              {sim.selectedFabric.stretch}
-            </dd>
-          </div>
-        </dl>
+        {(() => {
+          const preset = getSimulationFabricById(sim.selectedFabricId);
+          return (
+            <dl className="grid grid-cols-2 gap-2 text-[11px] pt-1">
+              <div>
+                <dt className="text-neutral-500">Weight / Thick</dt>
+                <dd className="font-mono tabular-nums text-neutral-900 font-medium">
+                  {sim.selectedFabric.gsm}g · {sim.selectedFabric.thicknessMm.toFixed(2)}mm
+                </dd>
+              </div>
+              <div>
+                <dt className="text-neutral-500">Drape Coeff</dt>
+                <dd className="font-mono tabular-nums text-neutral-900 font-medium">
+                  {(sim.selectedFabric.directional.bias.drapeCoefficient ?? 0.5).toFixed(2)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-neutral-500">Warp / Weft Stretch</dt>
+                <dd className="font-mono tabular-nums text-neutral-900 font-medium">
+                  {sim.selectedFabric.directional.warp.stretchPercent}% /{' '}
+                  {sim.selectedFabric.directional.weft.stretchPercent}%
+                </dd>
+              </div>
+              <div>
+                <dt className="text-neutral-500">Elastic Recovery</dt>
+                <dd className="font-mono tabular-nums text-neutral-900 font-medium">
+                  {Math.round((preset?.cloPhysics.elasticRecovery ?? 0.8) * 100)}%
+                </dd>
+              </div>
+              <div>
+                <dt className="text-neutral-500">Buckling Ratio</dt>
+                <dd className="font-mono tabular-nums text-neutral-900 font-medium">
+                  {Math.round((preset?.cloPhysics.bucklingRatio ?? 0.48) * 100)}%
+                </dd>
+              </div>
+              <div>
+                <dt className="text-neutral-500">Stretch Class</dt>
+                <dd className="text-neutral-900 capitalize truncate">
+                  {sim.selectedFabric.stretch}
+                </dd>
+              </div>
+            </dl>
+          );
+        })()}
       </section>
 
       {/* 3. Avatar Pose */}

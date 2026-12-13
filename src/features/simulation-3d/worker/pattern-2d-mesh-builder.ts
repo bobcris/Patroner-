@@ -26,22 +26,27 @@ import type {
 } from '../ports/simulation-ports';
 import { sampleAvatarBodyProfile } from '../runtime/avatar-body-profile';
 import {
+  SEAM_TYPE_SPECS,
   computeEdgeArcLengthCm,
   evaluateEdgePointLocal,
   getPieceLocalBoundsCm,
   isPointInPolygon2D,
   samplePieceContourLocal,
   type Pattern2DDocument,
+  type Pattern2DEdgeFinish,
   type Pattern2DPiece,
   type Pattern2DPoint,
+  type Pattern2DSeamType,
   type Pattern2DSewingLine
 } from '../runtime/pattern-2d-cad-engine';
 
 export interface Compiled2DTo3DSpring {
   readonly a: number;
   readonly b: number;
-  readonly restLength: number;
+  restLength: number;
   readonly kind: 'warp' | 'weft' | 'shear' | 'bend-warp' | 'bend-weft' | 'seam';
+  /** Optional local stiffness multiplier (e.g. >1 for elasticated cuff/waistband or reinforced hem) */
+  stiffnessScale?: number;
 }
 
 export interface Compiled2DTo3DDihedral {
@@ -50,6 +55,10 @@ export interface Compiled2DTo3DDihedral {
   readonly p3: number;
   readonly p4: number;
   readonly orientation: 'weft' | 'warp';
+  /** Optional custom rest dihedral fold angle in radians (0 = flat 180°, >0 = creased/turned fold) */
+  restAngleRad?: number;
+  /** Optional local fold stiffness multiplier (e.g. >1 for folded hems or turned/piped seams) */
+  stiffnessScale?: number;
 }
 
 export interface Compiled2DTo3DSewingPair {
@@ -58,6 +67,17 @@ export interface Compiled2DTo3DSewingPair {
   readonly initialGap: number;
   readonly sewingId: string;
   readonly gatherRatio: number;
+  readonly seamType: Pattern2DSeamType;
+  /** Seam tensile strength (0..100) */
+  readonly strength: number;
+  /** Seam type stiffness multiplier */
+  readonly stiffnessMult: number;
+  /** Target cross-seam fold angle in degrees */
+  readonly foldAngleDeg: number;
+  /** Cross-seam fold hold strength (0..100) */
+  readonly foldStrength: number;
+  /** Elastic gather ratio % (60..130) */
+  readonly gatherRatioPct: number;
 }
 
 export interface Compiled2DTo3DMesh {
@@ -72,6 +92,8 @@ export interface Compiled2DTo3DMesh {
   readonly uvs: Float32Array<ArrayBuffer>;
   readonly baseInvMass: Float32Array<ArrayBuffer>;
   readonly tetherTopVertex: Int32Array<ArrayBuffer>;
+  /** Per-vertex Coulomb skin-contact friction multiplier (1.0 normal cloth, up to 2.35 on ribbed/elastic cuffs/waist/neck) */
+  readonly vertexContactGrip: Float32Array<ArrayBuffer>;
   readonly indices: Uint32Array<ArrayBuffer>;
   readonly seamEdges: Uint32Array<ArrayBuffer>;
   readonly sewingThreadEdges: Uint32Array<ArrayBuffer>;
@@ -606,11 +628,11 @@ function map2DPointToAvatar3D(
         baseSkinEaseM + 0.008
       );
       const chestHalfDepth = Math.max(0.065, Math.abs(chestSurfaceSample.z - shoulderCz));
-      const bridgeZOffset = 0.018 + (1 - sYoke) * (chestHalfDepth - 0.018) + explodeRadialM;
+      const bridgeZOffset = 0.003 + (1 - sYoke) * (chestHalfDepth - 0.003) + explodeRadialM;
       const bridgeZ = shoulderCz + zSign * bridgeZOffset;
 
-      // Gentle upward arch over the deltoid/trapezius slope so shoulder cloth never dips into the collarbone
-      const bridgeY = pTorso.y + sYoke * 0.012;
+      // Gentle upward arch over the deltoid/trapezius slope so front & back shoulder seams meet flush above clavicle
+      const bridgeY = pTorso.y + sYoke * 0.016;
 
       let x = pTorso.x + (bridgeX - pTorso.x) * sYoke;
       let y = pTorso.y + (bridgeY - pTorso.y) * sYoke;
@@ -885,6 +907,7 @@ export function compilePattern2DDocumentTo3DMesh(
   const allUvs: number[] = [];
   const allBaseInvMass: number[] = [];
   const allTetherTop: number[] = [];
+  const allContactGrip: number[] = [];
   const allIndices: number[] = [];
   const allSprings: Compiled2DTo3DSpring[] = [];
   const allDihedrals: Compiled2DTo3DDihedral[] = [];
@@ -893,6 +916,10 @@ export function compilePattern2DDocumentTo3DMesh(
 
   // Map `pieceId:edgeIndex` -> ordered boundary vertices along that edge
   const edgeBoundaryMap = new Map<string, PieceBoundaryRecord[]>();
+  // Map global boundary edge `minV:maxV` -> opposite interior global vertex (for cross-seam fold dihedrals)
+  const globalBoundaryOppositeVert = new Map<string, number>();
+  // Map global boundary edge `minV:maxV` -> index in allSprings (for elastic-gather rest-length scaling)
+  const globalBoundarySpringIndex = new Map<string, number>();
 
   let globalVertOffset = 0;
 
@@ -1017,6 +1044,30 @@ export function compilePattern2DDocumentTo3DMesh(
       allTetherTop.push(-1);
     }
 
+    // Build quick lookup from local boundary segment (a -> b) to piece edgeIndex for Edge Finishes
+    const localBoundaryEdgeIndex = new Map<string, number>();
+    const localBoundaryVertFinishes = new Map<number, Pattern2DEdgeFinish>();
+    if (piece.edgeFinishes) {
+      for (const [eStr, fin] of Object.entries(piece.edgeFinishes)) {
+        const eIdx = Number(eStr);
+        const recs = edgeBoundaryMap.get(`${piece.id}:${eIdx}`);
+        if (!recs || recs.length < 2) continue;
+        for (let r = 0; r < recs.length; r++) {
+          const lv = recs[r].globalVertexIndex - globalVertOffset;
+          const prevFin = localBoundaryVertFinishes.get(lv);
+          if (!prevFin || fin.contactGrip > prevFin.contactGrip || fin.elasticStrength > prevFin.elasticStrength) {
+            localBoundaryVertFinishes.set(lv, fin);
+          }
+          if (r + 1 < recs.length) {
+            const lvNext = recs[r + 1].globalVertexIndex - globalVertOffset;
+            const lo = lv < lvNext ? lv : lvNext;
+            const hi = lv < lvNext ? lvNext : lv;
+            localBoundaryEdgeIndex.set(`${lo}:${hi}`, eIdx);
+          }
+        }
+      }
+    }
+
     // 5. Auto-orient triangle winding strictly OUTWARD in 3D, then honor user's `piece.flippedNormal`!
     let outwardWindingScore = 0;
     for (let t = 0; t < localTris.length; t += 3) {
@@ -1077,12 +1128,30 @@ export function compilePattern2DDocumentTo3DMesh(
       registerTriEdge(c, a, b);
     }
 
+    // Track per-piece global contact grip (1.0 normal cloth, up to 2.35 on finished contact edges)
+    const pieceContactGrip = new Float32Array(localVCount);
+    pieceContactGrip.fill(1.0);
+    for (const [lv, fin] of localBoundaryVertFinishes.entries()) {
+      const grip = 1.0 + Math.max(0, Math.min(100, fin.contactGrip)) * 0.0135;
+      if (grip > pieceContactGrip[lv]) {
+        pieceContactGrip[lv] = grip;
+      }
+    }
+
+    // Map global boundary edge key -> opposite interior global vertex (for cross-seam fold dihedrals!)
     for (const edge of edgeTable.values()) {
+      if (edge.isBoundary && edge.opp1 >= 0) {
+        const ga = globalVertOffset + edge.a;
+        const gb = globalVertOffset + edge.b;
+        const gKey = ga < gb ? `${ga}:${gb}` : `${gb}:${ga}`;
+        globalBoundaryOppositeVert.set(gKey, globalVertOffset + edge.opp1);
+      }
+
       const pa = localPts[edge.a];
       const pb = localPts[edge.b];
       const dx2 = (pb.x - pa.x) / 100;
       const dy2 = (pb.y - pa.y) / 100;
-      const restLen = Math.max(1e-4, Math.hypot(dx2, dy2));
+      let restLen = Math.max(1e-4, Math.hypot(dx2, dy2));
       const absDx = Math.abs(dx2);
       const absDy = Math.abs(dy2);
       const kind: Compiled2DTo3DSpring['kind'] = edge.isBoundary
@@ -1092,15 +1161,65 @@ export function compilePattern2DDocumentTo3DMesh(
           : absDx > absDy * 1.4
             ? 'weft'
             : 'shear';
+
+      let stiffnessScale = 1.0;
+
+      // Apply Edge Finish elastic contraction & structural fold reinforcement on boundary edges!
+      if (edge.isBoundary) {
+        const bKey = edge.a < edge.b ? `${edge.a}:${edge.b}` : `${edge.b}:${edge.a}`;
+        const pieceEdgeIdx = localBoundaryEdgeIndex.get(bKey);
+        const fin = pieceEdgeIdx !== undefined ? piece.edgeFinishes?.[pieceEdgeIdx] : undefined;
+        if (fin) {
+          if (fin.elasticEnabled && fin.elasticStrength > 0) {
+            const ratio = Math.max(0.55, Math.min(1.0, fin.elasticRatioPct / 100));
+            restLen = Math.max(1e-4, restLen * ratio);
+            stiffnessScale = Math.max(stiffnessScale, 0.85 + (fin.elasticStrength / 100) * 1.65);
+          }
+          if (fin.foldEnabled && fin.foldStrength > 0) {
+            // Double-folded hem/cuff adds tensile reinforcement along the hem line
+            stiffnessScale = Math.max(stiffnessScale, 1.0 + (fin.foldStrength / 100) * 0.9);
+          }
+        }
+      } else {
+        // Gentle 1-ring transition easing & contact-grip spread into cuff/hem band interior!
+        const finA = localBoundaryVertFinishes.get(edge.a);
+        const finB = localBoundaryVertFinishes.get(edge.b);
+        const adjFin = finA ?? finB;
+        if (adjFin) {
+          const bandM = Math.max(0.008, adjFin.foldWidthMm / 1000);
+          if (restLen <= bandM * 2.2) {
+            if (finA && !finB) {
+              pieceContactGrip[edge.b] = Math.max(
+                pieceContactGrip[edge.b],
+                1.0 + Math.max(0, Math.min(100, adjFin.contactGrip)) * 0.007
+              );
+            } else if (finB && !finA) {
+              pieceContactGrip[edge.a] = Math.max(
+                pieceContactGrip[edge.a],
+                1.0 + Math.max(0, Math.min(100, adjFin.contactGrip)) * 0.007
+              );
+            }
+            if (adjFin.elasticEnabled && adjFin.elasticRatioPct < 98 && adjFin.elasticStrength > 0) {
+              const easeRatio = 1.0 - (1.0 - adjFin.elasticRatioPct / 100) * 0.28;
+              restLen = Math.max(1e-4, restLen * easeRatio);
+            }
+          }
+        }
+      }
+
+      const spIdx = allSprings.length;
       allSprings.push({
         a: globalVertOffset + edge.a,
         b: globalVertOffset + edge.b,
         restLength: restLen,
-        kind
+        kind,
+        stiffnessScale: stiffnessScale !== 1.0 ? stiffnessScale : undefined
       });
-
       if (edge.isBoundary) {
-        seamEdgeList.push(globalVertOffset + edge.a, globalVertOffset + edge.b);
+        const ga = globalVertOffset + edge.a;
+        const gb = globalVertOffset + edge.b;
+        globalBoundarySpringIndex.set(ga < gb ? `${ga}:${gb}` : `${gb}:${ga}`, spIdx);
+        seamEdgeList.push(ga, gb);
       }
 
       // Interior edge shared by 2 triangles -> exact Dihedral Bend + Bend Distance Spring!
@@ -1109,20 +1228,43 @@ export function compilePattern2DDocumentTo3DMesh(
         const p4 = localPts[edge.opp2];
         const bendRest = Math.max(1e-4, Math.hypot(p4.x - p3.x, p4.y - p3.y) / 100);
         const isWeftBend = absDy >= absDx;
+
+        // If this interior hinge runs adjacent to a folded hem / cuff finish, reinforce its fold angle & stiffness!
+        const foldFin =
+          localBoundaryVertFinishes.get(edge.a) ??
+          localBoundaryVertFinishes.get(edge.b) ??
+          localBoundaryVertFinishes.get(edge.opp1) ??
+          localBoundaryVertFinishes.get(edge.opp2);
+        let dihStiffScale: number | undefined;
+        let dihRestAngleRad: number | undefined;
+        if (foldFin && foldFin.foldEnabled && foldFin.foldStrength > 0) {
+          const fStr = Math.max(0, Math.min(1, foldFin.foldStrength / 100));
+          dihStiffScale = 1.0 + fStr * 2.4;
+          const devDeg = 180 - Math.max(0, Math.min(360, foldFin.foldAngleDeg));
+          dihRestAngleRad = ((devDeg * Math.PI) / 180) * 0.35 * fStr;
+        }
+
         allSprings.push({
           a: globalVertOffset + edge.opp1,
           b: globalVertOffset + edge.opp2,
           restLength: bendRest,
-          kind: isWeftBend ? 'bend-weft' : 'bend-warp'
+          kind: isWeftBend ? 'bend-weft' : 'bend-warp',
+          stiffnessScale: dihStiffScale
         });
         allDihedrals.push({
           p1: globalVertOffset + edge.a,
           p2: globalVertOffset + edge.b,
           p3: globalVertOffset + edge.opp1,
           p4: globalVertOffset + edge.opp2,
-          orientation: isWeftBend ? 'weft' : 'warp'
+          orientation: isWeftBend ? 'weft' : 'warp',
+          restAngleRad: dihRestAngleRad,
+          stiffnessScale: dihStiffScale
         });
       }
+    }
+
+    for (let i = 0; i < localVCount; i++) {
+      allContactGrip.push(pieceContactGrip[i]);
     }
 
     panels.push({
@@ -1139,7 +1281,7 @@ export function compilePattern2DDocumentTo3DMesh(
     globalVertOffset += localVCount;
   }
 
-  // 6. Compile EVERY 2D Segment Sewing & Free Sewing Line into Exact Paired 3D Sewing Springs!
+  // 6. Compile EVERY 2D Segment Sewing & Free Sewing Line into Exact Paired 3D Sewing Springs + Cross-Seam Fold Hinges!
   const sewingPairs: Compiled2DTo3DSewingPair[] = [];
   const sewingThreadEdgeList: number[] = [];
 
@@ -1168,6 +1310,30 @@ export function compilePattern2DDocumentTo3DMesh(
     const orderedB = seam.reversed ? [...vertsB].reverse() : vertsB;
     const pairCount = Math.max(vertsA.length, orderedB.length);
 
+    const typeSpec = SEAM_TYPE_SPECS[seam.seamType] ?? SEAM_TYPE_SPECS.standard;
+    const strength = Math.max(0, Math.min(100, seam.strength ?? typeSpec.defaultStrength));
+    const foldAngleDeg = Math.max(0, Math.min(360, seam.foldAngleDeg ?? typeSpec.defaultFoldAngleDeg));
+    const foldStrength = Math.max(0, Math.min(100, seam.foldStrength ?? typeSpec.defaultFoldStrength));
+    const gatherRatioPct = Math.max(60, Math.min(130, seam.gatherRatioPct ?? typeSpec.defaultGatherRatioPct));
+
+    // Apply elastic-gather / custom gather ratio directly to the boundary springs along both sewn edges!
+    if (Math.abs(gatherRatioPct - 100) >= 1) {
+      const gScale = gatherRatioPct / 100;
+      const scaleChain = (chain: readonly PieceBoundaryRecord[]) => {
+        for (let r = 0; r + 1 < chain.length; r++) {
+          const u = chain[r].globalVertexIndex;
+          const v = chain[r + 1].globalVertexIndex;
+          const sIdx = globalBoundarySpringIndex.get(u < v ? `${u}:${v}` : `${v}:${u}`);
+          if (sIdx !== undefined) {
+            allSprings[sIdx].restLength = Math.max(1e-4, allSprings[sIdx].restLength * gScale);
+            allSprings[sIdx].stiffnessScale = Math.max(allSprings[sIdx].stiffnessScale ?? 1.0, 1.35);
+          }
+        }
+      };
+      scaleChain(vertsA);
+      scaleChain(orderedB);
+    }
+
     // Compute arc-length gather ratio (e.g. 1.5x when gathering a wider ruffle onto a waistband)
     const pieceA = doc.pieces.find(p => p.id === seam.a.pieceId);
     const pieceB = doc.pieces.find(p => p.id === seam.b.pieceId);
@@ -1180,6 +1346,7 @@ export function compilePattern2DDocumentTo3DMesh(
     const gatherRatio = Math.max(0.5, Math.min(2.5, lenA / Math.max(0.5, lenB)));
 
     const seenPair = new Set<string>();
+    const pairedSeq: Array<{ readonly vA: number; readonly vB: number }> = [];
     for (let k = 0; k < pairCount; k++) {
       const frac = pairCount === 1 ? 0.5 : k / (pairCount - 1);
       const idxA = Math.min(vertsA.length - 1, Math.round(frac * (vertsA.length - 1)));
@@ -1190,6 +1357,7 @@ export function compilePattern2DDocumentTo3DMesh(
       const pKey = vA < vB ? `${vA}:${vB}` : `${vB}:${vA}`;
       if (seenPair.has(pKey)) continue;
       seenPair.add(pKey);
+      pairedSeq.push({ vA, vB });
 
       const dx = allPos3D[vB * 3] - allPos3D[vA * 3];
       const dy = allPos3D[vB * 3 + 1] - allPos3D[vA * 3 + 1];
@@ -1201,9 +1369,42 @@ export function compilePattern2DDocumentTo3DMesh(
         b: vB,
         initialGap,
         sewingId: seam.id,
-        gatherRatio
+        gatherRatio,
+        seamType: seam.seamType,
+        strength,
+        stiffnessMult: typeSpec.stiffnessMult,
+        foldAngleDeg,
+        foldStrength,
+        gatherRatioPct
       });
       sewingThreadEdgeList.push(vA, vB);
+    }
+
+    // Cross-seam dihedral fold hinge for Turned / Flat-Felled / French / Piped seams!
+    if (foldStrength > 5 && strength > 15 && pairedSeq.length >= 2) {
+      const devDeg = 180 - foldAngleDeg;
+      const targetAngleRad = ((devDeg * Math.PI) / 180) * 0.5;
+      const seamFoldStiff = 0.65 + (foldStrength / 100) * 2.2 * typeSpec.stiffnessMult;
+      for (let k = 0; k + 1 < pairedSeq.length; k++) {
+        const a0 = pairedSeq[k].vA;
+        const a1 = pairedSeq[k + 1].vA;
+        const b0 = pairedSeq[k].vB;
+        const b1 = pairedSeq[k + 1].vB;
+        if (a0 === a1 || b0 === b1) continue;
+        const oppA = globalBoundaryOppositeVert.get(a0 < a1 ? `${a0}:${a1}` : `${a1}:${a0}`);
+        const oppB = globalBoundaryOppositeVert.get(b0 < b1 ? `${b0}:${b1}` : `${b1}:${b0}`);
+        if (oppA !== undefined && oppB !== undefined && oppA !== oppB) {
+          allDihedrals.push({
+            p1: a0,
+            p2: a1,
+            p3: oppA,
+            p4: oppB,
+            orientation: 'weft',
+            restAngleRad: targetAngleRad,
+            stiffnessScale: seamFoldStiff
+          });
+        }
+      }
     }
   }
 
@@ -1216,6 +1417,7 @@ export function compilePattern2DDocumentTo3DMesh(
     uvs: new Float32Array(allUvs) as Float32Array<ArrayBuffer>,
     baseInvMass: new Float32Array(allBaseInvMass) as Float32Array<ArrayBuffer>,
     tetherTopVertex: new Int32Array(allTetherTop) as Int32Array<ArrayBuffer>,
+    vertexContactGrip: new Float32Array(allContactGrip) as Float32Array<ArrayBuffer>,
     indices: new Uint32Array(allIndices) as Uint32Array<ArrayBuffer>,
     seamEdges: new Uint32Array(seamEdgeList) as Uint32Array<ArrayBuffer>,
     sewingThreadEdges: new Uint32Array(sewingThreadEdgeList) as Uint32Array<ArrayBuffer>,

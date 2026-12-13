@@ -10,6 +10,7 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   GitCommitHorizontal,
+  Layers,
   Link2,
   Maximize2,
   MousePointer2,
@@ -26,7 +27,11 @@ import {
   X
 } from 'lucide-react';
 import {
+  EDGE_FINISH_PRESETS,
+  SEAM_TYPE_SPECS,
   addPattern2DSewingLine,
+  applyPattern2DEdgeFinishPreset,
+  autoApplyContactEdgeFinishes,
   clearAllPattern2DSewingLines,
   computeEdgeArcLengthCm,
   computePolygonAreaCm2,
@@ -53,10 +58,14 @@ import {
   projectPointOntoEdgeBoard,
   samplePieceContourLocal,
   setPattern2DEdgeCurveControl,
+  setPattern2DEdgeFinish,
+  updateAllPattern2DSewingStrength,
   updatePattern2DPieceMeta,
   updatePattern2DSewingLine,
   type Pattern2DArrangementZone,
   type Pattern2DDocument,
+  type Pattern2DEdgeFinish,
+  type Pattern2DEdgeFinishPreset,
   type Pattern2DPiece,
   type Pattern2DPoint,
   type Pattern2DSeamType,
@@ -291,7 +300,7 @@ const TOOL_GROUPS: ReadonlyArray<{
     ]
   },
   {
-    group: 'Sew',
+    group: 'Sew & Edge',
     items: [
       {
         id: 'segment-sewing',
@@ -311,8 +320,15 @@ const TOOL_GROUPS: ReadonlyArray<{
         id: 'edit-sewing',
         label: 'Edit Sew',
         keyHint: 'B',
-        title: 'Edit Sewing Lines (B) — Click a seam to flip direction, change type, or delete',
+        title: 'Edit Sewing Lines (B) — Click a seam to tune type, strength, fold angle, gather, or delete',
         Icon: Sliders
+      },
+      {
+        id: 'edge-finish',
+        label: 'Edge Fold',
+        keyHint: 'K',
+        title: 'Edge Fold & Contact Elastic (K) — Click any open edge to apply Neck, Wrist, Waist/Hip, Ankle, or Hem folding & elastic grip',
+        Icon: Layers
       }
     ]
   }
@@ -470,6 +486,9 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
       } else if (k === 'b') {
         e.preventDefault();
         sim.setPattern2DTool('edit-sewing');
+      } else if (k === 'k') {
+        e.preventDefault();
+        sim.setPattern2DTool('edge-finish');
       } else if (k === 'f') {
         e.preventDefault();
         if (selection.kind === 'face' || selection.kind === 'edge' || selection.kind === 'vertex') {
@@ -771,6 +790,21 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
         return;
       }
 
+      // 6B. EDGE FOLD & CONTACT ELASTIC FINISH (K)
+      if (tool === 'edge-finish') {
+        const edgeHit = hitTestPattern2DEdge(doc, boardPt.x, boardPt.y, hitTolEdge * 1.4);
+        if (edgeHit) {
+          sim.setPattern2DSelection({
+            kind: 'edge',
+            pieceId: edgeHit.pieceId,
+            edgeIndex: edgeHit.edgeIndex
+          });
+        } else {
+          sim.setPattern2DSelection({ kind: 'none' });
+        }
+        return;
+      }
+
       // 7. SELECT / EDIT VERTEX (Z)
       if (tool === 'select-vertex') {
         const vHit = hitTestPattern2DVertex(doc, boardPt.x, boardPt.y, hitTolVertex * 1.25);
@@ -977,7 +1011,8 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
         tool === 'select-edge' ||
         tool === 'add-point' ||
         tool === 'segment-sewing' ||
-        tool === 'free-sewing'
+        tool === 'free-sewing' ||
+        tool === 'edge-finish'
       ) {
         const eHit = hitTestPattern2DEdge(doc, boardPt.x, boardPt.y, hitTolEdge * 1.3);
         setHoverEdge(
@@ -1268,6 +1303,22 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
         <div className="ml-auto flex items-center gap-1">
           <button
             type="button"
+            data-testid="sim3d-2d-auto-contact-btn"
+            onClick={() => {
+              sim.updatePattern2DDocument(prev => autoApplyContactEdgeFinishes(prev), {
+                immediateSync: true
+              });
+              flashNotice('Applied elastic folding & contact grip to open neck, wrist, waist/hip, ankle & hem edges.');
+            }}
+            title="Auto-Apply Elastic Folding & Contact Grip on Open Neck, Wrist, Waist/Hip, Ankle & Hem Edges"
+            className="h-6 px-1.5 rounded-xs bg-teal-50 border border-teal-300 hover:bg-teal-100 text-teal-900 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Layers className="w-3 h-3 shrink-0" />
+            <span>Auto-Bind</span>
+          </button>
+
+          <button
+            type="button"
             data-testid="sim3d-2d-flip-all-normals-btn"
             onClick={() => {
               sim.updatePattern2DDocument(prev => flipAllPattern2DNormals(prev), {
@@ -1314,10 +1365,11 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
         </div>
       </div>
 
-      {/* Interactive Multi-Step Tool Guide Banner (Polygon Creation / Segment Sewing / Free Sewing) */}
+      {/* Interactive Multi-Step Tool Guide Banner (Polygon Creation / Segment Sewing / Free Sewing / Edge Fold) */}
       {(tool === 'create-polygon' ||
         tool === 'segment-sewing' ||
         tool === 'free-sewing' ||
+        tool === 'edge-finish' ||
         statusNotice) && (
         <div
           data-testid="sim3d-2d-tool-banner"
@@ -1326,21 +1378,23 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
           <span className="truncate font-medium">
             {statusNotice
               ? statusNotice
-              : tool === 'create-polygon'
-                ? polyPoints.length === 0
-                  ? 'Polygon (G): Click points on the drafting board to trace a new pattern.'
-                  : `Polygon (G): ${polyPoints.length} vertices placed — click start vertex or Finish to close.`
-                : tool === 'segment-sewing'
-                  ? !segDraft
-                    ? 'Segment Sewing (N): Click Edge A on any pattern piece.'
-                    : 'Segment Sewing (N): Now click target Edge B to stitch the two segments.'
-                  : !freeDraft
-                    ? 'Free Sewing (M) [1/4]: Click Start point along Edge A.'
-                    : freeDraft.step === 1
-                      ? 'Free Sewing (M) [2/4]: Click End point along Edge A.'
-                      : freeDraft.step === 2
-                        ? `Free Sewing (M) [3/4]: Span A = ${(freeDraft.lengthACm ?? 0).toFixed(1)} cm — Click Start point on Edge B.`
-                        : `Free Sewing (M) [4/4]: Click End on Edge B (blue tick = exact ${(freeDraft.lengthACm ?? 0).toFixed(1)} cm match).`}
+              : tool === 'edge-finish'
+                ? 'Edge Fold & Contact Elastic (K): Click any pattern edge to fold/sew hems or bind Neck, Wrist, Waist/Hip & Ankle contact zones.'
+                : tool === 'create-polygon'
+                  ? polyPoints.length === 0
+                    ? 'Polygon (G): Click points on the drafting board to trace a new pattern.'
+                    : `Polygon (G): ${polyPoints.length} vertices placed — click start vertex or Finish to close.`
+                  : tool === 'segment-sewing'
+                    ? !segDraft
+                      ? 'Segment Sewing (N): Click Edge A on any pattern piece.'
+                      : 'Segment Sewing (N): Now click target Edge B to stitch the two segments.'
+                    : !freeDraft
+                      ? 'Free Sewing (M) [1/4]: Click Start point along Edge A.'
+                      : freeDraft.step === 1
+                        ? 'Free Sewing (M) [2/4]: Click End point along Edge A.'
+                        : freeDraft.step === 2
+                          ? `Free Sewing (M) [3/4]: Span A = ${(freeDraft.lengthACm ?? 0).toFixed(1)} cm — Click Start point on Edge B.`
+                          : `Free Sewing (M) [4/4]: Click End on Edge B (blue tick = exact ${(freeDraft.lengthACm ?? 0).toFixed(1)} cm match).`}
           </span>
 
           <div className="flex items-center gap-1 shrink-0">
@@ -1492,6 +1546,59 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                     NORM REV
                   </text>
                 )}
+              </g>
+            );
+          })}
+
+          {/* Contact-Point Elastic Binding & Folded Edge Finish Overlays (Neck / Wrist / Waist / Ankle / Hem) */}
+          {doc.pieces.map(piece => {
+            if (!piece.edgeFinishes) return null;
+            const entries = Object.entries(piece.edgeFinishes);
+            if (entries.length === 0) return null;
+            return (
+              <g key={`edge-finishes-${piece.id}`} pointerEvents="none">
+                {entries.map(([edgeIdxStr, fin]) => {
+                  const eIdx = Number(edgeIdxStr);
+                  if (!Number.isFinite(eIdx) || eIdx < 0 || eIdx >= piece.vertices.length) {
+                    return null;
+                  }
+                  const spec = EDGE_FINISH_PRESETS[fin.preset] ?? EDGE_FINISH_PRESETS.none;
+                  const pathD = buildEdgeSubPath(piece, eIdx, 0, 1);
+                  const mid = evaluateEdgePointBoard(piece, eIdx, 0.5);
+                  return (
+                    <g
+                      key={`ef-${piece.id}-${eIdx}`}
+                      data-edge-finish={`${piece.id}:${eIdx}:${fin.preset}`}
+                    >
+                      <path
+                        d={pathD}
+                        fill="none"
+                        stroke={spec.colorHex}
+                        strokeWidth={strokeUnit * 3.1}
+                        strokeLinecap="round"
+                        strokeDasharray={
+                          fin.elasticEnabled
+                            ? `${(strokeUnit * 2.4).toFixed(2)} ${(strokeUnit * 1.5).toFixed(2)}`
+                            : undefined
+                        }
+                        opacity={0.92}
+                      />
+                      {spec.badge && (
+                        <text
+                          x={mid.x}
+                          y={mid.y - strokeUnit * 2.4}
+                          textAnchor="middle"
+                          fontSize={Math.max(1.8, strokeUnit * 5.2)}
+                          fontFamily="ui-monospace, monospace"
+                          fontWeight="700"
+                          fill={spec.colorHex}
+                        >
+                          {spec.badge}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
               </g>
             );
           })}
@@ -2038,51 +2145,269 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
           </div>
         )}
 
-        {selection.kind === 'edge' && selectedPiece && selectedEdgeMetrics && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="px-1.5 py-0.5 rounded-xs bg-sky-700 text-white font-mono text-[9.5px] font-semibold">
-                EDGE #{selection.edgeIndex + 1}
-              </span>
-              <span className="font-mono text-neutral-900 font-semibold tabular-nums">
-                {selectedEdgeMetrics.lenCm.toFixed(1)} cm
-              </span>
-              <span className="text-[10px] text-neutral-500">
-                {selectedEdgeMetrics.hasCurve ? 'Quadratic Bezier' : 'Straight'} · Drag blue handle
-                to curve
-              </span>
-            </div>
+        {selection.kind === 'edge' && selectedPiece && selectedEdgeMetrics && (() => {
+          const activeFinish: Pattern2DEdgeFinish =
+            selectedPiece.edgeFinishes?.[selection.edgeIndex] ?? EDGE_FINISH_PRESETS.none.finish;
+          const hasFinish =
+            activeFinish.preset !== 'none' ||
+            activeFinish.elasticEnabled ||
+            activeFinish.foldEnabled ||
+            activeFinish.contactGrip > 0;
+          const patchFinish = (patch: Partial<Pattern2DEdgeFinish>) => {
+            const nextFinish: Pattern2DEdgeFinish = {
+              ...activeFinish,
+              ...patch,
+              preset:
+                patch.preset ??
+                (activeFinish.preset === 'none' ? 'folded-hem' : activeFinish.preset)
+            };
+            sim.updatePattern2DDocument(
+              prev => setPattern2DEdgeFinish(prev, selectedPiece.id, selection.edgeIndex, nextFinish),
+              { immediateSync: true }
+            );
+          };
 
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                data-testid="sim3d-2d-edge-curve"
-                onClick={handleCurveSelectedEdge}
-                className="h-6 px-2 rounded-xs border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 text-[10px] font-medium cursor-pointer"
-              >
-                Curve
-              </button>
-              {selectedEdgeMetrics.hasCurve && (
-                <button
-                  type="button"
-                  data-testid="sim3d-2d-edge-straighten"
-                  onClick={handleStraightenSelectedEdge}
-                  className="h-6 px-2 rounded-xs border border-neutral-300 hover:bg-neutral-100 text-neutral-800 text-[10px] font-medium cursor-pointer"
-                >
-                  Straighten
-                </button>
+          const presetButtons: ReadonlyArray<{
+            readonly id: Pattern2DEdgeFinishPreset;
+            readonly short: string;
+          }> = [
+            { id: 'none', short: 'Raw' },
+            { id: 'neck-band', short: 'Neck' },
+            { id: 'wrist-cuff', short: 'Wrist' },
+            { id: 'waist-hip-elastic', short: 'Waist/Hip' },
+            { id: 'ankle-foot-cuff', short: 'Ankle' },
+            { id: 'folded-hem', short: 'Fold Hem' },
+            { id: 'rolled-hem', short: 'Rolled' },
+            { id: 'bias-binding', short: 'Binding' },
+            { id: 'piping', short: 'Piping' }
+          ];
+
+          return (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="px-1.5 py-0.5 rounded-xs bg-sky-700 text-white font-mono text-[9.5px] font-semibold">
+                    EDGE #{selection.edgeIndex + 1} · {selectedPiece.code}
+                  </span>
+                  <span className="font-mono text-neutral-900 font-semibold tabular-nums">
+                    {selectedEdgeMetrics.lenCm.toFixed(1)} cm
+                  </span>
+                  <span className="text-[10px] text-neutral-500">
+                    {selectedEdgeMetrics.hasCurve ? 'Bezier' : 'Straight'}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-edge-curve"
+                    onClick={handleCurveSelectedEdge}
+                    className="h-6 px-2 rounded-xs border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 text-[10px] font-medium cursor-pointer"
+                  >
+                    Curve
+                  </button>
+                  {selectedEdgeMetrics.hasCurve && (
+                    <button
+                      type="button"
+                      data-testid="sim3d-2d-edge-straighten"
+                      onClick={handleStraightenSelectedEdge}
+                      className="h-6 px-2 rounded-xs border border-neutral-300 hover:bg-neutral-100 text-neutral-800 text-[10px] font-medium cursor-pointer"
+                    >
+                      Straighten
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-edge-split"
+                    onClick={handleSplitSelectedEdge}
+                    className="h-6 px-2 rounded-xs border border-neutral-300 hover:bg-neutral-100 text-neutral-800 text-[10px] font-medium cursor-pointer"
+                  >
+                    Split (+Pt)
+                  </button>
+                </div>
+              </div>
+
+              {/* Contact-Point Elastic & Edge Folding Presets */}
+              <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-neutral-200">
+                <span className="text-[9.5px] font-mono uppercase tracking-wide text-neutral-500 mr-0.5">
+                  Edge Fold / Contact:
+                </span>
+                {presetButtons.map(btn => {
+                  const active = activeFinish.preset === btn.id;
+                  const spec = EDGE_FINISH_PRESETS[btn.id];
+                  return (
+                    <button
+                      key={btn.id}
+                      type="button"
+                      data-testid={`sim3d-2d-edge-preset-${btn.id}`}
+                      aria-pressed={active}
+                      title={spec.label}
+                      onClick={() => {
+                        sim.updatePattern2DDocument(
+                          prev =>
+                            applyPattern2DEdgeFinishPreset(
+                              prev,
+                              selectedPiece.id,
+                              selection.edgeIndex,
+                              btn.id
+                            ),
+                          { immediateSync: true }
+                        );
+                      }}
+                      className={`h-5.5 px-1.5 rounded-xs border text-[9.5px] font-medium cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-[#C2593F] text-white border-[#C2593F]'
+                          : 'bg-neutral-50 border-neutral-300 text-neutral-700 hover:bg-neutral-100'
+                      }`}
+                    >
+                      {btn.short}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Fine Elastic, Fold Angle, Hem Width & Skin Contact Grip Sliders */}
+              {hasFinish && (
+                <div className="grid grid-cols-3 gap-x-2.5 gap-y-1.5 pt-1 border-t border-neutral-200">
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[9.5px] font-mono">
+                      <span className="inline-flex items-center gap-1 text-neutral-600">
+                        <input
+                          type="checkbox"
+                          checked={activeFinish.elasticEnabled}
+                          onChange={e => patchFinish({ elasticEnabled: e.target.checked })}
+                          className="accent-[#C2593F]"
+                        />
+                        Elastic %
+                      </span>
+                      <span className="tabular-nums font-semibold">
+                        {activeFinish.elasticRatioPct}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="sim3d-2d-edge-elastic-ratio"
+                      min={55}
+                      max={100}
+                      step={1}
+                      disabled={!activeFinish.elasticEnabled}
+                      value={activeFinish.elasticRatioPct}
+                      onChange={e => patchFinish({ elasticRatioPct: Number(e.target.value) })}
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer disabled:opacity-40"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[9.5px] font-mono">
+                      <span className="text-neutral-600">Elastic Str</span>
+                      <span className="tabular-nums font-semibold">
+                        {activeFinish.elasticStrength}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="sim3d-2d-edge-elastic-strength"
+                      min={0}
+                      max={100}
+                      step={2}
+                      disabled={!activeFinish.elasticEnabled}
+                      value={activeFinish.elasticStrength}
+                      onChange={e => patchFinish({ elasticStrength: Number(e.target.value) })}
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer disabled:opacity-40"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[9.5px] font-mono">
+                      <span className="text-neutral-600">Contact Grip</span>
+                      <span className="tabular-nums font-semibold">
+                        {activeFinish.contactGrip}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="sim3d-2d-edge-contact-grip"
+                      min={0}
+                      max={100}
+                      step={2}
+                      value={activeFinish.contactGrip}
+                      onChange={e => patchFinish({ contactGrip: Number(e.target.value) })}
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[9.5px] font-mono">
+                      <span className="inline-flex items-center gap-1 text-neutral-600">
+                        <input
+                          type="checkbox"
+                          checked={activeFinish.foldEnabled}
+                          onChange={e => patchFinish({ foldEnabled: e.target.checked })}
+                          className="accent-[#C2593F]"
+                        />
+                        Fold Angle
+                      </span>
+                      <span className="tabular-nums font-semibold">
+                        {activeFinish.foldAngleDeg}°
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="sim3d-2d-edge-fold-angle"
+                      min={0}
+                      max={360}
+                      step={5}
+                      disabled={!activeFinish.foldEnabled}
+                      value={activeFinish.foldAngleDeg}
+                      onChange={e => patchFinish({ foldAngleDeg: Number(e.target.value) })}
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer disabled:opacity-40"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[9.5px] font-mono">
+                      <span className="text-neutral-600">Fold Str</span>
+                      <span className="tabular-nums font-semibold">
+                        {activeFinish.foldStrength}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="sim3d-2d-edge-fold-strength"
+                      min={0}
+                      max={100}
+                      step={2}
+                      disabled={!activeFinish.foldEnabled}
+                      value={activeFinish.foldStrength}
+                      onChange={e => patchFinish({ foldStrength: Number(e.target.value) })}
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer disabled:opacity-40"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[9.5px] font-mono">
+                      <span className="text-neutral-600">Hem Width</span>
+                      <span className="tabular-nums font-semibold">
+                        {activeFinish.foldWidthMm} mm
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="sim3d-2d-edge-fold-width"
+                      min={5}
+                      max={40}
+                      step={1}
+                      disabled={!activeFinish.foldEnabled}
+                      value={activeFinish.foldWidthMm}
+                      onChange={e => patchFinish({ foldWidthMm: Number(e.target.value) })}
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer disabled:opacity-40"
+                    />
+                  </label>
+                </div>
               )}
-              <button
-                type="button"
-                data-testid="sim3d-2d-edge-split"
-                onClick={handleSplitSelectedEdge}
-                className="h-6 px-2 rounded-xs border border-neutral-300 hover:bg-neutral-100 text-neutral-800 text-[10px] font-medium cursor-pointer"
-              >
-                Split (+Pt)
-              </button>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {selection.kind === 'vertex' && selectedPiece && (() => {
           const v = selectedPiece.vertices[selection.vertexIndex];
@@ -2123,82 +2448,212 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
           );
         })()}
 
-        {selection.kind === 'sewing' && selectedSewing && selectedSewingMetrics && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                className="w-2.5 h-2.5 rounded-full shrink-0"
-                style={{ backgroundColor: selectedSewing.colorHex }}
-              />
-              <span className="font-semibold text-neutral-900 truncate">{selectedSewing.label}</span>
-              <span className="font-mono text-[10px] text-neutral-600 tabular-nums">
-                {selectedSewingMetrics.lenA.toFixed(1)} cm ↔ {selectedSewingMetrics.lenB.toFixed(1)}{' '}
-                cm · {selectedSewingMetrics.ratio.toFixed(2)}×
-              </span>
+        {selection.kind === 'sewing' && selectedSewing && selectedSewingMetrics && (() => {
+          const seamSpec = SEAM_TYPE_SPECS[selectedSewing.seamType] ?? SEAM_TYPE_SPECS.standard;
+          const seamStrength = selectedSewing.strength ?? seamSpec.defaultStrength;
+          const seamFoldAngle = selectedSewing.foldAngleDeg ?? seamSpec.defaultFoldAngleDeg;
+          const seamFoldStrength = selectedSewing.foldStrength ?? seamSpec.defaultFoldStrength;
+          const seamGatherPct = selectedSewing.gatherRatioPct ?? seamSpec.defaultGatherRatioPct;
+
+          return (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: selectedSewing.colorHex }}
+                  />
+                  <span className="font-semibold text-neutral-900 truncate">
+                    {selectedSewing.label}
+                  </span>
+                  <span className="font-mono text-[10px] text-neutral-600 tabular-nums">
+                    {selectedSewingMetrics.lenA.toFixed(1)} cm ↔{' '}
+                    {selectedSewingMetrics.lenB.toFixed(1)} cm ·{' '}
+                    {selectedSewingMetrics.ratio.toFixed(2)}×
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-seam-flip"
+                    onClick={() => {
+                      sim.updatePattern2DDocument(
+                        prev =>
+                          updatePattern2DSewingLine(prev, selectedSewing.id, {
+                            reversed: !selectedSewing.reversed
+                          }),
+                        { immediateSync: true }
+                      );
+                    }}
+                    title="Reverse Sewing Direction (Un-twist Crossed Seam)"
+                    className="h-6 px-1.5 rounded-xs border border-neutral-300 bg-neutral-50 hover:bg-neutral-100 text-neutral-800 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <ArrowLeftRight className="w-3 h-3" />
+                    <span>Flip</span>
+                  </button>
+
+                  <select
+                    aria-label="Sewing seam type"
+                    data-testid="sim3d-2d-seam-type"
+                    value={selectedSewing.seamType}
+                    onChange={e => {
+                      const seamType = e.target.value as Pattern2DSeamType;
+                      sim.updatePattern2DDocument(
+                        prev => updatePattern2DSewingLine(prev, selectedSewing.id, { seamType }),
+                        { immediateSync: true }
+                      );
+                    }}
+                    className="h-6 px-1.5 rounded-xs border border-neutral-300 bg-neutral-50 text-[10px] text-neutral-900"
+                  >
+                    {Object.values(SEAM_TYPE_SPECS).map(spec => (
+                      <option key={spec.id} value={spec.id}>
+                        {spec.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-seam-strength-all"
+                    title="Apply this seam strength to every sewing line in the garment"
+                    onClick={() => {
+                      sim.updatePattern2DDocument(
+                        prev => updateAllPattern2DSewingStrength(prev, seamStrength),
+                        { immediateSync: true }
+                      );
+                      flashNotice(`Applied ${seamStrength}% sewing strength to all seams.`);
+                    }}
+                    className="h-6 px-1.5 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 text-neutral-700 text-[9.5px] font-mono cursor-pointer"
+                  >
+                    All {seamStrength}%
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-seam-delete"
+                    onClick={() => {
+                      sim.updatePattern2DDocument(
+                        prev => deletePattern2DSewingLine(prev, selectedSewing.id),
+                        { immediateSync: true }
+                      );
+                      sim.setPattern2DSelection({ kind: 'none' });
+                    }}
+                    title="Delete Sewing Line"
+                    className="h-6 px-1.5 rounded-xs border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 inline-flex items-center cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Per-Seam Physics Sliders: Sewing Strength, Fold Angle, Fold Strength, Gather Ratio */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-2.5 gap-y-1 pt-1 border-t border-neutral-200">
+                <label className="flex flex-col gap-0.5">
+                  <div className="flex items-center justify-between text-[9.5px] font-mono">
+                    <span className="text-neutral-600">Seam Str</span>
+                    <span className="tabular-nums font-semibold">{seamStrength}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    data-testid="sim3d-2d-seam-strength"
+                    min={0}
+                    max={100}
+                    step={2}
+                    value={seamStrength}
+                    onChange={e => {
+                      const strength = Number(e.target.value);
+                      sim.updatePattern2DDocument(
+                        prev => updatePattern2DSewingLine(prev, selectedSewing.id, { strength }),
+                        { immediateSync: true }
+                      );
+                    }}
+                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <div className="flex items-center justify-between text-[9.5px] font-mono">
+                    <span className="text-neutral-600">Fold Angle</span>
+                    <span className="tabular-nums font-semibold">{seamFoldAngle}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    data-testid="sim3d-2d-seam-fold-angle"
+                    min={0}
+                    max={360}
+                    step={5}
+                    value={seamFoldAngle}
+                    onChange={e => {
+                      const foldAngleDeg = Number(e.target.value);
+                      sim.updatePattern2DDocument(
+                        prev =>
+                          updatePattern2DSewingLine(prev, selectedSewing.id, { foldAngleDeg }),
+                        { immediateSync: true }
+                      );
+                    }}
+                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <div className="flex items-center justify-between text-[9.5px] font-mono">
+                    <span className="text-neutral-600">Fold Str</span>
+                    <span className="tabular-nums font-semibold">{seamFoldStrength}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    data-testid="sim3d-2d-seam-fold-strength"
+                    min={0}
+                    max={100}
+                    step={2}
+                    value={seamFoldStrength}
+                    onChange={e => {
+                      const foldStrength = Number(e.target.value);
+                      sim.updatePattern2DDocument(
+                        prev =>
+                          updatePattern2DSewingLine(prev, selectedSewing.id, { foldStrength }),
+                        { immediateSync: true }
+                      );
+                    }}
+                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <div className="flex items-center justify-between text-[9.5px] font-mono">
+                    <span className="text-neutral-600">Gather</span>
+                    <span className="tabular-nums font-semibold">{seamGatherPct}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    data-testid="sim3d-2d-seam-gather"
+                    min={60}
+                    max={130}
+                    step={2}
+                    value={seamGatherPct}
+                    onChange={e => {
+                      const gatherRatioPct = Number(e.target.value);
+                      sim.updatePattern2DDocument(
+                        prev =>
+                          updatePattern2DSewingLine(prev, selectedSewing.id, { gatherRatioPct }),
+                        { immediateSync: true }
+                      );
+                    }}
+                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                  />
+                </label>
+              </div>
             </div>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                data-testid="sim3d-2d-seam-flip"
-                onClick={() => {
-                  sim.updatePattern2DDocument(
-                    prev =>
-                      updatePattern2DSewingLine(prev, selectedSewing.id, {
-                        reversed: !selectedSewing.reversed
-                      }),
-                    { immediateSync: true }
-                  );
-                }}
-                title="Reverse Sewing Direction (Un-twist Crossed Seam)"
-                className="h-6 px-2 rounded-xs border border-neutral-300 bg-neutral-50 hover:bg-neutral-100 text-neutral-800 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
-              >
-                <ArrowLeftRight className="w-3 h-3" />
-                <span>Flip</span>
-              </button>
-
-              <select
-                data-testid="sim3d-2d-seam-type"
-                value={selectedSewing.seamType}
-                onChange={e => {
-                  const seamType = e.target.value as Pattern2DSeamType;
-                  sim.updatePattern2DDocument(
-                    prev => updatePattern2DSewingLine(prev, selectedSewing.id, { seamType }),
-                    { immediateSync: true }
-                  );
-                }}
-                className="h-6 px-1.5 rounded-xs border border-neutral-300 bg-neutral-50 text-[10px] text-neutral-900"
-              >
-                <option value="standard">Standard</option>
-                <option value="turned">Turned</option>
-                <option value="elastic-gather">Elastic Gather</option>
-              </select>
-
-              <button
-                type="button"
-                data-testid="sim3d-2d-seam-delete"
-                onClick={() => {
-                  sim.updatePattern2DDocument(
-                    prev => deletePattern2DSewingLine(prev, selectedSewing.id),
-                    { immediateSync: true }
-                  );
-                  sim.setPattern2DSelection({ kind: 'none' });
-                }}
-                title="Delete Sewing Line"
-                className="h-6 px-1.5 rounded-xs border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 inline-flex items-center cursor-pointer"
-              >
-                <Trash2 className="w-3 h-3" />
-              </button>
-            </div>
-          </div>
-        )}
+          );
+        })()}
 
         {selection.kind === 'none' && (
           <div className="flex items-center justify-between gap-2 text-[10px] text-neutral-600">
             <span className="truncate">
-              Select a <strong>Face (A)</strong>, <strong>Edge (E)</strong>,{' '}
-              <strong>Vertex (Z)</strong>, draft <strong>Poly/Rect</strong>, or sew edges with{' '}
-              <strong>Seg (N)</strong> / <strong>Free (M)</strong>.
+              Select <strong>Face (A)</strong>, <strong>Edge (E)</strong>,{' '}
+              <strong>Edge Fold (K)</strong>, <strong>Vertex (Z)</strong>, or sew with{' '}
+              <strong>Seg (N)</strong> / <strong>Free (M)</strong> / <strong>Edit (B)</strong>.
             </span>
             <span className="font-mono text-neutral-400 shrink-0">Scroll=Zoom · Alt+Drag=Pan</span>
           </div>

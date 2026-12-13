@@ -57,6 +57,11 @@ import {
   type RiggedAvatarPresetMeta
 } from './runtime/avatar-rig-math';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
+import {
+  FABRIC_LIBRARY_CATEGORIES,
+  getSimulationFabricById,
+  type FabricLibraryCategoryId
+} from '../../engine/fabric/simulation-fabric-library';
 import { CreativeBrushBar } from './CreativeBrushBar';
 import { SimulationBakeTimelineBar } from './SimulationBakeTimelineBar';
 
@@ -382,6 +387,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
   const sim = useSimulationRuntime();
   const [expanded, setExpanded] = useState(false);
   const [activeTab, setActiveTab] = useState<BottomDockTab>('garment');
+  const [fabricCategory, setFabricCategory] = useState<'all' | FabricLibraryCategoryId>('all');
   const [motionCategory, setMotionCategory] = useState<'all' | AvatarMotionCategory>('all');
   const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -881,126 +887,210 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
             </div>
           )}
 
-          {/* 2. FABRIC SWATCHES, COUTURE PRINTS/FINISHES, COLORWAY, TOPSTITCH & PHYSICS */}
-          {activeTab === 'fabric' && (
-            <div className="flex flex-col gap-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                {/* 6 Base Physical Textile Swatches */}
-                <div className="flex items-center gap-1">
-                  {sim.fabricCatalog.map(fab => {
-                    const meta = FABRIC_SWATCH_META[fab.id] ?? {
-                      bg: '#666',
-                      stripe: '#888',
-                      short: fab.name.slice(0, 6)
-                    };
-                    const active = sim.selectedFabricId === fab.id && sim.physicsOverride.printFinish === 'solid';
+          {/* 2. 24-FABRIC TEXTILE LIBRARY, COUTURE FINISHES, COLORWAY & FULL PHYSICAL PROPERTIES */}
+          {activeTab === 'fabric' && (() => {
+            const activeFabricPreset = getSimulationFabricById(sim.selectedFabricId);
+            const filteredFabrics = sim.fabricCatalog.filter(fab => {
+              if (fabricCategory === 'all') return true;
+              return getSimulationFabricById(fab.id)?.category === fabricCategory;
+            });
+
+            return (
+              <div className="flex flex-col gap-2">
+                {/* Row 1: Category Filter Pills + Active Textile Physics Telemetry Strip */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Fabric library categories">
+                    <button
+                      type="button"
+                      data-testid="sim3d-fabric-cat-all"
+                      aria-pressed={fabricCategory === 'all'}
+                      onClick={() => setFabricCategory('all')}
+                      className={`h-5.5 px-1.5 rounded-xs border text-[9.5px] font-medium cursor-pointer transition-colors ${
+                        fabricCategory === 'all' ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                      }`}
+                    >
+                      All ({sim.fabricCatalog.length})
+                    </button>
+                    {FABRIC_LIBRARY_CATEGORIES.map(cat => {
+                      const active = fabricCategory === cat.id;
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          data-testid={`sim3d-fabric-cat-${cat.id}`}
+                          aria-pressed={active}
+                          onClick={() => setFabricCategory(cat.id)}
+                          className={`h-5.5 px-1.5 rounded-xs border text-[9.5px] font-medium cursor-pointer transition-colors ${
+                            active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                          }`}
+                        >
+                          {cat.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-2 text-[9.5px] font-mono tabular-nums">
+                    <span className="font-semibold truncate max-w-[170px]" data-testid="sim3d-active-fabric-name">
+                      {sim.selectedFabric.name}
+                    </span>
+                    <span className={mutedCls}>
+                      {Math.round(sim.selectedFabric.gsm * sim.physicsOverride.weightScale)}g ·{' '}
+                      {(sim.physicsOverride.thicknessMm ?? sim.selectedFabric.thicknessMm).toFixed(2)}mm ·{' '}
+                      Elast {Math.round((activeFabricPreset?.cloPhysics.elasticRecovery ?? 0.8) * 100)}%
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="sim3d-fabric-reset-btn"
+                      title="Reset fabric physics overrides"
+                      onClick={sim.resetPhysicsOverride}
+                      className={`p-1 rounded-xs border cursor-pointer ${tileIdleCls}`}
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Row 2: Categorized 24-Fabric Library Swatch Grid */}
+                <div
+                  data-testid="sim3d-fabric-library-grid"
+                  className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 gap-1 max-h-[104px] overflow-y-auto pr-0.5"
+                >
+                  {filteredFabrics.map(fab => {
+                    const preset = getSimulationFabricById(fab.id);
+                    const legacyMeta = FABRIC_SWATCH_META[fab.id];
+                    const bg = preset?.visual.baseHex ?? legacyMeta?.bg ?? '#666666';
+                    const stripe = preset?.visual.weaveHex ?? legacyMeta?.stripe ?? '#888888';
+                    const shortLabel = preset?.shortName ?? legacyMeta?.short ?? fab.name.slice(0, 9);
+                    const active =
+                      sim.selectedFabricId === fab.id && sim.physicsOverride.printFinish === 'solid';
                     return (
                       <button
                         key={fab.id}
                         type="button"
                         data-testid={`sim3d-swatch-${fab.id}`}
-                        title={`${fab.name} · ${fab.gsm} gsm`}
+                        aria-pressed={active}
+                        title={`${fab.name} · ${fab.gsm} gsm · ${fab.thicknessMm}mm · ${fab.stretch}`}
                         onClick={() => sim.setSelectedFabricId(fab.id)}
-                        className={`flex flex-col items-center gap-0.5 p-1 rounded-xs border cursor-pointer transition-all ${
+                        className={`flex items-center gap-1.5 px-1.5 py-1 rounded-xs border cursor-pointer text-left transition-all ${
                           active
-                            ? 'border-[#C2593F] ring-1 ring-[#C2593F]'
+                            ? 'border-[#C2593F] ring-1 ring-[#C2593F] bg-[#C2593F]/10'
                             : isDarkStage
-                              ? 'border-neutral-700 hover:border-neutral-500'
-                              : 'border-neutral-200 hover:border-neutral-400'
+                              ? 'border-neutral-700 hover:border-neutral-500 bg-[#22242A]'
+                              : 'border-neutral-200 hover:border-neutral-400 bg-neutral-50'
                         }`}
                       >
                         <span
-                          className="w-8 h-8 rounded-xs block border border-black/15"
+                          className="w-6 h-6 rounded-xs shrink-0 border border-black/15"
                           style={{
-                            backgroundColor: meta.bg,
-                            backgroundImage: `repeating-linear-gradient(45deg, transparent, transparent 3px, ${meta.stripe}55 3px, ${meta.stripe}55 5px)`
+                            backgroundColor: bg,
+                            backgroundImage: `repeating-linear-gradient(45deg, transparent, transparent 2px, ${stripe}66 2px, ${stripe}66 4px)`
                           }}
                         />
-                        <span className="text-[9px] font-medium leading-none">{meta.short}</span>
+                        <span className="min-w-0 flex flex-col leading-tight">
+                          <span className="text-[9.5px] font-semibold truncate">{shortLabel}</span>
+                          <span className={`text-[8.5px] font-mono tabular-nums ${mutedCls}`}>
+                            {fab.gsm}g · {fab.thicknessMm.toFixed(1)}m
+                          </span>
+                        </span>
                       </button>
                     );
                   })}
                 </div>
 
-                {/* 8 Couture Print & Finish Shaders */}
-                <div className="flex items-center gap-1">
-                  {PRINT_FINISH_TILES.map(tile => {
-                    const active = sim.physicsOverride.printFinish === tile.id;
-                    return (
-                      <button
-                        key={tile.id}
-                        type="button"
-                        data-testid={`sim3d-print-${tile.id}`}
-                        title={tile.label}
-                        onClick={() => sim.updatePhysicsOverride({ printFinish: tile.id, colorwayHex: null })}
-                        className={`flex flex-col items-center gap-0.5 p-1 rounded-xs border cursor-pointer transition-all ${
-                          active
-                            ? 'border-[#C2593F] ring-1 ring-[#C2593F]'
-                            : isDarkStage
-                              ? 'border-neutral-700 hover:border-neutral-500'
-                              : 'border-neutral-200 hover:border-neutral-400'
-                        }`}
-                      >
-                        <span
-                          className="w-8 h-8 rounded-xs block border border-black/20"
-                          style={tile.style}
-                        />
-                        <span className="text-[9px] font-medium leading-none">{tile.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Bottom Row: Colorway Dots + Topstitch Thread Dots + 6 Physics Sliders */}
-              <div className="flex flex-wrap items-center justify-between gap-4 pt-1 border-t border-neutral-200/20">
-                <div className="flex items-center gap-3">
-                  <div className="flex items-center gap-1">
-                    {COLORWAY_DOTS.map(dot => {
-                      const active = sim.physicsOverride.colorwayHex === dot.hex;
+                {/* Row 3: Couture Print/Finish Shaders + Dye Colorway Dots + Topstitch Thread */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-neutral-200/20">
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {PRINT_FINISH_TILES.map(tile => {
+                      const active = sim.physicsOverride.printFinish === tile.id;
                       return (
                         <button
-                          key={dot.label}
+                          key={tile.id}
                           type="button"
-                          title={`Dye: ${dot.label}`}
-                          onClick={() => sim.updatePhysicsOverride({ colorwayHex: dot.hex })}
-                          className={`w-4.5 h-4.5 rounded-full border cursor-pointer ${
-                            active ? 'ring-2 ring-[#C2593F] ring-offset-1' : 'border-black/25'
+                          data-testid={`sim3d-print-${tile.id}`}
+                          title={tile.label}
+                          onClick={() =>
+                            sim.updatePhysicsOverride({ printFinish: tile.id, colorwayHex: null })
+                          }
+                          className={`flex items-center gap-1 px-1.5 py-0.5 rounded-xs border cursor-pointer transition-all ${
+                            active
+                              ? 'border-[#C2593F] ring-1 ring-[#C2593F]'
+                              : isDarkStage
+                                ? 'border-neutral-700 hover:border-neutral-500'
+                                : 'border-neutral-200 hover:border-neutral-400'
                           }`}
-                          style={{ background: dot.preview }}
-                        />
+                        >
+                          <span
+                            className="w-3.5 h-3.5 rounded-xs block border border-black/20"
+                            style={tile.style}
+                          />
+                          <span className="text-[9px] font-medium leading-none">{tile.label}</span>
+                        </button>
                       );
                     })}
                   </div>
-                  <div className={`h-4 w-px ${isDarkStage ? 'bg-neutral-700' : 'bg-neutral-200'}`} />
-                  <div className="flex items-center gap-1" title="Topstitch Thread Color">
-                    {TOPSTITCH_DOTS.map(st => {
-                      const active = sim.physicsOverride.topstitchHex === st.hex;
-                      return (
-                        <button
-                          key={st.hex}
-                          type="button"
-                          title={st.label}
-                          onClick={() => sim.updatePhysicsOverride({ topstitchHex: st.hex })}
-                          className={`w-4 h-4 rounded-xs border cursor-pointer ${
-                            active ? 'ring-2 ring-[#C2593F] ring-offset-1' : 'border-black/25'
-                          }`}
-                          style={{ backgroundColor: st.hex }}
-                        />
-                      );
-                    })}
+
+                  <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-1">
+                      {COLORWAY_DOTS.map(dot => {
+                        const active = sim.physicsOverride.colorwayHex === dot.hex;
+                        return (
+                          <button
+                            key={dot.label}
+                            type="button"
+                            title={`Dye: ${dot.label}`}
+                            onClick={() => sim.updatePhysicsOverride({ colorwayHex: dot.hex })}
+                            className={`w-4 h-4 rounded-full border cursor-pointer ${
+                              active ? 'ring-2 ring-[#C2593F] ring-offset-1' : 'border-black/25'
+                            }`}
+                            style={{ background: dot.preview }}
+                          />
+                        );
+                      })}
+                    </div>
+                    <div className={`h-3.5 w-px ${isDarkStage ? 'bg-neutral-700' : 'bg-neutral-200'}`} />
+                    <div className="flex items-center gap-1" title="Topstitch Thread Color">
+                      {TOPSTITCH_DOTS.map(st => {
+                        const active = sim.physicsOverride.topstitchHex === st.hex;
+                        return (
+                          <button
+                            key={st.hex}
+                            type="button"
+                            title={st.label}
+                            onClick={() => sim.updatePhysicsOverride({ topstitchHex: st.hex })}
+                            className={`w-3.5 h-3.5 rounded-xs border cursor-pointer ${
+                              active ? 'ring-2 ring-[#C2593F] ring-offset-1' : 'border-black/25'
+                            }`}
+                            style={{ backgroundColor: st.hex }}
+                          />
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-x-3 gap-y-1 flex-1 min-w-[300px]">
+                {/* Row 4: Complete CLO3D Physical Properties Matrix (15 Live Mechanics & Seam Controls) */}
+                <div
+                  data-testid="sim3d-fabric-physics-matrix"
+                  className="grid grid-cols-3 sm:grid-cols-5 gap-x-3 gap-y-1.5 pt-1.5 border-t border-neutral-200/20"
+                >
                   {(
                     [
-                      ['Weight', 'weightScale', 0.5, 1.8, 0.05, sim.physicsOverride.weightScale, `${Math.round(sim.selectedFabric.gsm * sim.physicsOverride.weightScale)}g`],
-                      ['Warp', 'warpStretch', 0.4, 2.2, 0.05, sim.physicsOverride.warpStretch, `${Math.round(sim.physicsOverride.warpStretch * 100)}%`],
-                      ['Weft', 'weftStretch', 0.4, 2.2, 0.05, sim.physicsOverride.weftStretch, `${Math.round(sim.physicsOverride.weftStretch * 100)}%`],
-                      ['Bend', 'bendingStiffness', 0.3, 2.5, 0.05, sim.physicsOverride.bendingStiffness, `${Math.round(sim.physicsOverride.bendingStiffness * 100)}%`],
-                      ['Shear', 'shearStiffness', 0.4, 2.2, 0.05, sim.physicsOverride.shearStiffness, `${Math.round(sim.physicsOverride.shearStiffness * 100)}%`],
-                      ['Seam', 'seamTension', 0.78, 1.15, 0.02, sim.physicsOverride.seamTension, `${Math.round(sim.physicsOverride.seamTension * 100)}%`]
+                      ['Weight', 'weightScale', 0.45, 2.0, 0.05, sim.physicsOverride.weightScale, `${Math.round(sim.selectedFabric.gsm * sim.physicsOverride.weightScale)}g`],
+                      ['Warp Str', 'warpStretch', 0.3, 2.4, 0.05, sim.physicsOverride.warpStretch, `${Math.round(sim.physicsOverride.warpStretch * 100)}%`],
+                      ['Weft Str', 'weftStretch', 0.3, 2.4, 0.05, sim.physicsOverride.weftStretch, `${Math.round(sim.physicsOverride.weftStretch * 100)}%`],
+                      ['Shear', 'shearStiffness', 0.35, 2.3, 0.05, sim.physicsOverride.shearStiffness, `${Math.round(sim.physicsOverride.shearStiffness * 100)}%`],
+                      ['Elasticity', 'elasticRecoveryScale', 0.35, 1.5, 0.05, sim.physicsOverride.elasticRecoveryScale ?? 1.0, `${Math.round((sim.physicsOverride.elasticRecoveryScale ?? 1.0) * 100)}%`],
+                      ['Bend Warp', 'bendWarpScale', 0.25, 2.5, 0.05, sim.physicsOverride.bendWarpScale ?? 1.0, `${Math.round((sim.physicsOverride.bendWarpScale ?? 1.0) * 100)}%`],
+                      ['Bend Weft', 'bendWeftScale', 0.25, 2.5, 0.05, sim.physicsOverride.bendWeftScale ?? 1.0, `${Math.round((sim.physicsOverride.bendWeftScale ?? 1.0) * 100)}%`],
+                      ['Buckling', 'bucklingRatio', 0.08, 0.92, 0.02, sim.physicsOverride.bucklingRatio ?? 0.48, `${Math.round((sim.physicsOverride.bucklingRatio ?? 0.48) * 100)}%`],
+                      ['Crease Hold', 'bucklingStiffness', 0.08, 0.92, 0.02, sim.physicsOverride.bucklingStiffness ?? 0.48, `${Math.round((sim.physicsOverride.bucklingStiffness ?? 0.48) * 100)}%`],
+                      ['Shrinkage', 'shrinkagePct', -12, 12, 1, sim.physicsOverride.shrinkagePct ?? 0, `${(sim.physicsOverride.shrinkagePct ?? 0) > 0 ? '+' : ''}${sim.physicsOverride.shrinkagePct ?? 0}%`],
+                      ['Damping', 'damping', 0.55, 1.65, 0.05, sim.physicsOverride.damping, `${Math.round(sim.physicsOverride.damping * 100)}%`],
+                      ['Friction', 'friction', 0.1, 0.95, 0.02, sim.physicsOverride.friction, `${Math.round(sim.physicsOverride.friction * 100)}%`],
+                      ['Thickness', 'thicknessMm', 0.15, 4.0, 0.05, sim.physicsOverride.thicknessMm ?? sim.selectedFabric.thicknessMm, `${(sim.physicsOverride.thicknessMm ?? sim.selectedFabric.thicknessMm).toFixed(2)}mm`],
+                      ['Seam Str', 'globalSeamStrength', 0.1, 1.25, 0.05, sim.physicsOverride.globalSeamStrength ?? 1.0, `${Math.round((sim.physicsOverride.globalSeamStrength ?? 1.0) * 100)}%`],
+                      ['Coll Offset', 'collisionThicknessMm', 1.5, 14.0, 0.5, sim.physicsOverride.collisionThicknessMm ?? 2.5, `${(sim.physicsOverride.collisionThicknessMm ?? 2.5).toFixed(1)}mm`]
                     ] as const
                   ).map(([label, key, min, max, step, val, readout]) => (
                     <label key={key} className="flex flex-col gap-0.5">
@@ -1010,6 +1100,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       </div>
                       <input
                         type="range"
+                        data-testid={`sim3d-fabric-${key}`}
                         min={min}
                         max={max}
                         step={step}
@@ -1020,48 +1111,9 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     </label>
                   ))}
                 </div>
-
-                <button
-                  type="button"
-                  title="Reset fabric physics"
-                  onClick={sim.resetPhysicsOverride}
-                  className={`p-1.5 rounded-xs border cursor-pointer ${tileIdleCls}`}
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                </button>
               </div>
-
-              {/* CLO3D Deep Textile Mechanics Row: Buckling Ratio, Buckling Stiffness, Internal Damping, Skin Friction & Collision Offset */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-x-3 gap-y-1 pt-1 border-t border-neutral-200/15">
-                {(
-                  [
-                    ['Buckling', 'bucklingRatio', 0.08, 0.92, 0.02, sim.physicsOverride.bucklingRatio ?? 0.48, `${Math.round((sim.physicsOverride.bucklingRatio ?? 0.48) * 100)}%`],
-                    ['Crease Hold', 'bucklingStiffness', 0.08, 0.92, 0.02, sim.physicsOverride.bucklingStiffness ?? 0.48, `${Math.round((sim.physicsOverride.bucklingStiffness ?? 0.48) * 100)}%`],
-                    ['Damping', 'damping', 0.55, 1.65, 0.05, sim.physicsOverride.damping, `${Math.round(sim.physicsOverride.damping * 100)}%`],
-                    ['Friction', 'friction', 0.1, 0.95, 0.02, sim.physicsOverride.friction, `${Math.round(sim.physicsOverride.friction * 100)}%`],
-                    ['Collision Off', 'collisionThicknessMm', 1.5, 14.0, 0.5, sim.physicsOverride.collisionThicknessMm ?? 2.5, `${(sim.physicsOverride.collisionThicknessMm ?? 2.5).toFixed(1)}mm`]
-                  ] as const
-                ).map(([label, key, min, max, step, val, readout]) => (
-                  <label key={key} className="flex flex-col gap-0.5">
-                    <div className="flex items-center justify-between text-[9.5px] font-mono">
-                      <span className={mutedCls}>{label}</span>
-                      <span className="tabular-nums">{readout}</span>
-                    </div>
-                    <input
-                      type="range"
-                      data-testid={`sim3d-fabric-${key}`}
-                      min={min}
-                      max={max}
-                      step={step}
-                      value={val}
-                      onChange={e => sim.updatePhysicsOverride({ [key]: Number(e.target.value) })}
-                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                    />
-                  </label>
-                ))}
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* 2.5. DEEP PHYSICS LAB: 5 GRAVITY WORLDS, SOLVER PARAMETERS, TWIRL, RAIN SOAK & SNAPSHOTS */}
           {activeTab === 'physics' && (

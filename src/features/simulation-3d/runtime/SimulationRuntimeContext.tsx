@@ -12,7 +12,7 @@ import React, {
   useRef,
   useState
 } from 'react';
-import { ENHANCED_PRESET_FABRICS } from '../../../engine/fabric/fabric-presets';
+import { EXTENDED_SIMULATION_FABRICS } from '../../../engine/fabric/simulation-fabric-library';
 import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types';
 import { useProjectWorkspace } from '../../../state/ProjectWorkspaceContext';
 import { useOptionalPatternProposalSummary } from '../../pattern-workspace/PatternProposalSummaryContext';
@@ -502,8 +502,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const [showPatternMiniMap, setShowPatternMiniMap] = useState(false);
 
   const [selectedFabricId, setSelectedFabricIdState] = useState<string>(() => {
-    const matched = ENHANCED_PRESET_FABRICS.find(f => f.id === currentSpec.fabric.id);
-    return matched ? matched.id : ENHANCED_PRESET_FABRICS[0].id;
+    const matched = EXTENDED_SIMULATION_FABRICS.find(f => f.id === currentSpec.fabric.id);
+    return matched ? matched.id : EXTENDED_SIMULATION_FABRICS[0].id;
   });
   const [physicsOverride, setPhysicsOverride] = useState<FabricPhysicsOverride>({
     ...DEFAULT_FABRIC_PHYSICS_OVERRIDE
@@ -708,7 +708,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
   const selectedFabric = useMemo<EnhancedFabricProperty>(() => {
     return (
-      ENHANCED_PRESET_FABRICS.find(f => f.id === selectedFabricId) ?? ENHANCED_PRESET_FABRICS[0]
+      EXTENDED_SIMULATION_FABRICS.find(f => f.id === selectedFabricId) ?? EXTENDED_SIMULATION_FABRICS[0]
     );
   }, [selectedFabricId]);
   const selectedFabricRef = useRef<EnhancedFabricProperty>(selectedFabric);
@@ -861,7 +861,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   ]);
 
   useEffect(() => {
-    const matched = ENHANCED_PRESET_FABRICS.find(f => f.id === currentSpec.fabric.id);
+    const matched = EXTENDED_SIMULATION_FABRICS.find(f => f.id === currentSpec.fabric.id);
     if (matched) {
       setSelectedFabricIdState(matched.id);
     }
@@ -1025,13 +1025,17 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
   const setSelectedFabricId = useCallback(
     (fabricId: string) => {
-      const next = ENHANCED_PRESET_FABRICS.find(f => f.id === fabricId);
+      const next = EXTENDED_SIMULATION_FABRICS.find(f => f.id === fabricId);
       if (!next) return;
       setSelectedFabricIdState(next.id);
       const nextOv: FabricPhysicsOverride = {
         ...DEFAULT_FABRIC_PHYSICS_OVERRIDE,
         collisionThicknessMm: physicsOverride.collisionThicknessMm,
-        thicknessMm: physicsOverride.thicknessMm,
+        thicknessMm: next.thicknessMm,
+        bucklingRatio: Number(next.cloPhysics.bucklingRatio.toFixed(2)),
+        bucklingStiffness: Number(next.cloPhysics.bucklingStiffness.toFixed(2)),
+        friction: Number(Math.min(0.95, Math.max(0.15, next.cloPhysics.skinFriction)).toFixed(2)),
+        damping: Number(Math.min(2.0, Math.max(0.5, next.cloPhysics.internalDamping)).toFixed(2)),
         colorwayHex: null,
         printFinish: 'solid'
       };
@@ -2907,7 +2911,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       if (!found) return;
       setSelectedFabricIdState(found.fabricId);
       const fabricObj =
-        ENHANCED_PRESET_FABRICS.find(f => f.id === found.fabricId) ?? ENHANCED_PRESET_FABRICS[0];
+        EXTENDED_SIMULATION_FABRICS.find(f => f.id === found.fabricId) ?? EXTENDED_SIMULATION_FABRICS[0];
       setPhysicsOverride({ ...found.physicsOverride });
       solverRef.current?.updateFabric(fabricObj, found.physicsOverride);
       const nextCons: GarmentConstructionOverride = {
@@ -3164,7 +3168,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       pattern2DCustomEdited,
       selectedFabricId,
       selectedFabric,
-      fabricCatalog: ENHANCED_PRESET_FABRICS,
+      fabricCatalog: EXTENDED_SIMULATION_FABRICS,
       physicsOverride,
       construction,
       physicsEnv,

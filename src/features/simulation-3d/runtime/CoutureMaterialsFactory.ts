@@ -4,6 +4,7 @@
  */
 
 import * as THREE from 'three';
+import { EXTENDED_SIMULATION_FABRICS } from '../../../engine/fabric/simulation-fabric-library';
 import type {
   TextilePrintFinishId,
   TrimHardwareKind
@@ -20,68 +21,9 @@ export interface FabricVisualStyle {
   readonly pattern: 'plain' | 'twill' | 'satin' | 'denim' | 'knit';
 }
 
-export const FABRIC_VISUAL_STYLES: Readonly<Record<string, FabricVisualStyle>> = {
-  'wool-crepe': {
-    baseHex: '#3A3835',
-    weaveHex: '#524F49',
-    roughness: 0.85,
-    metalness: 0.0,
-    sheen: 0.42,
-    sheenRoughness: 0.68,
-    bumpScale: 0.0052,
-    pattern: 'plain'
-  },
-  'cotton-twill': {
-    baseHex: '#C7B89E',
-    weaveHex: '#AD9A7C',
-    roughness: 0.76,
-    metalness: 0.0,
-    sheen: 0.22,
-    sheenRoughness: 0.76,
-    bumpScale: 0.0046,
-    pattern: 'twill'
-  },
-  'silk-charmeuse': {
-    baseHex: '#7D3C4A',
-    weaveHex: '#B66A7A',
-    roughness: 0.24,
-    metalness: 0.10,
-    sheen: 0.96,
-    sheenRoughness: 0.20,
-    bumpScale: 0.0014,
-    pattern: 'satin'
-  },
-  'linen-heavy': {
-    baseHex: '#D8CEBC',
-    weaveHex: '#B8A88E',
-    roughness: 0.92,
-    metalness: 0.0,
-    sheen: 0.14,
-    sheenRoughness: 0.88,
-    bumpScale: 0.0074,
-    pattern: 'plain'
-  },
-  'selvedge-denim': {
-    baseHex: '#273A54',
-    weaveHex: '#637C9E',
-    roughness: 0.88,
-    metalness: 0.0,
-    sheen: 0.18,
-    sheenRoughness: 0.84,
-    bumpScale: 0.0085,
-    pattern: 'denim'
-  },
-  'ponte-roma': {
-    baseHex: '#25282E',
-    weaveHex: '#3F4550',
-    roughness: 0.72,
-    metalness: 0.0,
-    sheen: 0.36,
-    sheenRoughness: 0.64,
-    bumpScale: 0.0046,
-    pattern: 'knit'
-  }
-};
+export const FABRIC_VISUAL_STYLES: Readonly<Record<string, FabricVisualStyle>> = Object.fromEntries(
+  EXTENDED_SIMULATION_FABRICS.map(f => [f.id, f.visual])
+);
 
 export interface ProceduralTextileTextures {
   readonly albedo: THREE.CanvasTexture;

@@ -6,6 +6,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ENHANCED_PRESET_FABRICS } from '../../../engine/fabric/fabric-presets';
+import { validateFabricProperties } from '../../../engine/fabric/fabric-validator';
+import {
+  EXTENDED_SIMULATION_FABRICS,
+  FABRIC_LIBRARY_CATEGORIES,
+  getSimulationFabricById
+} from '../../../engine/fabric/simulation-fabric-library';
 import type { BodyMeasurements } from '../../../types';
 import {
   DEFAULT_FABRIC_PHYSICS_OVERRIDE,
@@ -13,7 +19,11 @@ import {
   type SimulationConfig
 } from '../ports/simulation-ports';
 import {
+  EDGE_FINISH_PRESETS,
+  SEAM_TYPE_SPECS,
   addPattern2DSewingLine,
+  applyPattern2DEdgeFinishPreset,
+  autoApplyContactEdgeFinishes,
   buildTailored2DPatternDocument,
   clearAllPattern2DSewingLines,
   computeEdgeArcLengthCm,
@@ -35,6 +45,7 @@ import {
   movePattern2DPieceOnBoard,
   movePattern2DVertex,
   setPattern2DEdgeCurveControl,
+  updateAllPattern2DSewingStrength,
   updatePattern2DSewingLine
 } from '../runtime/pattern-2d-cad-engine';
 import {
@@ -575,5 +586,247 @@ test('AvatarSurfaceBVH exposes live collisionGeometry and inscribes torso capsul
   }
   bvh.dispose();
 });
+
+test('28-fabric simulation library passes validation, preserves 6 canonical presets, and yields distinct physics in ClothSimKernel', () => {
+  assert.equal(ENHANCED_PRESET_FABRICS.length, 6, 'Canonical 6-fabric baseline must remain intact');
+  assert.equal(EXTENDED_SIMULATION_FABRICS.length, 28, 'Extended library must ship 28 categorized textiles');
+
+  const ids = new Set<string>();
+  const usedCats = new Set<string>();
+  for (const fab of EXTENDED_SIMULATION_FABRICS) {
+    assert.ok(!ids.has(fab.id), `Duplicate fabric id ${fab.id}`);
+    ids.add(fab.id);
+    usedCats.add(fab.category);
+
+    const validation = validateFabricProperties(fab);
+    assert.equal(
+      validation.isValid,
+      true,
+      `Fabric ${fab.id} failed validation: ${validation.errors.join('; ')}`
+    );
+    assert.ok(fab.cloPhysics.stretchWarp > 0 && fab.cloPhysics.stretchWeft > 0);
+    assert.ok(fab.cloPhysics.elasticRecovery >= 0.35 && fab.cloPhysics.elasticRecovery <= 1.0);
+    assert.ok(getSimulationFabricById(fab.id)?.id === fab.id);
+  }
+  assert.equal(
+    usedCats.size,
+    FABRIC_LIBRARY_CATEGORIES.length,
+    'Every fabric category should contain at least one textile'
+  );
+
+  // Run Silk Chiffon vs Lambskin Leather vs Power Lycra on the same skirt mesh and verify distinct physics
+  const skirtDoc = buildTailored2DPatternDocument(
+    'midi-skirt',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const runFabric = (fabricId: string) => {
+    const fab = getSimulationFabricById(fabricId)!;
+    const kernel = new ClothSimKernel();
+    const cfg = {
+      ...makeBaseSimConfig(skirtDoc, false),
+      fabric: fab,
+      physicsOverride: {
+        ...DEFAULT_FABRIC_PHYSICS_OVERRIDE,
+        thicknessMm: fab.thicknessMm,
+        bucklingRatio: fab.cloPhysics.bucklingRatio,
+        bucklingStiffness: fab.cloPhysics.bucklingStiffness,
+        friction: fab.cloPhysics.skinFriction,
+        damping: fab.cloPhysics.internalDamping
+      }
+    };
+    let frame = kernel.initialize(cfg, []);
+    for (let i = 0; i < 30; i++) {
+      frame = kernel.step(1, 1 / 60) ?? frame;
+    }
+    return frame;
+  };
+
+  const chiffon = runFabric('silk-chiffon');
+  const leather = runFabric('lambskin-leather');
+  const lycra = runFabric('power-lycra');
+  assert.ok(Number.isFinite(chiffon.metrics.maxStrainPct));
+  assert.ok(Number.isFinite(leather.metrics.maxStrainPct));
+  assert.ok(Number.isFinite(lycra.metrics.maxStrainPct));
+
+  // Position divergence between ultra-light fluid Silk Chiffon and stiff heavy Lambskin Leather must be measurable
+  let maxDiff = 0;
+  for (let i = 0; i < chiffon.positions.length; i++) {
+    const d = Math.abs(chiffon.positions[i] - leather.positions[i]);
+    if (d > maxDiff) maxDiff = d;
+  }
+  assert.ok(
+    maxDiff > 0.005,
+    `Expected Silk Chiffon and Lambskin Leather to drape distinctly (maxDiff=${maxDiff.toFixed(4)}m)`
+  );
+});
+
+test('Dress shoulder seams close cleanly over clavicle and sewing types + strength measurably alter seam behavior', () => {
+  const dressDoc = buildTailored2DPatternDocument(
+    'atelier-dress',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+
+  // 1. Default high-strength shoulder seams (98%) must close flush with zero ~3cm clavicle gap
+  const strongMesh = compilePattern2DDocumentTo3DMesh(dressDoc, null, SAMPLE_MEASUREMENTS, 20, false);
+  const shoulderPairs = strongMesh.sewingPairs.filter(
+    p => p.sewingId === 'sew-bd-sh-l' || p.sewingId === 'sew-bd-sh-r'
+  );
+  assert.ok(shoulderPairs.length >= 4, 'Dress must compile left & right shoulder sewing pairs');
+
+  const strongKernel = new ClothSimKernel();
+  let strongFrame = strongKernel.initialize(makeBaseSimConfig(dressDoc, false), []);
+  for (let i = 0; i < 40; i++) {
+    strongFrame = strongKernel.step(1, 1 / 60) ?? strongFrame;
+  }
+  let maxStrongShoulderGap = 0;
+  for (const p of shoulderPairs) {
+    const ax = strongFrame.positions[p.a * 3];
+    const ay = strongFrame.positions[p.a * 3 + 1];
+    const az = strongFrame.positions[p.a * 3 + 2];
+    const bx = strongFrame.positions[p.b * 3];
+    const by = strongFrame.positions[p.b * 3 + 1];
+    const bz = strongFrame.positions[p.b * 3 + 2];
+    const gap = Math.hypot(ax - bx, ay - by, az - bz);
+    if (gap > maxStrongShoulderGap) maxStrongShoulderGap = gap;
+  }
+  assert.ok(
+    maxStrongShoulderGap < 0.014,
+    `Expected reinforced dress shoulder seams to close tightly (<1.4cm), got ${(maxStrongShoulderGap * 100).toFixed(2)}cm`
+  );
+
+  // 2. Weak seams (strength = 10% + low globalSeamStrength) must leave a visibly larger gap than 100% strength
+  const weakDoc = updateAllPattern2DSewingStrength(dressDoc, 10);
+  const weakKernel = new ClothSimKernel();
+  let weakFrame = weakKernel.initialize(
+    {
+      ...makeBaseSimConfig(weakDoc, false),
+      physicsOverride: { ...DEFAULT_FABRIC_PHYSICS_OVERRIDE, globalSeamStrength: 0.25 }
+    },
+    []
+  );
+  for (let i = 0; i < 40; i++) {
+    weakFrame = weakKernel.step(1, 1 / 60) ?? weakFrame;
+  }
+  let maxWeakShoulderGap = 0;
+  for (const p of shoulderPairs) {
+    const gap = Math.hypot(
+      weakFrame.positions[p.a * 3] - weakFrame.positions[p.b * 3],
+      weakFrame.positions[p.a * 3 + 1] - weakFrame.positions[p.b * 3 + 1],
+      weakFrame.positions[p.a * 3 + 2] - weakFrame.positions[p.b * 3 + 2]
+    );
+    if (gap > maxWeakShoulderGap) maxWeakShoulderGap = gap;
+  }
+  assert.ok(
+    maxWeakShoulderGap > maxStrongShoulderGap + 0.004,
+    `Weak seams (${(maxWeakShoulderGap * 100).toFixed(2)}cm) should separate more than 98% seams (${(maxStrongShoulderGap * 100).toFixed(2)}cm)`
+  );
+
+  // 3. Verify all 7 seam types exist and elastic-gather contracts seam-adjacent springs vs standard
+  assert.equal(Object.keys(SEAM_TYPE_SPECS).length, 7);
+  const firstSeam = dressDoc.sewingLines[0];
+  const gatherDoc = updatePattern2DSewingLine(dressDoc, firstSeam.id, {
+    seamType: 'elastic-gather',
+    gatherRatioPct: 75
+  });
+  const pipedDoc = updatePattern2DSewingLine(dressDoc, firstSeam.id, {
+    seamType: 'piped-welted'
+  });
+  const stdMesh = compilePattern2DDocumentTo3DMesh(dressDoc, null, SAMPLE_MEASUREMENTS, 20, false);
+  const gatherMesh = compilePattern2DDocumentTo3DMesh(gatherDoc, null, SAMPLE_MEASUREMENTS, 20, false);
+  const pipedMesh = compilePattern2DDocumentTo3DMesh(pipedDoc, null, SAMPLE_MEASUREMENTS, 20, false);
+
+  const avgRestLen = (m: ReturnType<typeof compilePattern2DDocumentTo3DMesh>) =>
+    m.springs.reduce((s, sp) => s + sp.restLength, 0) / Math.max(1, m.springs.length);
+  assert.ok(
+    avgRestLen(gatherMesh) < avgRestLen(stdMesh),
+    'Elastic gather seam must contract boundary spring rest lengths'
+  );
+  assert.ok(
+    pipedMesh.dihedrals.some(d => (d.stiffnessScale ?? 1) > 1.3 && d.restAngleRad !== undefined),
+    'Piped-welted seam must compile reinforced cross-seam fold dihedrals'
+  );
+});
+
+test('Edge folding, elastic cuffs/bands, and Auto-Bind hold contact zones via physics with ZERO hidden pins', () => {
+  // Check across Sweatshirt (neck + wrists + waist hem) and Tailored Pants (waist + ankles)
+  const sweatRaw = buildTailored2DPatternDocument(
+    'sweatshirt',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const sweatAuto = autoApplyContactEdgeFinishes(sweatRaw);
+  const appliedPresets = new Set<string>();
+  for (const p of sweatAuto.pieces) {
+    if (!p.edgeFinishes) continue;
+    for (const fin of Object.values(p.edgeFinishes)) {
+      appliedPresets.add(fin.preset);
+    }
+  }
+  assert.ok(appliedPresets.has('neck-band'), 'Sweatshirt Auto-Bind should tag neckline');
+  assert.ok(appliedPresets.has('wrist-cuff'), 'Sweatshirt Auto-Bind should tag sleeve cuffs');
+
+  const pantsRaw = buildTailored2DPatternDocument(
+    'tailored-pants',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const pantsAuto = autoApplyContactEdgeFinishes(pantsRaw);
+  const pantsPresets = new Set<string>();
+  for (const p of pantsAuto.pieces) {
+    if (!p.edgeFinishes) continue;
+    for (const fin of Object.values(p.edgeFinishes)) {
+      pantsPresets.add(fin.preset);
+    }
+  }
+  assert.ok(pantsPresets.has('waist-hip-elastic'), 'Pants Auto-Bind should tag waist/hip opening');
+  assert.ok(
+    pantsPresets.has('ankle-foot-cuff') || pantsPresets.has('folded-hem'),
+    'Pants Auto-Bind should tag ankle/foot cuff or hem'
+  );
+
+  // Compare plain rectangle edge vs explicit wrist-cuff edge finish in compiler
+  let docPlain = buildTailored2DPatternDocument(
+    'midi-skirt',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  // Strip default finishes on first piece to compare raw vs finished
+  docPlain = {
+    ...docPlain,
+    pieces: docPlain.pieces.map((p, idx) => (idx === 0 ? { ...p, edgeFinishes: undefined } : p))
+  };
+  const docCuffed = applyPattern2DEdgeFinishPreset(docPlain, docPlain.pieces[0].id, 0, 'wrist-cuff');
+  assert.equal(Object.keys(EDGE_FINISH_PRESETS).length, 9);
+
+  const rawMesh = compilePattern2DDocumentTo3DMesh(docPlain, null, SAMPLE_MEASUREMENTS, 20, false);
+  const cuffMesh = compilePattern2DDocumentTo3DMesh(docCuffed, null, SAMPLE_MEASUREMENTS, 20, false);
+
+  // 1. ZERO artificial invMass = 0 pins on contact-bound edges!
+  for (let i = 0; i < cuffMesh.vertexCount; i++) {
+    assert.equal(cuffMesh.baseInvMass[i], 1.0, `Contact-bound vertex ${i} must stay freely dynamic (invMass = 1)`);
+  }
+
+  // 2. Contact grip must be boosted (> 1.0) on cuffed edge vertices
+  let maxGrip = 1.0;
+  for (let i = 0; i < cuffMesh.vertexContactGrip.length; i++) {
+    if (cuffMesh.vertexContactGrip[i] > maxGrip) maxGrip = cuffMesh.vertexContactGrip[i];
+  }
+  assert.ok(maxGrip > 1.5, `Expected wrist-cuff edge finish to boost contact grip (>1.5), got ${maxGrip.toFixed(2)}`);
+
+  // 3. Elastic contraction must shorten total spring rest length on the cuffed edge
+  const totalRestRaw = rawMesh.springs.reduce((s, sp) => s + sp.restLength, 0);
+  const totalRestCuff = cuffMesh.springs.reduce((s, sp) => s + sp.restLength, 0);
+  assert.ok(
+    totalRestCuff < totalRestRaw - 0.01,
+    `Expected elastic wrist-cuff to contract boundary rest lengths (raw=${totalRestRaw.toFixed(3)}, cuff=${totalRestCuff.toFixed(3)})`
+  );
+
+  // 4. Folded hem/cuff reinforcement must raise stiffnessScale on boundary-adjacent dihedrals
+  const stiffDihedrals = cuffMesh.dihedrals.filter(d => (d.stiffnessScale ?? 1) > 1.2);
+  assert.ok(stiffDihedrals.length > 0, 'Folded edge finish should reinforce adjacent dihedral creases');
+});
+
 
 
