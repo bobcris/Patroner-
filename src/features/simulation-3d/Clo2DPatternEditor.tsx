@@ -27,11 +27,13 @@ import {
   X
 } from 'lucide-react';
 import {
+  ANATOMICAL_BAND_SPECS,
   EDGE_FINISH_PRESETS,
   SEAM_TYPE_SPECS,
   addPattern2DSewingLine,
   applyPattern2DEdgeFinishPreset,
   autoApplyContactEdgeFinishes,
+  autoApplyStayTapeToStructuralSeams,
   clearAllPattern2DSewingLines,
   computeEdgeArcLengthCm,
   computePolygonAreaCm2,
@@ -52,6 +54,7 @@ import {
   hitTestPattern2DSewing,
   hitTestPattern2DVertex,
   insertVertexOnPattern2DEdge,
+  inspectAnatomicalContactBands,
   movePattern2DEdge,
   movePattern2DPieceOnBoard,
   movePattern2DVertex,
@@ -60,14 +63,17 @@ import {
   setPattern2DEdgeCurveControl,
   setPattern2DEdgeFinish,
   updateAllPattern2DSewingStrength,
+  updateAnatomicalContactBand,
   updatePattern2DPieceMeta,
   updatePattern2DSewingLine,
+  type AnatomicalBandZone,
   type Pattern2DArrangementZone,
   type Pattern2DDocument,
   type Pattern2DEdgeFinish,
   type Pattern2DEdgeFinishPreset,
   type Pattern2DPiece,
   type Pattern2DPoint,
+  type Pattern2DSeamPress,
   type Pattern2DSeamType,
   type Pattern2DSewingLine,
   type Pattern2DToolId
@@ -1319,6 +1325,22 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
 
           <button
             type="button"
+            data-testid="sim3d-2d-stay-tape-btn"
+            onClick={() => {
+              sim.updatePattern2DDocument(prev => autoApplyStayTapeToStructuralSeams(prev), {
+                immediateSync: true
+              });
+              flashNotice('Applied CLO3D Stay Tape reinforcement to structural shoulder, waist & zipper seams.');
+            }}
+            title="Apply CLO3D Non-Stretch Stay Tape to Structural Seams (Shoulders, Waistband, Zipper)"
+            className="h-6 px-1.5 rounded-xs bg-amber-50 border border-amber-300 hover:bg-amber-100 text-amber-900 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Link2 className="w-3 h-3 shrink-0" />
+            <span>Stay Tape</span>
+          </button>
+
+          <button
+            type="button"
             data-testid="sim3d-2d-flip-all-normals-btn"
             onClick={() => {
               sim.updatePattern2DDocument(prev => flipAllPattern2DNormals(prev), {
@@ -2454,6 +2476,9 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
           const seamFoldAngle = selectedSewing.foldAngleDeg ?? seamSpec.defaultFoldAngleDeg;
           const seamFoldStrength = selectedSewing.foldStrength ?? seamSpec.defaultFoldStrength;
           const seamGatherPct = selectedSewing.gatherRatioPct ?? seamSpec.defaultGatherRatioPct;
+          const seamStayTape = Boolean(selectedSewing.stayTape);
+          const seamPress: Pattern2DSeamPress = selectedSewing.seamPress ?? 'flat';
+          const seamPuckering = selectedSewing.puckering ?? 0;
 
           return (
             <div className="space-y-2">
@@ -2515,6 +2540,60 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
 
                   <button
                     type="button"
+                    data-testid="sim3d-2d-seam-stay-tape"
+                    aria-pressed={seamStayTape}
+                    title="CLO3D Stay Tape — prevents seam stretching or sagging under load"
+                    onClick={() => {
+                      sim.updatePattern2DDocument(
+                        prev =>
+                          updatePattern2DSewingLine(prev, selectedSewing.id, {
+                            stayTape: !seamStayTape
+                          }),
+                        { immediateSync: true }
+                      );
+                    }}
+                    className={`h-6 px-1.5 rounded-xs border text-[9.5px] font-mono cursor-pointer ${
+                      seamStayTape
+                        ? 'bg-amber-600 text-white border-amber-600'
+                        : 'bg-white border-neutral-300 text-neutral-700 hover:bg-neutral-100'
+                    }`}
+                  >
+                    Stay Tape {seamStayTape ? 'ON' : 'OFF'}
+                  </button>
+
+                  <div
+                    role="group"
+                    aria-label="Seam press finish"
+                    className="inline-flex items-center rounded-xs border border-neutral-300 overflow-hidden"
+                  >
+                    {(['flat', 'open', 'ridge'] as const).map(press => (
+                      <button
+                        key={press}
+                        type="button"
+                        data-testid={`sim3d-2d-seam-press-${press}`}
+                        aria-pressed={seamPress === press}
+                        onClick={() => {
+                          sim.updatePattern2DDocument(
+                            prev =>
+                              updatePattern2DSewingLine(prev, selectedSewing.id, {
+                                seamPress: press
+                              }),
+                            { immediateSync: true }
+                          );
+                        }}
+                        className={`h-6 px-1.5 text-[9.5px] font-mono capitalize cursor-pointer ${
+                          seamPress === press
+                            ? 'bg-[#C2593F] text-white'
+                            : 'bg-white hover:bg-neutral-100 text-neutral-700'
+                        }`}
+                      >
+                        {press}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
                     data-testid="sim3d-2d-seam-strength-all"
                     title="Apply this seam strength to every sewing line in the garment"
                     onClick={() => {
@@ -2547,8 +2626,8 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                 </div>
               </div>
 
-              {/* Per-Seam Physics Sliders: Sewing Strength, Fold Angle, Fold Strength, Gather Ratio */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-2.5 gap-y-1 pt-1 border-t border-neutral-200">
+              {/* Per-Seam Physics Sliders: Sewing Strength, Fold Angle, Fold Strength, Gather, Puckering */}
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-x-2.5 gap-y-1 pt-1 border-t border-neutral-200">
                 <label className="flex flex-col gap-0.5">
                   <div className="flex items-center justify-between text-[9.5px] font-mono">
                     <span className="text-neutral-600">Seam Str</span>
@@ -2643,21 +2722,83 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                     className="w-full h-1 accent-[#C2593F] cursor-pointer"
                   />
                 </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <div className="flex items-center justify-between text-[9.5px] font-mono">
+                    <span className="text-neutral-600">Puckering</span>
+                    <span className="tabular-nums font-semibold">{seamPuckering}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    data-testid="sim3d-2d-seam-puckering"
+                    min={0}
+                    max={100}
+                    step={2}
+                    value={seamPuckering}
+                    onChange={e => {
+                      const puckering = Number(e.target.value);
+                      sim.updatePattern2DDocument(
+                        prev =>
+                          updatePattern2DSewingLine(prev, selectedSewing.id, { puckering }),
+                        { immediateSync: true }
+                      );
+                    }}
+                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                  />
+                </label>
               </div>
             </div>
           );
         })()}
 
-        {selection.kind === 'none' && (
-          <div className="flex items-center justify-between gap-2 text-[10px] text-neutral-600">
-            <span className="truncate">
-              Select <strong>Face (A)</strong>, <strong>Edge (E)</strong>,{' '}
-              <strong>Edge Fold (K)</strong>, <strong>Vertex (Z)</strong>, or sew with{' '}
-              <strong>Seg (N)</strong> / <strong>Free (M)</strong> / <strong>Edit (B)</strong>.
-            </span>
-            <span className="font-mono text-neutral-400 shrink-0">Scroll=Zoom · Alt+Drag=Pan</span>
-          </div>
-        )}
+        {selection.kind === 'none' && (() => {
+          const bands = inspectAnatomicalContactBands(doc);
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-neutral-600">
+              <div className="flex items-center gap-1 flex-wrap">
+                <span className="font-mono text-[9.5px] uppercase text-neutral-500 mr-0.5">
+                  Bands:
+                </span>
+                {(['waist', 'neck', 'hands', 'feet'] as const).map((zoneId: AnatomicalBandZone) => {
+                  const summary = bands[zoneId];
+                  const spec = ANATOMICAL_BAND_SPECS[zoneId];
+                  return (
+                    <button
+                      key={zoneId}
+                      type="button"
+                      data-testid={`sim3d-2d-quick-band-${zoneId}`}
+                      disabled={summary.edgeCount === 0}
+                      title={`${spec.label}: ${summary.edgeCount > 0 ? 'Click to toggle band elastic & grip' : 'Not present on this block'}`}
+                      onClick={() => {
+                        sim.updatePattern2DDocument(
+                          prev =>
+                            updateAnatomicalContactBand(prev, zoneId, {
+                              enabled: !summary.enabled
+                            }),
+                          { immediateSync: true }
+                        );
+                        flashNotice(
+                          `${spec.label} ${!summary.enabled ? 'enabled' : 'disabled'} (${summary.edgeCount} edge${summary.edgeCount === 1 ? '' : 's'}).`
+                        );
+                      }}
+                      className={`h-5 px-1.5 rounded-xs border text-[9.5px] font-mono inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
+                        summary.enabled
+                          ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                          : 'bg-neutral-50 border-neutral-300 text-neutral-700 hover:bg-neutral-100'
+                      }`}
+                    >
+                      <span>{spec.shortLabel}</span>
+                      <span>{summary.edgeCount === 0 ? '—' : summary.enabled ? 'ON' : 'OFF'}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="font-mono text-neutral-400 shrink-0">
+                Face(A) · Edge(E) · Fold(K) · Sew(N/M/B)
+              </span>
+            </div>
+          );
+        })()}
       </div>
     </div>
   );

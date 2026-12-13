@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -64,6 +64,14 @@ import {
 } from '../../engine/fabric/simulation-fabric-library';
 import { CreativeBrushBar } from './CreativeBrushBar';
 import { SimulationBakeTimelineBar } from './SimulationBakeTimelineBar';
+import {
+  ANATOMICAL_BAND_SPECS,
+  autoApplyContactEdgeFinishes,
+  autoApplyStayTapeToStructuralSeams,
+  inspectAnatomicalContactBands,
+  updateAnatomicalContactBand,
+  type AnatomicalBandZone
+} from './runtime/pattern-2d-cad-engine';
 
 const AVATAR_ARCHETYPE_SVG: Readonly<Record<RiggedAvatarPresetMeta['archetype'], string>> = {
   female: 'M16 4.5a2.6 2.6 0 1 1 0 5.2a2.6 2.6 0 0 1 0-5.2M12 11.5h8l2.5 6.5m-13 0l2.5-6.5m1 0l-1.5 6.5l3 1.5l-1.5 8m4-8l1.5 8m-2.5-16l1.5 6.5l-3 1.5',
@@ -389,7 +397,13 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
   const [activeTab, setActiveTab] = useState<BottomDockTab>('garment');
   const [fabricCategory, setFabricCategory] = useState<'all' | FabricLibraryCategoryId>('all');
   const [motionCategory, setMotionCategory] = useState<'all' | AvatarMotionCategory>('all');
+  const [activeBandZone, setActiveBandZone] = useState<AnatomicalBandZone>('waist');
   const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const bandSummaries = useMemo(
+    () => inspectAnatomicalContactBands(sim.pattern2DDocument),
+    [sim.pattern2DDocument]
+  );
 
   const isDarkStage = sim.lightingPreset !== 'atelier-daylight';
   const shellCls = isDarkStage
@@ -457,7 +471,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
     { id: 'garment', label: 'Garment', Icon: Scissors },
     { id: 'fabric', label: 'Fabric', Icon: Layers },
     { id: 'physics', label: 'Physics', Icon: Orbit },
-    { id: 'trims', label: 'Trims', Icon: Gem },
+    { id: 'trims', label: 'Bands & Trims', Icon: Gem },
     { id: 'fit', label: 'Fit Maps', Icon: Activity },
     { id: 'avatar', label: 'Avatar', Icon: User },
     { id: 'stage', label: 'Stage', Icon: Sun }
@@ -1426,9 +1440,271 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
             </div>
           )}
 
-          {/* 3. 3D COUTURE TRIMS, ELASTIC SHIRRING, STEAM & TAPE MEASURES */}
-          {activeTab === 'trims' && (
-            <div className="flex flex-wrap items-center justify-between gap-4">
+          {/* 3. ANATOMICAL CONTACT BANDS (WAIST, NECK, HANDS, FEET) + 3D HARDWARE TRIMS */}
+          {activeTab === 'trims' && (() => {
+            const activeBand = bandSummaries[activeBandZone];
+            const activeBandSpec = ANATOMICAL_BAND_SPECS[activeBandZone];
+            const hasZoneEdges = activeBand.edgeCount > 0;
+            const patchBand = (
+              patch: Parameters<typeof updateAnatomicalContactBand>[2]
+            ) => {
+              sim.updatePattern2DDocument(
+                prev => updateAnatomicalContactBand(prev, activeBandZone, patch),
+                { immediateSync: true }
+              );
+            };
+            return (
+            <div className="space-y-2.5">
+              {/* Anatomical Contact Bands & Physics (Waistband / Neck / Hands / Feet) */}
+              <div
+                data-testid="sim3d-contact-bands-panel"
+                className={`rounded-xs border px-2.5 py-2 space-y-2 ${
+                  isDarkStage ? 'bg-[#1D1F24] border-neutral-700' : 'bg-neutral-50/90 border-neutral-200'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1 flex-wrap">
+                    <span className={`text-[9.5px] font-mono uppercase tracking-wider mr-1 ${mutedCls}`}>
+                      Contact Bands
+                    </span>
+                    {(['waist', 'neck', 'hands', 'feet'] as const).map(zoneId => {
+                      const summary = bandSummaries[zoneId];
+                      const spec = ANATOMICAL_BAND_SPECS[zoneId];
+                      const selected = activeBandZone === zoneId;
+                      return (
+                        <button
+                          key={zoneId}
+                          type="button"
+                          data-testid={`sim3d-band-zone-${zoneId}`}
+                          aria-pressed={selected}
+                          title={spec.description}
+                          onClick={() => setActiveBandZone(zoneId)}
+                          className={`h-6.5 px-2 rounded-xs border text-[10px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                            selected
+                              ? 'bg-[#C2593F] text-white border-[#C2593F]'
+                              : tileIdleCls
+                          }`}
+                        >
+                          <span>{spec.shortLabel}</span>
+                          <span
+                            className={`text-[8.5px] font-mono px-1 rounded-xs ${
+                              selected
+                                ? 'bg-white/20 text-white'
+                                : summary.edgeCount === 0
+                                  ? 'bg-neutral-200/60 text-neutral-400'
+                                  : summary.enabled
+                                    ? 'bg-emerald-500/15 text-emerald-700'
+                                    : 'bg-neutral-200 text-neutral-600'
+                            }`}
+                          >
+                            {summary.edgeCount === 0 ? '—' : summary.enabled ? 'ON' : 'OFF'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      data-testid="sim3d-band-toggle"
+                      disabled={!hasZoneEdges}
+                      aria-pressed={activeBand.enabled}
+                      onClick={() => patchBand({ enabled: !activeBand.enabled })}
+                      className={`h-6.5 px-2 rounded-xs border text-[10px] font-mono cursor-pointer disabled:opacity-40 ${
+                        activeBand.enabled
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : tileIdleCls
+                      }`}
+                    >
+                      {activeBandSpec.shortLabel} {activeBand.enabled ? 'ON' : 'OFF'}
+                    </button>
+
+                    {(activeBandZone === 'waist' || activeBandZone === 'neck') && (
+                      <button
+                        type="button"
+                        data-testid="sim3d-band-stay-tape"
+                        disabled={!hasZoneEdges}
+                        aria-pressed={activeBand.stayTapeEnabled}
+                        title="Reinforce structural seam hoop with non-stretch CLO3D Stay Tape"
+                        onClick={() => patchBand({ stayTape: !activeBand.stayTapeEnabled })}
+                        className={`h-6.5 px-2 rounded-xs border text-[10px] font-mono cursor-pointer disabled:opacity-40 ${
+                          activeBand.stayTapeEnabled
+                            ? 'bg-amber-600 text-white border-amber-600'
+                            : tileIdleCls
+                        }`}
+                      >
+                        Stay Tape {activeBand.stayTapeEnabled ? 'ON' : 'OFF'}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      data-testid="sim3d-band-auto-all"
+                      title="Auto-bind all open Waist, Neck, Hand & Foot edges on this garment"
+                      onClick={() =>
+                        sim.updatePattern2DDocument(prev => autoApplyContactEdgeFinishes(prev), {
+                          immediateSync: true
+                        })
+                      }
+                      className={`h-6.5 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${tileIdleCls}`}
+                    >
+                      Auto-Bind All
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="sim3d-band-stay-all"
+                      title="Apply CLO3D Stay Tape to all structural seams (shoulders, waist, zipper)"
+                      onClick={() =>
+                        sim.updatePattern2DDocument(prev => autoApplyStayTapeToStructuralSeams(prev), {
+                          immediateSync: true
+                        })
+                      }
+                      className={`h-6.5 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${tileIdleCls}`}
+                    >
+                      Stay-Tape Seams
+                    </button>
+                  </div>
+                </div>
+
+                {hasZoneEdges ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                    <label className="flex flex-col gap-0.5">
+                      <div className="flex items-center justify-between text-[9.5px] font-mono">
+                        <span className={mutedCls}>Cinch Ratio</span>
+                        <span className="tabular-nums font-semibold">
+                          {activeBand.finish.elasticRatioPct}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="sim3d-band-elastic-ratio"
+                        min={55}
+                        max={100}
+                        step={1}
+                        value={activeBand.finish.elasticRatioPct}
+                        onChange={e =>
+                          patchBand({
+                            elasticEnabled: true,
+                            elasticRatioPct: Number(e.target.value)
+                          })
+                        }
+                        className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-0.5">
+                      <div className="flex items-center justify-between text-[9.5px] font-mono">
+                        <span className={mutedCls}>Band Stiff</span>
+                        <span className="tabular-nums font-semibold">
+                          {activeBand.finish.elasticStrength}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="sim3d-band-elastic-strength"
+                        min={0}
+                        max={100}
+                        step={2}
+                        value={activeBand.finish.elasticStrength}
+                        onChange={e =>
+                          patchBand({
+                            elasticEnabled: true,
+                            elasticStrength: Number(e.target.value)
+                          })
+                        }
+                        className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-0.5">
+                      <div className="flex items-center justify-between text-[9.5px] font-mono">
+                        <span className={mutedCls}>Fold Crease</span>
+                        <span className="tabular-nums font-semibold">
+                          {activeBand.finish.foldStrength}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="sim3d-band-fold-strength"
+                        min={0}
+                        max={100}
+                        step={2}
+                        value={activeBand.finish.foldStrength}
+                        onChange={e =>
+                          patchBand({
+                            foldEnabled: true,
+                            foldStrength: Number(e.target.value)
+                          })
+                        }
+                        className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-0.5">
+                      <div className="flex items-center justify-between text-[9.5px] font-mono">
+                        <span className={mutedCls}>Band Width</span>
+                        <span className="tabular-nums font-semibold">
+                          {activeBand.finish.foldWidthMm} mm
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="sim3d-band-fold-width"
+                        min={5}
+                        max={40}
+                        step={1}
+                        value={activeBand.finish.foldWidthMm}
+                        onChange={e =>
+                          patchBand({
+                            foldEnabled: true,
+                            foldWidthMm: Number(e.target.value)
+                          })
+                        }
+                        className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-0.5">
+                      <div className="flex items-center justify-between text-[9.5px] font-mono">
+                        <span className={mutedCls}>Skin Grip</span>
+                        <span className="tabular-nums font-semibold">
+                          {activeBand.finish.contactGrip}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="sim3d-band-contact-grip"
+                        min={0}
+                        max={100}
+                        step={2}
+                        value={activeBand.finish.contactGrip}
+                        onChange={e =>
+                          patchBand({
+                            contactGrip: Number(e.target.value)
+                          })
+                        }
+                        className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                      />
+                    </label>
+                  </div>
+                ) : (
+                  <div className={`text-[10px] font-mono ${mutedCls}`}>
+                    No {activeBandSpec.label.toLowerCase()} edges on this garment block — switch to a garment with{' '}
+                    {activeBandZone === 'hands'
+                      ? 'sleeves (T-Shirt, Sweatshirt, Suit)'
+                      : activeBandZone === 'feet'
+                        ? 'legs (Pants, Sweats)'
+                        : activeBandZone === 'neck'
+                          ? 'a bodice neckline (Dress, T-Shirt, Tunic)'
+                          : 'a waistband (Skirt, Pants, Dress)'}{' '}
+                    or select any custom edge in 2D Edge Fold (K).
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-4">
               {/* 4 Visual 3D Hardware Trims */}
               <div className="flex items-center gap-1.5">
                 {TRIM_CARDS.map(trim => {
@@ -1552,7 +1828,9 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                 </button>
               </div>
             </div>
-          )}
+            </div>
+            );
+          })()}
 
           {/* 4. CLO3D 4 DIAGNOSTIC FIT MAPS + SELF-COLLISION */}
           {activeTab === 'fit' && (

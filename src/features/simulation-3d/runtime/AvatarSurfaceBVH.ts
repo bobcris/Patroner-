@@ -1570,8 +1570,9 @@ export class AvatarSurfaceBVH {
 
       if (signedDist < clearanceM) {
         const push = Math.min(0.048, clearanceM - signedDist);
+        const yGain = _faceN.y > 0 ? 1.0 : 0.65;
         clothPositions[i3] = vx + _faceN.x * push;
-        clothPositions[i3 + 1] = Math.max(0.02, vy + _faceN.y * push * 0.5);
+        clothPositions[i3 + 1] = Math.max(0.02, vy + _faceN.y * push * yGain);
         clothPositions[i3 + 2] = vz + _faceN.z * push;
         if (recordNear) nearMask[i] = 1;
         projectedCount++;
@@ -1647,8 +1648,9 @@ export class AvatarSurfaceBVH {
 
       if (signedDist < midClearance) {
         const lift = Math.min(0.036, midClearance - signedDist);
+        const yGain = _faceN.y > 0 ? 1.0 : 0.55;
         const lx = _faceN.x * lift;
-        const ly = _faceN.y * lift * 0.45;
+        const ly = _faceN.y * lift * yGain;
         const lz = _faceN.z * lift;
         const a3 = ia * 3;
         const b3 = ib * 3;

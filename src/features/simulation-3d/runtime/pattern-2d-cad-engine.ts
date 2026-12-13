@@ -407,6 +407,8 @@ export interface Pattern2DSewingRef {
   readonly tEnd: number;
 }
 
+export type Pattern2DSeamPress = 'flat' | 'open' | 'ridge';
+
 export interface Pattern2DSewingLine {
   readonly id: string;
   readonly label: string;
@@ -425,6 +427,12 @@ export interface Pattern2DSewingLine {
   readonly foldStrength?: number;
   /** Elastic gather/contraction ratio % along seam line (60..130, default 100) */
   readonly gatherRatioPct?: number;
+  /** CLO3D Stay Tape / Twill Tape: stabilizes seam length against gravity stretch (shoulders, waistbands, zippers) */
+  readonly stayTape?: boolean;
+  /** Seam allowance pressing mode: 'flat' (smooth seamless normals), 'open' (tailored split), or 'ridge' (crisp raised edge) */
+  readonly seamPress?: Pattern2DSeamPress;
+  /** Physical seam puckering / stitch tension micro-gathering intensity (0..100, default 0) */
+  readonly puckering?: number;
 }
 
 export interface Pattern2DDocument {
@@ -1471,7 +1479,16 @@ export function updatePattern2DSewingLine(
   patch: Partial<
     Pick<
       Pattern2DSewingLine,
-      'reversed' | 'seamType' | 'foldAngleDeg' | 'strength' | 'foldStrength' | 'gatherRatioPct' | 'label'
+      | 'reversed'
+      | 'seamType'
+      | 'foldAngleDeg'
+      | 'strength'
+      | 'foldStrength'
+      | 'gatherRatioPct'
+      | 'stayTape'
+      | 'seamPress'
+      | 'puckering'
+      | 'label'
     >
   >
 ): Pattern2DDocument {
@@ -1483,6 +1500,13 @@ export function updatePattern2DSewingLine(
       // When switching seamType without explicit fold/strength/gather overrides, adopt that seam type's defaults
       if (patch.seamType && patch.seamType !== s.seamType) {
         const spec = SEAM_TYPE_SPECS[patch.seamType];
+        const autoPress: Pattern2DSeamPress =
+          patch.seamPress ??
+          (patch.seamType === 'turned' || patch.seamType === 'piped-welted' || patch.seamType === 'french'
+            ? 'ridge'
+            : patch.seamType === 'flat-felled'
+              ? 'open'
+              : 'flat');
         return {
           ...s,
           seamType: patch.seamType,
@@ -1490,11 +1514,36 @@ export function updatePattern2DSewingLine(
           foldAngleDeg: patch.foldAngleDeg ?? spec.defaultFoldAngleDeg,
           foldStrength: patch.foldStrength ?? spec.defaultFoldStrength,
           gatherRatioPct: patch.gatherRatioPct ?? spec.defaultGatherRatioPct,
+          seamPress: autoPress,
+          ...(patch.stayTape !== undefined ? { stayTape: patch.stayTape } : {}),
+          ...(patch.puckering !== undefined ? { puckering: patch.puckering } : {}),
           ...(patch.reversed !== undefined ? { reversed: patch.reversed } : {}),
           ...(patch.label !== undefined ? { label: patch.label } : {})
         };
       }
       return { ...s, ...patch };
+    })
+  };
+}
+
+/**
+ * CLO3D 1-Click Stay Tape: reinforces structural load-bearing seams (shoulders, waistbands,
+ * waist joins, zippers, and armholes) with non-stretch twill tape so seams never sag or distort.
+ */
+export function autoApplyStayTapeToStructuralSeams(doc: Pattern2DDocument): Pattern2DDocument {
+  const structuralRe = /(shoulder|waist|zipper|armhole|fly|rise|collar|neck)/i;
+  return {
+    ...doc,
+    version: doc.version + 1,
+    sewingLines: doc.sewingLines.map(s => {
+      const isStructural = structuralRe.test(s.label) || structuralRe.test(s.id);
+      if (!isStructural) return s;
+      return {
+        ...s,
+        stayTape: true,
+        strength: Math.max(96, s.strength ?? 96),
+        seamPress: s.seamPress ?? 'flat'
+      };
     })
   };
 }
@@ -1654,6 +1703,374 @@ export function autoApplyContactEdgeFinishes(doc: Pattern2DDocument): Pattern2DD
   return nextDoc;
 }
 
+// ─── ANATOMICAL CONTACT BAND TOOLS (WAISTBAND, NECK, HANDS/WRISTS, FEET/ANKLES) ────
+
+export type AnatomicalBandZone = 'waist' | 'neck' | 'hands' | 'feet';
+
+export interface AnatomicalBandZoneSpec {
+  readonly id: AnatomicalBandZone;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly defaultPreset: Exclude<Pattern2DEdgeFinishPreset, 'none'>;
+  readonly description: string;
+  readonly defaultWidthMm: number;
+}
+
+export const ANATOMICAL_BAND_SPECS: Readonly<Record<AnatomicalBandZone, AnatomicalBandZoneSpec>> = {
+  waist: {
+    id: 'waist',
+    label: 'Waistband',
+    shortLabel: 'Waist',
+    defaultPreset: 'waist-hip-elastic',
+    description: 'Contoured waistband elastic cinch, stay-tape hoop lock & skin friction hold',
+    defaultWidthMm: 28
+  },
+  neck: {
+    id: 'neck',
+    label: 'Neckline Band',
+    shortLabel: 'Neck',
+    defaultPreset: 'neck-band',
+    description: 'Ribbed neckband / bias facing retention & collarbone contact hold',
+    defaultWidthMm: 16
+  },
+  hands: {
+    id: 'hands',
+    label: 'Hand / Wrist Cuffs',
+    shortLabel: 'Hands',
+    defaultPreset: 'wrist-cuff',
+    description: 'Sleeve wrist cuff gather, folded facing & forearm contact grip',
+    defaultWidthMm: 22
+  },
+  feet: {
+    id: 'feet',
+    label: 'Foot / Ankle Cuffs',
+    shortLabel: 'Feet',
+    defaultPreset: 'ankle-foot-cuff',
+    description: 'Trouser / jogger ankle elastic cuff, turn-up hem fold & ankle grip',
+    defaultWidthMm: 24
+  }
+};
+
+export interface AnatomicalBandEdgeRef {
+  readonly pieceId: string;
+  readonly edgeIndex: number;
+}
+
+export interface AnatomicalBandSummary {
+  readonly zone: AnatomicalBandZone;
+  readonly edgeCount: number;
+  readonly activeEdgeCount: number;
+  readonly enabled: boolean;
+  readonly stayTapeEnabled: boolean;
+  readonly finish: Pattern2DEdgeFinish;
+  readonly edges: ReadonlyArray<AnatomicalBandEdgeRef>;
+}
+
+export interface AnatomicalBandPhysicsPatch {
+  readonly enabled?: boolean;
+  readonly elasticEnabled?: boolean;
+  readonly elasticRatioPct?: number;
+  readonly elasticStrength?: number;
+  readonly foldEnabled?: boolean;
+  readonly foldAngleDeg?: number;
+  readonly foldStrength?: number;
+  readonly foldWidthMm?: number;
+  readonly contactGrip?: number;
+  readonly stayTape?: boolean;
+}
+
+function findAnatomicalBandEdges(
+  doc: Pattern2DDocument,
+  zone: AnatomicalBandZone
+): AnatomicalBandEdgeRef[] {
+  const sewnKeys = new Set<string>();
+  const waistSeamEdgeKeys = new Set<string>();
+  for (const s of doc.sewingLines) {
+    const keyA = `${s.a.pieceId}:${s.a.edgeIndex}`;
+    const keyB = `${s.b.pieceId}:${s.b.edgeIndex}`;
+    sewnKeys.add(keyA);
+    sewnKeys.add(keyB);
+    if (/(waist|wb)/i.test(s.label) || /(waist|wb)/i.test(s.id)) {
+      waistSeamEdgeKeys.add(keyA);
+      waistSeamEdgeKeys.add(keyB);
+    }
+  }
+
+  const refs: AnatomicalBandEdgeRef[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (pieceId: string, edgeIndex: number) => {
+    const k = `${pieceId}:${edgeIndex}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    refs.push({ pieceId, edgeIndex });
+  };
+
+  const hasDedicatedWaistband = doc.pieces.some(
+    p => p.arrangementZone === 'waistband-front' || p.arrangementZone === 'waistband-back'
+  );
+
+  for (const piece of doc.pieces) {
+    const n = piece.vertices.length;
+    if (n < 3) continue;
+    const bounds = getPieceLocalBoundsCm(piece);
+    const h = Math.max(1, bounds.height);
+    const w = Math.max(1, bounds.width);
+    const z = piece.arrangementZone;
+
+    for (let eIdx = 0; eIdx < n; eIdx++) {
+      const a = piece.vertices[eIdx];
+      const b = piece.vertices[(eIdx + 1) % n];
+      const midX = (a.x + b.x) * 0.5;
+      const midY = (a.y + b.y) * 0.5;
+      const xNorm = (midX - bounds.minX) / w;
+      const yNorm = (midY - bounds.minY) / h;
+      const dx = Math.abs(b.x - a.x);
+      const dy = Math.abs(b.y - a.y);
+      const isHorizontalish = dx >= dy * 0.55 && dx >= w * 0.14;
+      const isSewn = sewnKeys.has(`${piece.id}:${eIdx}`);
+
+      if (zone === 'waist') {
+        if (z === 'waistband-front' || z === 'waistband-back') {
+          if (isHorizontalish && (yNorm <= 0.3 || yNorm >= 0.7)) {
+            pushUnique(piece.id, eIdx);
+          }
+        } else if (
+          !hasDedicatedWaistband &&
+          (z === 'skirt-front' ||
+            z === 'skirt-back' ||
+            z === 'skirt-back-left' ||
+            z === 'skirt-back-right' ||
+            z === 'leg-front-left' ||
+            z === 'leg-front-right' ||
+            z === 'leg-back-left' ||
+            z === 'leg-back-right')
+        ) {
+          if (isHorizontalish && yNorm <= 0.22) {
+            pushUnique(piece.id, eIdx);
+          }
+        } else if (
+          !hasDedicatedWaistband &&
+          waistSeamEdgeKeys.has(`${piece.id}:${eIdx}`) &&
+          isHorizontalish
+        ) {
+          pushUnique(piece.id, eIdx);
+        } else if (
+          !hasDedicatedWaistband &&
+          (z === 'bodice-front' ||
+            z === 'bodice-back' ||
+            z === 'bodice-back-left' ||
+            z === 'bodice-back-right' ||
+            z === 'jacket-back' ||
+            z === 'jacket-front-left' ||
+            z === 'jacket-front-right') &&
+          !isSewn &&
+          isHorizontalish &&
+          yNorm >= 0.84
+        ) {
+          // Bottom waist hem of crop/t-shirt/jacket tops
+          pushUnique(piece.id, eIdx);
+        }
+      } else if (zone === 'neck') {
+        if (
+          z === 'bodice-front' ||
+          z === 'bodice-back' ||
+          z === 'bodice-back-left' ||
+          z === 'bodice-back-right' ||
+          z === 'jacket-back' ||
+          z === 'jacket-front-left' ||
+          z === 'jacket-front-right'
+        ) {
+          // Unsewn upper inner contour (handles crew, scoop, boat, and V-neck openings without catching armholes)
+          if (!isSewn && yNorm <= 0.32 && xNorm >= 0.14 && xNorm <= 0.86 && dx >= dy * 0.25) {
+            pushUnique(piece.id, eIdx);
+          }
+        }
+      } else if (zone === 'hands') {
+        if (z === 'sleeve-left' || z === 'sleeve-right') {
+          if (isHorizontalish && yNorm >= 0.76) {
+            pushUnique(piece.id, eIdx);
+          }
+        }
+      } else if (zone === 'feet') {
+        if (
+          z === 'leg-front-left' ||
+          z === 'leg-front-right' ||
+          z === 'leg-back-left' ||
+          z === 'leg-back-right'
+        ) {
+          if (isHorizontalish && yNorm >= 0.78) {
+            pushUnique(piece.id, eIdx);
+          }
+        }
+      }
+    }
+  }
+
+  return refs;
+}
+
+/**
+ * Inspects the 4 anatomical contact zones (Waistband, Neck, Hands/Wrists, Feet/Ankles) on a
+ * 2D pattern document so both the 3D Studio dock and 2D Pattern Editor stay cleanly in sync.
+ */
+export function inspectAnatomicalContactBands(
+  doc: Pattern2DDocument
+): Readonly<Record<AnatomicalBandZone, AnatomicalBandSummary>> {
+  const zones: readonly AnatomicalBandZone[] = ['waist', 'neck', 'hands', 'feet'];
+  const pieceMap = new Map<string, Pattern2DPiece>();
+  for (const p of doc.pieces) pieceMap.set(p.id, p);
+
+  const out = {} as Record<AnatomicalBandZone, AnatomicalBandSummary>;
+
+  for (const zone of zones) {
+    const spec = ANATOMICAL_BAND_SPECS[zone];
+    const edges = findAnatomicalBandEdges(doc, zone);
+    const defaultFinish: Pattern2DEdgeFinish = {
+      ...EDGE_FINISH_PRESETS[spec.defaultPreset].finish,
+      foldWidthMm: spec.defaultWidthMm
+    };
+
+    let activeCount = 0;
+    let sumElasticRatio = 0;
+    let sumElasticStr = 0;
+    let sumFoldAngle = 0;
+    let sumFoldStr = 0;
+    let sumFoldWidth = 0;
+    let sumContactGrip = 0;
+    let anyElastic = false;
+    let anyFold = false;
+
+    for (const ref of edges) {
+      const f = pieceMap.get(ref.pieceId)?.edgeFinishes?.[ref.edgeIndex];
+      if (!f || (f.preset === 'none' && !f.elasticEnabled && !f.foldEnabled && f.contactGrip <= 0)) {
+        continue;
+      }
+      activeCount++;
+      sumElasticRatio += f.elasticRatioPct;
+      sumElasticStr += f.elasticStrength;
+      sumFoldAngle += f.foldAngleDeg;
+      sumFoldStr += f.foldStrength;
+      sumFoldWidth += f.foldWidthMm;
+      sumContactGrip += f.contactGrip;
+      if (f.elasticEnabled) anyElastic = true;
+      if (f.foldEnabled) anyFold = true;
+    }
+
+    const avgFinish: Pattern2DEdgeFinish =
+      activeCount > 0
+        ? {
+            preset: spec.defaultPreset,
+            elasticEnabled: anyElastic,
+            elasticRatioPct: Math.round(sumElasticRatio / activeCount),
+            elasticStrength: Math.round(sumElasticStr / activeCount),
+            foldEnabled: anyFold,
+            foldAngleDeg: Math.round(sumFoldAngle / activeCount),
+            foldStrength: Math.round(sumFoldStr / activeCount),
+            foldWidthMm: Math.round(sumFoldWidth / activeCount),
+            contactGrip: Math.round(sumContactGrip / activeCount)
+          }
+        : defaultFinish;
+
+    const stayTapeEnabled =
+      zone === 'waist'
+        ? doc.sewingLines.some(
+            s => (/(waist|wb)/i.test(s.label) || /(waist|wb)/i.test(s.id)) && Boolean(s.stayTape)
+          )
+        : zone === 'neck'
+          ? doc.sewingLines.some(
+              s => (/(shoulder|neck|collar)/i.test(s.label) || /(shoulder|neck|collar)/i.test(s.id)) && Boolean(s.stayTape)
+            )
+          : false;
+
+    out[zone] = {
+      zone,
+      edgeCount: edges.length,
+      activeEdgeCount: activeCount,
+      enabled: activeCount > 0,
+      stayTapeEnabled,
+      finish: avgFinish,
+      edges
+    };
+  }
+
+  return out;
+}
+
+/**
+ * Applies physical band settings (elastic cinch ratio, stiffness, fold crease, band width,
+ * skin contact grip, and structural stay-tape) across all pattern edges in an anatomical zone.
+ */
+export function updateAnatomicalContactBand(
+  doc: Pattern2DDocument,
+  zone: AnatomicalBandZone,
+  patch: AnatomicalBandPhysicsPatch
+): Pattern2DDocument {
+  const summary = inspectAnatomicalContactBands(doc)[zone];
+  const spec = ANATOMICAL_BAND_SPECS[zone];
+  if (summary.edges.length === 0) return doc;
+
+  let nextDoc = doc;
+  if (patch.enabled === false) {
+    for (const ref of summary.edges) {
+      nextDoc = setPattern2DEdgeFinish(nextDoc, ref.pieceId, ref.edgeIndex, null);
+    }
+    if (zone === 'waist' && patch.stayTape === false) {
+      nextDoc = {
+        ...nextDoc,
+        version: nextDoc.version + 1,
+        sewingLines: nextDoc.sewingLines.map(s =>
+          /(waist|wb)/i.test(s.label) || /(waist|wb)/i.test(s.id) ? { ...s, stayTape: false } : s
+        )
+      };
+    }
+    return nextDoc;
+  }
+
+  const base = summary.finish;
+  const nextFinish: Pattern2DEdgeFinish = {
+    preset: spec.defaultPreset,
+    elasticEnabled: patch.elasticEnabled ?? (patch.enabled ? true : base.elasticEnabled),
+    elasticRatioPct: patch.elasticRatioPct ?? base.elasticRatioPct,
+    elasticStrength: patch.elasticStrength ?? base.elasticStrength,
+    foldEnabled: patch.foldEnabled ?? (patch.enabled ? true : base.foldEnabled),
+    foldAngleDeg: patch.foldAngleDeg ?? base.foldAngleDeg,
+    foldStrength: patch.foldStrength ?? base.foldStrength,
+    foldWidthMm: patch.foldWidthMm ?? base.foldWidthMm,
+    contactGrip: patch.contactGrip ?? base.contactGrip
+  };
+
+  for (const ref of summary.edges) {
+    nextDoc = setPattern2DEdgeFinish(nextDoc, ref.pieceId, ref.edgeIndex, nextFinish);
+  }
+
+  // Sync structural stay tape on Waistband / Neck-Shoulder seams when requested
+  if (zone === 'waist' && (patch.stayTape !== undefined || patch.enabled === true)) {
+    const wantTape = patch.stayTape ?? true;
+    nextDoc = {
+      ...nextDoc,
+      version: nextDoc.version + 1,
+      sewingLines: nextDoc.sewingLines.map(s =>
+        /(waist|wb)/i.test(s.label) || /(waist|wb)/i.test(s.id)
+          ? { ...s, stayTape: wantTape, strength: wantTape ? Math.max(96, s.strength ?? 96) : s.strength }
+          : s
+      )
+    };
+  } else if (zone === 'neck' && patch.stayTape !== undefined) {
+    const wantTape = patch.stayTape;
+    nextDoc = {
+      ...nextDoc,
+      version: nextDoc.version + 1,
+      sewingLines: nextDoc.sewingLines.map(s =>
+        /(shoulder|neck|collar)/i.test(s.label) || /(shoulder|neck|collar)/i.test(s.id)
+          ? { ...s, stayTape: wantTape, strength: wantTape ? Math.max(96, s.strength ?? 96) : s.strength }
+          : s
+      )
+    };
+  }
+
+  return nextDoc;
+}
+
 // ─── DETAILED TAILORED 2D GARMENT PATTERN LIBRARY (CLO3D BLOCKS) ───────────────────
 
 function makeVerts(coords: readonly (readonly [number, number])[]): Pattern2DVertex[] {
@@ -1698,7 +2115,7 @@ export function buildTailored2DPatternDocument(
     const hemMultiplier = isPencil ? 0.92 : isPleated ? 1.42 * flare : 1.16 * flare;
     const frontHemW = Math.max(frontHipW * 0.88, frontHipW * hemMultiplier);
     const hipDropCm = 19.5;
-    const wbHeightCm = 4.2;
+    const wbHeightCm = 4.8;
     const bodyLenCm = Math.max(28, skirtLenCm - wbHeightCm);
 
     const halfW = frontWaistW * 0.5;
@@ -1815,7 +2232,19 @@ export function buildTailored2DPatternDocument(
       layerIndex: 0,
       anchorEdgeIndices: [0],
       edgeFinishes: {
-        0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 92 }
+        0: {
+          ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+          elasticRatioPct: 84,
+          elasticStrength: 96,
+          contactGrip: 96
+        },
+        2: {
+          ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+          elasticRatioPct: 88,
+          elasticStrength: 92,
+          foldStrength: 82,
+          contactGrip: 92
+        }
       }
     };
 
@@ -1842,7 +2271,19 @@ export function buildTailored2DPatternDocument(
       layerIndex: 0,
       anchorEdgeIndices: [0],
       edgeFinishes: {
-        0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 92 }
+        0: {
+          ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+          elasticRatioPct: 84,
+          elasticStrength: 96,
+          contactGrip: 96
+        },
+        2: {
+          ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+          elasticRatioPct: 88,
+          elasticStrength: 92,
+          foldStrength: 82,
+          contactGrip: 92
+        }
       }
     };
 
@@ -1857,7 +2298,10 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backLeft.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 96,
+        stayTape: true,
+        seamPress: 'flat'
       },
       {
         id: 'sew-side-r-hem',
@@ -1868,7 +2312,9 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backLeft.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 94,
+        seamPress: 'flat'
       },
       // Left Side Seam (Upper Hip + Lower Skirt)
       {
@@ -1880,7 +2326,10 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backRight.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 96,
+        stayTape: true,
+        seamPress: 'flat'
       },
       {
         id: 'sew-side-l-hem',
@@ -1891,7 +2340,9 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backRight.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 94,
+        seamPress: 'flat'
       },
       // Center Back Zipper Seam (Upper & Lower)
       {
@@ -1903,7 +2354,10 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backRight.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 98,
+        stayTape: true,
+        seamPress: 'flat'
       },
       {
         id: 'sew-cb-lower',
@@ -1914,9 +2368,11 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backRight.id, edgeIndex: 4, tStart: isPencil ? 0.28 : 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 94,
+        seamPress: 'flat'
       },
-      // Front Waistband to Front Skirt Waist
+      // Front Waistband to Front Skirt Waist (Interfaced Stay-Taped Waist Join)
       {
         id: 'sew-wb-front',
         label: 'Front Waistband Seam',
@@ -1926,7 +2382,11 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: frontSkirt.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'turned',
-        foldAngleDeg: 180
+        foldAngleDeg: 176,
+        strength: 99,
+        foldStrength: 72,
+        stayTape: true,
+        seamPress: 'flat'
       },
       // Back Waistband to Back Left & Back Right Skirt Waists (Free Sewing 2-to-1)
       {
@@ -1938,7 +2398,11 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backLeft.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'turned',
-        foldAngleDeg: 180
+        foldAngleDeg: 176,
+        strength: 99,
+        foldStrength: 72,
+        stayTape: true,
+        seamPress: 'flat'
       },
       {
         id: 'sew-wb-back-r',
@@ -1949,9 +2413,13 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backRight.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'turned',
-        foldAngleDeg: 180
+        foldAngleDeg: 176,
+        strength: 99,
+        foldStrength: 72,
+        stayTape: true,
+        seamPress: 'flat'
       },
-      // Waistband Side Seams (360-degree continuous band closure)
+      // Waistband Side Seams (360-degree continuous band closure — stay-taped hoop lock)
       {
         id: 'sew-wb-side-r',
         label: 'Waistband Right Side',
@@ -1961,7 +2429,10 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: wbBack.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
       },
       {
         id: 'sew-wb-side-l',
@@ -1972,7 +2443,10 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: wbBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
       }
     ];
 
@@ -2277,7 +2751,20 @@ export function buildTailored2DPatternDocument(
             },
         arrangementZone: isAvatarLeft ? 'leg-front-left' : 'leg-front-right',
         layerIndex: 0,
-        anchorEdgeIndices: [0]
+        anchorEdgeIndices: [0],
+        edgeFinishes: {
+          0: {
+            ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+            elasticRatioPct: isJoggers ? 80 : 86,
+            elasticStrength: 95,
+            contactGrip: 95
+          },
+          ...(isJoggers
+            ? {
+                [isAvatarLeft ? 3 : 4]: { ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish }
+              }
+            : {})
+        }
       };
     };
 
@@ -2323,7 +2810,20 @@ export function buildTailored2DPatternDocument(
             },
         arrangementZone: isAvatarLeft ? 'leg-back-left' : 'leg-back-right',
         layerIndex: 0,
-        anchorEdgeIndices: [0]
+        anchorEdgeIndices: [0],
+        edgeFinishes: {
+          0: {
+            ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+            elasticRatioPct: isJoggers ? 80 : 86,
+            elasticStrength: 95,
+            contactGrip: 95
+          },
+          ...(isJoggers
+            ? {
+                [isAvatarLeft ? 4 : 3]: { ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish }
+              }
+            : {})
+        }
       };
     };
 
@@ -2536,7 +3036,7 @@ export function buildTailored2DPatternDocument(
 
   const pieces: Pattern2DPiece[] = [frontBodice, backBodice];
   const sewingLines: Pattern2DSewingLine[] = [
-    // Avatar Left Shoulder (+X): Front 2D Right (edge 1) <-> Back 2D Left (edge 7)
+    // Avatar Left Shoulder (+X): Front 2D Right (edge 1) <-> Back 2D Left (edge 7) — Stay-Taped!
     {
       id: 'sew-bd-sh-l',
       label: 'Left Shoulder Seam',
@@ -2547,11 +3047,13 @@ export function buildTailored2DPatternDocument(
       reversed: true,
       seamType: 'standard',
       foldAngleDeg: 180,
-      strength: 98,
+      strength: 99,
       foldStrength: 35,
-      gatherRatioPct: 100
+      gatherRatioPct: 100,
+      stayTape: true,
+      seamPress: 'flat'
     },
-    // Avatar Right Shoulder (-X): Front 2D Left (edge 7) <-> Back 2D Right (edge 1)
+    // Avatar Right Shoulder (-X): Front 2D Left (edge 7) <-> Back 2D Right (edge 1) — Stay-Taped!
     {
       id: 'sew-bd-sh-r',
       label: 'Right Shoulder Seam',
@@ -2562,9 +3064,11 @@ export function buildTailored2DPatternDocument(
       reversed: true,
       seamType: 'standard',
       foldAngleDeg: 180,
-      strength: 98,
+      strength: 99,
       foldStrength: 35,
-      gatherRatioPct: 100
+      gatherRatioPct: 100,
+      stayTape: true,
+      seamPress: 'flat'
     },
     // Avatar Left Side (+X): Front 2D Right (edge 3) <-> Back 2D Left (edge 5)
     {
@@ -2577,9 +3081,10 @@ export function buildTailored2DPatternDocument(
       reversed: true,
       seamType: 'standard',
       foldAngleDeg: 180,
-      strength: 92,
+      strength: 94,
       foldStrength: 28,
-      gatherRatioPct: 100
+      gatherRatioPct: 100,
+      seamPress: 'flat'
     },
     // Avatar Right Side (-X): Front 2D Left (edge 5) <-> Back 2D Right (edge 3)
     {
@@ -2592,9 +3097,10 @@ export function buildTailored2DPatternDocument(
       reversed: true,
       seamType: 'standard',
       foldAngleDeg: 180,
-      strength: 92,
+      strength: 94,
       foldStrength: 28,
-      gatherRatioPct: 100
+      gatherRatioPct: 100,
+      seamPress: 'flat'
     }
   ];
 
@@ -2663,7 +3169,10 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: frontDressSkirt.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 98,
+        stayTape: true,
+        seamPress: 'flat'
       },
       {
         id: 'sew-waist-b',
@@ -2674,7 +3183,10 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backDressSkirt.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 98,
+        stayTape: true,
+        seamPress: 'flat'
       },
       {
         id: 'sew-sk-side-r-hi',

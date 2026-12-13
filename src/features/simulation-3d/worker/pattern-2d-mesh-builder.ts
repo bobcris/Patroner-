@@ -36,6 +36,7 @@ import {
   type Pattern2DEdgeFinish,
   type Pattern2DPiece,
   type Pattern2DPoint,
+  type Pattern2DSeamPress,
   type Pattern2DSeamType,
   type Pattern2DSewingLine
 } from '../runtime/pattern-2d-cad-engine';
@@ -47,6 +48,8 @@ export interface Compiled2DTo3DSpring {
   readonly kind: 'warp' | 'weft' | 'shear' | 'bend-warp' | 'bend-weft' | 'seam';
   /** Optional local stiffness multiplier (e.g. >1 for elasticated cuff/waistband or reinforced hem) */
   stiffnessScale?: number;
+  /** True for stay-taped seams and interfaced waistbands/cuffs requiring high-inextensibility hoop projection */
+  isStayTape?: boolean;
 }
 
 export interface Compiled2DTo3DDihedral {
@@ -78,6 +81,12 @@ export interface Compiled2DTo3DSewingPair {
   readonly foldStrength: number;
   /** Elastic gather ratio % (60..130) */
   readonly gatherRatioPct: number;
+  /** True when CLO3D Stay Tape is enabled along this seam */
+  readonly stayTape: boolean;
+  /** Pressed seam allowance lighting/fold mode */
+  readonly seamPress: Pattern2DSeamPress;
+  /** Physical seam puckering intensity (0..100) */
+  readonly puckering: number;
 }
 
 export interface Compiled2DTo3DMesh {
@@ -293,11 +302,74 @@ function pointToSegmentDistSq(
 }
 
 function resolveTargetSpacingCm(particleDistanceMm: ParticleDistanceMm, pieceCount: number): number {
-  // Keep total vertex count crisp & fast (~1,000 - 2,800 verts) across 2..6 panels
-  const panelScale = pieceCount >= 4 ? 1.15 : 1.0;
-  if (particleDistanceMm <= 8) return 2.1 * panelScale;
-  if (particleDistanceMm <= 12) return 2.9 * panelScale;
-  return 3.9 * panelScale;
+  // Crisp CLO3D-grade isotropic resolution (~2,100 - 3,400 verts at 12mm, ~3,800 - 5,500 at 8mm)
+  // while extra seam-side refinement concentrates vertices right along sewn shoulders, armholes & waistbands!
+  const panelScale = pieceCount >= 5 ? 1.12 : pieceCount >= 4 ? 1.08 : 1.0;
+  if (particleDistanceMm <= 8) return 1.62 * panelScale;
+  if (particleDistanceMm <= 12) return 2.15 * panelScale;
+  return 3.05 * panelScale;
+}
+
+/**
+ * Constrained Laplacian / Centroidal interior smoothing pass for 2D Delaunay meshes.
+ * Keeps all boundary vertices (`idx < boundaryCount`) strictly fixed on the CAD contour
+ * while relaxing interior vertices (`idx >= boundaryCount`) toward uniform equilateral triangles.
+ */
+function relaxInteriorVertices2D(
+  localPts: Pattern2DPoint[],
+  boundaryCount: number,
+  discreteContour: readonly Pattern2DPoint[],
+  initialTris: readonly number[],
+  passes = 3
+): number[] {
+  const n = localPts.length;
+  if (n <= boundaryCount || initialTris.length < 3) return [...initialTris];
+
+  let tris = [...initialTris];
+  const sumX = new Float64Array(n);
+  const sumY = new Float64Array(n);
+  const deg = new Uint16Array(n);
+
+  for (let pass = 0; pass < passes; pass++) {
+    sumX.fill(0);
+    sumY.fill(0);
+    deg.fill(0);
+
+    for (let t = 0; t < tris.length; t += 3) {
+      const a = tris[t];
+      const b = tris[t + 1];
+      const c = tris[t + 2];
+      const pa = localPts[a];
+      const pb = localPts[b];
+      const pc = localPts[c];
+      sumX[a] += pb.x + pc.x;
+      sumY[a] += pb.y + pc.y;
+      deg[a] += 2;
+      sumX[b] += pa.x + pc.x;
+      sumY[b] += pa.y + pc.y;
+      deg[b] += 2;
+      sumX[c] += pa.x + pb.x;
+      sumY[c] += pa.y + pb.y;
+      deg[c] += 2;
+    }
+
+    const omega = 0.52;
+    let moved = false;
+    for (let i = boundaryCount; i < n; i++) {
+      if (deg[i] < 3) continue;
+      const avgX = sumX[i] / deg[i];
+      const avgY = sumY[i] / deg[i];
+      const nx = localPts[i].x + (avgX - localPts[i].x) * omega;
+      const ny = localPts[i].y + (avgY - localPts[i].y) * omega;
+      if (isPointInPolygon2D(nx, ny, discreteContour)) {
+        localPts[i] = { x: nx, y: ny };
+        moved = true;
+      }
+    }
+    if (!moved) break;
+    tris = triangulatePolygonDelaunay2D(localPts, discreteContour);
+  }
+  return tris;
 }
 
 /**
@@ -500,7 +572,8 @@ function map2DPointToAvatar3D(
     yTopM: number,
     thetaStart: number,
     thetaEnd: number,
-    allowFlareLift: boolean
+    allowFlareLift: boolean,
+    extraRadialM = 0
   ): BodySurfacePoint => {
     const y = Math.max(ankleY + 0.04, yTopM - yDropM);
     const theta = thetaStart + uRow * (thetaEnd - thetaStart);
@@ -512,7 +585,7 @@ function map2DPointToAvatar3D(
       const excessArcM = Math.max(0, rowWidthM - bodyArcM);
       flareLiftM = Math.min(0.26, (excessArcM / spanRad) * (0.28 + 0.72 * vNorm));
     }
-    return sampleTorsoSurface(profile, measurements, y, theta, baseSkinEaseM + flareLiftM);
+    return sampleTorsoSurface(profile, measurements, y, theta, baseSkinEaseM + flareLiftM + extraRadialM);
   };
 
   // --- SKIRT & WAISTBAND ZONES (Exact 360-degree flush alignment: WB bottom == Skirt top == waistY - 0.014) ---
@@ -583,7 +656,14 @@ function map2DPointToAvatar3D(
       thetaEnd = Math.PI * 1.5;
     }
 
-    const pTorso = wrapSectorRowAroundTorso(yTop, thetaStart, thetaEnd, true);
+    // Smooth bust-apex chord clearance (+8.5mm) on front bodices so frame-0 paused cloth clears curved bust skin cleanly
+    const estY = Math.max(ankleY + 0.04, yTop - yDropM);
+    let bustLiftM = 0;
+    if (!isBack && estY > bustY - 0.11 && estY < bustY + 0.11) {
+      const bustDist = (estY - bustY) / 0.075;
+      bustLiftM = Math.exp(-bustDist * bustDist) * 0.0085;
+    }
+    const pTorso = wrapSectorRowAroundTorso(yTop, thetaStart, thetaEnd, true, bustLiftM);
 
     // Above armpit (~21cm from top): smoothly lift & align onto the real anatomical shoulder bridge
     // so Front & Back shoulder seams meet flush right above the clavicle and armholes clear the deltoids!
@@ -625,27 +705,30 @@ function map2DPointToAvatar3D(
         measurements,
         Math.min(collarY - 0.02, pTorso.y),
         isBack ? Math.PI : 0,
-        baseSkinEaseM + 0.008
+        baseSkinEaseM + 0.011
       );
-      const chestHalfDepth = Math.max(0.065, Math.abs(chestSurfaceSample.z - shoulderCz));
-      const bridgeZOffset = 0.003 + (1 - sYoke) * (chestHalfDepth - 0.003) + explodeRadialM;
+      const chestHalfDepth = Math.max(0.068, Math.abs(chestSurfaceSample.z - shoulderCz));
+      // Convex cosine shoulder profile prevents front/back triangles from cutting chords through the clavicle dome
+      const convexArchZ = Math.pow(Math.max(0, 1 - sYoke), 0.72);
+      const bridgeZOffset = 0.002 + convexArchZ * (chestHalfDepth - 0.002) + explodeRadialM;
       const bridgeZ = shoulderCz + zSign * bridgeZOffset;
 
-      // Gentle upward arch over the deltoid/trapezius slope so front & back shoulder seams meet flush above clavicle
-      const bridgeY = pTorso.y + sYoke * 0.016;
+      // Anatomical upward arch over the deltoid/trapezius slope so front & back shoulder seams meet flush above clavicle
+      const clavicleDomeLift = Math.sin(yokeT * Math.PI * 0.5) * 0.014;
+      const bridgeY = pTorso.y + sYoke * 0.018 + clavicleDomeLift;
 
       let x = pTorso.x + (bridgeX - pTorso.x) * sYoke;
       let y = pTorso.y + (bridgeY - pTorso.y) * sYoke;
       let z = pTorso.z + (bridgeZ - pTorso.z) * sYoke;
 
       // Guarantee upper chest/back points stay cleanly outside the real torso skin profile
-      if (profile && sYoke < 0.88) {
+      if (profile && sYoke < 0.92) {
         const thetaHere = Math.atan2(x - shoulderCx, z - shoulderCz);
         const skinAtY = sampleAvatarBodyProfile(profile, Math.min(collarY - 0.01, y), thetaHere);
         const dxS = x - skinAtY.cx;
         const dzS = z - skinAtY.cz;
         const rCur = Math.hypot(dxS, dzS);
-        const minR = skinAtY.radius + baseSkinEaseM + 0.004;
+        const minR = skinAtY.radius + baseSkinEaseM + 0.007;
         if (rCur < minR && rCur > 1e-4) {
           const push = minR / rCur;
           x = skinAtY.cx + dxS * push;
@@ -880,10 +963,15 @@ export function compilePattern2DDocumentTo3DMesh(
 ): Compiled2DTo3DMesh {
   const hCm = resolveTargetSpacingCm(particleDistanceMm, doc.pieces.length);
 
-  // Collect per-(pieceId, edgeIndex) mandatory sewing split t values
+  // Collect per-(pieceId, edgeIndex) mandatory sewing split t values + sewn-edge lookup + 1:1 matched step counts!
+  const pieceById = new Map<string, Pattern2DPiece>();
+  for (const p of doc.pieces) pieceById.set(p.id, p);
+
   const mandatoryEdgeSplits = new Map<string, number[]>();
+  const sewnEdgeKeys = new Set<string>();
   const registerSplit = (pieceId: string, edgeIndex: number, t: number) => {
     const key = `${pieceId}:${edgeIndex}`;
+    sewnEdgeKeys.add(key);
     let list = mandatoryEdgeSplits.get(key);
     if (!list) {
       list = [0, 1];
@@ -899,6 +987,75 @@ export function compilePattern2DDocumentTo3DMesh(
     registerSplit(seam.a.pieceId, seam.a.edgeIndex, seam.a.tEnd);
     registerSplit(seam.b.pieceId, seam.b.edgeIndex, seam.b.tStart);
     registerSplit(seam.b.pieceId, seam.b.edgeIndex, seam.b.tEnd);
+  }
+
+  // Precompute EXACT 1:1 matched subdivision counts across every sewing line pair (A <-> B)
+  // so sewn vertices align 1-to-1 with zero stepped corners or 2-to-1 V-gaps!
+  const matchedSubSegSteps = new Map<string, number>();
+  const subSegKey = (pieceId: string, edgeIndex: number, t0: number, t1: number) =>
+    `${pieceId}:${edgeIndex}:${Math.round(Math.min(t0, t1) * 1000)}:${Math.round(Math.max(t0, t1) * 1000)}`;
+  const seamSpacingCm = hCm * 0.68;
+
+  for (const seam of doc.sewingLines) {
+    const pA = pieceById.get(seam.a.pieceId);
+    const pB = pieceById.get(seam.b.pieceId);
+    if (!pA || !pB) continue;
+    const lenA = computeEdgeArcLengthCm(pA, seam.a.edgeIndex, seam.a.tStart, seam.a.tEnd, 14);
+    const lenB = computeEdgeArcLengthCm(pB, seam.b.edgeIndex, seam.b.tStart, seam.b.tEnd, 14);
+    const maxLen = Math.max(lenA, lenB);
+    const isCurved = Boolean(pA.edgeCurves[seam.a.edgeIndex] || pB.edgeCurves[seam.b.edgeIndex]);
+    const spacing = isCurved ? hCm * 0.58 : seamSpacingCm;
+    const minSteps = maxLen >= 8 ? 5 : maxLen >= 3.5 ? 3 : 2;
+    const targetSteps = Math.max(minSteps, Math.min(44, Math.ceil(maxLen / Math.max(0.85, spacing))));
+    const keyA = subSegKey(seam.a.pieceId, seam.a.edgeIndex, seam.a.tStart, seam.a.tEnd);
+    const keyB = subSegKey(seam.b.pieceId, seam.b.edgeIndex, seam.b.tStart, seam.b.tEnd);
+    const shared = Math.max(
+      targetSteps,
+      matchedSubSegSteps.get(keyA) ?? 0,
+      matchedSubSegSteps.get(keyB) ?? 0
+    );
+    matchedSubSegSteps.set(keyA, shared);
+    matchedSubSegSteps.set(keyB, shared);
+  }
+
+  // Real-world anthropometric waistband sizing against the live scanned AvatarBodyProfile:
+  // If a skirt/trouser waistband drafted from nominal measurements is wider than the live avatar's
+  // actual scanned waist, compute a true tailored-fit scale (strictly < hip circumference) so closed
+  // waistbands stay up naturally through hoop tension + Coulomb static friction (ZERO fake pins!).
+  let liveWaistTailorScale = 1.0;
+  if (profile && profile.waistRadiusM > 0.04 && profile.hipRadiusM > profile.waistRadiusM) {
+    const avatarWaistCircCm = 2 * Math.PI * profile.waistRadiusM * 100;
+    const avatarHipCircCm = 2 * Math.PI * profile.hipRadiusM * 100;
+    // Measure drafted waistband/waist-opening perimeter from the document's waistband or top waist pieces
+    let draftedWaistCircCm = 0;
+    const wbPieces = doc.pieces.filter(
+      p => p.arrangementZone === 'waistband-front' || p.arrangementZone === 'waistband-back'
+    );
+    if (wbPieces.length >= 2) {
+      for (const wb of wbPieces) {
+        draftedWaistCircCm += computeEdgeArcLengthCm(wb, 0, 0, 1, 10);
+      }
+    } else {
+      const legPieces = doc.pieces.filter(
+        p =>
+          p.arrangementZone === 'leg-front-left' ||
+          p.arrangementZone === 'leg-front-right' ||
+          p.arrangementZone === 'leg-back-left' ||
+          p.arrangementZone === 'leg-back-right'
+      );
+      if (legPieces.length >= 4) {
+        for (const lp of legPieces) {
+          draftedWaistCircCm += computeEdgeArcLengthCm(lp, 0, 0, 1, 10);
+        }
+      }
+    }
+    if (draftedWaistCircCm > 25) {
+      // Target snug real-world waistband circumference: fits natural waist, strictly smaller than iliac hip!
+      const maxAllowedWaistCm = Math.min(avatarWaistCircCm * 1.01, avatarHipCircCm * 0.86);
+      if (draftedWaistCircCm > maxAllowedWaistCm) {
+        liveWaistTailorScale = Math.max(0.76, Math.min(1.0, maxAllowedWaistCm / draftedWaistCircCm));
+      }
+    }
   }
 
   const allPos3D: number[] = [];
@@ -918,7 +1075,7 @@ export function compilePattern2DDocumentTo3DMesh(
   const edgeBoundaryMap = new Map<string, PieceBoundaryRecord[]>();
   // Map global boundary edge `minV:maxV` -> opposite interior global vertex (for cross-seam fold dihedrals)
   const globalBoundaryOppositeVert = new Map<string, number>();
-  // Map global boundary edge `minV:maxV` -> index in allSprings (for elastic-gather rest-length scaling)
+  // Map global boundary edge `minV:maxV` -> index in allSprings (for elastic-gather / stay-tape scaling)
   const globalBoundarySpringIndex = new Map<string, number>();
 
   let globalVertOffset = 0;
@@ -929,12 +1086,13 @@ export function compilePattern2DDocumentTo3DMesh(
     if (nEdges < 3) continue;
 
     const bounds = getPieceLocalBoundsCm(piece);
-    const contourPoly = samplePieceContourLocal(piece, 10);
+    const contourPoly = samplePieceContourLocal(piece, 12);
     const localPts: Pattern2DPoint[] = [];
 
-    // 1. Sample boundary edges preserving corner vertices & exact Free Sewing endpoints
+    // 1. Sample boundary edges preserving corner vertices, Free Sewing endpoints, and 1:1 matched seam steps!
     for (let e = 0; e < nEdges; e++) {
       const key = `${piece.id}:${e}`;
+      const isSewnEdge = sewnEdgeKeys.has(key);
       const splits = [...(mandatoryEdgeSplits.get(key) ?? [0, 1])].sort((a, b) => a - b);
       const edgeRecords: PieceBoundaryRecord[] = [];
 
@@ -942,8 +1100,18 @@ export function compilePattern2DDocumentTo3DMesh(
         const t0 = splits[s];
         const t1 = splits[s + 1];
         const segLen = computeEdgeArcLengthCm(piece, e, t0, t1, 12);
-        const edgeH = piece.edgeCurves[e] ? hCm * 0.65 : hCm;
-        const steps = Math.max(piece.edgeCurves[e] ? 3 : 1, Math.min(32, Math.round(segLen / edgeH)));
+        const matched = matchedSubSegSteps.get(subSegKey(piece.id, e, t0, t1));
+        const edgeH = piece.edgeCurves[e]
+          ? hCm * 0.58
+          : isSewnEdge
+            ? seamSpacingCm
+            : hCm * 0.88;
+        const fallbackSteps = Math.max(
+          piece.edgeCurves[e] ? 4 : isSewnEdge && segLen >= 4 ? 3 : 1,
+          Math.min(44, Math.ceil(segLen / Math.max(0.85, edgeH)))
+        );
+        const steps = matched !== undefined ? matched : fallbackSteps;
+
         for (let k = 0; k < steps; k++) {
           const t = t0 + ((t1 - t0) * k) / steps;
           const pt = evaluateEdgePointLocal(piece, e, t);
@@ -980,22 +1148,86 @@ export function compilePattern2DDocumentTo3DMesh(
     }
 
     const boundaryCount = localPts.length;
+    const discreteContour = localPts.slice(0, boundaryCount);
 
-    // 2. Seed staggered equilateral interior lattice strictly inside contour with safe margin
-    const minDistSq = (hCm * 0.46) * (hCm * 0.46);
-    const rowStep = hCm * 0.8660254;
+    // 2a. Seed an inward seam-allowance offset ring just inside sewn & curved boundaries
+    //     so triangles immediately adjacent to seams, shoulders, armholes, and waistbands are crisp & uniform!
+    const seamBandOffsetCm = Math.min(hCm * 0.68, Math.max(1.05, Math.min(bounds.width, bounds.height) * 0.28));
+    const seamMinBoundarySq = (seamBandOffsetCm * 0.56) * (seamBandOffsetCm * 0.56);
+    const seamMinInteriorSq = (seamBandOffsetCm * 0.78) * (seamBandOffsetCm * 0.78);
+
+    // Compute contour signed orientation (+1 CW in +Y down -> inward normal is (-dy, +dx))
+    let signedArea2 = 0;
+    for (let b = 0; b < boundaryCount; b++) {
+      const p0 = discreteContour[b];
+      const p1 = discreteContour[(b + 1) % boundaryCount];
+      signedArea2 += p0.x * p1.y - p1.x * p0.y;
+    }
+    const inwardSign = signedArea2 >= 0 ? 1 : -1;
+
+    for (let b = 0; b < boundaryCount; b++) {
+      const pPrev = discreteContour[(b - 1 + boundaryCount) % boundaryCount];
+      const pCurr = discreteContour[b];
+      const pNext = discreteContour[(b + 1) % boundaryCount];
+      const tx = pNext.x - pPrev.x;
+      const ty = pNext.y - pPrev.y;
+      const tLen = Math.hypot(tx, ty);
+      if (tLen < 1e-4) continue;
+      const inX = (-ty / tLen) * inwardSign;
+      const inY = (tx / tLen) * inwardSign;
+      const candX = pCurr.x + inX * seamBandOffsetCm;
+      const candY = pCurr.y + inY * seamBandOffsetCm;
+      if (!isPointInPolygon2D(candX, candY, discreteContour)) continue;
+
+      let ok = true;
+      for (let j = 0; j < boundaryCount; j++) {
+        const q0 = discreteContour[j];
+        const q1 = discreteContour[(j + 1) % boundaryCount];
+        if (pointToSegmentDistSq(candX, candY, q0.x, q0.y, q1.x, q1.y) < seamMinBoundarySq) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+      for (let j = boundaryCount; j < localPts.length; j++) {
+        const dxI = candX - localPts[j].x;
+        const dyI = candY - localPts[j].y;
+        if (dxI * dxI + dyI * dyI < seamMinInteriorSq) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        localPts.push({ x: candX, y: candY });
+      }
+    }
+
+    // 2b. Seed staggered equilateral interior lattice strictly inside contour with safe spacing
+    const isNarrowBand = bounds.height < hCm * 3.0;
+    const latticeH = isNarrowBand ? Math.min(hCm, Math.max(1.25, bounds.height * 0.44)) : hCm;
+    const minDistSq = (latticeH * 0.50) * (latticeH * 0.50);
+    const minExistingSq = (latticeH * 0.62) * (latticeH * 0.62);
+    const rowStep = latticeH * 0.8660254;
     let rowIdx = 0;
-    for (let y = bounds.minY + rowStep * 0.6; y <= bounds.maxY - rowStep * 0.4; y += rowStep) {
-      const xOffset = rowIdx % 2 === 1 ? hCm * 0.5 : 0;
+    for (let y = bounds.minY + rowStep * 0.55; y <= bounds.maxY - rowStep * 0.4; y += rowStep) {
+      const xOffset = rowIdx % 2 === 1 ? latticeH * 0.5 : 0;
       rowIdx++;
-      for (let x = bounds.minX + hCm * 0.5 + xOffset; x <= bounds.maxX - hCm * 0.4; x += hCm) {
-        if (!isPointInPolygon2D(x, y, contourPoly)) continue;
-        // Verify safe distance from every boundary segment
+      for (let x = bounds.minX + latticeH * 0.48 + xOffset; x <= bounds.maxX - latticeH * 0.4; x += latticeH) {
+        if (!isPointInPolygon2D(x, y, discreteContour)) continue;
         let tooClose = false;
         for (let b = 0; b < boundaryCount; b++) {
-          const p0 = localPts[b];
-          const p1 = localPts[(b + 1) % boundaryCount];
+          const p0 = discreteContour[b];
+          const p1 = discreteContour[(b + 1) % boundaryCount];
           if (pointToSegmentDistSq(x, y, p0.x, p0.y, p1.x, p1.y) < minDistSq) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (tooClose) continue;
+        for (let j = boundaryCount; j < localPts.length; j++) {
+          const dxI = x - localPts[j].x;
+          const dyI = y - localPts[j].y;
+          if (dxI * dxI + dyI * dyI < minExistingSq) {
             tooClose = true;
             break;
           }
@@ -1006,10 +1238,10 @@ export function compilePattern2DDocumentTo3DMesh(
       }
     }
 
-    // 3. Constrained-quality Bowyer-Watson Delaunay Triangulation clipped against the EXACT discrete boundary ring
-    //    (prevents curved-vs-chord mismatches from deleting concave neckline or armhole triangles!)
-    const discreteContour = localPts.slice(0, boundaryCount);
-    const localTris = triangulatePolygonDelaunay2D(localPts, discreteContour);
+    // 3. Constrained-quality Bowyer-Watson Delaunay Triangulation + 3-pass Laplacian interior relaxation!
+    //    Produces smooth, uniform, isotropic equilateral triangles with refined seam-side bands!
+    const rawTris = triangulatePolygonDelaunay2D(localPts, discreteContour);
+    const localTris = relaxInteriorVertices2D(localPts, boundaryCount, discreteContour, rawTris, 3);
     const localVCount = localPts.length;
 
     // 4. Wrap 2D piece onto Avatar 3D surface + emit exact 2D planar rest positions & UVs
@@ -1163,8 +1395,11 @@ export function compilePattern2DDocumentTo3DMesh(
             : 'shear';
 
       let stiffnessScale = 1.0;
+      let isStayTape = false;
+      const isWaistbandPiece =
+        piece.arrangementZone === 'waistband-front' || piece.arrangementZone === 'waistband-back';
 
-      // Apply Edge Finish elastic contraction & structural fold reinforcement on boundary edges!
+      // Apply Edge Finish elastic contraction, live-avatar waistband sizing, & structural fold reinforcement!
       if (edge.isBoundary) {
         const bKey = edge.a < edge.b ? `${edge.a}:${edge.b}` : `${edge.b}:${edge.a}`;
         const pieceEdgeIdx = localBoundaryEdgeIndex.get(bKey);
@@ -1172,39 +1407,63 @@ export function compilePattern2DDocumentTo3DMesh(
         if (fin) {
           if (fin.elasticEnabled && fin.elasticStrength > 0) {
             const ratio = Math.max(0.55, Math.min(1.0, fin.elasticRatioPct / 100));
-            restLen = Math.max(1e-4, restLen * ratio);
-            stiffnessScale = Math.max(stiffnessScale, 0.85 + (fin.elasticStrength / 100) * 1.65);
+            const tailorFit = fin.preset === 'waist-hip-elastic' ? liveWaistTailorScale : 1.0;
+            restLen = Math.max(1e-4, restLen * ratio * tailorFit);
+            stiffnessScale = Math.max(stiffnessScale, 1.4 + (fin.elasticStrength / 100) * 3.8);
+            if (fin.elasticStrength >= 75) {
+              isStayTape = true;
+            }
           }
           if (fin.foldEnabled && fin.foldStrength > 0) {
             // Double-folded hem/cuff adds tensile reinforcement along the hem line
-            stiffnessScale = Math.max(stiffnessScale, 1.0 + (fin.foldStrength / 100) * 0.9);
+            stiffnessScale = Math.max(stiffnessScale, 1.2 + (fin.foldStrength / 100) * 1.4);
           }
         }
+        if (isWaistbandPiece && absDx > absDy * 0.9) {
+          // Interfaced woven waistband resists circumferential stretch so a sewn skirt stays up naturally!
+          stiffnessScale = Math.max(stiffnessScale, 5.2);
+          isStayTape = true;
+        }
       } else {
+        // Interfaced horizontal weft inside waistband panels reinforces hoop integrity (zero fake pins!)
+        if (isWaistbandPiece && absDx > absDy * 0.7) {
+          restLen = Math.max(1e-4, restLen * liveWaistTailorScale * 0.88);
+          stiffnessScale = Math.max(stiffnessScale, 4.2);
+          isStayTape = true;
+        }
         // Gentle 1-ring transition easing & contact-grip spread into cuff/hem band interior!
         const finA = localBoundaryVertFinishes.get(edge.a);
         const finB = localBoundaryVertFinishes.get(edge.b);
         const adjFin = finA ?? finB;
         if (adjFin) {
           const bandM = Math.max(0.008, adjFin.foldWidthMm / 1000);
-          if (restLen <= bandM * 2.2) {
+          if (restLen <= bandM * 2.5) {
             if (finA && !finB) {
               pieceContactGrip[edge.b] = Math.max(
                 pieceContactGrip[edge.b],
-                1.0 + Math.max(0, Math.min(100, adjFin.contactGrip)) * 0.007
+                1.0 + Math.max(0, Math.min(100, adjFin.contactGrip)) * 0.011
               );
             } else if (finB && !finA) {
               pieceContactGrip[edge.a] = Math.max(
                 pieceContactGrip[edge.a],
-                1.0 + Math.max(0, Math.min(100, adjFin.contactGrip)) * 0.007
+                1.0 + Math.max(0, Math.min(100, adjFin.contactGrip)) * 0.011
               );
             }
             if (adjFin.elasticEnabled && adjFin.elasticRatioPct < 98 && adjFin.elasticStrength > 0) {
-              const easeRatio = 1.0 - (1.0 - adjFin.elasticRatioPct / 100) * 0.28;
+              const easeRatio = 1.0 - (1.0 - adjFin.elasticRatioPct / 100) * 0.38;
               restLen = Math.max(1e-4, restLen * easeRatio);
+              if (adjFin.preset === 'waist-hip-elastic') {
+                stiffnessScale = Math.max(stiffnessScale, 2.4);
+              }
             }
           }
         }
+      }
+
+      // Propagate full waistband contact grip across narrow waistband panels (interfaced skin contact)
+      if (isWaistbandPiece) {
+        pieceContactGrip[edge.a] = Math.max(pieceContactGrip[edge.a], 2.35);
+        pieceContactGrip[edge.b] = Math.max(pieceContactGrip[edge.b], 2.35);
       }
 
       const spIdx = allSprings.length;
@@ -1213,7 +1472,8 @@ export function compilePattern2DDocumentTo3DMesh(
         b: globalVertOffset + edge.b,
         restLength: restLen,
         kind,
-        stiffnessScale: stiffnessScale !== 1.0 ? stiffnessScale : undefined
+        stiffnessScale: stiffnessScale !== 1.0 ? stiffnessScale : undefined,
+        isStayTape: isStayTape || undefined
       });
       if (edge.isBoundary) {
         const ga = globalVertOffset + edge.a;
@@ -1315,18 +1575,36 @@ export function compilePattern2DDocumentTo3DMesh(
     const foldAngleDeg = Math.max(0, Math.min(360, seam.foldAngleDeg ?? typeSpec.defaultFoldAngleDeg));
     const foldStrength = Math.max(0, Math.min(100, seam.foldStrength ?? typeSpec.defaultFoldStrength));
     const gatherRatioPct = Math.max(60, Math.min(130, seam.gatherRatioPct ?? typeSpec.defaultGatherRatioPct));
+    const stayTape = Boolean(seam.stayTape);
+    const seamPress: Pattern2DSeamPress =
+      seam.seamPress ??
+      (seam.seamType === 'turned' || seam.seamType === 'piped-welted' || seam.seamType === 'french'
+        ? 'ridge'
+        : seam.seamType === 'flat-felled'
+          ? 'open'
+          : 'flat');
+    const puckering = Math.max(0, Math.min(100, seam.puckering ?? 0));
 
-    // Apply elastic-gather / custom gather ratio directly to the boundary springs along both sewn edges!
-    if (Math.abs(gatherRatioPct - 100) >= 1) {
+    // Apply elastic-gather, CLO3D Stay Tape stabilization, and physical seam puckering along both sewn edges!
+    const needChainUpdate = Math.abs(gatherRatioPct - 100) >= 1 || stayTape || puckering >= 2;
+    if (needChainUpdate) {
       const gScale = gatherRatioPct / 100;
+      const puckerFactor = puckering >= 2 ? 1 - (puckering / 100) * 0.065 : 1.0;
       const scaleChain = (chain: readonly PieceBoundaryRecord[]) => {
         for (let r = 0; r + 1 < chain.length; r++) {
           const u = chain[r].globalVertexIndex;
           const v = chain[r + 1].globalVertexIndex;
           const sIdx = globalBoundarySpringIndex.get(u < v ? `${u}:${v}` : `${v}:${u}`);
           if (sIdx !== undefined) {
-            allSprings[sIdx].restLength = Math.max(1e-4, allSprings[sIdx].restLength * gScale);
-            allSprings[sIdx].stiffnessScale = Math.max(allSprings[sIdx].stiffnessScale ?? 1.0, 1.35);
+            const altPucker = puckering >= 2 ? (r % 2 === 0 ? puckerFactor : 1 - (puckering / 100) * 0.025) : 1.0;
+            allSprings[sIdx].restLength = Math.max(1e-4, allSprings[sIdx].restLength * gScale * altPucker);
+            if (Math.abs(gatherRatioPct - 100) >= 1) {
+              allSprings[sIdx].stiffnessScale = Math.max(allSprings[sIdx].stiffnessScale ?? 1.0, 1.45);
+            }
+            if (stayTape) {
+              allSprings[sIdx].stiffnessScale = Math.max(allSprings[sIdx].stiffnessScale ?? 1.0, 5.2);
+              allSprings[sIdx].isStayTape = true;
+            }
           }
         }
       };
@@ -1335,8 +1613,8 @@ export function compilePattern2DDocumentTo3DMesh(
     }
 
     // Compute arc-length gather ratio (e.g. 1.5x when gathering a wider ruffle onto a waistband)
-    const pieceA = doc.pieces.find(p => p.id === seam.a.pieceId);
-    const pieceB = doc.pieces.find(p => p.id === seam.b.pieceId);
+    const pieceA = pieceById.get(seam.a.pieceId);
+    const pieceB = pieceById.get(seam.b.pieceId);
     const lenA = pieceA
       ? computeEdgeArcLengthCm(pieceA, seam.a.edgeIndex, seam.a.tStart, seam.a.tEnd)
       : 1;
@@ -1375,16 +1653,28 @@ export function compilePattern2DDocumentTo3DMesh(
         stiffnessMult: typeSpec.stiffnessMult,
         foldAngleDeg,
         foldStrength,
-        gatherRatioPct
+        gatherRatioPct,
+        stayTape,
+        seamPress,
+        puckering
       });
       sewingThreadEdgeList.push(vA, vB);
     }
 
-    // Cross-seam dihedral fold hinge for Turned / Flat-Felled / French / Piped seams!
-    if (foldStrength > 5 && strength > 15 && pairedSeq.length >= 2) {
-      const devDeg = 180 - foldAngleDeg;
-      const targetAngleRad = ((devDeg * Math.PI) / 180) * 0.5;
-      const seamFoldStiff = 0.65 + (foldStrength / 100) * 2.2 * typeSpec.stiffnessMult;
+    // Cross-seam dihedral fold hinge for Turned / Flat-Felled / French / Piped seams & Seam Puckering!
+    const effectiveFoldStrength =
+      seamPress === 'ridge'
+        ? Math.max(foldStrength, 52)
+        : seamPress === 'open'
+          ? Math.max(foldStrength, 28)
+          : foldStrength;
+    if ((effectiveFoldStrength > 5 || puckering >= 10) && strength > 15 && pairedSeq.length >= 2) {
+      const pressAngleDeg =
+        seamPress === 'ridge' && foldAngleDeg > 165 ? 148 : foldAngleDeg;
+      const devDeg = 180 - pressAngleDeg;
+      const baseAngleRad = ((devDeg * Math.PI) / 180) * 0.5;
+      const puckerAmpRad = (puckering / 100) * 0.24;
+      const seamFoldStiff = 0.65 + (Math.max(effectiveFoldStrength, puckering * 0.6) / 100) * 2.2 * typeSpec.stiffnessMult;
       for (let k = 0; k + 1 < pairedSeq.length; k++) {
         const a0 = pairedSeq[k].vA;
         const a1 = pairedSeq[k + 1].vA;
@@ -1394,13 +1684,14 @@ export function compilePattern2DDocumentTo3DMesh(
         const oppA = globalBoundaryOppositeVert.get(a0 < a1 ? `${a0}:${a1}` : `${a1}:${a0}`);
         const oppB = globalBoundaryOppositeVert.get(b0 < b1 ? `${b0}:${b1}` : `${b1}:${b0}`);
         if (oppA !== undefined && oppB !== undefined && oppA !== oppB) {
+          const puckerRipple = puckerAmpRad > 0 ? (k % 2 === 0 ? puckerAmpRad : -puckerAmpRad) : 0;
           allDihedrals.push({
             p1: a0,
             p2: a1,
             p3: oppA,
             p4: oppB,
             orientation: 'weft',
-            restAngleRad: targetAngleRad,
+            restAngleRad: baseAngleRad + puckerRipple,
             stiffnessScale: seamFoldStiff
           });
         }

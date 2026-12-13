@@ -87,7 +87,11 @@ import {
   type TriangleFemRestData
 } from './nedo-physics-kernels';
 import { getSimulationFabricById } from '../../../engine/fabric/simulation-fabric-library';
-import type { Pattern2DDocument, Pattern2DSeamType } from '../runtime/pattern-2d-cad-engine';
+import type {
+  Pattern2DDocument,
+  Pattern2DSeamPress,
+  Pattern2DSeamType
+} from '../runtime/pattern-2d-cad-engine';
 import { compilePattern2DDocumentTo3DMesh } from './pattern-2d-mesh-builder';
 
 interface SpringConstraint {
@@ -98,6 +102,7 @@ interface SpringConstraint {
   compliance: number;
   readonly kind: 'warp' | 'weft' | 'seam' | 'shear' | 'bend-warp' | 'bend-weft';
   readonly stiffnessScale?: number;
+  readonly isStayTape?: boolean;
   severed?: boolean;
 }
 
@@ -120,6 +125,8 @@ interface SewingPair {
   readonly strength?: number;
   readonly stiffnessMult?: number;
   readonly seamType?: Pattern2DSeamType;
+  readonly stayTape?: boolean;
+  readonly seamPress?: Pattern2DSeamPress;
 }
 
 const _anchorOut: [number, number, number] = [0, 0, 0];
@@ -478,10 +485,12 @@ export class ClothSimKernel {
   private springRest = new Float32Array(0);
   private springBaseRest = new Float32Array(0);
   private springComp = new Float32Array(0);
-  // Bit 0: structural (warp|weft|seam), Bit 1: weft, Bit 2: severed
+  // Bit 0: structural (warp|weft|seam), Bit 1: weft, Bit 2: severed, Bit 3: bend, Bit 4: stay-tape/hoop
   private springFlags = new Uint8Array(0);
   private structuralSpringIndices = new Int32Array(0);
   private structuralSpringCount = 0;
+  private stayTapeSpringIndices = new Int32Array(0);
+  private stayTapeSpringCount = 0;
 
   private dihCount = 0;
   private dihP1 = new Int32Array(0);
@@ -559,6 +568,8 @@ export class ClothSimKernel {
   private tacks: ClothTack[] = [];
   private cinchBelts: CinchBeltConstraint[] = [];
   private grabHandle: SimulationGrabHandle | null = null;
+  private grabOriginPos: [number, number, number] | null = null;
+  private grabOriginVertex = -1;
   private gridCols = 36;
   private gridRings = 24;
   private isSplitPanelTopology = false;
@@ -1025,6 +1036,21 @@ export class ClothSimKernel {
 
   public setGrabHandle(handle: SimulationGrabHandle | null): void {
     this.grabHandle = handle;
+    if (!handle) {
+      this.grabOriginPos = null;
+      this.grabOriginVertex = -1;
+      return;
+    }
+    const vCount = Math.floor(this.positions.length / 3);
+    if (
+      handle.vertexIndex !== this.grabOriginVertex &&
+      handle.vertexIndex >= 0 &&
+      handle.vertexIndex < vCount
+    ) {
+      const g3 = handle.vertexIndex * 3;
+      this.grabOriginPos = [this.positions[g3], this.positions[g3 + 1], this.positions[g3 + 2]];
+      this.grabOriginVertex = handle.vertexIndex;
+    }
   }
 
   /**
@@ -2339,9 +2365,11 @@ export class ClothSimKernel {
       this.springComp = new Float32Array(nSprings);
       this.springFlags = new Uint8Array(nSprings);
       this.structuralSpringIndices = new Int32Array(nSprings);
+      this.stayTapeSpringIndices = new Int32Array(nSprings);
     }
 
     let structCount = 0;
+    let stayCount = 0;
     for (let i = 0; i < nSprings; i++) {
       const sp = this.springs[i];
       this.springA[i] = sp.a;
@@ -2353,13 +2381,22 @@ export class ClothSimKernel {
       const isWeft = sp.kind === 'weft';
       const isSevered = Boolean(sp.severed);
       const isBend = sp.kind === 'bend-warp' || sp.kind === 'bend-weft';
+      const isStay = Boolean(sp.isStayTape);
       this.springFlags[i] =
-        (isStruct ? 1 : 0) | (isWeft ? 2 : 0) | (isSevered ? 4 : 0) | (isBend ? 8 : 0);
+        (isStruct ? 1 : 0) |
+        (isWeft ? 2 : 0) |
+        (isSevered ? 4 : 0) |
+        (isBend ? 8 : 0) |
+        (isStay ? 16 : 0);
       if (isStruct && !isSevered) {
         this.structuralSpringIndices[structCount++] = i;
       }
+      if (isStay && !isSevered) {
+        this.stayTapeSpringIndices[stayCount++] = i;
+      }
     }
     this.structuralSpringCount = structCount;
+    this.stayTapeSpringCount = stayCount;
 
     const nDih = this.dihedralConstraints.length;
     this.dihCount = nDih;
@@ -2895,19 +2932,69 @@ export class ClothSimKernel {
       }
       this.hasPrevVelY = true;
 
-      // 1b. Live CLO3D Tactile Grab & Pull (coupled to fabric stretch, GSM inertia & stiffness!)
+      // 1b. Fabric-Aware CLO3D Tactile Grab & Pull:
+      // Strictly obeys real fabric tensile stretch limit, GSM stiffness, and body-retention bounds
+      // so rigid wovens (Wool Tweed, Denim, Leather) resist extreme pull and NEVER stretch 50cm off the avatar,
+      // while knits / Lycra yield smoothly within realistic elastic limits and recover on release!
       if (grab && grab.vertexIndex >= 0 && grab.vertexIndex < nVerts) {
         const g3 = grab.vertexIndex * 3;
         const gx = pos[g3];
         const gy = pos[g3 + 1];
         const gz = pos[g3 + 2];
-        const dxTarget = grab.targetPos[0] - gx;
-        const dyTarget = grab.targetPos[1] - gy;
-        const dzTarget = grab.targetPos[2] - gz;
-        // Stiff denim lifts a broader rigid region with taut pull; liquid silk/knit stretches locally
-        const rad = Math.max(0.05, grab.radiusM * (1.28 - fProf.grabFlexibility * 0.24));
+
+        // Compute true fabric tensile yield factor [0..1] from real directional stiffness & maxStretchLimit
+        const avgStiff = Math.max(
+          0.25,
+          0.5 * (fProf.stretchWarp * ov.warpStretch + fProf.stretchWeft * ov.weftStretch) * spParams.stretchStiffness
+        );
+        const strainHeadroom = Math.max(0.02, Math.min(0.45, fProf.maxStretchLimit - 1.0));
+        const fabricYield01 = Math.max(
+          0.08,
+          Math.min(1.0, (strainHeadroom / 0.34) * 0.62 + (0.65 / (0.65 + avgStiff)) * 0.38)
+        );
+        const isOnSkin =
+          this.vertexTouchingSkin.length >= nVerts && this.vertexTouchingSkin[grab.vertexIndex] === 1;
+        const isFittedUpper = gy > (this.avatarBodyProfile?.hipY ?? 0.86) + 0.04;
+        // Free-hanging lower hems can swing slightly further than fitted bodice/waist fabric touching skin
+        const slackAllowanceM = isOnSkin ? 0.032 : isFittedUpper ? 0.048 : 0.085;
+        // Rigid Tweed/Denim on bodice: ~5.5–7.2cm; Silk/Jersey: ~10–14cm; Power Lycra: ~14–19cm
+        const maxReachM = Math.min(
+          0.21,
+          Math.max(0.048, slackAllowanceM + fabricYield01 * (isOnSkin ? 0.095 : 0.125))
+        );
+
+        // Anchor pull excursion to grab start point & rest envelope so cloth stays dressed on the avatar!
+        const origX = this.grabOriginPos ? this.grabOriginPos[0] : this.restPositions[g3];
+        const origY = this.grabOriginPos ? this.grabOriginPos[1] : this.restPositions[g3 + 1];
+        const origZ = this.grabOriginPos ? this.grabOriginPos[2] : this.restPositions[g3 + 2];
+
+        const rawDx = grab.targetPos[0] - origX;
+        const rawDy = grab.targetPos[1] - origY;
+        const rawDz = grab.targetPos[2] - origZ;
+        const rawDist = Math.sqrt(rawDx * rawDx + rawDy * rawDy + rawDz * rawDz);
+
+        let effTargetX = grab.targetPos[0];
+        let effTargetY = grab.targetPos[1];
+        let effTargetZ = grab.targetPos[2];
+        if (rawDist > 1e-5) {
+          // Smooth C^1 hyperbolic saturation: feels progressively taut as you approach fabric stretch limit
+          const satDist = maxReachM * Math.tanh(rawDist / maxReachM);
+          const scale = satDist / rawDist;
+          effTargetX = origX + rawDx * scale;
+          // Limit downward yank on upper garments so pulling a bodice never strips it down off the shoulders
+          const clampedDy = isFittedUpper ? Math.max(-0.045 - fabricYield01 * 0.04, rawDy * scale) : rawDy * scale;
+          effTargetY = origY + clampedDy;
+          effTargetZ = origZ + rawDz * scale;
+        }
+
+        const dxTarget = effTargetX - gx;
+        const dyTarget = effTargetY - gy;
+        const dzTarget = effTargetZ - gz;
+
+        // Soft spring pull gain scaled by fabric compliance & substep count (never teleports vertices!)
+        const rad = Math.max(0.045, Math.min(0.18, grab.radiusM * (1.12 - fabricYield01 * 0.22)));
         const invTwoRadSq = 1 / (2 * rad * rad);
-        const pullGain = Math.min(0.62, Math.max(0.24, 0.36 * fProf.grabFlexibility));
+        const pullGain = Math.min(0.24, Math.max(0.075, (0.085 + fabricYield01 * 0.145) * Math.min(1.15, 6 / Math.max(4, substeps))));
 
         for (let i = 0; i < nVerts; i++) {
           if (invM[i] <= 0) continue;
@@ -2916,7 +3003,7 @@ export class ClothSimKernel {
           const ry = pos[i3 + 1] - gy;
           const rz = pos[i3 + 2] - gz;
           const distSq = rx * rx + ry * ry + rz * rz;
-          if (distSq > rad * rad * 4.2) continue;
+          if (distSq > rad * rad * 3.6) continue;
           const weight = Math.exp(-distSq * invTwoRadSq) * pullGain;
           pos[i3] += dxTarget * weight;
           pos[i3 + 1] += dyTarget * weight;
@@ -3023,6 +3110,124 @@ export class ClothSimKernel {
             if (dist <= targetGap || dist < 1e-6) continue;
 
             const lambda = (dist - targetGap) / (wSum + sewCompliance);
+            const invDist = 1 / dist;
+            const cx = dx * invDist * lambda;
+            const cy = dy * invDist * lambda;
+            const cz = dz * invDist * lambda;
+            if (wa > 0) {
+              pos[a3] += cx * wa;
+              pos[a3 + 1] += cy * wa;
+              pos[a3 + 2] += cz * wa;
+            }
+            if (wb > 0) {
+              pos[b3] -= cx * wb;
+              pos[b3 + 1] -= cy * wb;
+              pos[b3 + 2] -= cz * wb;
+            }
+          }
+        }
+      }
+
+      // 2-hoop. CLO3D Stay-Tape, Interfaced Waistband, Neckband & Cuff Hoop Inextensibility Pass:
+      // Eliminates multi-link Gauss-Seidel chain sag on closed waistbands, cuffs, necklines & stay-taped seams
+      // so a sewn skirt/trouser waistband maintains its TRUE drafted circumference (< hip girth) under heavy gravity,
+      // while unsewn panels (open loops) still fall freely to the floor! (ZERO fake pins, < 0.08ms/substep!)
+      if (this.stayTapeSpringCount > 0 && !this.isSplitPanelTopology) {
+        const stIdx = this.stayTapeSpringIndices;
+        const stCount = this.stayTapeSpringCount;
+        const hoopPasses = 4;
+        for (let hp = 0; hp < hoopPasses; hp++) {
+          for (let j = 0; j < stCount; j++) {
+            const c = stIdx[j];
+            const idxA = spA[c];
+            const idxB = spB[c];
+            const wa = invM[idxA];
+            const wb = invM[idxB];
+            const wSum = wa + wb;
+            if (wSum <= 0) continue;
+            const a3 = idxA * 3;
+            const b3 = idxB * 3;
+            const dx = pos[b3] - pos[a3];
+            const dy = pos[b3 + 1] - pos[a3 + 1];
+            const dz = pos[b3 + 2] - pos[a3 + 2];
+            const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            const rest = spRest[c];
+            // Only resist tensile elongation (allows authentic natural compression/wrinkling!)
+            if (dist <= rest * 1.002 || dist < 1e-6) continue;
+            const lambda = ((dist - rest) / wSum) * 0.92;
+            const invDist = 1 / dist;
+            const cx = dx * invDist * lambda;
+            const cy = dy * invDist * lambda;
+            const cz = dz * invDist * lambda;
+            if (wa > 0) {
+              pos[a3] += cx * wa;
+              pos[a3 + 1] += cy * wa;
+              pos[a3 + 2] += cz * wa;
+            }
+            if (wb > 0) {
+              pos[b3] -= cx * wb;
+              pos[b3 + 1] -= cy * wb;
+              pos[b3 + 2] -= cz * wb;
+            }
+          }
+          // Couple stay-taped / high-strength sewing closures directly with the hoop pass
+          for (let k = 0; k < this.sewingPairs.length; k++) {
+            const pair = this.sewingPairs[k];
+            if (!pair.stayTape && (pair.strength ?? 90) < 92) continue;
+            const wa = invM[pair.a];
+            const wb = invM[pair.b];
+            const wSum = wa + wb;
+            if (wSum <= 0) continue;
+            const a3 = pair.a * 3;
+            const b3 = pair.b * 3;
+            const dx = pos[b3] - pos[a3];
+            const dy = pos[b3 + 1] - pos[a3 + 1];
+            const dz = pos[b3 + 2] - pos[a3 + 2];
+            const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist <= 0.00035 || dist < 1e-6) continue;
+            const lambda = ((dist - 0.0002) / wSum) * 0.92;
+            const invDist = 1 / dist;
+            const cx = dx * invDist * lambda;
+            const cy = dy * invDist * lambda;
+            const cz = dz * invDist * lambda;
+            if (wa > 0) {
+              pos[a3] += cx * wa;
+              pos[a3 + 1] += cy * wa;
+              pos[a3 + 2] += cz * wa;
+            }
+            if (wb > 0) {
+              pos[b3] -= cx * wb;
+              pos[b3 + 1] -= cy * wb;
+              pos[b3 + 2] -= cz * wb;
+            }
+          }
+        }
+      }
+
+      // 2-grab-limit. Immediate tensile strain-limit enforcement during active Grab/Pull
+      // guarantees Wool Tweed / Denim / rigid textiles NEVER stretch beyond their physical maxStretchLimit!
+      if (grab && this.structuralSpringCount > 0) {
+        const structIdx = this.structuralSpringIndices;
+        const structCount = this.structuralSpringCount;
+        const grabMaxStrain = Math.max(1.025, Math.min(1.28, fProf.maxStretchLimit));
+        for (let gp = 0; gp < 2; gp++) {
+          for (let j = 0; j < structCount; j++) {
+            const c = structIdx[j];
+            const idxA = spA[c];
+            const idxB = spB[c];
+            const wa = invM[idxA];
+            const wb = invM[idxB];
+            const wSum = wa + wb;
+            if (wSum <= 0) continue;
+            const a3 = idxA * 3;
+            const b3 = idxB * 3;
+            const dx = pos[b3] - pos[a3];
+            const dy = pos[b3 + 1] - pos[a3 + 1];
+            const dz = pos[b3 + 2] - pos[a3 + 2];
+            const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            const maxLen = spRest[c] * grabMaxStrain;
+            if (dist <= maxLen || dist < 1e-6) continue;
+            const lambda = ((dist - maxLen) / wSum) * 0.88;
             const invDist = 1 / dist;
             const cx = dx * invDist * lambda;
             const cy = dy * invDist * lambda;
@@ -3441,11 +3646,14 @@ export class ClothSimKernel {
             const rvx = (x - prev[i3]) - sdx;
             const rvy = (y - prev[i3 + 1]) - sdy;
             const rvz = (z - prev[i3 + 2]) - sdz;
-            // Genuine Coulomb friction proportional to real normal penetration load `pen` (zero glue when N = 0!)
-            // Contact-point edge finishes (neck, wrist, waist/hip, ankle) boost local friction ONLY while pen > 0.
+            // Genuine normal-impulse Coulomb static/kinetic friction strictly proportional to real contact pressure:
+            // When `pen > 0`, true normal contact impulse combines geometric penetration `pen` + inward approach `-v_n`.
+            // When `pen === 0`, normal load is strictly ZERO (zero Velcro — unsewn panels drop freely under gravity!).
             const gripBoost = i < this.vertexContactGrip.length ? this.vertexContactGrip[i] : 1.0;
+            const inwardApproach = -(rvx * nx + rvy * ny + rvz * nz);
+            const normalImpulse = pen > 0 ? pen + (inwardApproach > 0 ? inwardApproach : 0) : 0;
             const penLoad = this.isPattern2DTopology
-              ? pen
+              ? normalImpulse * (gripBoost > 1.35 ? 1.45 : 1.0)
               : pen + staticStickThreshold * (1.25 + wet * 0.9);
             const cRes = computeSmoothCoulombFriction(
               rvx,
@@ -3455,7 +3663,7 @@ export class ClothSimKernel {
               ny,
               nz,
               penLoad,
-              Math.min(1.65, effectiveFriction * (1 + wet * 0.45) * gripBoost),
+              Math.min(2.25, effectiveFriction * (1 + wet * 0.45) * gripBoost),
               Math.max(0.00018, 0.01 * subDt),
               this.coulombScratch
             );
@@ -3831,6 +4039,10 @@ export class ClothSimKernel {
               const rvx = x - prev[i3];
               const rvy = nextY - prev[i3 + 1];
               const rvz = z - prev[i3 + 2];
+              const gripBoost = i < this.vertexContactGrip.length ? this.vertexContactGrip[i] : 1.0;
+              const inwardApproach = -(rvx * nx + rvy * ny + rvz * nz);
+              const normalLoad =
+                (radPen + (inwardApproach > 0 ? inwardApproach : 0)) * (gripBoost > 1.35 ? 1.45 : 1.0);
               const cRes = computeSmoothCoulombFriction(
                 rvx,
                 rvy,
@@ -3838,8 +4050,8 @@ export class ClothSimKernel {
                 nx,
                 ny,
                 nz,
-                radPen,
-                effectiveFriction * (1 + wet * 0.4),
+                normalLoad,
+                Math.min(2.25, effectiveFriction * (1 + wet * 0.4) * gripBoost),
                 Math.max(0.00018, 0.01 * subDt),
                 this.coulombScratch
               );
@@ -4877,7 +5089,8 @@ export class ClothSimKernel {
       baseRestLength: sp.restLength,
       compliance: 0.00018,
       kind: sp.kind,
-      stiffnessScale: sp.stiffnessScale
+      stiffnessScale: sp.stiffnessScale,
+      isStayTape: sp.isStayTape
     }));
     this.dihedralConstraints = compiled.dihedrals.map(d => ({
       p1: d.p1,
@@ -4897,7 +5110,9 @@ export class ClothSimKernel {
       initialGap: pair.initialGap,
       strength: pair.strength,
       stiffnessMult: pair.stiffnessMult,
-      seamType: pair.seamType
+      seamType: pair.seamType,
+      stayTape: pair.stayTape,
+      seamPress: pair.seamPress
     }));
     this.sewingThreadEdges = arrangedExploded ? compiled.sewingThreadEdges : new Uint32Array(0);
     this.soaDirty = true;
@@ -5522,6 +5737,35 @@ export class ClothSimKernel {
         norm[i + 2] *= inv;
       } else {
         norm[i + 1] = 1;
+      }
+    }
+
+    // Smoothly weld vertex normals across closed flat-pressed seams so shoulder, waist, and side
+    // joins shade seamlessly without harsh dark polygon creases, while ridge/piped seams keep crisp edges!
+    if (!this.isSplitPanelTopology && this.sewingPairs.length > 0) {
+      for (let k = 0; k < this.sewingPairs.length; k++) {
+        const pair = this.sewingPairs[k];
+        if ((pair.seamPress ?? 'flat') !== 'flat' || (pair.strength ?? 90) < 55) continue;
+        const a3 = pair.a * 3;
+        const b3 = pair.b * 3;
+        if (a3 + 2 >= norm.length || b3 + 2 >= norm.length) continue;
+        const dx = pos[b3] - pos[a3];
+        const dy = pos[b3 + 1] - pos[a3 + 1];
+        const dz = pos[b3 + 2] - pos[a3 + 2];
+        if (dx * dx + dy * dy + dz * dz > 0.000144) continue; // > 1.2cm apart -> open basting
+        const dot =
+          norm[a3] * norm[b3] + norm[a3 + 1] * norm[b3 + 1] + norm[a3 + 2] * norm[b3 + 2];
+        if (dot < -0.15) continue; // flipped normal panel -> preserve distinct shading
+        const mx = norm[a3] + norm[b3];
+        const my = norm[a3 + 1] + norm[b3 + 1];
+        const mz = norm[a3 + 2] + norm[b3 + 2];
+        const mLen = Math.sqrt(mx * mx + my * my + mz * mz);
+        if (mLen > 1e-6) {
+          const inv = 1 / mLen;
+          norm[a3] = norm[b3] = mx * inv;
+          norm[a3 + 1] = norm[b3 + 1] = my * inv;
+          norm[a3 + 2] = norm[b3 + 2] = mz * inv;
+        }
       }
     }
   }

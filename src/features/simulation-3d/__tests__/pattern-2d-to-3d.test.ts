@@ -19,11 +19,13 @@ import {
   type SimulationConfig
 } from '../ports/simulation-ports';
 import {
+  ANATOMICAL_BAND_SPECS,
   EDGE_FINISH_PRESETS,
   SEAM_TYPE_SPECS,
   addPattern2DSewingLine,
   applyPattern2DEdgeFinishPreset,
   autoApplyContactEdgeFinishes,
+  autoApplyStayTapeToStructuralSeams,
   buildTailored2DPatternDocument,
   clearAllPattern2DSewingLines,
   computeEdgeArcLengthCm,
@@ -41,11 +43,13 @@ import {
   hitTestPattern2DSewing,
   hitTestPattern2DVertex,
   insertVertexOnPattern2DEdge,
+  inspectAnatomicalContactBands,
   movePattern2DEdge,
   movePattern2DPieceOnBoard,
   movePattern2DVertex,
   setPattern2DEdgeCurveControl,
   updateAllPattern2DSewingStrength,
+  updateAnatomicalContactBand,
   updatePattern2DSewingLine
 } from '../runtime/pattern-2d-cad-engine';
 import {
@@ -827,6 +831,284 @@ test('Edge folding, elastic cuffs/bands, and Auto-Bind hold contact zones via ph
   const stiffDihedrals = cuffMesh.dihedrals.filter(d => (d.stiffnessScale ?? 1) > 1.2);
   assert.ok(stiffDihedrals.length > 0, 'Folded edge finish should reinforce adjacent dihedral creases');
 });
+
+test('Real-world skirt waist hold stays securely on hips with ZERO fake pins, while unsewn skirt drops freely', () => {
+  const skirtDoc = buildTailored2DPatternDocument(
+    'midi-skirt',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const woolTweed =
+    EXTENDED_SIMULATION_FABRICS.find(f => /tweed|wool/i.test(f.id)) ?? ENHANCED_PRESET_FABRICS[0];
+
+  const makeConfig = (doc: typeof skirtDoc): SimulationConfig => ({
+    ...makeBaseSimConfig(doc, false),
+    fabric: woolTweed,
+    particleDistanceMm: 12,
+    construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'midi-skirt' }
+  });
+
+  // 1. Sewn Midi Skirt — ZERO fake pins (all invMass === 1.0)
+  const compiledSewn = compilePattern2DDocumentTo3DMesh(skirtDoc, null, SAMPLE_MEASUREMENTS, 12, false);
+  for (let i = 0; i < compiledSewn.vertexCount; i++) {
+    assert.equal(compiledSewn.baseInvMass[i], 1.0, `Skirt vertex ${i} must have invMass=1.0`);
+  }
+  assert.ok(
+    compiledSewn.springs.some(sp => sp.isStayTape),
+    'Skirt waistband should compile inextensible stay-tape hoop springs'
+  );
+
+  const kernelSewn = new ClothSimKernel();
+  let frameSewn = kernelSewn.initialize(makeConfig(skirtDoc), []);
+  // Measure initial average waistband Y across waistband pieces
+  const wbIndices: number[] = [];
+  for (let pIdx = 0; pIdx < compiledSewn.panels.length; pIdx++) {
+    const r = compiledSewn.panels[pIdx];
+    if (/waistband|wb/i.test(r.name)) {
+      for (let v = r.vertexStart; v < r.vertexStart + r.vertexCount; v++) {
+        wbIndices.push(v);
+      }
+    }
+  }
+  assert.ok(wbIndices.length >= 16, 'Expected waistband vertices on midi-skirt');
+
+  const initWaistY =
+    wbIndices.reduce((acc, idx) => acc + frameSewn.positions[idx * 3 + 1], 0) / wbIndices.length;
+
+  for (let step = 0; step < 120; step++) {
+    frameSewn = kernelSewn.step(1, 1 / 60) ?? frameSewn;
+  }
+  const finalWaistY =
+    wbIndices.reduce((acc, idx) => acc + frameSewn.positions[idx * 3 + 1], 0) / wbIndices.length;
+  const waistDropM = initWaistY - finalWaistY;
+
+  assert.ok(
+    waistDropM < 0.065,
+    `Sewn heavy wool skirt waistband must stay up on waist/hips via hoop tension + friction (dropped ${(waistDropM * 100).toFixed(2)} cm)`
+  );
+
+  // 2. Unsewn Midi Skirt — deleting all sewing lines MUST let panels drop freely under gravity
+  const unsewnDoc = clearAllPattern2DSewingLines(skirtDoc);
+  const kernelUnsewn = new ClothSimKernel();
+  let frameUnsewn = kernelUnsewn.initialize(makeConfig(unsewnDoc), []);
+  const initUnsewnY = frameUnsewn.positions[1];
+  for (let step = 0; step < 100; step++) {
+    frameUnsewn = kernelUnsewn.step(1, 1 / 60) ?? frameUnsewn;
+  }
+  const dropUnsewnM = initUnsewnY - frameUnsewn.positions[1];
+  assert.ok(
+    dropUnsewnM > 0.25,
+    `Unsewn skirt panel must fall freely under gravity (dropped ${(dropUnsewnM * 100).toFixed(1)} cm)`
+  );
+});
+
+test('Seam-matched isotropic meshing produces crisp 12mm polygon count and flush closed dress shoulders', () => {
+  const dressDoc = buildTailored2DPatternDocument(
+    'atelier-dress',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const compiled = compilePattern2DDocumentTo3DMesh(dressDoc, null, SAMPLE_MEASUREMENTS, 12, false);
+
+  assert.ok(
+    compiled.vertexCount >= 1700,
+    `Expected high-fidelity 12mm dress mesh (>=1700 verts), got ${compiled.vertexCount}`
+  );
+  assert.ok(
+    compiled.sewingPairs.some(p => p.stayTape && p.seamPress === 'flat'),
+    'Expected dress shoulder & waist seams to compile with stayTape + flat seamPress'
+  );
+
+  const kernel = new ClothSimKernel();
+  let frame = kernel.initialize(
+    {
+      ...makeBaseSimConfig(dressDoc, false),
+      particleDistanceMm: 12,
+      construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'atelier-dress' }
+    },
+    []
+  );
+
+  for (let step = 0; step < 90; step++) {
+    frame = kernel.step(1, 1 / 60) ?? frame;
+  }
+
+  // Verify shoulder sewing pairs are closed tightly (< 5mm mean gap)
+  const shoulderPairs = compiled.sewingPairs.filter(
+    p => p.sewingId === 'sew-bd-sh-l' || p.sewingId === 'sew-bd-sh-r'
+  );
+  assert.ok(shoulderPairs.length >= 6, `Expected fine matched shoulder seam pairs, got ${shoulderPairs.length}`);
+  let sumGap = 0;
+  for (const p of shoulderPairs) {
+    const dx = frame.positions[p.b * 3] - frame.positions[p.a * 3];
+    const dy = frame.positions[p.b * 3 + 1] - frame.positions[p.a * 3 + 1];
+    const dz = frame.positions[p.b * 3 + 2] - frame.positions[p.a * 3 + 2];
+    sumGap += Math.hypot(dx, dy, dz);
+  }
+  const meanShoulderGap = sumGap / shoulderPairs.length;
+  assert.ok(
+    meanShoulderGap < 0.005,
+    `Expected closed shoulder seams (< 5mm mean gap), got ${(meanShoulderGap * 1000).toFixed(2)} mm`
+  );
+});
+
+test('Fabric-aware Grab/Pull keeps fitted Wool Tweed anchored on the avatar while Power Lycra yields measurably more', () => {
+  const dressDoc = buildTailored2DPatternDocument(
+    'atelier-dress',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const tweed =
+    EXTENDED_SIMULATION_FABRICS.find(f => /tweed|wool/i.test(f.id)) ?? ENHANCED_PRESET_FABRICS[0];
+  const lycra = getSimulationFabricById('power-lycra') ?? ENHANCED_PRESET_FABRICS[0];
+
+  const runGrabTest = (fabric: typeof tweed) => {
+    const kernel = new ClothSimKernel();
+    let frame = kernel.initialize(
+      {
+        ...makeBaseSimConfig(dressDoc, false),
+        fabric,
+        particleDistanceMm: 20,
+        construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'atelier-dress' }
+      },
+      []
+    );
+    for (let i = 0; i < 45; i++) frame = kernel.step(1, 1 / 60) ?? frame;
+
+    // Pick a front bodice chest vertex (high Y, positive Z, near center X)
+    let targetV = 0;
+    let bestScore = -Infinity;
+    const nVerts = frame.positions.length / 3;
+    for (let i = 0; i < nVerts; i++) {
+      const x = frame.positions[i * 3];
+      const y = frame.positions[i * 3 + 1];
+      const z = frame.positions[i * 3 + 2];
+      if (y > 1.24 && y < 1.36 && z > 0.05) {
+        const score = z - Math.abs(x) * 2;
+        if (score > bestScore) {
+          bestScore = score;
+          targetV = i;
+        }
+      }
+    }
+    const ox = frame.positions[targetV * 3];
+    const oy = frame.positions[targetV * 3 + 1];
+    const oz = frame.positions[targetV * 3 + 2];
+
+    // Pull aggressively 55cm sideways + 15cm down — rigid wool MUST stay realistically bounded!
+    kernel.setGrabHandle({
+      vertexIndex: targetV,
+      targetPos: [ox + 0.55, oy - 0.15, oz + 0.12],
+      radiusM: 0.11
+    });
+    for (let i = 0; i < 45; i++) frame = kernel.step(1, 1 / 60) ?? frame;
+
+    const dx = frame.positions[targetV * 3] - ox;
+    const dy = frame.positions[targetV * 3 + 1] - oy;
+    const dz = frame.positions[targetV * 3 + 2] - oz;
+    return Math.hypot(dx, dy, dz);
+  };
+
+  const tweedDisp = runGrabTest(tweed);
+  const lycraDisp = runGrabTest(lycra);
+
+  assert.ok(
+    tweedDisp < 0.11,
+    `Rigid Wool Tweed on fitted bodice must NOT stretch off the avatar (moved ${(tweedDisp * 100).toFixed(1)} cm)`
+  );
+  assert.ok(
+    lycraDisp > tweedDisp * 1.25 && lycraDisp < 0.24,
+    `Power Lycra (${(lycraDisp * 100).toFixed(1)} cm) should yield measurably more than Wool Tweed (${(tweedDisp * 100).toFixed(1)} cm) while staying realistic`
+  );
+});
+
+test('Anatomical Contact Band tools (Waist, Neck, Hands, Feet) + Stay Tape & Puckering update CAD and 3D physics cleanly', () => {
+  assert.equal(Object.keys(ANATOMICAL_BAND_SPECS).length, 4);
+
+  // 1. Midi Skirt -> Waistband active
+  const skirtDoc = buildTailored2DPatternDocument(
+    'midi-skirt',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const skirtBands = inspectAnatomicalContactBands(skirtDoc);
+  assert.ok(skirtBands.waist.edgeCount >= 4, 'Skirt must expose waistband edges');
+  assert.equal(skirtBands.waist.enabled, true, 'Skirt waistband should be enabled by default');
+  assert.equal(skirtBands.waist.stayTapeEnabled, true, 'Skirt waistband stay tape should be active by default');
+
+  const tighterWaistDoc = updateAnatomicalContactBand(skirtDoc, 'waist', {
+    elasticRatioPct: 76,
+    elasticStrength: 98,
+    foldWidthMm: 34,
+    contactGrip: 99
+  });
+  const tighterBands = inspectAnatomicalContactBands(tighterWaistDoc);
+  assert.equal(tighterBands.waist.finish.elasticRatioPct, 76);
+  assert.equal(tighterBands.waist.finish.foldWidthMm, 34);
+  assert.equal(tighterBands.waist.finish.contactGrip, 99);
+
+  // 2. Sweatshirt -> Neck + Hands (Wrists) + Waist hem
+  const sweatDoc = buildTailored2DPatternDocument(
+    'sweatshirt',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const sweatBands = inspectAnatomicalContactBands(sweatDoc);
+  assert.ok(sweatBands.neck.edgeCount >= 2, 'Sweatshirt must expose neck band edges');
+  assert.ok(sweatBands.hands.edgeCount >= 2, 'Sweatshirt must expose left/right hand wrist cuffs');
+
+  const cuffedSweat = updateAnatomicalContactBand(
+    updateAnatomicalContactBand(sweatDoc, 'neck', { enabled: true, elasticRatioPct: 86, contactGrip: 90 }),
+    'hands',
+    { enabled: true, elasticRatioPct: 74, contactGrip: 92 }
+  );
+  const cuffedSweatBands = inspectAnatomicalContactBands(cuffedSweat);
+  assert.equal(cuffedSweatBands.neck.enabled, true);
+  assert.equal(cuffedSweatBands.hands.enabled, true);
+  assert.equal(cuffedSweatBands.hands.finish.elasticRatioPct, 74);
+
+  // 3. Joggers -> Waist + Feet (Ankle Cuffs)
+  const joggerDoc = buildTailored2DPatternDocument(
+    'joggers',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const joggerBands = inspectAnatomicalContactBands(joggerDoc);
+  assert.ok(joggerBands.waist.edgeCount >= 4, 'Joggers must expose waist band edges');
+  assert.ok(joggerBands.feet.edgeCount >= 4, 'Joggers must expose left/right foot/ankle cuff edges');
+
+  const tighterAnkles = updateAnatomicalContactBand(joggerDoc, 'feet', {
+    enabled: true,
+    elasticRatioPct: 70,
+    contactGrip: 95
+  });
+  assert.equal(inspectAnatomicalContactBands(tighterAnkles).feet.finish.elasticRatioPct, 70);
+
+  // 4. Stay Tape & Seam Puckering compile cleanly into 3D springs & dihedrals
+  const tapedSweat = autoApplyStayTapeToStructuralSeams(cuffedSweat);
+  const firstSeam = tapedSweat.sewingLines[0];
+  const puckeredDoc = updatePattern2DSewingLine(tapedSweat, firstSeam.id, {
+    puckering: 80,
+    seamPress: 'ridge',
+    stayTape: true
+  });
+  const compiledPuckered = compilePattern2DDocumentTo3DMesh(
+    puckeredDoc,
+    null,
+    SAMPLE_MEASUREMENTS,
+    20,
+    false
+  );
+  assert.ok(
+    compiledPuckered.sewingPairs.some(p => p.seamPress === 'ridge' && p.stayTape),
+    'Expected seamPress=ridge and stayTape=true to compile onto 3D sewing pairs'
+  );
+  assert.ok(
+    compiledPuckered.dihedrals.some(d => d.restAngleRad !== undefined && d.restAngleRad !== 0),
+    'Expected puckering=80% to compile alternating cross-seam micro-ripple dihedrals'
+  );
+});
+
 
 
 
