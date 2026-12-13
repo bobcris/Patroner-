@@ -92,7 +92,10 @@ import type {
   Pattern2DSeamPress,
   Pattern2DSeamType
 } from '../runtime/pattern-2d-cad-engine';
-import { compilePattern2DDocumentTo3DMesh } from './pattern-2d-mesh-builder';
+import {
+  compilePattern2DDocumentTo3DMesh,
+  type CompiledBandHoop
+} from './pattern-2d-mesh-builder';
 
 interface SpringConstraint {
   readonly a: number;
@@ -474,6 +477,10 @@ export class ClothSimKernel {
   private tetherRestDrop = new Float32Array(0);
   /** Localized skin-contact Coulomb friction boost from 2D edge finishes (1.0 normal cloth, ZERO pins!) */
   private vertexContactGrip = new Float32Array(0);
+  /** Topological closed-loop anatomical band hoops (waist, neck, wrist, ankle) — empty if any seam is broken! */
+  private bandHoops: readonly CompiledBandHoop[] = [];
+  /** Per-substep live radial hoop squeeze pressure (meters) feeding genuine Coulomb normal load on skin contact */
+  private vertexHoopPressure = new Float32Array(0);
   private springs: SpringConstraint[] = [];
   private dihedralConstraints: DihedralBendConstraint[] = [];
 
@@ -2316,30 +2323,36 @@ export class ClothSimKernel {
           : 1.0;
     const strengthenMult = this.strengthenActive ? 4.5 : 1.0;
 
+    const warpPow = Math.pow(warpScale, 2.2);
+    const weftPow = Math.pow(weftScale, 2.2);
+    const shearPow = Math.pow(shearScale, 2.0);
+    const bendWarpPow = Math.pow(bendWarpScale, 2.35);
+    const bendWeftPow = Math.pow(bendWeftScale, 2.35);
+
     for (let i = 0; i < this.springs.length; i++) {
       const sp = this.springs[i];
       const localStiff = sp.stiffnessScale ?? 1.0;
       if (sp.kind === 'warp') {
-        sp.compliance = 0.0000048 / (warpScale * strengthenMult * localStiff);
+        sp.compliance = 0.0000032 / (warpPow * strengthenMult * localStiff);
         sp.restLength = sp.baseRestLength * shrinkFactor;
       } else if (sp.kind === 'weft') {
-        sp.compliance = 0.0000062 / (weftScale * strengthenMult * localStiff);
+        sp.compliance = 0.0000042 / (weftPow * strengthenMult * localStiff);
         sp.restLength = sp.baseRestLength * shrinkFactor;
       } else if (sp.kind === 'seam') {
-        sp.compliance = 0.0000030 / (Math.max(0.75, warpScale) * strengthenMult * localStiff);
+        sp.compliance = 0.0000024 / (Math.max(0.75, warpPow) * strengthenMult * localStiff);
         sp.restLength = sp.baseRestLength * shrinkFactor * Math.max(0.72, Math.min(1.18, ov.seamTension));
       } else if (sp.kind === 'shear') {
-        sp.compliance = 0.00016 / (shearScale * strengthenMult * localStiff);
+        sp.compliance = 0.000095 / (shearPow * strengthenMult * localStiff);
         sp.restLength = sp.baseRestLength * shrinkFactor;
       } else if (sp.kind === 'bend-warp') {
-        sp.compliance = 0.0019 / (bendWarpScale * strengthenMult * pleatStiffMult * localStiff);
+        sp.compliance = 0.000075 / (bendWarpPow * strengthenMult * pleatStiffMult * localStiff);
       } else {
-        sp.compliance = 0.0023 / (bendWeftScale * strengthenMult * pleatStiffMult * localStiff);
+        sp.compliance = 0.000088 / (bendWeftPow * strengthenMult * pleatStiffMult * localStiff);
       }
     }
 
-    const dihedralWarpBase = 0.0016 / (bendWarpScale * strengthenMult * pleatStiffMult);
-    const dihedralWeftBase = 0.0018 / (bendWeftScale * strengthenMult * pleatStiffMult);
+    const dihedralWarpBase = 0.000068 / (bendWarpPow * strengthenMult * pleatStiffMult);
+    const dihedralWeftBase = 0.000078 / (bendWeftPow * strengthenMult * pleatStiffMult);
     for (let k = 0; k < this.dihedralConstraints.length; k++) {
       const dc = this.dihedralConstraints[k];
       const localStiff = dc.stiffnessScale ?? 1.0;
@@ -2499,7 +2512,7 @@ export class ClothSimKernel {
       envDragBoost = 0.045;
     }
 
-    const gravityY = envGravityBase * (0.82 + 0.18 * gsmFactor) * gravityScale;
+    const gravityY = envGravityBase * (0.72 + 0.34 * gsmFactor) * gravityScale;
     // CLO3D Internal Damping & Surface Skin Friction (fabric-authentic!)
     const effectiveInternalDamp = fProf.internalDamping * ov.damping;
     const baseDamp = 0.986 - effectiveInternalDamp * 0.015;
@@ -2523,8 +2536,8 @@ export class ClothSimKernel {
     );
     const buckleThresholdRad = 0.05 + effBucklingRatio * 0.52;
     const airNormalDrag = Math.min(
-      0.16,
-      (0.018 * fProf.airDragMult * spParams.airDrag) / Math.max(0.35, gsmFactor)
+      0.22,
+      (0.024 * fProf.airDragMult * spParams.airDrag) / Math.max(0.28, gsmFactor * gsmFactor)
     );
     const elasticRecScale = Math.max(0.35, Math.min(1.5, ov.elasticRecoveryScale ?? 1.0));
     const maxFabricStretch = this.strengthenActive
@@ -2955,12 +2968,15 @@ export class ClothSimKernel {
         const isOnSkin =
           this.vertexTouchingSkin.length >= nVerts && this.vertexTouchingSkin[grab.vertexIndex] === 1;
         const isFittedUpper = gy > (this.avatarBodyProfile?.hipY ?? 0.86) + 0.04;
+        const pullIntensity = Math.max(0.15, Math.min(1.5, grab.intensity ?? 1.0));
         // Free-hanging lower hems can swing slightly further than fitted bodice/waist fabric touching skin
-        const slackAllowanceM = isOnSkin ? 0.032 : isFittedUpper ? 0.048 : 0.085;
-        // Rigid Tweed/Denim on bodice: ~5.5–7.2cm; Silk/Jersey: ~10–14cm; Power Lycra: ~14–19cm
+        const slackAllowanceM = isOnSkin ? 0.030 : isFittedUpper ? 0.046 : 0.082;
+        // User Pull Intensity smoothly scales reach & pull speed while STILL obeying real fabric tensile stretch limits!
+        const reachIntensityScale = 0.42 + pullIntensity * 0.58;
+        const maxFabricCapM = Math.min(0.24, 0.075 + strainHeadroom * 0.42);
         const maxReachM = Math.min(
-          0.21,
-          Math.max(0.048, slackAllowanceM + fabricYield01 * (isOnSkin ? 0.095 : 0.125))
+          maxFabricCapM,
+          Math.max(0.025, (slackAllowanceM + fabricYield01 * (isOnSkin ? 0.095 : 0.125)) * reachIntensityScale)
         );
 
         // Anchor pull excursion to grab start point & rest envelope so cloth stays dressed on the avatar!
@@ -2991,10 +3007,14 @@ export class ClothSimKernel {
         const dyTarget = effTargetY - gy;
         const dzTarget = effTargetZ - gz;
 
-        // Soft spring pull gain scaled by fabric compliance & substep count (never teleports vertices!)
+        // Soft spring pull gain scaled by fabric compliance, user intensity & substep count (never teleports vertices!)
         const rad = Math.max(0.045, Math.min(0.18, grab.radiusM * (1.12 - fabricYield01 * 0.22)));
         const invTwoRadSq = 1 / (2 * rad * rad);
-        const pullGain = Math.min(0.24, Math.max(0.075, (0.085 + fabricYield01 * 0.145) * Math.min(1.15, 6 / Math.max(4, substeps))));
+        const gainIntensityScale = 0.30 + pullIntensity * 0.70;
+        const pullGain = Math.min(
+          0.32,
+          Math.max(0.025, (0.085 + fabricYield01 * 0.145) * gainIntensityScale * Math.min(1.15, 6 / Math.max(4, substeps)))
+        );
 
         for (let i = 0; i < nVerts; i++) {
           if (invM[i] <= 0) continue;
@@ -3027,10 +3047,10 @@ export class ClothSimKernel {
           if ((flags & 4) !== 0) continue;
           const idxA = spA[c];
           const idxB = spB[c];
-          // Zero predefined bending form on points touching the avatar skin: let fabric conform thinly to real body contour
-          if ((flags & 8) !== 0 && hasTouchMask && (touchMask[idxA] === 1 || touchMask[idxB] === 1)) {
-            continue;
-          }
+          // Soften bending smoothly on skin-touching fabric (0.35x) so stiff Denim/Leather still express authentic stiffness while conforming cleanly
+          const isBendSpring = (flags & 8) !== 0;
+          const bendSkinDamp =
+            isBendSpring && hasTouchMask && (touchMask[idxA] === 1 || touchMask[idxB] === 1) ? 0.35 : 1.0;
           const wa = invM[idxA];
           const wb = invM[idxB];
           const wSum = wa + wb;
@@ -3060,7 +3080,7 @@ export class ClothSimKernel {
             rayleigh = (relVx * nx + relVy * ny + relVz * nz) * 0.065;
           }
 
-          const lambda = (diff + rayleigh) / (wSum + alpha);
+          const lambda = ((diff + rayleigh) / (wSum + alpha)) * bendSkinDamp;
           const cx = nx * lambda;
           const cy = ny * lambda;
           const cz = nz * lambda;
@@ -3204,6 +3224,72 @@ export class ClothSimKernel {
         }
       }
 
+      // 2-band-hoops. Exact Topological Closed-Loop Band Hoop Conservation & Radial Skin Pressure:
+      // Operates ONLY on verified closed sewn hoops (waistbands, neck ribs, wrist/ankle cuffs; empty if ANY seam is deleted!).
+      // Zero world pins, zero Y-locks: pulls hoop vertices radially inward toward their OWN live centroid when perimeter exceeds
+      // `targetPerimeterM`, recording real radial normal pressure in `vertexHoopPressure` to feed Coulomb static friction on skin contact!
+      const hoopPress = this.vertexHoopPressure;
+      const hasHoopPress = hoopPress.length >= nVerts;
+      if (hasHoopPress) {
+        hoopPress.fill(0);
+      }
+      if (this.bandHoops.length > 0 && !this.isSplitPanelTopology && hasHoopPress) {
+        for (let h = 0; h < this.bandHoops.length; h++) {
+          const hoop = this.bandHoops[h];
+          const verts = hoop.vertexIndices;
+          const m = verts.length;
+          if (m < 4) continue;
+
+          // Compute live 3D ring centroid & live closed perimeter
+          let cx = 0;
+          let cy = 0;
+          let cz = 0;
+          let livePerim = 0;
+          for (let k = 0; k < m; k++) {
+            const v0 = verts[k];
+            const v1 = verts[(k + 1) % m];
+            const i0 = v0 * 3;
+            const i1 = v1 * 3;
+            const x0 = pos[i0];
+            const y0 = pos[i0 + 1];
+            const z0 = pos[i0 + 2];
+            cx += x0;
+            cy += y0;
+            cz += z0;
+            livePerim += Math.hypot(pos[i1] - x0, pos[i1 + 1] - y0, pos[i1 + 2] - z0);
+          }
+          cx /= m;
+          cy /= m;
+          cz /= m;
+
+          const excessPerim = livePerim - hoop.targetPerimeterM;
+          if (excessPerim <= 0.0005 || livePerim < 0.04) continue;
+
+          // Exact radial contraction ratio toward the hoop's OWN live centroid (never touches Y for torso/leg hoops!)
+          const rawScale = hoop.targetPerimeterM / livePerim;
+          const radialPull = Math.min(0.32, (1 - rawScale) * hoop.stiffness);
+          const isArmHoop = hoop.zone === 'hands';
+
+          for (let k = 0; k < m; k++) {
+            const v = verts[k];
+            if (invM[v] <= 0) continue;
+            const v3 = v * 3;
+            const dx = pos[v3] - cx;
+            const dy = isArmHoop ? pos[v3 + 1] - cy : 0;
+            const dz = pos[v3 + 2] - cz;
+            const sx = dx * radialPull;
+            const sy = dy * radialPull;
+            const sz = dz * radialPull;
+            pos[v3] -= sx;
+            if (isArmHoop) pos[v3 + 1] = Math.max(0.02, pos[v3 + 1] - sy);
+            pos[v3 + 2] -= sz;
+            // Record true radial squeeze magnitude as elastic normal pressure (only activates friction when touching skin!)
+            const squeezeM = Math.sqrt(sx * sx + sy * sy + sz * sz);
+            hoopPress[v] += squeezeM * hoop.contactGrip;
+          }
+        }
+      }
+
       // 2-grab-limit. Immediate tensile strain-limit enforcement during active Grab/Pull
       // guarantees Wool Tweed / Denim / rigid textiles NEVER stretch beyond their physical maxStretchLimit!
       if (grab && this.structuralSpringCount > 0) {
@@ -3274,14 +3360,14 @@ export class ClothSimKernel {
       }
 
       // 2-bend. CLO3D Non-Linear Buckling Dihedral Bending Constraints (SoA TypedArrays)
-      if (this.dihCount > 0 && (s === 0 || s === substeps - 1)) {
+      if (this.dihCount > 0 && (s === 0 || s === (substeps >> 1) || s === substeps - 1)) {
         const baseWarpBendGain = Math.min(
-          0.52,
-          0.14 * fProf.bendWarp * ov.bendingStiffness * (ov.bendWarpScale ?? 1.0)
+          0.72,
+          0.22 * Math.pow(Math.max(0.12, fProf.bendWarp * ov.bendingStiffness * (ov.bendWarpScale ?? 1.0)), 1.25)
         );
         const baseWeftBendGain = Math.min(
-          0.52,
-          0.14 * fProf.bendWeft * ov.bendingStiffness * (ov.bendWeftScale ?? 1.0)
+          0.72,
+          0.22 * Math.pow(Math.max(0.12, fProf.bendWeft * ov.bendingStiffness * (ov.bendWeftScale ?? 1.0)), 1.25)
         );
         const nDih = this.dihCount;
         const dP1 = this.dihP1;
@@ -3295,10 +3381,8 @@ export class ClothSimKernel {
         for (let k = 0; k < nDih; k++) {
           const p3 = dP3[k];
           const p4 = dP4[k];
-          // No predefined rest-curvature form on points touching the avatar — conform organically to the skin!
-          if (hasTouchMask && (touchMask[p3] === 1 || touchMask[p4] === 1)) {
-            continue;
-          }
+          // Soften bending on skin contact (0.35x) rather than zero-skipping so stiff Denim/Leather maintain crisp structure!
+          const skinBendScale = hasTouchMask && (touchMask[p3] === 1 || touchMask[p4] === 1) ? 0.35 : 1.0;
           const w3 = invM[p3];
           const w4 = invM[p4];
           const wSum = w3 + w4;
@@ -3349,16 +3433,16 @@ export class ClothSimKernel {
           const phi = Math.atan2(sinTerm, dot);
           const err = phi - dRest[k];
           const absErr = Math.abs(err);
-          if (absErr < 0.004) continue;
+          if (absErr < 0.003) continue;
 
-          const dirBendGain = dWarp[k] === 1 ? baseWarpBendGain : baseWeftBendGain;
+          const dirBendGain = (dWarp[k] === 1 ? baseWarpBendGain : baseWeftBendGain) * skinBendScale;
           const localBendGain =
             absErr > buckleThresholdRad ? dirBendGain * effBucklingStiffness : dirBendGain;
 
           const alpha = dComp[k] * invSubDtSq;
           const disp = Math.max(
-            -0.006,
-            Math.min(0.006, (err * eLen * localBendGain) / (wSum + alpha * 0.08))
+            -0.011,
+            Math.min(0.011, (err * eLen * localBendGain) / (wSum + alpha * 0.08))
           );
           const invWSum = 1 / wSum;
 
@@ -3461,7 +3545,7 @@ export class ClothSimKernel {
             selfMinDist,
             0.85,
             this.restPositions,
-            this.isArticulatedTopology ? this.vertexLayerOffset : undefined
+            this.vertexLayerOffset.length >= nVerts ? this.vertexLayerOffset : undefined
           );
         } else {
           this.resolveSelfCollision(selfMinDist);
@@ -3527,7 +3611,7 @@ export class ClothSimKernel {
       const hasYawTwist = Math.abs(yawDiff) > 1e-4;
       const hasRestOutDirs = this.restOutDirs.length >= nVerts * 2;
       const isCape = this.resolveArchetype(this.config) === 'couture-cape';
-      const allowArmCapsules = isCape || this.isArticulatedTopology;
+      const allowArmCapsules = isCape || this.isArticulatedTopology || this.isPattern2DTopology;
       const staticStickThreshold = 0.0042 * (0.65 + effectiveFriction * 0.95);
       const staticStickSq = staticStickThreshold * staticStickThreshold;
 
@@ -3611,13 +3695,17 @@ export class ClothSimKernel {
         const hz = surfContacts[o + 2];
 
         const layerExtra =
-          this.isArticulatedTopology && i < this.vertexLayerOffset.length
-            ? this.vertexLayerOffset[i]
-            : 0;
+          i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
         const effectiveBvhClearance = bvhClearance + layerExtra;
         const signedDist = (x - hx) * nx + (y - hy) * ny + (z - hz) * nz;
-        // For 2D pattern physics: ZERO Velcro suction outside true skin contact (unsewn panels fall cleanly!)
-        const contactBand = this.isPattern2DTopology ? effectiveBvhClearance : effectiveBvhClearance + 0.0024;
+        // Closed-loop elastic band vertices actively squeezing inward get a 2.6mm skin-contact friction band
+        // (strictly ZERO Velcro for open/unsewn cloth where `hoopPress[i] === 0`!)
+        const localHoopP = hasHoopPress ? hoopPress[i] : 0;
+        const contactBand = this.isPattern2DTopology
+          ? localHoopP > 1e-5
+            ? effectiveBvhClearance + 0.0026
+            : effectiveBvhClearance
+          : effectiveBvhClearance + 0.0024;
         if (signedDist < contactBand) {
           if (hasTouchMask) {
             touchMask[i] = 1;
@@ -3647,13 +3735,15 @@ export class ClothSimKernel {
             const rvy = (y - prev[i3 + 1]) - sdy;
             const rvz = (z - prev[i3 + 2]) - sdz;
             // Genuine normal-impulse Coulomb static/kinetic friction strictly proportional to real contact pressure:
-            // When `pen > 0`, true normal contact impulse combines geometric penetration `pen` + inward approach `-v_n`.
-            // When `pen === 0`, normal load is strictly ZERO (zero Velcro — unsewn panels drop freely under gravity!).
+            // Combines geometric penetration `pen` + inward approach `-v_n` + closed-loop elastic band hoop radial pressure!
+            // Unsewn panels have `localHoopP === 0`, so when `pen === 0` normal load is strictly ZERO (falls freely!).
             const gripBoost = i < this.vertexContactGrip.length ? this.vertexContactGrip[i] : 1.0;
             const inwardApproach = -(rvx * nx + rvy * ny + rvz * nz);
-            const normalImpulse = pen > 0 ? pen + (inwardApproach > 0 ? inwardApproach : 0) : 0;
+            const hoopNormalLoad = localHoopP > 1e-5 ? localHoopP * 1.45 + 0.0045 : 0;
+            const normalImpulse =
+              pen > 0 ? pen + (inwardApproach > 0 ? inwardApproach : 0) + hoopNormalLoad : hoopNormalLoad;
             const penLoad = this.isPattern2DTopology
-              ? normalImpulse * (gripBoost > 1.35 ? 1.45 : 1.0)
+              ? normalImpulse * (gripBoost > 1.35 ? 1.65 : 1.0)
               : pen + staticStickThreshold * (1.25 + wet * 0.9);
             const cRes = computeSmoothCoulombFriction(
               rvx,
@@ -3663,7 +3753,7 @@ export class ClothSimKernel {
               ny,
               nz,
               penLoad,
-              Math.min(2.25, effectiveFriction * (1 + wet * 0.45) * gripBoost),
+              Math.min(2.65, effectiveFriction * (1 + wet * 0.45) * gripBoost),
               Math.max(0.00018, 0.01 * subDt),
               this.coulombScratch
             );
@@ -3742,7 +3832,7 @@ export class ClothSimKernel {
 
         const hasArticulatedMeta = this.isArticulatedTopology && i < this.vertexRegion.length;
         const vRegion = hasArticulatedMeta ? this.vertexRegion[i] : 0;
-        const vLayerOff = hasArticulatedMeta ? this.vertexLayerOffset[i] : 0;
+        const vLayerOff = i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
         const is2DSleeveVert =
           this.isPattern2DTopology &&
           hasRestOutDirs &&
@@ -3783,7 +3873,8 @@ export class ClothSimKernel {
           const dz = z - qz;
           const distSq = dx * dx + dy * dy + dz * dz;
           const taperedRadius = this.capRadA[c] + this.capRadDelta[c] * t;
-          const minR = taperedRadius + skelClearance + vLayerOff;
+          const armMuscleBoost = this.isPattern2DTopology && kindCode === 2 ? 0.0085 : 0;
+          const minR = taperedRadius + skelClearance + armMuscleBoost + vLayerOff;
           // ZERO Velcro suction band on 2D pattern physics (only collide on true geometric penetration!)
           const contactStickBand = this.isPattern2DTopology ? 0 : 0.0022;
           const barrierR = minR + contactStickBand;
@@ -3869,8 +3960,11 @@ export class ClothSimKernel {
             const relVx = (x - prev[i3]) - capSubDx;
             const relVy = (py - prev[i3 + 1]) - capSubDy;
             const relVz = (z - prev[i3 + 2]) - capSubDz;
-            // Genuine Coulomb friction proportional to normal penetration `pen` (zero artificial glue!)
-            const penLoad = this.isPattern2DTopology ? pen : pen + staticStickThreshold * 1.15;
+            // Genuine Coulomb friction proportional to normal penetration + closed-loop cuff/band hoop pressure (zero fake glue!)
+            const gripBoost = i < this.vertexContactGrip.length ? this.vertexContactGrip[i] : 1.0;
+            const capHoopP = hasHoopPress ? hoopPress[i] : 0;
+            const capHoopLoad = capHoopP > 1e-5 ? capHoopP * 1.4 + 0.0035 : 0;
+            const penLoad = this.isPattern2DTopology ? pen + capHoopLoad : pen + staticStickThreshold * 1.15;
             const cRes = computeSmoothCoulombFriction(
               relVx,
               relVy,
@@ -3879,7 +3973,7 @@ export class ClothSimKernel {
               ny,
               nz,
               penLoad,
-              effectiveFriction,
+              Math.min(2.5, effectiveFriction * gripBoost),
               Math.max(0.00018, 0.01 * subDt),
               this.coulombScratch
             );
@@ -4000,11 +4094,14 @@ export class ClothSimKernel {
             const cz = poseOff.cz;
             const lx = x - cx;
             const lz = z - cz;
-            const targetRx = rx + minClearanceM;
-            const targetRz = rz * poseOff.zScale + minClearanceM;
+            const localLayerOff = i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
+            const targetRx = rx + minClearanceM + localLayerOff;
+            const targetRz = rz * poseOff.zScale + minClearanceM + localLayerOff;
             const normSq = (lx * lx) / (targetRx * targetRx) + (lz * lz) / (targetRz * targetRz);
+            const localHoopP = hasHoopPress ? hoopPress[i] : 0;
+            const hitLimit = localHoopP > 1e-5 ? 1.036 : 1.0;
 
-            if (normSq < 1.0 && normSq > 1e-8) {
+            if (normSq < hitLimit && normSq > 1e-8) {
               if (hasTouchMask) {
                 touchMask[i] = 1;
               }
@@ -4024,25 +4121,31 @@ export class ClothSimKernel {
               ny /= n3Len;
               nz /= n3Len;
 
-              const scale = 1.0 / rNorm;
-              const pushedX = cx + lx * scale;
-              const pushedZ = cz + lz * scale;
-              const radPen = Math.hypot(pushedX - x, pushedZ - z);
-              x = pushedX;
-              z = pushedZ;
-              // Upward shelf support whenever radius shrinks upward (waist->hip shelf & shoulder slope!)
-              const nextY = ny > 0.04 ? Math.max(0.02, y + ny * radPen) : pos[i3 + 1];
-              pos[i3] = x;
-              pos[i3 + 1] = nextY;
-              pos[i3 + 2] = z;
+              let radPen = 0;
+              let nextY = pos[i3 + 1];
+              if (normSq < 1.0) {
+                const scale = 1.0 / rNorm;
+                const pushedX = cx + lx * scale;
+                const pushedZ = cz + lz * scale;
+                radPen = Math.hypot(pushedX - x, pushedZ - z);
+                x = pushedX;
+                z = pushedZ;
+                // Upward shelf support whenever radius shrinks upward (waist->hip shelf & shoulder slope!)
+                nextY = ny > 0.04 ? Math.max(0.02, y + ny * radPen) : pos[i3 + 1];
+                pos[i3] = x;
+                pos[i3 + 1] = nextY;
+                pos[i3 + 2] = z;
+              }
 
               const rvx = x - prev[i3];
               const rvy = nextY - prev[i3 + 1];
               const rvz = z - prev[i3 + 2];
               const gripBoost = i < this.vertexContactGrip.length ? this.vertexContactGrip[i] : 1.0;
               const inwardApproach = -(rvx * nx + rvy * ny + rvz * nz);
+              const hoopNormalLoad = localHoopP > 1e-5 ? localHoopP * 1.45 + 0.0045 : 0;
               const normalLoad =
-                (radPen + (inwardApproach > 0 ? inwardApproach : 0)) * (gripBoost > 1.35 ? 1.45 : 1.0);
+                (radPen + (inwardApproach > 0 ? inwardApproach : 0) + hoopNormalLoad) *
+                (gripBoost > 1.35 ? 1.65 : 1.0);
               const cRes = computeSmoothCoulombFriction(
                 rvx,
                 rvy,
@@ -4051,7 +4154,7 @@ export class ClothSimKernel {
                 ny,
                 nz,
                 normalLoad,
-                Math.min(2.25, effectiveFriction * (1 + wet * 0.4) * gripBoost),
+                Math.min(2.65, effectiveFriction * (1 + wet * 0.4) * gripBoost),
                 Math.max(0.00018, 0.01 * subDt),
                 this.coulombScratch
               );
@@ -5052,7 +5155,9 @@ export class ClothSimKernel {
     this.vertexBoneB = new Uint8Array(0);
     this.vertexBoneWeightA = new Float32Array(0);
     this.vertexMaxDrift = new Float32Array(0);
-    this.vertexLayerOffset = new Float32Array(0);
+    this.vertexLayerOffset = compiled.vertexLayerOffset;
+    this.bandHoops = compiled.bandHoops;
+    this.vertexHoopPressure = new Float32Array(vCount);
     this.gridRings = 16;
     this.gridCols = 24;
 
@@ -5130,6 +5235,8 @@ export class ClothSimKernel {
     this.isPattern2DTopology = false;
     this.planarRestPositions = null;
     this.vertexContactGrip = new Float32Array(0);
+    this.bandHoops = [];
+    this.vertexHoopPressure = new Float32Array(0);
     this.sewingPairs = [];
     this.sewingThreadEdges = new Uint32Array(0);
     this.hasSkinTargetHistory = false;

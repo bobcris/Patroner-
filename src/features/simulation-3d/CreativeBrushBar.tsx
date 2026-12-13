@@ -225,9 +225,33 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
 
       {/* 3D PULL CLOTH CONTROLS */}
       {tool === 'grab' && (
-        <span className={`text-[10px] font-mono ${mutedCls}`}>
-          Drag any area of the garment in 3D to pull &amp; arrange folds
-        </span>
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <label className="flex items-center gap-1.5" title="Adjust 3D pull strength (respects real fabric tensile stretch limits)">
+            <span className={`text-[10px] font-mono uppercase tracking-wide ${mutedCls}`}>
+              Intensity
+            </span>
+            <input
+              type="range"
+              aria-label="Pull intensity"
+              data-testid="sim3d-grab-intensity-slider"
+              min={0.15}
+              max={1.5}
+              step={0.05}
+              value={sim.grabIntensity}
+              onChange={e => sim.setGrabIntensity(Number(e.target.value))}
+              className="w-20 h-1 accent-[#C2593F] cursor-pointer"
+            />
+            <span
+              data-testid="sim3d-grab-intensity-value"
+              className="text-[10px] font-mono tabular-nums font-semibold w-9"
+            >
+              {Math.round(sim.grabIntensity * 100)}%
+            </span>
+          </label>
+          <span className={`text-[10px] font-mono ${mutedCls}`}>
+            Drag garment in 3D (fabric stretch limits active)
+          </span>
+        </div>
       )}
 
       {/* 3D PUSH / LIFT OUT CLOTH CONTROLS */}

@@ -26,6 +26,7 @@ import {
   applyPattern2DEdgeFinishPreset,
   autoApplyContactEdgeFinishes,
   autoApplyStayTapeToStructuralSeams,
+  buildSimpleClothPatternDocument,
   buildTailored2DPatternDocument,
   clearAllPattern2DSewingLines,
   computeEdgeArcLengthCm,
@@ -34,6 +35,7 @@ import {
   deletePattern2DSewingLine,
   deleteVertexFromPattern2DPiece,
   duplicatePattern2DPiece,
+  ensurePhysicalBandPieces,
   evaluateEdgePointBoard,
   findEdgeParameterForArcLengthCm,
   flipAllPattern2DNormals,
@@ -48,6 +50,7 @@ import {
   movePattern2DPieceOnBoard,
   movePattern2DVertex,
   setPattern2DEdgeCurveControl,
+  toggleGarmentMultiLayer,
   updateAllPattern2DSewingStrength,
   updateAnatomicalContactBand,
   updatePattern2DSewingLine
@@ -125,8 +128,8 @@ test('Tailored 2D pattern library generates detailed multi-panel blocks & sewing
     SAMPLE_MEASUREMENTS,
     DEFAULT_GARMENT_CONSTRUCTION
   );
-  assert.equal(pants.pieces.length, 4, 'Tailored pants should have Front L/R & Back L/R panels');
-  assert.ok(pants.sewingLines.length >= 6, 'Pants should include outseams, inseams, and front/back crotch seams');
+  assert.equal(pants.pieces.length, 6, 'Tailored pants should have Front L/R, Back L/R & Front/Back Waistband panels');
+  assert.ok(pants.sewingLines.length >= 10, 'Pants should include outseams, inseams, crotch seams & waistband seams');
 });
 
 test('2D CAD Face, Edge, Vertex selection, Bezier curvature, edge split & creation mutations', () => {
@@ -1108,6 +1111,289 @@ test('Anatomical Contact Band tools (Waist, Neck, Hands, Feet) + Stay Tape & Puc
     'Expected puckering=80% to compile alternating cross-seam micro-ripple dihedrals'
   );
 });
+
+test('360-frame closed-loop band hoops hold Midi Skirt & Joggers waistbands with ZERO fake pins, while breaking a seam destroys the hoop', () => {
+  const woolTweed =
+    EXTENDED_SIMULATION_FABRICS.find(f => /tweed|wool/i.test(f.id)) ?? ENHANCED_PRESET_FABRICS[0];
+
+  for (const arch of ['midi-skirt', 'joggers'] as const) {
+    const doc = buildTailored2DPatternDocument(
+      arch,
+      SAMPLE_MEASUREMENTS,
+      DEFAULT_GARMENT_CONSTRUCTION
+    );
+    const compiled = compilePattern2DDocumentTo3DMesh(doc, null, SAMPLE_MEASUREMENTS, 20, false);
+
+    // Must compile closed waist hoop(s) from live sewn topology with ZERO fake pins
+    const waistHoops = compiled.bandHoops.filter(h => h.zone === 'waist');
+    assert.ok(waistHoops.length >= 1, `${arch}: expected at least 1 closed waist band hoop`);
+    for (let i = 0; i < compiled.vertexCount; i++) {
+      assert.equal(compiled.baseInvMass[i], 1.0, `${arch}: vertex ${i} must have invMass=1.0`);
+    }
+
+    const kernel = new ClothSimKernel();
+    let frame = kernel.initialize(
+      {
+        ...makeBaseSimConfig(doc, false),
+        fabric: woolTweed,
+        particleDistanceMm: 20,
+        construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: arch }
+      },
+      []
+    );
+    const hoopVerts = Array.from(waistHoops[0].vertexIndices);
+    const initY =
+      hoopVerts.reduce((s, v) => s + frame.positions[v * 3 + 1], 0) / hoopVerts.length;
+
+    for (let step = 0; step < 360; step++) {
+      frame = kernel.step(1, 1 / 60) ?? frame;
+    }
+    const finalY =
+      hoopVerts.reduce((s, v) => s + frame.positions[v * 3 + 1], 0) / hoopVerts.length;
+    const dropM = initY - finalY;
+    assert.ok(
+      dropM < 0.055,
+      `${arch}: closed waistband hoop must hold securely over 360 frames (dropped ${(dropM * 100).toFixed(2)} cm)`
+    );
+
+    // Deleting waistband side closure seam MUST break the top waistband hoop immediately,
+    // and opening the adjacent left side/hip seam MUST break ALL waist hoops (ZERO waist hoops emitted)!
+    const wbSideSeam = doc.sewingLines.find(s => /wb-side-l/i.test(s.id));
+    assert.ok(wbSideSeam, `${arch}: expected a waistband side seam (wb-side-l) to delete`);
+    const topOpenedDoc = deletePattern2DSewingLine(doc, wbSideSeam!.id);
+    const topOpenedCompiled = compilePattern2DDocumentTo3DMesh(
+      topOpenedDoc,
+      null,
+      SAMPLE_MEASUREMENTS,
+      20,
+      false
+    );
+    assert.ok(
+      topOpenedCompiled.bandHoops.filter(h => h.zone === 'waist').length < waistHoops.length,
+      `${arch}: deleting waistband side seam must break the top waistband hoop`
+    );
+
+    const sideHipSeam = topOpenedDoc.sewingLines.find(s => /side-l-hip|l-outseam-hip/i.test(s.id));
+    const fullyOpenedDoc = sideHipSeam
+      ? deletePattern2DSewingLine(topOpenedDoc, sideHipSeam.id)
+      : topOpenedDoc;
+    const brokenCompiled = compilePattern2DDocumentTo3DMesh(
+      fullyOpenedDoc,
+      null,
+      SAMPLE_MEASUREMENTS,
+      20,
+      false
+    );
+    assert.equal(
+      brokenCompiled.bandHoops.filter(h => h.zone === 'waist').length,
+      0,
+      `${arch}: opening the left waist/hip closure must break ALL waist hoops (ZERO waist hoops emitted)`
+    );
+  }
+});
+
+test('Sweatshirt & Multi-Layer Tailored Suit wrap sleeves cleanly along 2-segment arms with aligned armholes & real L0/L1 layers', () => {
+  const sweatDoc = buildTailored2DPatternDocument(
+    'sweatshirt',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const sweatCompiled = compilePattern2DDocumentTo3DMesh(
+    sweatDoc,
+    null,
+    SAMPLE_MEASUREMENTS,
+    20,
+    false
+  );
+
+  // Sweatshirt must have dedicated Neck Rib, Left/Right Wrist Cuffs, and Waist Rib hoops!
+  const sweatBands = inspectAnatomicalContactBands(sweatDoc);
+  assert.equal(sweatBands.neck.hasDedicatedBand, true, 'Sweatshirt should have dedicated Neck Rib panels');
+  assert.equal(sweatBands.hands.hasDedicatedBand, true, 'Sweatshirt should have dedicated Wrist Cuff panels');
+  assert.equal(sweatBands.waist.hasDedicatedBand, true, 'Sweatshirt should have dedicated Waist Rib panels');
+  assert.ok(
+    sweatCompiled.bandHoops.some(h => h.zone === 'hands'),
+    'Sweatshirt must compile closed wrist cuff hoops'
+  );
+
+  // Check armhole seam closure after 90 frames (< 8mm mean gap)
+  const kernel = new ClothSimKernel();
+  let frame = kernel.initialize(
+    {
+      ...makeBaseSimConfig(sweatDoc, false),
+      particleDistanceMm: 20,
+      construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'sweatshirt' }
+    },
+    []
+  );
+  for (let i = 0; i < 90; i++) frame = kernel.step(1, 1 / 60) ?? frame;
+  const armPairs = sweatCompiled.sewingPairs.filter(p => p.sewingId.startsWith('sew-arm-'));
+  assert.ok(armPairs.length >= 16, 'Expected armhole sewing pairs on sweatshirt');
+  let armGapSum = 0;
+  for (const p of armPairs) {
+    armGapSum += Math.hypot(
+      frame.positions[p.b * 3] - frame.positions[p.a * 3],
+      frame.positions[p.b * 3 + 1] - frame.positions[p.a * 3 + 1],
+      frame.positions[p.b * 3 + 2] - frame.positions[p.a * 3 + 2]
+    );
+  }
+  const meanArmGap = armGapSum / armPairs.length;
+  assert.ok(
+    meanArmGap < 0.008,
+    `Sweatshirt armhole seams must close flush (< 8mm mean gap), got ${(meanArmGap * 1000).toFixed(2)} mm`
+  );
+
+  // Multi-Layer Tailored Suit must contain both Layer 0 inner shirt & Layer 1 outer blazer with non-zero vertexLayerOffset!
+  const suitDoc = buildTailored2DPatternDocument(
+    'tailored-suit',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  assert.ok(suitDoc.pieces.some(p => p.layerIndex === 0), 'Tailored suit must include Layer 0 inner shirt');
+  assert.ok(suitDoc.pieces.some(p => p.layerIndex === 1), 'Tailored suit must include Layer 1 outer blazer');
+  const suitCompiled = compilePattern2DDocumentTo3DMesh(
+    suitDoc,
+    null,
+    SAMPLE_MEASUREMENTS,
+    20,
+    false
+  );
+  let maxLayerOff = 0;
+  for (let i = 0; i < suitCompiled.vertexLayerOffset.length; i++) {
+    if (suitCompiled.vertexLayerOffset[i] > maxLayerOff) maxLayerOff = suitCompiled.vertexLayerOffset[i];
+  }
+  assert.ok(maxLayerOff >= 0.01, `Expected Layer 1 vertexLayerOffset >= 10mm, got ${(maxLayerOff * 1000).toFixed(1)} mm`);
+});
+
+test('Nonlinear fabric physics strongly differentiates Silk Chiffon vs Lambskin Leather, and Pull Intensity scales reach cleanly', () => {
+  const clothDoc = buildSimpleClothPatternDocument(SAMPLE_MEASUREMENTS, 'shawl');
+  const chiffon = getSimulationFabricById('silk-chiffon') ?? ENHANCED_PRESET_FABRICS[0];
+  const leather = getSimulationFabricById('lambskin-leather') ?? ENHANCED_PRESET_FABRICS[0];
+
+  const simulateCloth = (fabric: typeof chiffon) => {
+    const kernel = new ClothSimKernel();
+    let frame = kernel.initialize(
+      {
+        ...makeBaseSimConfig(clothDoc, false),
+        fabric,
+        particleDistanceMm: 20,
+        construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'couture-cape' }
+      },
+      []
+    );
+    for (let i = 0; i < 100; i++) frame = kernel.step(1, 1 / 60) ?? frame;
+    return frame.positions;
+  };
+
+  const posChiffon = simulateCloth(chiffon);
+  const posLeather = simulateCloth(leather);
+  assert.equal(posChiffon.length, posLeather.length);
+  let maxDiff = 0;
+  for (let i = 0; i < posChiffon.length; i += 3) {
+    const d = Math.hypot(
+      posChiffon[i] - posLeather[i],
+      posChiffon[i + 1] - posLeather[i + 1],
+      posChiffon[i + 2] - posLeather[i + 2]
+    );
+    if (d > maxDiff) maxDiff = d;
+  }
+  assert.ok(
+    maxDiff > 0.035,
+    `Expected Silk Chiffon vs Lambskin Leather to diverge unmistakably (>3.5cm), got ${(maxDiff * 100).toFixed(2)} cm`
+  );
+
+  // Pull Intensity test on a draped skirt hem: high intensity (1.4) pulls measurably further than low intensity (0.25)
+  const skirtDoc = buildTailored2DPatternDocument(
+    'midi-skirt',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const jersey = getSimulationFabricById('cotton-jersey') ?? ENHANCED_PRESET_FABRICS[0];
+  const measurePullAtIntensity = (intensity: number) => {
+    const kernel = new ClothSimKernel();
+    let frame = kernel.initialize(
+      {
+        ...makeBaseSimConfig(skirtDoc, false),
+        fabric: jersey,
+        particleDistanceMm: 20,
+        construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'midi-skirt' }
+      },
+      []
+    );
+    for (let i = 0; i < 40; i++) frame = kernel.step(1, 1 / 60) ?? frame;
+
+    // Pick lowest front hem vertex
+    let targetV = 0;
+    let lowestY = Infinity;
+    const nVerts = frame.positions.length / 3;
+    for (let i = 0; i < nVerts; i++) {
+      const y = frame.positions[i * 3 + 1];
+      const z = frame.positions[i * 3 + 2];
+      if (z > 0.05 && y < lowestY) {
+        lowestY = y;
+        targetV = i;
+      }
+    }
+    const ox = frame.positions[targetV * 3];
+    const oy = frame.positions[targetV * 3 + 1];
+    const oz = frame.positions[targetV * 3 + 2];
+
+    kernel.setGrabHandle({
+      vertexIndex: targetV,
+      targetPos: [ox + 0.35, oy, oz + 0.25],
+      radiusM: 0.11,
+      intensity
+    });
+    for (let i = 0; i < 40; i++) frame = kernel.step(1, 1 / 60) ?? frame;
+    return Math.hypot(
+      frame.positions[targetV * 3] - ox,
+      frame.positions[targetV * 3 + 1] - oy,
+      frame.positions[targetV * 3 + 2] - oz
+    );
+  };
+
+  const lowPull = measurePullAtIntensity(0.25);
+  const highPull = measurePullAtIntensity(1.4);
+  assert.ok(
+    highPull > lowPull * 1.45 && highPull < 0.24,
+    `High pull intensity (${(highPull * 100).toFixed(1)} cm) should pull measurably further than low intensity (${(lowPull * 100).toFixed(1)} cm) while staying realistic`
+  );
+});
+
+test('Simple Cloth, Multi-Layer overlay toggle, and + Add 3D Band builder generate valid sewn 3D meshes', () => {
+  // 1. Simple Cloth
+  const simpleDoc = buildSimpleClothPatternDocument(SAMPLE_MEASUREMENTS, 'shawl');
+  assert.equal(simpleDoc.pieces.length, 1);
+  assert.equal(simpleDoc.pieces[0].arrangementZone, 'simple-cloth');
+  const simpleMesh = compilePattern2DDocumentTo3DMesh(simpleDoc, null, SAMPLE_MEASUREMENTS, 20, false);
+  assert.ok(simpleMesh.vertexCount > 150, 'Simple cloth should compile to a dense smooth draped sheet');
+
+  // 2. Multi-Layer Toggle on Midi Skirt
+  const skirtDoc = buildTailored2DPatternDocument(
+    'midi-skirt',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const multiDoc = toggleGarmentMultiLayer(skirtDoc);
+  assert.ok(multiDoc.pieces.length > skirtDoc.pieces.length, 'Multi-layer toggle should add outer layer panels');
+  assert.ok(multiDoc.pieces.some(p => p.layerIndex === 1), 'Outer overlay pieces must have layerIndex=1');
+  const backToSingle = toggleGarmentMultiLayer(multiDoc);
+  assert.equal(backToSingle.pieces.length, skirtDoc.pieces.length, 'Second toggle must cleanly remove overlay');
+
+  // 3. + Add 3D Band on Crew T-Shirt (adds real sewn neck rib panels!)
+  const teeDoc = buildTailored2DPatternDocument(
+    'crew-tshirt',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  assert.equal(inspectAnatomicalContactBands(teeDoc).neck.hasDedicatedBand, false);
+  const bandedTee = ensurePhysicalBandPieces(teeDoc, 'neck');
+  assert.equal(inspectAnatomicalContactBands(bandedTee).neck.hasDedicatedBand, true);
+  assert.ok(bandedTee.pieces.length >= teeDoc.pieces.length + 2, 'Should draft front & back 3D neck rib panels');
+  const bandedMesh = compilePattern2DDocumentTo3DMesh(bandedTee, null, SAMPLE_MEASUREMENTS, 20, false);
+  assert.ok(bandedMesh.bandHoops.some(h => h.zone === 'neck'), 'Drafted 3D neck band should compile a closed neck hoop');
+});
+
 
 
 

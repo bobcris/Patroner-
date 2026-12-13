@@ -446,6 +446,8 @@ export interface SimulationGrabHandle {
   readonly vertexIndex: number;
   readonly targetPos: readonly [number, number, number];
   readonly radiusM: number;
+  /** User-controlled pull intensity multiplier (0.15..1.5, default 1.0), still bounded by real fabric tensile limits */
+  readonly intensity?: number;
 }
 
 export interface SteamBrushStroke {

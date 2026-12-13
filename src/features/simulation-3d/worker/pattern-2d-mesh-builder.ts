@@ -89,6 +89,14 @@ export interface Compiled2DTo3DSewingPair {
   readonly puckering: number;
 }
 
+export interface CompiledBandHoop {
+  readonly zone: 'waist' | 'neck' | 'hands' | 'feet';
+  readonly vertexIndices: Int32Array<ArrayBuffer>;
+  readonly targetPerimeterM: number;
+  readonly stiffness: number;
+  readonly contactGrip: number;
+}
+
 export interface Compiled2DTo3DMesh {
   readonly vertexCount: number;
   readonly positions: Float32Array<ArrayBuffer>;
@@ -103,12 +111,16 @@ export interface Compiled2DTo3DMesh {
   readonly tetherTopVertex: Int32Array<ArrayBuffer>;
   /** Per-vertex Coulomb skin-contact friction multiplier (1.0 normal cloth, up to 2.35 on ribbed/elastic cuffs/waist/neck) */
   readonly vertexContactGrip: Float32Array<ArrayBuffer>;
+  /** Per-vertex multi-layer garment clearance offset in meters (layerIndex * 0.012m) for clean L0/L1 stacking */
+  readonly vertexLayerOffset: Float32Array<ArrayBuffer>;
   readonly indices: Uint32Array<ArrayBuffer>;
   readonly seamEdges: Uint32Array<ArrayBuffer>;
   readonly sewingThreadEdges: Uint32Array<ArrayBuffer>;
   readonly springs: readonly Compiled2DTo3DSpring[];
   readonly dihedrals: readonly Compiled2DTo3DDihedral[];
   readonly sewingPairs: readonly Compiled2DTo3DSewingPair[];
+  /** Closed-loop anatomical band hoops (waist, neck, wrist, ankle) verified strictly from live sewn topology */
+  readonly bandHoops: readonly CompiledBandHoop[];
   readonly panels: readonly GarmentPanelDescriptor[];
 }
 
@@ -588,12 +600,12 @@ function map2DPointToAvatar3D(
     return sampleTorsoSurface(profile, measurements, y, theta, baseSkinEaseM + flareLiftM + extraRadialM);
   };
 
-  // --- SKIRT & WAISTBAND ZONES (Exact 360-degree flush alignment: WB bottom == Skirt top == waistY - 0.014) ---
+  // --- SKIRT & WAISTBAND ZONES (Exact 360-degree flush alignment; honors customHeightM for sweatshirt rib hem bands!) ---
   if (zone === 'waistband-front') {
-    return wrapSectorRowAroundTorso(waistY + 0.026, -Math.PI * 0.5, Math.PI * 0.5, false);
+    return wrapSectorRowAroundTorso(piece.customHeightM ?? waistY + 0.026, -Math.PI * 0.5, Math.PI * 0.5, false);
   }
   if (zone === 'waistband-back') {
-    return wrapSectorRowAroundTorso(waistY + 0.026, Math.PI * 0.5, Math.PI * 1.5, false);
+    return wrapSectorRowAroundTorso(piece.customHeightM ?? waistY + 0.026, Math.PI * 0.5, Math.PI * 1.5, false);
   }
   if (zone === 'skirt-front') {
     return wrapSectorRowAroundTorso(waistY - 0.014, -Math.PI * 0.5, Math.PI * 0.5, true);
@@ -606,6 +618,89 @@ function map2DPointToAvatar3D(
   }
   if (zone === 'skirt-back-right') {
     return wrapSectorRowAroundTorso(waistY - 0.014, Math.PI, Math.PI * 1.5, true);
+  }
+
+  // --- NECK RIB BAND ZONE (Snug 360-degree collar ring flush atop front & back necklines) ---
+  if (zone === 'neck-band') {
+    const isBackNeck = (piece.customAzimuthDeg ?? 0) >= 90;
+    const leftArm = profile?.limbSegments?.leftArm;
+    const rightArm = profile?.limbSegments?.rightArm;
+    const armJointY =
+      leftArm && rightArm ? (leftArm.a[1] + rightArm.a[1]) * 0.5 : Math.min(collarY - 0.03, bustY + 0.14);
+    const shoulderTopY = Math.max(collarY - 0.006, armJointY + (leftArm ? leftArm.radiusA : 0.052) * 0.92);
+    const neckCx = leftArm && rightArm ? (leftArm.a[0] + rightArm.a[0]) * 0.5 : 0;
+    const neckCz = leftArm && rightArm ? (leftArm.a[2] + rightArm.a[2]) * 0.5 : 0;
+    const theta = isBackNeck
+      ? Math.PI * 0.5 + uRow * Math.PI
+      : -Math.PI * 0.5 + uRow * Math.PI;
+    const sinT = Math.sin(theta);
+    const cosT = Math.cos(theta);
+    const neckBaseR = Math.max(0.064, (rowWidthM / Math.PI) * 0.94);
+    const r = neckBaseR + layerEaseM + explodeRadialM;
+    // Gently dip front center neck to match front crew scoop
+    const frontScoopDip = !isBackNeck ? Math.max(0, cosT) * 0.022 : Math.max(0, -cosT) * 0.005;
+    const y = shoulderTopY + 0.034 - yDropM - frontScoopDip;
+    return {
+      x: neckCx + sinT * r,
+      y,
+      z: neckCz + cosT * r,
+      outX: sinT,
+      outZ: cosT,
+      normalX: sinT,
+      normalY: 0.15,
+      normalZ: cosT
+    };
+  }
+
+  // --- SIMPLE CLOTH DRAPE SHEET (Pure flat rectangular woven fabric swatch draped isometrically over right shoulder!) ---
+  if (zone === 'simple-cloth') {
+    const leftArm = profile?.limbSegments?.leftArm;
+    const rightArm = profile?.limbSegments?.rightArm;
+    const armJointY =
+      leftArm && rightArm ? (leftArm.a[1] + rightArm.a[1]) * 0.5 : Math.min(collarY - 0.03, bustY + 0.14);
+    const shoulderTopY = Math.max(collarY + 0.008, armJointY + (rightArm ? rightArm.radiusA : 0.052) * 0.96);
+    const cx0 = leftArm && rightArm ? (leftArm.a[0] + rightArm.a[0]) * 0.5 : 0;
+    const cz0 = leftArm && rightArm ? (leftArm.a[2] + rightArm.a[2]) * 0.5 : 0;
+    const widthM = bounds.width / 100;
+    const heightM = bounds.height / 100;
+    // Place inner edge at x = cx0 - 0.078 (strictly outside the neck column!) so ZERO vertices ever hit the neck!
+    const innerEdgeX = cx0 - 0.078;
+    const x = innerEdgeX - (1 - uNorm) * widthM;
+    // Pure isometric cylindrical arch over the shoulder crown (exact 1:1 arc length, balanced front & back!)
+    const sArch = (vNorm - 0.5) * heightM; // -height/2 (Front +Z) .. 0 (Shoulder top) .. +height/2 (Back -Z)
+    const archRad = 0.132;
+    const absS = Math.abs(sArch);
+    const sSign = sArch >= 0 ? -1 : 1; // v=0 -> Front (+Z), v=1 -> Back (-Z)
+    let y: number;
+    let zOff: number;
+    let ny: number;
+    let nz: number;
+    const arcCap = Math.PI * 0.5 * archRad;
+    if (absS <= arcCap) {
+      const ang = absS / archRad;
+      y = shoulderTopY + 0.022 - archRad * (1 - Math.cos(ang));
+      zOff = sSign * archRad * Math.sin(ang);
+      ny = Math.cos(ang);
+      nz = sSign * Math.sin(ang);
+    } else {
+      const hangDist = absS - arcCap;
+      y = Math.max(ankleY + 0.12, shoulderTopY + 0.022 - archRad - hangDist);
+      zOff = sSign * (archRad + 0.010);
+      ny = 0.06;
+      nz = sSign;
+    }
+    const z = cz0 + zOff + (zOff >= 0 ? explodeRadialM : -explodeRadialM);
+    const nLen = Math.max(1e-5, Math.hypot(ny, nz));
+    return {
+      x,
+      y,
+      z,
+      outX: 0,
+      outZ: sSign,
+      normalX: 0,
+      normalY: ny / nLen,
+      normalZ: nz / nLen
+    };
   }
 
   // --- BODICE / TOP / JACKET ZONES (Unified Front/Back Sectors + Anatomical Clavicle/Shoulder Bridge!) ---
@@ -755,75 +850,152 @@ function map2DPointToAvatar3D(
     return pTorso;
   }
 
-  // --- SLEEVE ZONES (Anatomical Coaxial Basis: +bTop = Shoulder Apex, +bFront = Front Cap, -bTop = Underarm!) ---
-  if (zone === 'sleeve-left' || zone === 'sleeve-right') {
-    const isLeft = zone === 'sleeve-left';
+  // --- SLEEVE & WRIST CUFF ZONES (2-Segment Upper-Arm + Forearm Polyline, Armhole-Blended Cap, Zero Wrist Pile-Up!) ---
+  if (
+    zone === 'sleeve-left' ||
+    zone === 'sleeve-right' ||
+    zone === 'cuff-left' ||
+    zone === 'cuff-right'
+  ) {
+    const isLeft = zone === 'sleeve-left' || zone === 'cuff-left';
+    const isCuff = zone === 'cuff-left' || zone === 'cuff-right';
     const limb = isLeft ? profile?.limbSegments?.leftArm : profile?.limbSegments?.rightArm;
     const fore = isLeft ? profile?.limbSegments?.leftForeArm : profile?.limbSegments?.rightForeArm;
-    const startX = limb ? limb.a[0] : isLeft ? 0.175 : -0.175;
-    const startY = limb ? limb.a[1] : bustY + 0.13;
-    const startZ = limb ? limb.a[2] : 0;
-    const endX = fore ? fore.b[0] : limb ? limb.b[0] : isLeft ? 0.25 : -0.25;
-    const endY = fore ? fore.b[1] : limb ? limb.b[1] : waistY - 0.06;
-    const endZ = fore ? fore.b[2] : limb ? limb.b[2] : 0;
-    const radTop = limb ? limb.radiusA : 0.054;
-    const radBot = fore ? fore.radiusB : limb ? limb.radiusB : 0.042;
-    const baseR = radTop + (radBot - radTop) * vNorm;
 
-    const ax = endX - startX;
-    const ay = endY - startY;
-    const az = endZ - startZ;
-    const armLen = Math.max(0.24, Math.hypot(ax, ay, az));
-    const ux = ax / armLen;
-    const uy = ay / armLen;
-    const uz = az / armLen;
+    const p0x = limb ? limb.a[0] : isLeft ? 0.175 : -0.175;
+    const p0y = limb ? limb.a[1] : bustY + 0.13;
+    const p0z = limb ? limb.a[2] : 0;
 
-    // Explicit anatomical orthonormal frame perpendicular to arm axis `u`:
-    // 1. `bFront`: projection of world +Z (Front) orthogonal to `u`
-    let bfx = -ux * uz;
-    let bfy = -uy * uz;
-    let bfz = 1 - uz * uz;
-    const bfLen = Math.hypot(bfx, bfy, bfz);
-    if (bfLen > 1e-4) {
-      bfx /= bfLen;
-      bfy /= bfLen;
-      bfz /= bfLen;
-    } else {
-      bfx = 0;
-      bfy = 1;
-      bfz = 0;
-    }
+    const p1x = limb ? limb.b[0] : isLeft ? 0.215 : -0.215;
+    const p1y = limb ? limb.b[1] : bustY - 0.11;
+    const p1z = limb ? limb.b[2] : 0.005;
 
-    // 2. `bTop`: cross(bFront, u), oriented so it ALWAYS points outward-upward toward the shoulder cap apex!
-    let btx = bfy * uz - bfz * uy;
-    let bty = bfz * ux - bfx * uz;
-    let btz = bfx * uy - bfy * ux;
-    const btLen = Math.max(1e-5, Math.hypot(btx, bty, btz));
-    btx /= btLen;
-    bty /= btLen;
-    btz /= btLen;
+    const p2x = fore ? fore.b[0] : isLeft ? 0.255 : -0.255;
+    const p2y = fore ? fore.b[1] : waistY - 0.14;
+    const p2z = fore ? fore.b[2] : 0.025;
+
+    const seg1Len = Math.max(0.14, Math.hypot(p1x - p0x, p1y - p0y, p1z - p0z));
+    const seg2Len = Math.max(0.14, Math.hypot(p2x - p1x, p2y - p1y, p2z - p1z));
+    const totalArmLen = seg1Len + seg2Len;
+
+    const radShoulder = limb ? limb.radiusA : 0.052;
+    const radElbow = limb ? limb.radiusB : 0.044;
+    const radWrist = fore ? fore.radiusB : 0.035;
+
+    // Evaluate smooth centerline, tangent & limb radius at arc distance `s` along 2-segment upper-arm + forearm polyline
+    const evalArmPolyline = (s: number) => {
+      const clampedS = Math.max(-0.02, Math.min(totalArmLen * 1.01, s));
+      if (clampedS <= seg1Len) {
+        const t = clampedS / seg1Len;
+        const dx = p1x - p0x;
+        const dy = p1y - p0y;
+        const dz = p1z - p0z;
+        return {
+          cx: p0x + dx * t,
+          cy: p0y + dy * t,
+          cz: p0z + dz * t,
+          ux: dx / seg1Len,
+          uy: dy / seg1Len,
+          uz: dz / seg1Len,
+          limbR: radShoulder + (radElbow - radShoulder) * Math.max(0, t)
+        };
+      }
+      const t2 = (clampedS - seg1Len) / seg2Len;
+      const dx = p2x - p1x;
+      const dy = p2y - p1y;
+      const dz = p2z - p1z;
+      return {
+        cx: p1x + dx * t2,
+        cy: p1y + dy * t2,
+        cz: p1z + dz * t2,
+        ux: dx / seg2Len,
+        uy: dy / seg2Len,
+        uz: dz / seg2Len,
+        limbR: radElbow + (radWrist - radElbow) * Math.min(1, t2)
+      };
+    };
+
     const outwardSign = isLeft ? 1 : -1;
-    if (bty < -0.05 || (Math.abs(bty) <= 0.05 && btx * outwardSign < 0)) {
-      btx = -btx;
-      bty = -bty;
-      btz = -btz;
+    const buildArmBasis = (ux: number, uy: number, uz: number) => {
+      // 1. `bFront`: projection of world +Z (Front) orthogonal to arm tangent `u`
+      let bfx = -ux * uz;
+      let bfy = -uy * uz;
+      let bfz = 1 - uz * uz;
+      const bfLen = Math.hypot(bfx, bfy, bfz);
+      if (bfLen > 1e-4) {
+        bfx /= bfLen;
+        bfy /= bfLen;
+        bfz /= bfLen;
+      } else {
+        bfx = 0;
+        bfy = 1;
+        bfz = 0;
+      }
+      // 2. `bTop`: cross(bFront, u), oriented strictly outward-upward toward the shoulder cap apex!
+      let btx = bfy * uz - bfz * uy;
+      let bty = bfz * ux - bfx * uz;
+      let btz = bfx * uy - bfy * ux;
+      const btLen = Math.max(1e-5, Math.hypot(btx, bty, btz));
+      btx /= btLen;
+      bty /= btLen;
+      btz /= btLen;
+      if (bty < -0.05 || (Math.abs(bty) <= 0.05 && btx * outwardSign < 0)) {
+        btx = -btx;
+        bty = -bty;
+        btz = -btz;
+      }
+      return { bfx, bfy, bfz, btx, bty, btz };
+    };
+
+    if (isCuff) {
+      // Dedicated tubular ribbed wrist cuff wrapping coaxially from 85% to 98% down the forearm
+      const cuffStartS = totalArmLen * 0.85;
+      const cuffSpanM = Math.min(totalArmLen * 0.14, Math.max(0.04, bounds.height / 100));
+      const sHere = cuffStartS + vNorm * cuffSpanM;
+      const arm = evalArmPolyline(sHere);
+      const { bfx, bfy, bfz, btx, bty, btz } = buildArmBasis(arm.ux, arm.uy, arm.uz);
+      const phi = (uRow - 0.5) * Math.PI * 1.96;
+      const cosP = Math.cos(phi);
+      const sinP = Math.sin(phi);
+      const frontSign = isLeft ? -1 : 1;
+      const ox = btx * cosP + bfx * (frontSign * sinP);
+      const oy = bty * cosP + bfy * (frontSign * sinP);
+      const oz = btz * cosP + bfz * (frontSign * sinP);
+      const r = Math.max(arm.limbR + 0.013, (rowWidthM / (2 * Math.PI)) * 0.94) + layerEaseM + explodeRadialM;
+      return {
+        x: arm.cx + ox * r,
+        y: arm.cy + oy * r,
+        z: arm.cz + oz * r,
+        outX: 0,
+        outZ: 0,
+        normalX: ox,
+        normalY: oy,
+        normalZ: oz
+      };
     }
 
-    // Use `uNorm` along the curved cap (so apex stays cleanly at +bTop) and `uRow` below the cap (so cuff closes flush at -bTop!)
-    const capZoneM = Math.min(0.14, bounds.height / 260);
+    // Proportional along-arm mapping (ZERO wrist clamping pile-up!) + smooth cap-to-armhole shoulder blend
+    const pieceHeightM = Math.max(0.16, bounds.height / 100);
+    const capZoneM = Math.min(0.125, pieceHeightM * 0.42);
+    const isLongSleeve = pieceHeightM >= 0.44;
+    const maxSleeveAlong = isLongSleeve
+      ? totalArmLen * (pieceHeightM >= 0.58 ? 0.96 : 0.855)
+      : Math.min(seg1Len * 0.88, Math.max(0.14, pieceHeightM * 0.78));
+
+    let sAlong: number;
+    if (yDropM <= capZoneM) {
+      const capFrac = yDropM / Math.max(0.04, capZoneM);
+      sAlong = -0.010 + capFrac * 0.068;
+    } else {
+      const tubeFrac = (yDropM - capZoneM) / Math.max(0.05, pieceHeightM - capZoneM);
+      sAlong = 0.058 + tubeFrac * Math.max(0.06, maxSleeveAlong - 0.058);
+    }
+
+    const arm = evalArmPolyline(sAlong);
+    const { bfx, bfy, bfz, btx, bty, btz } = buildArmBasis(arm.ux, arm.uy, arm.uz);
+
     const capBlend = Math.max(0, Math.min(1, yDropM / Math.max(0.04, capZoneM)));
     const uSleeve = uNorm + (uRow - uNorm) * capBlend;
-    const rFromPattern = Math.max(baseR + 0.016, (rowWidthM / (2 * Math.PI)) * 0.96);
-    const r = rFromPattern + layerEaseM + explodeRadialM;
-
-    // Align cap apex right over shoulder joint and underarm near armpit
-    const alongM = Math.min(armLen * 1.02, Math.max(-0.015, yDropM - 0.032));
-    const cx = startX + ux * alongM;
-    const cy = startY + uy * alongM;
-    const cz = startZ + uz * alongM;
-
-    // Left sleeve (+X): edge 4 (u < 0.5) faces +bFront, edge 0 (u > 0.5) faces -bFront
-    // Right sleeve (-X): edge 0 (u > 0.5) faces +bFront, edge 4 (u < 0.5) faces -bFront
     const phi = (uSleeve - 0.5) * Math.PI * 1.96;
     const cosP = Math.cos(phi);
     const sinP = Math.sin(phi);
@@ -832,15 +1004,61 @@ function map2DPointToAvatar3D(
     const oy = bty * cosP + bfy * (frontSign * sinP);
     const oz = btz * cosP + bfz * (frontSign * sinP);
 
+    const rFromPattern = Math.max(arm.limbR + 0.017, (rowWidthM / (2 * Math.PI)) * 0.96);
+    const capTaper = capBlend < 1 && cosP > 0 ? 1 - (1 - capBlend) * (1 - capBlend) * cosP * 0.58 : 1;
+    const r = rFromPattern * capTaper + layerEaseM * (0.55 + 0.45 * capBlend) + explodeRadialM;
+
+    let x = arm.cx + ox * r;
+    let y = arm.cy + oy * r;
+    let z = arm.cz + oz * r;
+
+    // Smoothly seat the sleeve cap right onto the bodice armhole ring (rounded deltoid dome with zero pointy ears!)
+    if (capBlend < 1) {
+      const capWeight = (1 - capBlend) * (1 - capBlend);
+      const shoulderTopY = Math.max(collarY - 0.008, p0y + radShoulder * 0.85) + layerEaseM * 0.6;
+      const apexLift = Math.max(0, cosP) * (shoulderTopY - y);
+      y += apexLift * capWeight * 0.72;
+      // Draw cap apex medially over the deltoid crown right onto the bodice shoulder tip!
+      x -= outwardSign * (0.016 + Math.max(0, cosP) * 0.022) * capWeight;
+    }
+
     return {
-      x: cx + ox * r,
-      y: cy + oy * r,
-      z: cz + oz * r,
-      outX: 0, // Sentinel (0,0) tells torso BVH to skip sleeve vertices
+      x,
+      y,
+      z,
+      outX: 0, // Sentinel (0,0) tells torso BVH to skip sleeve vertices while arm capsules collide cleanly
       outZ: 0,
       normalX: ox,
       normalY: oy,
       normalZ: oz
+    };
+  }
+
+  // --- ANKLE / FOOT CUFF ZONES (Ribbed tubular cuff hugging bottom of shin/ankle, flush with jogger leg hems!) ---
+  if (zone === 'ankle-left' || zone === 'ankle-right') {
+    const isLeft = zone === 'ankle-left';
+    const shin = isLeft ? profile?.limbSegments?.leftShin : profile?.limbSegments?.rightShin;
+    const thigh = isLeft ? profile?.limbSegments?.leftThigh : profile?.limbSegments?.rightThigh;
+    const ax0 = shin ? shin.b[0] : thigh ? thigh.b[0] : isLeft ? 0.075 : -0.075;
+    const az0 = shin ? shin.b[2] : thigh ? thigh.b[2] : 0;
+    const ankleBaseR = shin ? shin.radiusB : 0.045;
+    const cuffH = Math.max(0.04, bounds.height / 100);
+    const topAnkleY = ankleY + 0.02 + cuffH;
+    const y = Math.max(ankleY + 0.015, topAnkleY - yDropM);
+    const r = Math.max(ankleBaseR + 0.008, (rowWidthM / (2 * Math.PI)) * 0.94) + layerEaseM + explodeRadialM;
+    // Matches Front/Back jogger leg hem winding (-π/2 .. +1.5π) cleanly with zero twist!
+    const anklePhi = -Math.PI * 0.5 + uRow * Math.PI * 2;
+    const sinP = Math.sin(anklePhi);
+    const cosP = Math.cos(anklePhi);
+    return {
+      x: ax0 + sinP * r,
+      y,
+      z: az0 + cosP * r,
+      outX: sinP,
+      outZ: cosP,
+      normalX: sinP,
+      normalY: 0,
+      normalZ: cosP
     };
   }
 
@@ -857,8 +1075,8 @@ function map2DPointToAvatar3D(
     const shin = isLeft ? profile?.limbSegments?.leftShin : profile?.limbSegments?.rightShin;
     const topX = thigh ? thigh.a[0] : isLeft ? 0.088 : -0.088;
     const botX = shin ? shin.b[0] : thigh ? thigh.b[0] : isLeft ? 0.075 : -0.075;
-    const legTopY = waistY + 0.01;
-    const y = Math.max(ankleY + 0.02, legTopY - yDropM);
+    const legTopY = waistY - 0.016;
+    const y = Math.max(ankleY + 0.06, legTopY - yDropM);
     const legT = Math.max(0, Math.min(1, (hipY - y) / Math.max(0.25, hipY - ankleY)));
     const legCx = topX + (botX - topX) * legT;
     const topZ = thigh ? thigh.a[2] : 0;
@@ -1065,11 +1283,23 @@ export function compilePattern2DDocumentTo3DMesh(
   const allBaseInvMass: number[] = [];
   const allTetherTop: number[] = [];
   const allContactGrip: number[] = [];
+  const allLayerOffset: number[] = [];
   const allIndices: number[] = [];
   const allSprings: Compiled2DTo3DSpring[] = [];
   const allDihedrals: Compiled2DTo3DDihedral[] = [];
   const seamEdgeList: number[] = [];
   const panels: GarmentPanelDescriptor[] = [];
+
+  interface CandidateHoopSeg {
+    readonly zone: 'waist' | 'neck' | 'hands' | 'feet';
+    readonly ringKey: string;
+    readonly u: number;
+    readonly v: number;
+    readonly restLen: number;
+    readonly stiffness: number;
+    readonly contactGrip: number;
+  }
+  const candidateHoopSegs: CandidateHoopSeg[] = [];
 
   // Map `pieceId:edgeIndex` -> ordered boundary vertices along that edge
   const edgeBoundaryMap = new Map<string, PieceBoundaryRecord[]>();
@@ -1274,6 +1504,7 @@ export function compilePattern2DDocumentTo3DMesh(
 
       allBaseInvMass.push(1.0);
       allTetherTop.push(-1);
+      allLayerOffset.push(piece.layerIndex * 0.012);
     }
 
     // Build quick lookup from local boundary segment (a -> b) to piece edgeIndex for Edge Finishes
@@ -1398,6 +1629,13 @@ export function compilePattern2DDocumentTo3DMesh(
       let isStayTape = false;
       const isWaistbandPiece =
         piece.arrangementZone === 'waistband-front' || piece.arrangementZone === 'waistband-back';
+      const isDedicatedBandPiece =
+        isWaistbandPiece ||
+        piece.arrangementZone === 'neck-band' ||
+        piece.arrangementZone === 'cuff-left' ||
+        piece.arrangementZone === 'cuff-right' ||
+        piece.arrangementZone === 'ankle-left' ||
+        piece.arrangementZone === 'ankle-right';
 
       // Apply Edge Finish elastic contraction, live-avatar waistband sizing, & structural fold reinforcement!
       if (edge.isBoundary) {
@@ -1419,16 +1657,64 @@ export function compilePattern2DDocumentTo3DMesh(
             stiffnessScale = Math.max(stiffnessScale, 1.2 + (fin.foldStrength / 100) * 1.4);
           }
         }
-        if (isWaistbandPiece && absDx > absDy * 0.9) {
-          // Interfaced woven waistband resists circumferential stretch so a sewn skirt stays up naturally!
-          stiffnessScale = Math.max(stiffnessScale, 5.2);
+        if (isDedicatedBandPiece && absDx > absDy * 0.85) {
+          // Interfaced / ribbed band resists circumferential stretch so closed bands hold naturally!
+          stiffnessScale = Math.max(stiffnessScale, isWaistbandPiece ? 5.6 : 4.4);
           isStayTape = true;
         }
+
+        // Register candidate boundary segments for Closed-Loop Topological Band Hoop compilation!
+        let hoopZone: 'waist' | 'neck' | 'hands' | 'feet' | null = null;
+        if (fin && fin.elasticEnabled && fin.elasticStrength >= 35) {
+          if (fin.preset === 'waist-hip-elastic') hoopZone = 'waist';
+          else if (fin.preset === 'neck-band') hoopZone = 'neck';
+          else if (fin.preset === 'wrist-cuff') hoopZone = 'hands';
+          else if (fin.preset === 'ankle-foot-cuff') hoopZone = 'feet';
+        }
+        if (!hoopZone && isDedicatedBandPiece && absDx > absDy * 0.85) {
+          if (isWaistbandPiece) hoopZone = 'waist';
+          else if (piece.arrangementZone === 'neck-band') hoopZone = 'neck';
+          else if (piece.arrangementZone === 'cuff-left' || piece.arrangementZone === 'cuff-right') hoopZone = 'hands';
+          else hoopZone = 'feet';
+        }
+        if (hoopZone && absDx > absDy * 0.45) {
+          const avgLocalY = (pa.y + pb.y) * 0.5;
+          const rimTag = isDedicatedBandPiece
+            ? avgLocalY <= bounds.minY + bounds.height * 0.5
+              ? 'top'
+              : 'bot'
+            : 'edge';
+          const sideTag =
+            piece.arrangementZone === 'cuff-left' || piece.arrangementZone === 'sleeve-left' || piece.arrangementZone === 'ankle-left' || piece.arrangementZone === 'leg-front-left' || piece.arrangementZone === 'leg-back-left'
+              ? 'L'
+              : piece.arrangementZone === 'cuff-right' || piece.arrangementZone === 'sleeve-right' || piece.arrangementZone === 'ankle-right' || piece.arrangementZone === 'leg-front-right' || piece.arrangementZone === 'leg-back-right'
+                ? 'R'
+                : 'C';
+          const hoopStiff = fin
+            ? Math.max(0.45, Math.min(0.95, 0.42 + (fin.elasticStrength / 100) * 0.52))
+            : isWaistbandPiece
+              ? 0.92
+              : 0.78;
+          const hoopGrip = fin
+            ? 1.0 + Math.max(0, Math.min(100, fin.contactGrip)) * 0.014
+            : isWaistbandPiece
+              ? 2.35
+              : 2.05;
+          candidateHoopSegs.push({
+            zone: hoopZone,
+            ringKey: `${hoopZone}:${sideTag}:${rimTag}:${piece.layerIndex}`,
+            u: globalVertOffset + edge.a,
+            v: globalVertOffset + edge.b,
+            restLen,
+            stiffness: hoopStiff,
+            contactGrip: hoopGrip
+          });
+        }
       } else {
-        // Interfaced horizontal weft inside waistband panels reinforces hoop integrity (zero fake pins!)
-        if (isWaistbandPiece && absDx > absDy * 0.7) {
-          restLen = Math.max(1e-4, restLen * liveWaistTailorScale * 0.88);
-          stiffnessScale = Math.max(stiffnessScale, 4.2);
+        // Interfaced horizontal weft inside band panels reinforces hoop integrity (zero fake pins!)
+        if (isDedicatedBandPiece && absDx > absDy * 0.7) {
+          restLen = Math.max(1e-4, restLen * (isWaistbandPiece ? liveWaistTailorScale * 0.88 : 0.9));
+          stiffnessScale = Math.max(stiffnessScale, isWaistbandPiece ? 4.4 : 3.4);
           isStayTape = true;
         }
         // Gentle 1-ring transition easing & contact-grip spread into cuff/hem band interior!
@@ -1460,10 +1746,11 @@ export function compilePattern2DDocumentTo3DMesh(
         }
       }
 
-      // Propagate full waistband contact grip across narrow waistband panels (interfaced skin contact)
-      if (isWaistbandPiece) {
-        pieceContactGrip[edge.a] = Math.max(pieceContactGrip[edge.a], 2.35);
-        pieceContactGrip[edge.b] = Math.max(pieceContactGrip[edge.b], 2.35);
+      // Propagate full contact grip across dedicated physical band panels (waistband, neck rib, wrist/ankle cuffs)
+      if (isDedicatedBandPiece) {
+        const minBandGrip = isWaistbandPiece ? 2.35 : 2.1;
+        pieceContactGrip[edge.a] = Math.max(pieceContactGrip[edge.a], minBandGrip);
+        pieceContactGrip[edge.b] = Math.max(pieceContactGrip[edge.b], minBandGrip);
       }
 
       const spIdx = allSprings.length;
@@ -1699,6 +1986,200 @@ export function compilePattern2DDocumentTo3DMesh(
     }
   }
 
+  // 7. Compile Topological Closed-Loop Anatomical Band Hoops (ZERO fake pins! Deleting ANY seam breaks the loop!)
+  const bandHoops: CompiledBandHoop[] = [];
+  if (candidateHoopSegs.length >= 4 && sewingPairs.length > 0 && globalVertOffset > 0) {
+    // Union-Find stitching ONLY live strong sewing pairs (strength > 10)
+    const ufParent = new Int32Array(globalVertOffset);
+    for (let i = 0; i < globalVertOffset; i++) ufParent[i] = i;
+    const ufFind = (x: number): number => {
+      let r = x;
+      while (ufParent[r] !== r) r = ufParent[r];
+      let c = x;
+      while (c !== r) {
+        const nxt = ufParent[c];
+        ufParent[c] = r;
+        c = nxt;
+      }
+      return r;
+    };
+    const ufUnion = (a: number, b: number) => {
+      const ra = ufFind(a);
+      const rb = ufFind(b);
+      if (ra !== rb) ufParent[rb] = ra;
+    };
+    for (let i = 0; i < sewingPairs.length; i++) {
+      const sp = sewingPairs[i];
+      if (sp.strength > 10) {
+        ufUnion(sp.a, sp.b);
+      }
+    }
+
+    // Group candidate boundary segments by ringKey (zone + side + top/bot rim + layer)
+    const grouped = new Map<string, CandidateHoopSeg[]>();
+    for (const seg of candidateHoopSegs) {
+      let arr = grouped.get(seg.ringKey);
+      if (!arr) {
+        arr = [];
+        grouped.set(seg.ringKey, arr);
+      }
+      arr.push(seg);
+    }
+
+    const waistYRef = profile ? profile.waistY : 1.04;
+    const hipCircM =
+      profile && profile.hipRadiusM > 0.05
+        ? 2 * Math.PI * profile.hipRadiusM
+        : (() => {
+            const df = fallbackDressFormRadiusAtY(0.85, measurements);
+            return Math.PI * (df.rx + df.rz);
+          })();
+    const waistCircM =
+      profile && profile.waistRadiusM > 0.04
+        ? 2 * Math.PI * profile.waistRadiusM
+        : (() => {
+            const df = fallbackDressFormRadiusAtY(1.04, measurements);
+            return Math.PI * (df.rx + df.rz);
+          })();
+
+    for (const segs of grouped.values()) {
+      if (segs.length < 4) continue;
+      // Build contracted graph over Union-Find representatives
+      const adj = new Map<number, Array<{ readonly to: number; readonly segIdx: number }>>();
+      const repToOrigVerts = new Map<number, Set<number>>();
+      const addRepVert = (rep: number, origV: number) => {
+        let s = repToOrigVerts.get(rep);
+        if (!s) {
+          s = new Set<number>();
+          repToOrigVerts.set(rep, s);
+        }
+        s.add(origV);
+      };
+
+      for (let i = 0; i < segs.length; i++) {
+        const seg = segs[i];
+        const ru = ufFind(seg.u);
+        const rv = ufFind(seg.v);
+        if (ru === rv) continue;
+        addRepVert(ru, seg.u);
+        addRepVert(rv, seg.v);
+        let au = adj.get(ru);
+        if (!au) {
+          au = [];
+          adj.set(ru, au);
+        }
+        let av = adj.get(rv);
+        if (!av) {
+          av = [];
+          adj.set(rv, av);
+        }
+        au.push({ to: rv, segIdx: i });
+        av.push({ to: ru, segIdx: i });
+      }
+
+      // Iterative 2-core pruning: ANY broken/deleted seam leaves degree-1 endpoints -> prunes ENTIRE open chain!
+      const alive = new Set<number>(adj.keys());
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const node of alive) {
+          const nbrs = adj.get(node)!;
+          let deg = 0;
+          for (let k = 0; k < nbrs.length; k++) {
+            if (alive.has(nbrs[k].to)) deg++;
+          }
+          if (deg < 2) {
+            alive.delete(node);
+            changed = true;
+          }
+        }
+      }
+      if (alive.size < 4) continue;
+
+      // Extract connected closed-cycle components from the surviving 2-core
+      const visited = new Set<number>();
+      for (const startNode of alive) {
+        if (visited.has(startNode)) continue;
+        const compNodes: number[] = [];
+        const queue: number[] = [startNode];
+        visited.add(startNode);
+        while (queue.length > 0) {
+          const cur = queue.shift()!;
+          compNodes.push(cur);
+          for (const e of adj.get(cur)!) {
+            if (alive.has(e.to) && !visited.has(e.to)) {
+              visited.add(e.to);
+              queue.push(e.to);
+            }
+          }
+        }
+        if (compNodes.length < 4) continue;
+        const compSet = new Set(compNodes);
+
+        // Sum rest perimeter across surviving cycle edges & collect unique original vertices
+        let perimM = 0;
+        let maxStiff = 0.5;
+        let maxGrip = 1.4;
+        const usedSegs = new Set<number>();
+        const origVertSet = new Set<number>();
+        for (const node of compNodes) {
+          const origs = repToOrigVerts.get(node);
+          if (origs) {
+            for (const ov of origs) origVertSet.add(ov);
+          }
+          for (const e of adj.get(node)!) {
+            if (compSet.has(e.to) && !usedSegs.has(e.segIdx)) {
+              usedSegs.add(e.segIdx);
+              const seg = segs[e.segIdx];
+              perimM += seg.restLen;
+              if (seg.stiffness > maxStiff) maxStiff = seg.stiffness;
+              if (seg.contactGrip > maxGrip) maxGrip = seg.contactGrip;
+            }
+          }
+        }
+        if (origVertSet.size < 6 || perimM < 0.08) continue;
+
+        const origArr = Array.from(origVertSet);
+        // Order vertices circularly around their initial 3D centroid for clean consecutive-edge perimeter evaluation!
+        let cx = 0;
+        let cy = 0;
+        let cz = 0;
+        for (let i = 0; i < origArr.length; i++) {
+          const vi = origArr[i] * 3;
+          cx += allPos3D[vi];
+          cy += allPos3D[vi + 1];
+          cz += allPos3D[vi + 2];
+        }
+        cx /= origArr.length;
+        cy /= origArr.length;
+        cz /= origArr.length;
+
+        const zone = segs[0].zone;
+        let targetPerimeterM = perimM;
+        if (zone === 'waist' && Math.abs(cy - waistYRef) < 0.095) {
+          // Natural-waist garment hoop: snug to avatar waist, strictly smaller than iliac hip so it CANNOT slip past hips!
+          const maxHoldPerim = Math.min(waistCircM * 1.005, hipCircM * 0.845);
+          targetPerimeterM = Math.min(perimM, maxHoldPerim);
+        }
+
+        // Sort loop vertices by azimuth around centroid so live perimeter sum traces the physical ring accurately
+        origArr.sort((va, vb) => {
+          const aa = Math.atan2(allPos3D[va * 3] - cx, allPos3D[va * 3 + 2] - cz);
+          const ab = Math.atan2(allPos3D[vb * 3] - cx, allPos3D[vb * 3 + 2] - cz);
+          return aa - ab;
+        });
+
+        bandHoops.push({
+          zone,
+          vertexIndices: new Int32Array(origArr) as Int32Array<ArrayBuffer>,
+          targetPerimeterM: Math.max(0.08, targetPerimeterM),
+          stiffness: maxStiff,
+          contactGrip: maxGrip
+        });
+      }
+    }
+  }
+
   return {
     vertexCount: globalVertOffset,
     positions: new Float32Array(allPos3D) as Float32Array<ArrayBuffer>,
@@ -1709,12 +2190,14 @@ export function compilePattern2DDocumentTo3DMesh(
     baseInvMass: new Float32Array(allBaseInvMass) as Float32Array<ArrayBuffer>,
     tetherTopVertex: new Int32Array(allTetherTop) as Int32Array<ArrayBuffer>,
     vertexContactGrip: new Float32Array(allContactGrip) as Float32Array<ArrayBuffer>,
+    vertexLayerOffset: new Float32Array(allLayerOffset) as Float32Array<ArrayBuffer>,
     indices: new Uint32Array(allIndices) as Uint32Array<ArrayBuffer>,
     seamEdges: new Uint32Array(seamEdgeList) as Uint32Array<ArrayBuffer>,
     sewingThreadEdges: new Uint32Array(sewingThreadEdgeList) as Uint32Array<ArrayBuffer>,
     springs: allSprings,
     dihedrals: allDihedrals,
     sewingPairs,
+    bandHoops,
     panels
   };
 }

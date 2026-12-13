@@ -47,6 +47,12 @@ export type Pattern2DArrangementZone =
   | 'jacket-front-left'
   | 'jacket-front-right'
   | 'jacket-back'
+  | 'neck-band'
+  | 'cuff-left'
+  | 'cuff-right'
+  | 'ankle-left'
+  | 'ankle-right'
+  | 'simple-cloth'
   | 'custom-front'
   | 'custom-back';
 
@@ -1667,7 +1673,14 @@ export function autoApplyContactEdgeFinishes(doc: Pattern2DDocument): Pattern2DD
       const z = piece.arrangementZone;
       // Top opening
       if (yNorm <= 0.18) {
-        if (z === 'bodice-front' || z === 'bodice-back' || z === 'bodice-back-left' || z === 'bodice-back-right' || z === 'jacket-back') {
+        if (
+          z === 'neck-band' ||
+          z === 'bodice-front' ||
+          z === 'bodice-back' ||
+          z === 'bodice-back-left' ||
+          z === 'bodice-back-right' ||
+          z === 'jacket-back'
+        ) {
           nextDoc = applyPattern2DEdgeFinishPreset(nextDoc, piece.id, eIdx, 'neck-band');
         } else if (
           z === 'waistband-front' ||
@@ -1684,16 +1697,20 @@ export function autoApplyContactEdgeFinishes(doc: Pattern2DDocument): Pattern2DD
           nextDoc = applyPattern2DEdgeFinishPreset(nextDoc, piece.id, eIdx, 'waist-hip-elastic');
         }
       } else if (yNorm >= 0.82) {
-        // Bottom opening (Wrist cuff, Ankle cuff, or Folded Hem)
-        if (z === 'sleeve-left' || z === 'sleeve-right') {
+        // Bottom opening (Wrist cuff, Ankle cuff, Waist rib band, or Folded Hem)
+        if (z === 'cuff-left' || z === 'cuff-right' || z === 'sleeve-left' || z === 'sleeve-right') {
           nextDoc = applyPattern2DEdgeFinishPreset(nextDoc, piece.id, eIdx, 'wrist-cuff');
         } else if (
+          z === 'ankle-left' ||
+          z === 'ankle-right' ||
           z === 'leg-front-left' ||
           z === 'leg-front-right' ||
           z === 'leg-back-left' ||
           z === 'leg-back-right'
         ) {
           nextDoc = applyPattern2DEdgeFinishPreset(nextDoc, piece.id, eIdx, 'ankle-foot-cuff');
+        } else if (z === 'waistband-front' || z === 'waistband-back') {
+          nextDoc = applyPattern2DEdgeFinishPreset(nextDoc, piece.id, eIdx, 'waist-hip-elastic');
         } else {
           nextDoc = applyPattern2DEdgeFinishPreset(nextDoc, piece.id, eIdx, 'folded-hem');
         }
@@ -1762,6 +1779,7 @@ export interface AnatomicalBandSummary {
   readonly activeEdgeCount: number;
   readonly enabled: boolean;
   readonly stayTapeEnabled: boolean;
+  readonly hasDedicatedBand: boolean;
   readonly finish: Pattern2DEdgeFinish;
   readonly edges: ReadonlyArray<AnatomicalBandEdgeRef>;
 }
@@ -1807,6 +1825,13 @@ function findAnatomicalBandEdges(
 
   const hasDedicatedWaistband = doc.pieces.some(
     p => p.arrangementZone === 'waistband-front' || p.arrangementZone === 'waistband-back'
+  );
+  const hasDedicatedNeckBand = doc.pieces.some(p => p.arrangementZone === 'neck-band');
+  const hasDedicatedWristCuffs = doc.pieces.some(
+    p => p.arrangementZone === 'cuff-left' || p.arrangementZone === 'cuff-right'
+  );
+  const hasDedicatedAnkleCuffs = doc.pieces.some(
+    p => p.arrangementZone === 'ankle-left' || p.arrangementZone === 'ankle-right'
   );
 
   for (const piece of doc.pieces) {
@@ -1867,36 +1892,48 @@ function findAnatomicalBandEdges(
           isHorizontalish &&
           yNorm >= 0.84
         ) {
-          // Bottom waist hem of crop/t-shirt/jacket tops
           pushUnique(piece.id, eIdx);
         }
       } else if (zone === 'neck') {
-        if (
-          z === 'bodice-front' ||
-          z === 'bodice-back' ||
-          z === 'bodice-back-left' ||
-          z === 'bodice-back-right' ||
-          z === 'jacket-back' ||
-          z === 'jacket-front-left' ||
-          z === 'jacket-front-right'
+        if (z === 'neck-band') {
+          if (isHorizontalish && (yNorm <= 0.3 || yNorm >= 0.7)) {
+            pushUnique(piece.id, eIdx);
+          }
+        } else if (
+          !hasDedicatedNeckBand &&
+          (z === 'bodice-front' ||
+            z === 'bodice-back' ||
+            z === 'bodice-back-left' ||
+            z === 'bodice-back-right' ||
+            z === 'jacket-back' ||
+            z === 'jacket-front-left' ||
+            z === 'jacket-front-right')
         ) {
-          // Unsewn upper inner contour (handles crew, scoop, boat, and V-neck openings without catching armholes)
           if (!isSewn && yNorm <= 0.32 && xNorm >= 0.14 && xNorm <= 0.86 && dx >= dy * 0.25) {
             pushUnique(piece.id, eIdx);
           }
         }
       } else if (zone === 'hands') {
-        if (z === 'sleeve-left' || z === 'sleeve-right') {
+        if (z === 'cuff-left' || z === 'cuff-right') {
+          if (isHorizontalish && (yNorm <= 0.3 || yNorm >= 0.7)) {
+            pushUnique(piece.id, eIdx);
+          }
+        } else if (!hasDedicatedWristCuffs && (z === 'sleeve-left' || z === 'sleeve-right')) {
           if (isHorizontalish && yNorm >= 0.76) {
             pushUnique(piece.id, eIdx);
           }
         }
       } else if (zone === 'feet') {
-        if (
-          z === 'leg-front-left' ||
-          z === 'leg-front-right' ||
-          z === 'leg-back-left' ||
-          z === 'leg-back-right'
+        if (z === 'ankle-left' || z === 'ankle-right') {
+          if (isHorizontalish && (yNorm <= 0.3 || yNorm >= 0.7)) {
+            pushUnique(piece.id, eIdx);
+          }
+        } else if (
+          !hasDedicatedAnkleCuffs &&
+          (z === 'leg-front-left' ||
+            z === 'leg-front-right' ||
+            z === 'leg-back-left' ||
+            z === 'leg-back-right')
         ) {
           if (isHorizontalish && yNorm >= 0.78) {
             pushUnique(piece.id, eIdx);
@@ -1982,12 +2019,22 @@ export function inspectAnatomicalContactBands(
             )
           : false;
 
+    const hasDedicatedBand =
+      zone === 'waist'
+        ? doc.pieces.some(p => p.arrangementZone === 'waistband-front' || p.arrangementZone === 'waistband-back')
+        : zone === 'neck'
+          ? doc.pieces.some(p => p.arrangementZone === 'neck-band')
+          : zone === 'hands'
+            ? doc.pieces.some(p => p.arrangementZone === 'cuff-left' || p.arrangementZone === 'cuff-right')
+            : doc.pieces.some(p => p.arrangementZone === 'ankle-left' || p.arrangementZone === 'ankle-right');
+
     out[zone] = {
       zone,
       edgeCount: edges.length,
       activeEdgeCount: activeCount,
       enabled: activeCount > 0,
       stayTapeEnabled,
+      hasDedicatedBand,
       finish: avgFinish,
       edges
     };
@@ -2458,15 +2505,17 @@ export function buildTailored2DPatternDocument(
     };
   }
 
-  // 2. CREWNECK T-SHIRT / SWEATSHIRT — Front Bodice + Back Bodice + Left & Right Set-In Sleeves!
+  // 2. CREWNECK T-SHIRT / SWEATSHIRT — Tailored Bodice + Anatomical Set-In Sleeves + Real Rib Bands!
   if (archetype === 'crew-tshirt' || archetype === 'sweatshirt') {
     const isSweat = archetype === 'sweatshirt';
-    const chestHalf = (bustCm * (isSweat ? 0.56 : 0.51) + easeCm * 0.5) * 0.5;
-    const hemHalf = chestHalf * (isSweat ? 0.94 : 0.98);
-    const shoulderHalf = Math.max(chestHalf * 0.86, 19.5);
-    const neckHalf = 8.2;
-    const bodyLen = Math.max(48, (isSweat ? 64 : 58) + (construction.hemDeltaCm || 0) * 0.6);
-    const armholeDrop = isSweat ? 24 : 21;
+    const chestHalf = (bustCm * (isSweat ? 0.545 : 0.505) + easeCm * 0.45) * 0.5;
+    const hemHalf = chestHalf * (isSweat ? 0.92 : 0.97);
+    const shoulderHalf = Math.max(chestHalf * 0.84, 18.8);
+    const neckHalf = 8.0;
+    const ribWaistH = isSweat ? 6.2 : 0;
+    const bodyLen = Math.max(44, (isSweat ? 55 : 57) + (construction.hemDeltaCm || 0) * 0.6 - ribWaistH);
+    // True anatomical armscye depth (~19.5cm) aligns sleeve cap directly onto avatar deltoid/armpit!
+    const armholeDrop = isSweat ? 19.5 : 18.5;
     const cx = chestHalf + 2;
 
     const frontTorso: Pattern2DPiece = {
@@ -2475,25 +2524,30 @@ export function buildTailored2DPatternDocument(
       code: 'TP-F',
       fillHex: '#F7F4EE',
       boardX: 6,
-      boardY: 10,
+      boardY: 12,
       vertices: makeVerts([
-        [cx - neckHalf, 0],                // 0: Neck Left
-        [cx + neckHalf, 0],                // 1: Neck Right
-        [cx + shoulderHalf, 3.2],          // 2: Shoulder Right
-        [cx + chestHalf, armholeDrop],     // 3: Underarm Right
-        [cx + hemHalf, bodyLen],           // 4: Hem Right
-        [cx - hemHalf, bodyLen],           // 5: Hem Left
-        [cx - chestHalf, armholeDrop],     // 6: Underarm Left
-        [cx - shoulderHalf, 3.2]           // 7: Shoulder Left
+        [cx - neckHalf, 0],                // 0: Neck Right (-X)
+        [cx + neckHalf, 0],                // 1: Neck Left (+X)
+        [cx + shoulderHalf, 3.0],          // 2: Shoulder Left (+X)
+        [cx + chestHalf, armholeDrop],     // 3: Underarm Left (+X)
+        [cx + hemHalf, bodyLen],           // 4: Hem Left (+X)
+        [cx - hemHalf, bodyLen],           // 5: Hem Right (-X)
+        [cx - chestHalf, armholeDrop],     // 6: Underarm Right (-X)
+        [cx - shoulderHalf, 3.0]           // 7: Shoulder Right (-X)
       ]),
       edgeCurves: {
-        0: { cpX: cx, cpY: 8.5 }, // Front crew neckline curve
-        2: { cpX: cx + shoulderHalf * 0.84, cpY: armholeDrop * 0.72 }, // Right armscye
-        6: { cpX: cx - shoulderHalf * 0.84, cpY: armholeDrop * 0.72 }  // Left armscye
+        0: { cpX: cx, cpY: 7.4 }, // Front crew neckline curve
+        2: { cpX: cx + shoulderHalf * 0.82, cpY: armholeDrop * 0.72 }, // Left armscye
+        6: { cpX: cx - shoulderHalf * 0.82, cpY: armholeDrop * 0.72 }  // Right armscye
       },
       arrangementZone: 'bodice-front',
       layerIndex: 0,
-      anchorEdgeIndices: [1, 7]
+      anchorEdgeIndices: [1, 7],
+      edgeFinishes: isSweat
+        ? undefined
+        : {
+            0: { ...EDGE_FINISH_PRESETS['neck-band'].finish }
+          }
     };
 
     const backTorso: Pattern2DPiece = {
@@ -2502,34 +2556,38 @@ export function buildTailored2DPatternDocument(
       code: 'TP-B',
       fillHex: '#F2EEE6',
       boardX: Number((6 + cx * 2 + 8).toFixed(1)),
-      boardY: 10,
+      boardY: 12,
       vertices: makeVerts([
         [cx - neckHalf, 0],
         [cx + neckHalf, 0],
-        [cx + shoulderHalf, 3.2],
+        [cx + shoulderHalf, 3.0],
         [cx + chestHalf, armholeDrop],
         [cx + hemHalf, bodyLen],
         [cx - hemHalf, bodyLen],
         [cx - chestHalf, armholeDrop],
-        [cx - shoulderHalf, 3.2]
+        [cx - shoulderHalf, 3.0]
       ]),
       edgeCurves: {
-        0: { cpX: cx, cpY: 2.6 }, // Higher back neckline curve
-        2: { cpX: cx + shoulderHalf * 0.88, cpY: armholeDrop * 0.70 },
-        6: { cpX: cx - shoulderHalf * 0.88, cpY: armholeDrop * 0.70 }
+        0: { cpX: cx, cpY: 2.4 }, // Higher back neckline curve
+        2: { cpX: cx + shoulderHalf * 0.85, cpY: armholeDrop * 0.70 },
+        6: { cpX: cx - shoulderHalf * 0.85, cpY: armholeDrop * 0.70 }
       },
       arrangementZone: 'bodice-back',
       layerIndex: 0,
       anchorEdgeIndices: [1, 7],
-      edgeFinishes: {
-        0: { ...EDGE_FINISH_PRESETS['neck-band'].finish }
-      }
+      edgeFinishes: isSweat
+        ? undefined
+        : {
+            0: { ...EDGE_FINISH_PRESETS['neck-band'].finish }
+          }
     };
 
-    const sleeveLen = isSweat ? 56 : 22;
-    const capH = isSweat ? 11.5 : 13;
-    const bicepHalf = isSweat ? 19.5 : 16.5;
-    const cuffHalf = isSweat ? 11.5 : 14.5;
+    // Sleeve proportions matched to real human arm (~51cm total = 44.5cm sleeve + 6.5cm ribbed wrist cuff on sweatshirt)
+    const wristCuffH = isSweat ? 6.5 : 0;
+    const sleeveLen = isSweat ? 44.0 : 19.5;
+    const capH = isSweat ? 11.5 : 11.0;
+    const bicepHalf = isSweat ? 17.2 : 15.6;
+    const cuffHalf = isSweat ? 10.6 : 13.6;
     const sx = bicepHalf + 1;
 
     const makeSleeve = (id: string, name: string, code: string, boardX: number, zone: 'sleeve-left' | 'sleeve-right'): Pattern2DPiece => ({
@@ -2538,13 +2596,13 @@ export function buildTailored2DPatternDocument(
       code,
       fillHex: '#EFECE4',
       boardX,
-      boardY: Number((14 + bodyLen + 8).toFixed(1)),
+      boardY: Number((16 + bodyLen + ribWaistH + 8).toFixed(1)),
       vertices: makeVerts([
         [sx, 0],                           // 0: Cap Apex
-        [sx + bicepHalf, capH],            // 1: Underarm Back
-        [sx + cuffHalf, capH + sleeveLen], // 2: Cuff Back
-        [sx - cuffHalf, capH + sleeveLen], // 3: Cuff Front
-        [sx - bicepHalf, capH]             // 4: Underarm Front
+        [sx + bicepHalf, capH],            // 1: Underarm 2D Right
+        [sx + cuffHalf, capH + sleeveLen], // 2: Cuff 2D Right
+        [sx - cuffHalf, capH + sleeveLen], // 3: Cuff 2D Left
+        [sx - bicepHalf, capH]             // 4: Underarm 2D Left
       ]),
       edgeCurves: {
         0: { cpX: sx + bicepHalf * 0.56, cpY: capH * 0.14 },
@@ -2554,15 +2612,16 @@ export function buildTailored2DPatternDocument(
       layerIndex: 0,
       anchorEdgeIndices: [0, 4],
       edgeFinishes: isSweat
-        ? { 2: { ...EDGE_FINISH_PRESETS['wrist-cuff'].finish } }
+        ? undefined
         : { 2: { ...EDGE_FINISH_PRESETS['folded-hem'].finish } }
     });
 
     const leftSleeve = makeSleeve('pat-sleeve-l', 'Left Sleeve', 'SL-L', 10, 'sleeve-left');
     const rightSleeve = makeSleeve('pat-sleeve-r', 'Right Sleeve', 'SL-R', Number((10 + sx * 2 + 12).toFixed(1)), 'sleeve-right');
 
+    const pieces: Pattern2DPiece[] = [frontTorso, backTorso, leftSleeve, rightSleeve];
     const sewingLines: Pattern2DSewingLine[] = [
-      // Avatar Left Shoulder (+X): Front 2D Right Shoulder (edge 1: neck->sh) <-> Back 2D Left Shoulder (edge 7: sh->neck)
+      // Avatar Left Shoulder (+X): Front 2D Right Shoulder (edge 1) <-> Back 2D Left Shoulder (edge 7) — Stay-Taped!
       {
         id: 'sew-sh-l',
         label: 'Left Shoulder Seam',
@@ -2573,11 +2632,13 @@ export function buildTailored2DPatternDocument(
         reversed: true,
         seamType: isSweat ? 'overlock-stretch' : 'standard',
         foldAngleDeg: 180,
-        strength: 98,
+        strength: 99,
         foldStrength: 34,
-        gatherRatioPct: 100
+        gatherRatioPct: 100,
+        stayTape: true,
+        seamPress: 'flat'
       },
-      // Avatar Right Shoulder (-X): Front 2D Left Shoulder (edge 7: sh->neck) <-> Back 2D Right Shoulder (edge 1: neck->sh)
+      // Avatar Right Shoulder (-X): Front 2D Left Shoulder (edge 7) <-> Back 2D Right Shoulder (edge 1) — Stay-Taped!
       {
         id: 'sew-sh-r',
         label: 'Right Shoulder Seam',
@@ -2588,9 +2649,11 @@ export function buildTailored2DPatternDocument(
         reversed: true,
         seamType: isSweat ? 'overlock-stretch' : 'standard',
         foldAngleDeg: 180,
-        strength: 98,
+        strength: 99,
         foldStrength: 34,
-        gatherRatioPct: 100
+        gatherRatioPct: 100,
+        stayTape: true,
+        seamPress: 'flat'
       },
       // Avatar Left Side Seam (+X): Front 2D Right Side (edge 3) <-> Back 2D Left Side (edge 5)
       {
@@ -2602,7 +2665,9 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backTorso.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 96,
+        seamPress: 'flat'
       },
       // Avatar Right Side Seam (-X): Front 2D Left Side (edge 5) <-> Back 2D Right Side (edge 3)
       {
@@ -2614,7 +2679,9 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backTorso.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 96,
+        seamPress: 'flat'
       },
       // Sleeve Underarms (self-seam closing each sleeve tube)
       {
@@ -2626,7 +2693,9 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: leftSleeve.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 96,
+        seamPress: 'flat'
       },
       {
         id: 'sew-sl-r-under',
@@ -2637,9 +2706,11 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: rightSleeve.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 96,
+        seamPress: 'flat'
       },
-      // Avatar Left Armscye (+X) <-> Left Sleeve Cap (Front armhole = edge 2, Back armhole = edge 6)
+      // Avatar Left Armscye (+X) <-> Left Sleeve Cap — Stay-Taped flush armhole closure!
       {
         id: 'sew-arm-l-f',
         label: 'Left Front Armhole',
@@ -2649,7 +2720,10 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: leftSleeve.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
       },
       {
         id: 'sew-arm-l-b',
@@ -2660,9 +2734,12 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: leftSleeve.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
       },
-      // Avatar Right Armscye (-X) <-> Right Sleeve Cap (Front armhole = edge 6, Back armhole = edge 2)
+      // Avatar Right Armscye (-X) <-> Right Sleeve Cap — Stay-Taped flush armhole closure!
       {
         id: 'sew-arm-r-f',
         label: 'Right Front Armhole',
@@ -2672,7 +2749,10 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: rightSleeve.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
       },
       {
         id: 'sew-arm-r-b',
@@ -2683,32 +2763,343 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: rightSleeve.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
       }
     ];
+
+    // Real physical separate 3D Rib Bands on Sweatshirt: Neck Rib + Wrist Cuffs + Ribbed Waist Hem Band!
+    if (isSweat) {
+      const neckRibH = 3.2;
+      const neckArcF = Number((neckHalf * 2.15).toFixed(1));
+      const neckArcB = Number((neckHalf * 2.02).toFixed(1));
+      const neckBandF: Pattern2DPiece = {
+        id: 'pat-neck-rib-f',
+        name: 'Neck Rib Front',
+        code: 'NK-F',
+        fillHex: '#E8E2D6',
+        boardX: Number((6 + cx - neckArcF * 0.5).toFixed(1)),
+        boardY: 4,
+        vertices: makeVerts([
+          [0, 0],
+          [neckArcF, 0],
+          [neckArcF, neckRibH],
+          [0, neckRibH]
+        ]),
+        edgeCurves: {
+          0: { cpX: neckArcF * 0.5, cpY: 1.2 },
+          2: { cpX: neckArcF * 0.5, cpY: neckRibH + 1.2 }
+        },
+        arrangementZone: 'neck-band',
+        customAzimuthDeg: 0,
+        layerIndex: 0,
+        anchorEdgeIndices: [0],
+        edgeFinishes: {
+          0: { ...EDGE_FINISH_PRESETS['neck-band'].finish, elasticRatioPct: 86, elasticStrength: 92, contactGrip: 88 },
+          2: { ...EDGE_FINISH_PRESETS['neck-band'].finish, elasticRatioPct: 90, elasticStrength: 86, contactGrip: 82 }
+        }
+      };
+      const neckBandB: Pattern2DPiece = {
+        id: 'pat-neck-rib-b',
+        name: 'Neck Rib Back',
+        code: 'NK-B',
+        fillHex: '#E5DFD2',
+        boardX: Number((6 + cx * 2 + 8 + cx - neckArcB * 0.5).toFixed(1)),
+        boardY: 4,
+        vertices: makeVerts([
+          [0, 0],
+          [neckArcB, 0],
+          [neckArcB, neckRibH],
+          [0, neckRibH]
+        ]),
+        edgeCurves: {
+          0: { cpX: neckArcB * 0.5, cpY: 0.6 },
+          2: { cpX: neckArcB * 0.5, cpY: neckRibH + 0.6 }
+        },
+        arrangementZone: 'neck-band',
+        customAzimuthDeg: 180,
+        layerIndex: 0,
+        anchorEdgeIndices: [0],
+        edgeFinishes: {
+          0: { ...EDGE_FINISH_PRESETS['neck-band'].finish, elasticRatioPct: 86, elasticStrength: 92, contactGrip: 88 },
+          2: { ...EDGE_FINISH_PRESETS['neck-band'].finish, elasticRatioPct: 90, elasticStrength: 86, contactGrip: 82 }
+        }
+      };
+
+      const cuffW = Number((cuffHalf * 2).toFixed(1));
+      const makeWristCuff = (id: string, name: string, code: string, boardX: number, zone: 'cuff-left' | 'cuff-right'): Pattern2DPiece => ({
+        id,
+        name,
+        code,
+        fillHex: '#E6E0D4',
+        boardX,
+        boardY: Number((16 + bodyLen + ribWaistH + 8 + capH + sleeveLen + 3).toFixed(1)),
+        vertices: makeVerts([
+          [0, 0],
+          [cuffW, 0],
+          [cuffW, wristCuffH],
+          [0, wristCuffH]
+        ]),
+        edgeCurves: {},
+        arrangementZone: zone,
+        layerIndex: 0,
+        anchorEdgeIndices: [0],
+        edgeFinishes: {
+          0: { ...EDGE_FINISH_PRESETS['wrist-cuff'].finish, elasticRatioPct: 82, elasticStrength: 92, contactGrip: 92 },
+          2: { ...EDGE_FINISH_PRESETS['wrist-cuff'].finish, elasticRatioPct: 76, elasticStrength: 96, contactGrip: 95 }
+        }
+      });
+      const cuffL = makeWristCuff('pat-cuff-l', 'Left Wrist Cuff', 'CF-L', Number((10 + sx - cuffHalf).toFixed(1)), 'cuff-left');
+      const cuffR = makeWristCuff('pat-cuff-r', 'Right Wrist Cuff', 'CF-R', Number((10 + sx * 2 + 12 + sx - cuffHalf).toFixed(1)), 'cuff-right');
+
+      const hemBandW = Number((hemHalf * 2).toFixed(1));
+      const hemBandF: Pattern2DPiece = {
+        id: 'pat-sweat-wb-f',
+        name: 'Waist Rib Front',
+        code: 'WB-F',
+        fillHex: '#E8E2D6',
+        boardX: Number((6 + cx - hemHalf).toFixed(1)),
+        boardY: Number((12 + bodyLen + 3).toFixed(1)),
+        vertices: makeVerts([
+          [0, 0],
+          [hemBandW, 0],
+          [hemBandW, ribWaistH],
+          [0, ribWaistH]
+        ]),
+        edgeCurves: {},
+        arrangementZone: 'waistband-front',
+        customHeightM: 0.94,
+        layerIndex: 0,
+        anchorEdgeIndices: [0],
+        edgeFinishes: {
+          0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 90, elasticStrength: 90, contactGrip: 86 },
+          2: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 85, elasticStrength: 94, contactGrip: 92 }
+        }
+      };
+      const hemBandB: Pattern2DPiece = {
+        id: 'pat-sweat-wb-b',
+        name: 'Waist Rib Back',
+        code: 'WB-B',
+        fillHex: '#E5DFD2',
+        boardX: Number((6 + cx * 2 + 8 + cx - hemHalf).toFixed(1)),
+        boardY: Number((12 + bodyLen + 3).toFixed(1)),
+        vertices: makeVerts([
+          [0, 0],
+          [hemBandW, 0],
+          [hemBandW, ribWaistH],
+          [0, ribWaistH]
+        ]),
+        edgeCurves: {},
+        arrangementZone: 'waistband-back',
+        customHeightM: 0.94,
+        layerIndex: 0,
+        anchorEdgeIndices: [0],
+        edgeFinishes: {
+          0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 90, elasticStrength: 90, contactGrip: 86 },
+          2: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 85, elasticStrength: 94, contactGrip: 92 }
+        }
+      };
+
+      pieces.push(neckBandF, neckBandB, cuffL, cuffR, hemBandF, hemBandB);
+      sewingLines.push(
+        // Neck Rib Seams (Front + Back + Left/Right closure)
+        {
+          id: 'sew-neck-f',
+          label: 'Front Neck Rib Seam',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[3],
+          a: { pieceId: neckBandF.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+          b: { pieceId: frontTorso.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-neck-b',
+          label: 'Back Neck Rib Seam',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[3],
+          a: { pieceId: neckBandB.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+          b: { pieceId: backTorso.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-neck-side-l',
+          label: 'Neck Rib Left Seam',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[1],
+          a: { pieceId: neckBandF.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          b: { pieceId: neckBandB.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'standard',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-neck-side-r',
+          label: 'Neck Rib Right Seam',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[1],
+          a: { pieceId: neckBandF.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          b: { pieceId: neckBandB.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'standard',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        // Wrist Cuff Seams (Attach to sleeve ends + close tubular cuff loop)
+        {
+          id: 'sew-cuff-l-join',
+          label: 'Left Wrist Cuff Join',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[4],
+          a: { pieceId: leftSleeve.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+          b: { pieceId: cuffL.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-cuff-l-close',
+          label: 'Left Wrist Cuff Closure',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[4],
+          a: { pieceId: cuffL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          b: { pieceId: cuffL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'standard',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-cuff-r-join',
+          label: 'Right Wrist Cuff Join',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[5],
+          a: { pieceId: rightSleeve.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+          b: { pieceId: cuffR.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-cuff-r-close',
+          label: 'Right Wrist Cuff Closure',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[5],
+          a: { pieceId: cuffR.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          b: { pieceId: cuffR.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'standard',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        // Waist Rib Hem Band Seams
+        {
+          id: 'sew-sw-wb-f',
+          label: 'Front Waist Rib Seam',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[0],
+          a: { pieceId: frontTorso.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+          b: { pieceId: hemBandF.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-sw-wb-b',
+          label: 'Back Waist Rib Seam',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[2],
+          a: { pieceId: backTorso.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+          b: { pieceId: hemBandB.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-sw-wb-l',
+          label: 'Waist Rib Left Side',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[0],
+          a: { pieceId: hemBandF.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          b: { pieceId: hemBandB.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'standard',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-sw-wb-r',
+          label: 'Waist Rib Right Side',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[2],
+          a: { pieceId: hemBandF.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          b: { pieceId: hemBandB.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'standard',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        }
+      );
+    }
 
     return {
       version: 1,
       archetypeId: archetype,
-      pieces: [frontTorso, backTorso, leftSleeve, rightSleeve],
+      pieces,
       sewingLines
     };
   }
 
-  // 3. TAILORED PANTS / JOGGERS — True 4-Panel Trouser Draft (Front L/R + Back L/R with J-Crotch Curves!)
+  // 3. TAILORED PANTS / JOGGERS — 4 Trouser Legs + Real Contoured Waistband (+ Ribbed Ankle Cuffs on Joggers!)
   if (archetype === 'tailored-pants' || archetype === 'joggers') {
     const isJoggers = archetype === 'joggers';
-    const waistQuarter = (waistCm + easeCm) * 0.25;
+    const waistQuarter = (waistCm * 0.94 + easeCm * 0.45) * 0.25;
     const hipQuarter = (hipCm + (isJoggers ? 8 : 4) + easeCm) * 0.25;
-    const crotchDrop = 26;
-    const legLen = Math.max(72, 96 + (construction.hemDeltaCm || 0));
-    const hemHalf = isJoggers ? 13 : 18.5;
+    const wbHeightCm = 4.6;
+    const ankleCuffH = isJoggers ? 6.0 : 0;
+    const crotchDrop = 24.5;
+    const legLen = Math.max(66, 94 - wbHeightCm - ankleCuffH + (construction.hemDeltaCm || 0));
+    const hemHalf = isJoggers ? 12.2 : 18.2;
     const kneeY = crotchDrop + (legLen - crotchDrop) * 0.45;
     const frontExt = 4.5;
-    const backExt = 7.8;
+    const backExt = 7.6;
 
-    // Front Right Leg (viewer's Left, -X): 2D Left = Outseam, 2D Right = CF Fly
-    // Front Left Leg  (viewer's Right, +X): 2D Left = CF Fly, 2D Right = Outseam
     const makeFrontLeg = (id: string, name: string, code: string, boardX: number, isAvatarLeft: boolean): Pattern2DPiece => {
       const ox = isAvatarLeft ? hipQuarter + frontExt + 4 : 4;
       const verts = !isAvatarLeft
@@ -2736,7 +3127,7 @@ export function buildTailored2DPatternDocument(
         code,
         fillHex: '#F7F4EE',
         boardX,
-        boardY: 10,
+        boardY: 16,
         vertices: verts,
         edgeCurves: !isAvatarLeft
           ? {
@@ -2751,43 +3142,28 @@ export function buildTailored2DPatternDocument(
             },
         arrangementZone: isAvatarLeft ? 'leg-front-left' : 'leg-front-right',
         layerIndex: 0,
-        anchorEdgeIndices: [0],
-        edgeFinishes: {
-          0: {
-            ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
-            elasticRatioPct: isJoggers ? 80 : 86,
-            elasticStrength: 95,
-            contactGrip: 95
-          },
-          ...(isJoggers
-            ? {
-                [isAvatarLeft ? 3 : 4]: { ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish }
-              }
-            : {})
-        }
+        anchorEdgeIndices: [0]
       };
     };
 
-    // Back Left Leg  (viewer's Left of back view, +X): 2D Left = Outseam, 2D Right = CB Seat
-    // Back Right Leg (viewer's Right of back view, -X): 2D Left = CB Seat, 2D Right = Outseam
     const makeBackLeg = (id: string, name: string, code: string, boardX: number, isAvatarLeft: boolean): Pattern2DPiece => {
       const ox = isAvatarLeft ? 4 : hipQuarter + backExt + 4;
       const verts = isAvatarLeft
         ? makeVerts([
             [ox, 0.5],                                                // 0: Outseam Waist (2D Left)
-            [ox + waistQuarter + 1.5, -1.2],                          // 1: CB Waist (2D Right)
+            [ox + waistQuarter + 1.2, -1.0],                          // 1: CB Waist (2D Right)
             [ox + hipQuarter + 1.2, crotchDrop * 0.72],               // 2: CB Rise
             [ox + hipQuarter + backExt, crotchDrop + 0.8],            // 3: Back Crotch Point
-            [ox + hipQuarter * 0.75 + (hemHalf + 1.5) * 0.5, legLen], // 4: Inseam Hem
-            [ox + hipQuarter * 0.75 - (hemHalf + 1.5) * 0.5, legLen], // 5: Outseam Hem
+            [ox + hipQuarter * 0.75 + (hemHalf + 1.2) * 0.5, legLen], // 4: Inseam Hem
+            [ox + hipQuarter * 0.75 - (hemHalf + 1.2) * 0.5, legLen], // 5: Outseam Hem
             [ox - 1.5, crotchDrop]                                    // 6: Outseam Hip
           ])
         : makeVerts([
-            [ox - waistQuarter - 1.5, -1.2],                          // 0: CB Waist (2D Left)
+            [ox - waistQuarter - 1.2, -1.0],                          // 0: CB Waist (2D Left)
             [ox, 0.5],                                                // 1: Outseam Waist (2D Right)
             [ox + 1.5, crotchDrop],                                   // 2: Outseam Hip
-            [ox - hipQuarter * 0.75 + (hemHalf + 1.5) * 0.5, legLen], // 3: Outseam Hem
-            [ox - hipQuarter * 0.75 - (hemHalf + 1.5) * 0.5, legLen], // 4: Inseam Hem
+            [ox - hipQuarter * 0.75 + (hemHalf + 1.2) * 0.5, legLen], // 3: Outseam Hem
+            [ox - hipQuarter * 0.75 - (hemHalf + 1.2) * 0.5, legLen], // 4: Inseam Hem
             [ox - hipQuarter - backExt, crotchDrop + 0.8],            // 5: Back Crotch Point
             [ox - hipQuarter - 1.2, crotchDrop * 0.72]                // 6: CB Rise
           ]);
@@ -2797,7 +3173,7 @@ export function buildTailored2DPatternDocument(
         code,
         fillHex: '#F2EEE6',
         boardX,
-        boardY: 10,
+        boardY: 16,
         vertices: verts,
         edgeCurves: isAvatarLeft
           ? {
@@ -2810,20 +3186,7 @@ export function buildTailored2DPatternDocument(
             },
         arrangementZone: isAvatarLeft ? 'leg-back-left' : 'leg-back-right',
         layerIndex: 0,
-        anchorEdgeIndices: [0],
-        edgeFinishes: {
-          0: {
-            ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
-            elasticRatioPct: isJoggers ? 80 : 86,
-            elasticStrength: 95,
-            contactGrip: 95
-          },
-          ...(isJoggers
-            ? {
-                [isAvatarLeft ? 4 : 3]: { ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish }
-              }
-            : {})
-        }
+        anchorEdgeIndices: [0]
       };
     };
 
@@ -2832,8 +3195,83 @@ export function buildTailored2DPatternDocument(
     const backL = makeBackLeg('pat-leg-bl', 'Back Left Leg', 'TR-BL', 80, true);
     const backR = makeBackLeg('pat-leg-br', 'Back Right Leg', 'TR-BR', 120, false);
 
+    // Real Contoured Front & Back Trouser Waistband Panels (Stay-Taped 360° Waist Hold!)
+    const wbFrontW = Number((waistQuarter * 2).toFixed(1));
+    const wbBackW = Number(((waistQuarter + 1.2) * 2).toFixed(1));
+    const wbFront: Pattern2DPiece = {
+      id: 'pat-tr-wb-f',
+      name: isJoggers ? 'Elastic Waistband Front' : 'Tailored Waistband Front',
+      code: 'WB-F',
+      fillHex: '#EAE4D7',
+      boardX: 10,
+      boardY: 6,
+      vertices: makeVerts([
+        [0, 0],
+        [wbFrontW, 0],
+        [wbFrontW, wbHeightCm],
+        [0, wbHeightCm]
+      ]),
+      edgeCurves: {
+        0: { cpX: wbFrontW * 0.5, cpY: 1.0 },
+        2: { cpX: wbFrontW * 0.5, cpY: wbHeightCm + 1.0 }
+      },
+      arrangementZone: 'waistband-front',
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        0: {
+          ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+          elasticRatioPct: isJoggers ? 80 : 85,
+          elasticStrength: 97,
+          contactGrip: 97
+        },
+        2: {
+          ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+          elasticRatioPct: isJoggers ? 84 : 88,
+          elasticStrength: 94,
+          contactGrip: 94
+        }
+      }
+    };
+    const wbBack: Pattern2DPiece = {
+      id: 'pat-tr-wb-b',
+      name: isJoggers ? 'Elastic Waistband Back' : 'Tailored Waistband Back',
+      code: 'WB-B',
+      fillHex: '#E6E0D3',
+      boardX: 84,
+      boardY: 6,
+      vertices: makeVerts([
+        [0, 0],
+        [wbBackW, 0],
+        [wbBackW, wbHeightCm],
+        [0, wbHeightCm]
+      ]),
+      edgeCurves: {
+        0: { cpX: wbBackW * 0.5, cpY: 1.2 },
+        2: { cpX: wbBackW * 0.5, cpY: wbHeightCm + 1.2 }
+      },
+      arrangementZone: 'waistband-back',
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        0: {
+          ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+          elasticRatioPct: isJoggers ? 80 : 85,
+          elasticStrength: 97,
+          contactGrip: 97
+        },
+        2: {
+          ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+          elasticRatioPct: isJoggers ? 84 : 88,
+          elasticStrength: 94,
+          contactGrip: 94
+        }
+      }
+    };
+
+    const pieces: Pattern2DPiece[] = [frontR, frontL, backL, backR, wbFront, wbBack];
     const sewingLines: Pattern2DSewingLine[] = [
-      // Center Front Fly & Rise (TR-FR right edge 1/2 <-> TR-FL left edge 6/5)
+      // Center Front Fly & Rise (Stay-Taped)
       {
         id: 'sew-cf-rise',
         label: 'Center Front Fly',
@@ -2843,7 +3281,10 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: frontL.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 98,
+        stayTape: true,
+        seamPress: 'flat'
       },
       {
         id: 'sew-cf-crotch',
@@ -2854,9 +3295,11 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: frontL.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 98,
+        seamPress: 'flat'
       },
-      // Center Back Seat Curve (TR-BL right edge 1/2 <-> TR-BR left edge 6/5)
+      // Center Back Seat Curve (Stay-Taped)
       {
         id: 'sew-cb-rise',
         label: 'Center Back Rise',
@@ -2866,7 +3309,10 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backR.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 98,
+        stayTape: true,
+        seamPress: 'flat'
       },
       {
         id: 'sew-cb-crotch',
@@ -2877,9 +3323,11 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backR.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 98,
+        seamPress: 'flat'
       },
-      // Avatar Left Leg (+X): TR-FL Outseam (edges 1, 2) <-> TR-BL Outseam (edges 6, 5)
+      // Left Outseam & Inseam (+X)
       {
         id: 'sew-l-outseam-hip',
         label: 'Left Outseam Hip',
@@ -2889,7 +3337,10 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backL.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 98,
+        stayTape: true,
+        seamPress: 'flat'
       },
       {
         id: 'sew-l-outseam',
@@ -2900,9 +3351,10 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backL.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 95,
+        seamPress: 'flat'
       },
-      // Avatar Left Leg (+X): TR-FL Inseam (edge 4: hem->crotch) <-> TR-BL Inseam (edge 3: crotch->hem)
       {
         id: 'sew-l-inseam',
         label: 'Left Inseam',
@@ -2912,9 +3364,11 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 95,
+        seamPress: 'flat'
       },
-      // Avatar Right Leg (-X): TR-FR Outseam (edges 6, 5) <-> TR-BR Outseam (edges 1, 2)
+      // Right Outseam & Inseam (-X)
       {
         id: 'sew-r-outseam-hip',
         label: 'Right Outseam Hip',
@@ -2924,7 +3378,10 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backR.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 98,
+        stayTape: true,
+        seamPress: 'flat'
       },
       {
         id: 'sew-r-outseam',
@@ -2935,9 +3392,10 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backR.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 95,
+        seamPress: 'flat'
       },
-      // Avatar Right Leg (-X): TR-FR Inseam (edge 3: crotch->hem) <-> TR-BR Inseam (edge 4: hem->crotch)
       {
         id: 'sew-r-inseam',
         label: 'Right Inseam',
@@ -2947,14 +3405,622 @@ export function buildTailored2DPatternDocument(
         b: { pieceId: backR.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
-        foldAngleDeg: 180
+        foldAngleDeg: 180,
+        strength: 95,
+        seamPress: 'flat'
+      },
+      // Waistband to Trouser Waist Joins (Free Sewing 2-to-1 Front & Back + Side Closures)
+      {
+        id: 'sew-tr-wb-fl',
+        label: 'Waistband Front Left',
+        kind: 'free',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: wbFront.id, edgeIndex: 2, tStart: 0, tEnd: 0.5 },
+        b: { pieceId: frontL.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'turned',
+        foldAngleDeg: 176,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-tr-wb-fr',
+        label: 'Waistband Front Right',
+        kind: 'free',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: wbFront.id, edgeIndex: 2, tStart: 0.5, tEnd: 1 },
+        b: { pieceId: frontR.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'turned',
+        foldAngleDeg: 176,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-tr-wb-br',
+        label: 'Waistband Back Right',
+        kind: 'free',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: wbBack.id, edgeIndex: 2, tStart: 0, tEnd: 0.5 },
+        b: { pieceId: backR.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'turned',
+        foldAngleDeg: 176,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-tr-wb-bl',
+        label: 'Waistband Back Left',
+        kind: 'free',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: wbBack.id, edgeIndex: 2, tStart: 0.5, tEnd: 1 },
+        b: { pieceId: backL.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'turned',
+        foldAngleDeg: 176,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-tr-wb-side-l',
+        label: 'Waistband Left Side',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: wbFront.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: wbBack.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-tr-wb-side-r',
+        label: 'Waistband Right Side',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[4],
+        a: { pieceId: wbFront.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: wbBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      }
+    ];
+
+    // Real Ribbed Ankle Cuff Bands on Joggers!
+    if (isJoggers) {
+      const ankleW = Number((hemHalf * 2 + 1.2).toFixed(1));
+      const makeAnkleCuff = (id: string, name: string, code: string, boardX: number, zone: 'ankle-left' | 'ankle-right'): Pattern2DPiece => ({
+        id,
+        name,
+        code,
+        fillHex: '#E8E2D6',
+        boardX,
+        boardY: Number((16 + legLen + 3).toFixed(1)),
+        vertices: makeVerts([
+          [0, 0],
+          [ankleW, 0],
+          [ankleW, ankleCuffH],
+          [0, ankleCuffH]
+        ]),
+        edgeCurves: {},
+        arrangementZone: zone,
+        layerIndex: 0,
+        anchorEdgeIndices: [0],
+        edgeFinishes: {
+          0: { ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish, elasticRatioPct: 80, elasticStrength: 94, contactGrip: 94 },
+          2: { ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish, elasticRatioPct: 74, elasticStrength: 96, contactGrip: 96 }
+        }
+      });
+      const ankleL = makeAnkleCuff('pat-ak-l', 'Left Ankle Cuff', 'AK-L', 46, 'ankle-left');
+      const ankleR = makeAnkleCuff('pat-ak-r', 'Right Ankle Cuff', 'AK-R', 10, 'ankle-right');
+      pieces.push(ankleL, ankleR);
+      sewingLines.push(
+        {
+          id: 'sew-ak-l-f',
+          label: 'Left Front Ankle Cuff',
+          kind: 'free',
+          colorHex: CLO_SEWING_PALETTE[6],
+          a: { pieceId: ankleL.id, edgeIndex: 0, tStart: 0, tEnd: 0.5 },
+          b: { pieceId: frontL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-ak-l-b',
+          label: 'Left Back Ankle Cuff',
+          kind: 'free',
+          colorHex: CLO_SEWING_PALETTE[6],
+          a: { pieceId: ankleL.id, edgeIndex: 0, tStart: 0.5, tEnd: 1 },
+          b: { pieceId: backL.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-ak-l-close',
+          label: 'Left Ankle Cuff Closure',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[6],
+          a: { pieceId: ankleL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          b: { pieceId: ankleL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'standard',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-ak-r-f',
+          label: 'Right Front Ankle Cuff',
+          kind: 'free',
+          colorHex: CLO_SEWING_PALETTE[7],
+          a: { pieceId: ankleR.id, edgeIndex: 0, tStart: 0, tEnd: 0.5 },
+          b: { pieceId: frontR.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-ak-r-b',
+          label: 'Right Back Ankle Cuff',
+          kind: 'free',
+          colorHex: CLO_SEWING_PALETTE[7],
+          a: { pieceId: ankleR.id, edgeIndex: 0, tStart: 0.5, tEnd: 1 },
+          b: { pieceId: backR.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-ak-r-close',
+          label: 'Right Ankle Cuff Closure',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[7],
+          a: { pieceId: ankleR.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          b: { pieceId: ankleR.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'standard',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        }
+      );
+    }
+
+    return {
+      version: 1,
+      archetypeId: archetype,
+      pieces,
+      sewingLines
+    };
+  }
+
+  // 3b. MULTI-LAYER TAILORED SUIT — Layer 0 Inner Fitted Shirt + Layer 1 Structured Open-Front Blazer & Sleeves!
+  if (archetype === 'tailored-suit') {
+    const innerChestHalf = (bustCm * 0.495 + easeCm * 0.3) * 0.5;
+    const innerWaistHalf = (waistCm * 0.51 + easeCm * 0.3) * 0.5;
+    const innerShoulder = Math.max(innerChestHalf * 0.80, 17.5);
+    const innerLen = 54;
+    const innerArmDrop = 18.5;
+    const cxIn = Math.max(innerChestHalf, innerShoulder) + 2;
+
+    const innerFront: Pattern2DPiece = {
+      id: 'pat-suit-in-f',
+      name: 'Inner Shirt Front (L0)',
+      code: 'SH-F',
+      fillHex: '#FAF7F1',
+      boardX: 6,
+      boardY: 8,
+      vertices: makeVerts([
+        [cxIn - 7.8, 0],
+        [cxIn + 7.8, 0],
+        [cxIn + innerShoulder, 3.0],
+        [cxIn + innerChestHalf, innerArmDrop],
+        [cxIn + innerWaistHalf, innerLen],
+        [cxIn - innerWaistHalf, innerLen],
+        [cxIn - innerChestHalf, innerArmDrop],
+        [cxIn - innerShoulder, 3.0]
+      ]),
+      edgeCurves: {
+        0: { cpX: cxIn, cpY: 8.0 },
+        2: { cpX: cxIn + innerShoulder * 0.80, cpY: innerArmDrop * 0.72 },
+        6: { cpX: cxIn - innerShoulder * 0.80, cpY: innerArmDrop * 0.72 }
+      },
+      arrangementZone: 'bodice-front',
+      layerIndex: 0,
+      anchorEdgeIndices: [1, 7],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['neck-band'].finish }
+      }
+    };
+
+    const innerBack: Pattern2DPiece = {
+      id: 'pat-suit-in-b',
+      name: 'Inner Shirt Back (L0)',
+      code: 'SH-B',
+      fillHex: '#F3EFE7',
+      boardX: Number((6 + cxIn * 2 + 8).toFixed(1)),
+      boardY: 8,
+      vertices: makeVerts([
+        [cxIn - 7.6, 0],
+        [cxIn + 7.6, 0],
+        [cxIn + innerShoulder, 3.0],
+        [cxIn + innerChestHalf, innerArmDrop],
+        [cxIn + innerWaistHalf, innerLen],
+        [cxIn - innerWaistHalf, innerLen],
+        [cxIn - innerChestHalf, innerArmDrop],
+        [cxIn - innerShoulder, 3.0]
+      ]),
+      edgeCurves: {
+        0: { cpX: cxIn, cpY: 2.5 },
+        2: { cpX: cxIn + innerShoulder * 0.82, cpY: innerArmDrop * 0.72 },
+        6: { cpX: cxIn - innerShoulder * 0.82, cpY: innerArmDrop * 0.72 }
+      },
+      arrangementZone: 'bodice-back',
+      layerIndex: 0,
+      anchorEdgeIndices: [1, 7],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['neck-band'].finish }
+      }
+    };
+
+    // Layer 1: Structured Tailored Open-Front Blazer (Jacket Front Left + Jacket Front Right + Jacket Back + Sleeves!)
+    const jkHalf = (bustCm * 0.56 + easeCm * 0.5) * 0.5;
+    const jkHemHalf = jkHalf * 1.04;
+    const jkShoulder = Math.max(jkHalf * 0.88, 19.6);
+    const jkLen = Math.max(58, 66 + (construction.hemDeltaCm || 0) * 0.5);
+    const jkArmDrop = 20.0;
+    const lapelGap = 2.4;
+
+    // Jacket Front Left (+X side): 2D Left = CF Lapel, 2D Right = Shoulder/Armhole/Side
+    const jkFrontL: Pattern2DPiece = {
+      id: 'pat-suit-jk-fl',
+      name: 'Blazer Front Left (L1)',
+      code: 'JK-FL',
+      fillHex: '#DFDAD0',
+      boardX: Number((6 + cxIn * 4 + 20).toFixed(1)),
+      boardY: 8,
+      vertices: makeVerts([
+        [0, 14.5],                  // 0: CF Lapel Break (2D Left)
+        [7.6 - lapelGap, 0],        // 1: Neck Point
+        [jkShoulder, 3.0],          // 2: Shoulder (+X)
+        [jkHalf, jkArmDrop],        // 3: Underarm (+X)
+        [jkHemHalf, jkLen],         // 4: Side Hem (+X)
+        [0, jkLen]                  // 5: CF Hem
+      ]),
+      edgeCurves: {
+        0: { cpX: 2.5, cpY: 6.5 },
+        2: { cpX: jkShoulder * 0.84, cpY: jkArmDrop * 0.72 }
+      },
+      arrangementZone: 'jacket-front-left',
+      layerIndex: 1,
+      anchorEdgeIndices: [1],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 86 },
+        4: { ...EDGE_FINISH_PRESETS['folded-hem'].finish }
+      }
+    };
+
+    // Jacket Front Right (-X side): 2D Left = Shoulder/Armhole/Side, 2D Right = CF Lapel
+    const jkOxR = jkHemHalf + 2;
+    const jkFrontR: Pattern2DPiece = {
+      id: 'pat-suit-jk-fr',
+      name: 'Blazer Front Right (L1)',
+      code: 'JK-FR',
+      fillHex: '#DFDAD0',
+      boardX: Number((6 + cxIn * 4 + 20 + jkHemHalf + 8).toFixed(1)),
+      boardY: 8,
+      vertices: makeVerts([
+        [jkOxR - (7.6 - lapelGap), 0], // 0: Neck Point
+        [jkOxR, 14.5],                 // 1: CF Lapel Break (2D Right)
+        [jkOxR, jkLen],                // 2: CF Hem
+        [jkOxR - jkHemHalf, jkLen],    // 3: Side Hem (-X)
+        [jkOxR - jkHalf, jkArmDrop],   // 4: Underarm (-X)
+        [jkOxR - jkShoulder, 3.0]      // 5: Shoulder (-X)
+      ]),
+      edgeCurves: {
+        0: { cpX: jkOxR - 2.5, cpY: 6.5 },
+        4: { cpX: jkOxR - jkShoulder * 0.84, cpY: jkArmDrop * 0.72 }
+      },
+      arrangementZone: 'jacket-front-right',
+      layerIndex: 1,
+      anchorEdgeIndices: [5],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 86 },
+        2: { ...EDGE_FINISH_PRESETS['folded-hem'].finish }
+      }
+    };
+
+    const cxJk = Math.max(jkHalf, jkHemHalf, jkShoulder) + 2;
+    const jkBack: Pattern2DPiece = {
+      id: 'pat-suit-jk-b',
+      name: 'Blazer Back (L1)',
+      code: 'JK-B',
+      fillHex: '#D8D2C7',
+      boardX: Number((6 + cxIn * 4 + 20 + jkHemHalf * 2 + 18).toFixed(1)),
+      boardY: 8,
+      vertices: makeVerts([
+        [cxJk - 7.8, 0],
+        [cxJk + 7.8, 0],
+        [cxJk + jkShoulder, 3.0],
+        [cxJk + jkHalf, jkArmDrop],
+        [cxJk + jkHemHalf, jkLen],
+        [cxJk - jkHemHalf, jkLen],
+        [cxJk - jkHalf, jkArmDrop],
+        [cxJk - jkShoulder, 3.0]
+      ]),
+      edgeCurves: {
+        0: { cpX: cxJk, cpY: 2.2 },
+        2: { cpX: cxJk + jkShoulder * 0.84, cpY: jkArmDrop * 0.72 },
+        6: { cpX: cxJk - jkShoulder * 0.84, cpY: jkArmDrop * 0.72 }
+      },
+      arrangementZone: 'jacket-back',
+      layerIndex: 1,
+      anchorEdgeIndices: [1, 7],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['neck-band'].finish },
+        4: { ...EDGE_FINISH_PRESETS['folded-hem'].finish }
+      }
+    };
+
+    const slCapH = 11.8;
+    const slLen = 49.5;
+    const slBicep = 17.6;
+    const slCuff = 12.2;
+    const slCx = slBicep + 1;
+    const makeSuitSleeve = (id: string, name: string, code: string, boardX: number, zone: 'sleeve-left' | 'sleeve-right'): Pattern2DPiece => ({
+      id,
+      name,
+      code,
+      fillHex: '#DCD6CB',
+      boardX,
+      boardY: Number((14 + jkLen + 8).toFixed(1)),
+      vertices: makeVerts([
+        [slCx, 0],
+        [slCx + slBicep, slCapH],
+        [slCx + slCuff, slCapH + slLen],
+        [slCx - slCuff, slCapH + slLen],
+        [slCx - slBicep, slCapH]
+      ]),
+      edgeCurves: {
+        0: { cpX: slCx + slBicep * 0.56, cpY: slCapH * 0.14 },
+        4: { cpX: slCx - slBicep * 0.56, cpY: slCapH * 0.14 }
+      },
+      arrangementZone: zone,
+      layerIndex: 1,
+      anchorEdgeIndices: [0, 4],
+      edgeFinishes: {
+        2: { ...EDGE_FINISH_PRESETS['wrist-cuff'].finish, elasticRatioPct: 90, foldStrength: 85 }
+      }
+    });
+    const suitSlL = makeSuitSleeve('pat-suit-sl-l', 'Blazer Left Sleeve (L1)', 'SL-L', 10, 'sleeve-left');
+    const suitSlR = makeSuitSleeve('pat-suit-sl-r', 'Blazer Right Sleeve (L1)', 'SL-R', Number((10 + slCx * 2 + 12).toFixed(1)), 'sleeve-right');
+
+    const sewingLines: Pattern2DSewingLine[] = [
+      // Layer 0 Inner Shirt seams
+      {
+        id: 'sew-in-sh-l',
+        label: 'Inner Left Shoulder',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: innerFront.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: innerBack.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-in-sh-r',
+        label: 'Inner Right Shoulder',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: innerFront.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+        b: { pieceId: innerBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-in-side-l',
+        label: 'Inner Left Side',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: innerFront.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: innerBack.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 96,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-in-side-r',
+        label: 'Inner Right Side',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[2],
+        a: { pieceId: innerFront.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        b: { pieceId: innerBack.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 96,
+        seamPress: 'flat'
+      },
+      // Layer 1 Blazer Shoulders & Sides
+      {
+        id: 'sew-jk-sh-l',
+        label: 'Blazer Left Shoulder',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: jkFrontL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: jkBack.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'turned',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-jk-sh-r',
+        label: 'Blazer Right Shoulder',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: jkFrontR.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        b: { pieceId: jkBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'turned',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-jk-side-l',
+        label: 'Blazer Left Side',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[4],
+        a: { pieceId: jkFrontL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: jkBack.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 96,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-jk-side-r',
+        label: 'Blazer Right Side',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[5],
+        a: { pieceId: jkFrontR.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: jkBack.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 96,
+        seamPress: 'flat'
+      },
+      // Layer 1 Blazer Sleeves & Armholes
+      {
+        id: 'sew-jk-sl-l-under',
+        label: 'Blazer Left Sleeve Underarm',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[6],
+        a: { pieceId: suitSlL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: suitSlL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 96,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-jk-sl-r-under',
+        label: 'Blazer Right Sleeve Underarm',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[7],
+        a: { pieceId: suitSlR.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: suitSlR.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 96,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-jk-arm-l-f',
+        label: 'Blazer Left Front Armhole',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[6],
+        a: { pieceId: jkFrontL.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: suitSlL.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-jk-arm-l-b',
+        label: 'Blazer Left Back Armhole',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[6],
+        a: { pieceId: jkBack.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        b: { pieceId: suitSlL.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-jk-arm-r-f',
+        label: 'Blazer Right Front Armhole',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[7],
+        a: { pieceId: jkFrontR.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        b: { pieceId: suitSlR.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-jk-arm-r-b',
+        label: 'Blazer Right Back Armhole',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[7],
+        a: { pieceId: jkBack.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: suitSlR.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
       }
     ];
 
     return {
       version: 1,
       archetypeId: archetype,
-      pieces: [frontR, frontL, backL, backR],
+      pieces: [innerFront, innerBack, jkFrontL, jkFrontR, jkBack, suitSlL, suitSlR],
       sewingLines
     };
   }
@@ -3240,5 +4306,365 @@ export function buildTailored2DPatternDocument(
     archetypeId: archetype,
     pieces,
     sewingLines
+  };
+}
+
+/**
+ * Builds a pure, minimal Simple Cloth drape sheet (square woven shawl draped organically over the shoulders)
+ * ideal for inspecting authentic fabric physics (Silk Chiffon vs Wool vs Denim vs Leather vs Power Lycra).
+ */
+export function buildSimpleClothPatternDocument(
+  measurements: BodyMeasurements,
+  style: 'shawl' | 'skirt-wrap' = 'shawl'
+): Pattern2DDocument {
+  if (style === 'skirt-wrap') {
+    const waistCm = Math.max(58, Math.min(120, measurements.waist || 70));
+    const widthCm = Number((waistCm * 1.18).toFixed(1));
+    const lenCm = 62;
+    const panel: Pattern2DPiece = {
+      id: 'pat-simple-wrap',
+      name: 'Simple Cloth Wrap',
+      code: 'CL-W',
+      fillHex: '#F7F4EE',
+      boardX: 12,
+      boardY: 12,
+      vertices: makeVerts([
+        [0, 0],
+        [widthCm, 0],
+        [widthCm, lenCm],
+        [0, lenCm]
+      ]),
+      edgeCurves: {},
+      arrangementZone: 'skirt-front',
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 84, elasticStrength: 96, contactGrip: 96 }
+      }
+    };
+    return {
+      version: 1,
+      archetypeId: 'midi-skirt',
+      pieces: [panel],
+      sewingLines: [
+        {
+          id: 'sew-simple-wrap-side',
+          label: 'Wrap Closure Seam',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[0],
+          a: { pieceId: panel.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          b: { pieceId: panel.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'standard',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        }
+      ]
+    };
+  }
+
+  // Pure Simple Cloth Shoulder Drape Swatch: single flat rectangular woven panel draped cleanly over the shoulder!
+  const sheetW = 34;
+  const sheetH = 76;
+  const shawl: Pattern2DPiece = {
+    id: 'pat-simple-cloth',
+    name: 'Simple Cloth Sheet',
+    code: 'CL-01',
+    fillHex: '#F7F4EE',
+    boardX: 12,
+    boardY: 12,
+    vertices: makeVerts([
+      [0, 0],
+      [sheetW, 0],
+      [sheetW, sheetH],
+      [0, sheetH]
+    ]),
+    edgeCurves: {},
+    arrangementZone: 'simple-cloth',
+    layerIndex: 0,
+    anchorEdgeIndices: []
+  };
+  return {
+    version: 1,
+    archetypeId: 'couture-cape',
+    pieces: [shawl],
+    sewingLines: []
+  };
+}
+
+/**
+ * Toggles a genuine Multi-Layer (`layerIndex: 1`) outer draped overskirt / shell overlay on ANY garment.
+ * Adds contrasting outer panels sewn cleanly along the garment's waist or shoulders with +14mm layer offset
+ * for authentic multi-layer cloth stacking & self-collision!
+ */
+export function toggleGarmentMultiLayer(doc: Pattern2DDocument): Pattern2DDocument {
+  const hasOverlay = doc.pieces.some(p => p.id.startsWith('pat-ml-overlay-'));
+  if (hasOverlay) {
+    const removedIds = new Set(
+      doc.pieces.filter(p => p.id.startsWith('pat-ml-overlay-')).map(p => p.id)
+    );
+    return {
+      ...doc,
+      version: doc.version + 1,
+      pieces: doc.pieces.filter(p => !removedIds.has(p.id)),
+      sewingLines: doc.sewingLines.filter(
+        s => !removedIds.has(s.a.pieceId) && !removedIds.has(s.b.pieceId)
+      )
+    };
+  }
+
+  // Clone primary skirt/bodice base pieces into a slightly wider, slightly shorter `layerIndex: 1` outer couture layer
+  const skirtBases = doc.pieces.filter(
+    p =>
+      p.layerIndex === 0 &&
+      (p.arrangementZone === 'skirt-front' ||
+        p.arrangementZone === 'skirt-back' ||
+        p.arrangementZone === 'skirt-back-left' ||
+        p.arrangementZone === 'skirt-back-right')
+  );
+  const bodiceBases = doc.pieces.filter(
+    p =>
+      p.layerIndex === 0 &&
+      (p.arrangementZone === 'bodice-front' || p.arrangementZone === 'bodice-back')
+  );
+  const targets = skirtBases.length >= 2 ? skirtBases : bodiceBases;
+  if (targets.length === 0) return doc;
+
+  const targetIdMap = new Map<string, string>();
+  const newPieces: Pattern2DPiece[] = [];
+  const maxBoardX = doc.pieces.reduce((m, p) => Math.max(m, p.boardX + getPieceLocalBoundsCm(p).width), 40);
+
+  targets.forEach((base, idx) => {
+    const newId = `pat-ml-overlay-${base.id}`;
+    targetIdMap.set(base.id, newId);
+    const b = getPieceLocalBoundsCm(base);
+    const midX = (b.minX + b.maxX) * 0.5;
+    // Slightly fuller (+7% width) & tiered (-10% length) outer layer so both layers read clearly in 3D!
+    const scaledVerts = base.vertices.map(v => ({
+      ...v,
+      x: Number((midX + (v.x - midX) * 1.07).toFixed(2)),
+      y: Number((b.minY + (v.y - b.minY) * 0.86).toFixed(2))
+    }));
+    const scaledCurves: Record<number, { readonly cpX: number; readonly cpY: number }> = {};
+    for (const [kStr, cp] of Object.entries(base.edgeCurves)) {
+      scaledCurves[Number(kStr)] = {
+        cpX: Number((midX + (cp.cpX - midX) * 1.07).toFixed(2)),
+        cpY: Number((b.minY + (cp.cpY - b.minY) * 0.86).toFixed(2))
+      };
+    }
+    newPieces.push({
+      ...base,
+      id: newId,
+      name: `${base.name} Outer (L1)`,
+      code: `${base.code}-L1`,
+      fillHex: '#E0D9CD',
+      boardX: Number((maxBoardX + 14 + idx * (b.width + 8)).toFixed(1)),
+      boardY: base.boardY,
+      vertices: scaledVerts,
+      edgeCurves: scaledCurves,
+      layerIndex: 1
+    });
+  });
+
+  // Duplicate internal seams between the cloned outer layer pieces + anchor top waist/shoulder seams to base garment!
+  const newSeams: Pattern2DSewingLine[] = [];
+  for (const s of doc.sewingLines) {
+    const newA = targetIdMap.get(s.a.pieceId);
+    const newB = targetIdMap.get(s.b.pieceId);
+    if (newA && newB) {
+      newSeams.push({
+        ...s,
+        id: `sew-ml-${s.id}`,
+        label: `Outer ${s.label}`,
+        a: { ...s.a, pieceId: newA },
+        b: { ...s.b, pieceId: newB }
+      });
+    } else if (newA && !newB) {
+      // Attach outer layer top edge onto the shared waistband/bodice seam!
+      if (/(waist|wb|shoulder|sh)/i.test(s.label) || /(waist|wb|sh)/i.test(s.id)) {
+        newSeams.push({
+          ...s,
+          id: `sew-ml-join-${s.id}`,
+          label: `Outer Join ${s.label}`,
+          a: { ...s.a, pieceId: newA }
+        });
+      }
+    } else if (!newA && newB) {
+      if (/(waist|wb|shoulder|sh)/i.test(s.label) || /(waist|wb|sh)/i.test(s.id)) {
+        newSeams.push({
+          ...s,
+          id: `sew-ml-join-${s.id}`,
+          label: `Outer Join ${s.label}`,
+          b: { ...s.b, pieceId: newB }
+        });
+      }
+    }
+  }
+
+  return {
+    ...doc,
+    version: doc.version + 1,
+    pieces: [...doc.pieces, ...newPieces],
+    sewingLines: [...doc.sewingLines, ...newSeams]
+  };
+}
+
+/**
+ * Ensures real physical sewn 3D band panels exist for the requested anatomical zone (`waist`, `neck`, `hands`, `feet`).
+ * If dedicated band pieces already exist, strengthens and activates their contact physics; otherwise drafts & sews
+ * matching physical band strips onto the active garment's open edges!
+ */
+export function ensurePhysicalBandPieces(
+  doc: Pattern2DDocument,
+  zone: AnatomicalBandZone
+): Pattern2DDocument {
+  const summary = inspectAnatomicalContactBands(doc)[zone];
+  if (summary.hasDedicatedBand) {
+    return updateAnatomicalContactBand(doc, zone, {
+      enabled: true,
+      elasticEnabled: true,
+      foldEnabled: true,
+      stayTape: true,
+      elasticStrength: Math.max(94, summary.finish.elasticStrength),
+      contactGrip: Math.max(92, summary.finish.contactGrip)
+    });
+  }
+
+  if (summary.edges.length === 0) return doc;
+  const spec = ANATOMICAL_BAND_SPECS[zone];
+  const bandHeightCm = Math.max(3.2, Number((spec.defaultWidthMm / 10 + 1.6).toFixed(1)));
+  const maxBoardY = doc.pieces.reduce(
+    (m, p) => Math.max(m, p.boardY + getPieceLocalBoundsCm(p).height),
+    40
+  );
+
+  const pieceById = new Map<string, Pattern2DPiece>();
+  for (const p of doc.pieces) pieceById.set(p.id, p);
+
+  const addedPieces: Pattern2DPiece[] = [];
+  const addedSeams: Pattern2DSewingLine[] = [];
+
+  summary.edges.forEach((edgeRef, idx) => {
+    const parent = pieceById.get(edgeRef.pieceId);
+    if (!parent) return;
+    const edgeLenCm = Math.max(10, Number(computeEdgeArcLengthCm(parent, edgeRef.edgeIndex, 0, 1, 12).toFixed(1)));
+    const pz = parent.arrangementZone;
+    const bandZone: Pattern2DArrangementZone =
+      zone === 'waist'
+        ? pz.includes('back')
+          ? 'waistband-back'
+          : 'waistband-front'
+        : zone === 'neck'
+          ? 'neck-band'
+          : zone === 'hands'
+            ? pz === 'sleeve-right'
+              ? 'cuff-right'
+              : 'cuff-left'
+            : pz === 'leg-front-right' || pz === 'leg-back-right'
+              ? 'ankle-right'
+              : 'ankle-left';
+
+    const bandId = `pat-band-${zone}-${idx + 1}`;
+    const bandPiece: Pattern2DPiece = {
+      id: bandId,
+      name: `${spec.shortLabel} Band ${idx + 1}`,
+      code: `${spec.shortLabel.slice(0, 2).toUpperCase()}-${idx + 1}`,
+      fillHex: '#E8E2D6',
+      boardX: Number((8 + idx * (edgeLenCm + 6)).toFixed(1)),
+      boardY: Number((maxBoardY + 8).toFixed(1)),
+      vertices: makeVerts([
+        [0, 0],
+        [edgeLenCm, 0],
+        [edgeLenCm, bandHeightCm],
+        [0, bandHeightCm]
+      ]),
+      edgeCurves: {},
+      arrangementZone: bandZone,
+      customAzimuthDeg: zone === 'neck' ? (pz.includes('back') ? 180 : 0) : undefined,
+      layerIndex: parent.layerIndex,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS[spec.defaultPreset].finish, elasticStrength: 95, contactGrip: 94 },
+        2: { ...EDGE_FINISH_PRESETS[spec.defaultPreset].finish, elasticStrength: 95, contactGrip: 94 }
+      }
+    };
+    addedPieces.push(bandPiece);
+
+    const joinEdge = zone === 'hands' || zone === 'feet' ? 0 : 2;
+    addedSeams.push({
+      id: `sew-band-join-${zone}-${idx + 1}`,
+      label: `${spec.shortLabel} Band Join ${idx + 1}`,
+      kind: 'segment',
+      colorHex: CLO_SEWING_PALETTE[idx % CLO_SEWING_PALETTE.length],
+      a: { pieceId: bandId, edgeIndex: joinEdge, tStart: 0, tEnd: 1 },
+      b: { pieceId: parent.id, edgeIndex: edgeRef.edgeIndex, tStart: 0, tEnd: 1 },
+      reversed: true,
+      seamType: 'overlock-stretch',
+      foldAngleDeg: 180,
+      strength: 98,
+      stayTape: true,
+      seamPress: 'flat'
+    });
+
+    // Self-close tubular wrist/ankle cuffs on sleeve/leg panels
+    if (zone === 'hands' || zone === 'feet') {
+      addedSeams.push({
+        id: `sew-band-close-${zone}-${idx + 1}`,
+        label: `${spec.shortLabel} Band Closure ${idx + 1}`,
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[(idx + 2) % CLO_SEWING_PALETTE.length],
+        a: { pieceId: bandId, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: bandId, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 98,
+        stayTape: true,
+        seamPress: 'flat'
+      });
+    }
+  });
+
+  // Close Front <-> Back band loop for waist or neck bands when 2 band panels were added
+  if ((zone === 'waist' || zone === 'neck') && addedPieces.length === 2) {
+    addedSeams.push(
+      {
+        id: `sew-band-loop-${zone}-l`,
+        label: `${spec.shortLabel} Band Left Closure`,
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: addedPieces[0].id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: addedPieces[1].id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: `sew-band-loop-${zone}-r`,
+        label: `${spec.shortLabel} Band Right Closure`,
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: addedPieces[0].id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: addedPieces[1].id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      }
+    );
+  }
+
+  return {
+    ...doc,
+    version: doc.version + 1,
+    pieces: [...doc.pieces, ...addedPieces],
+    sewingLines: [...doc.sewingLines, ...addedSeams]
   };
 }

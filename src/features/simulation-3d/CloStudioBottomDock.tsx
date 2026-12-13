@@ -68,7 +68,10 @@ import {
   ANATOMICAL_BAND_SPECS,
   autoApplyContactEdgeFinishes,
   autoApplyStayTapeToStructuralSeams,
+  buildSimpleClothPatternDocument,
+  ensurePhysicalBandPieces,
   inspectAnatomicalContactBands,
+  toggleGarmentMultiLayer,
   updateAnatomicalContactBand,
   type AnatomicalBandZone
 } from './runtime/pattern-2d-cad-engine';
@@ -866,8 +869,53 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                   </label>
                 </div>
 
-              {/* Explode / Live Sew Controls */}
-              <div className="flex items-center gap-1.5">
+              {/* Simple Cloth / Multi-Layer / Explode / Live Sew Controls */}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {(() => {
+                  const hasSimpleCloth = sim.pattern2DDocument.pieces.some(
+                    p => p.arrangementZone === 'simple-cloth'
+                  );
+                  const hasMultiLayer = sim.pattern2DDocument.pieces.some(p => p.layerIndex > 0);
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="sim3d-simple-cloth-btn"
+                        aria-pressed={hasSimpleCloth}
+                        title="Drape a pure single square woven cloth sheet over shoulders to test authentic fabric physics"
+                        onClick={() => {
+                          sim.updatePattern2DDocument(
+                            () => buildSimpleClothPatternDocument(sim.effectiveMeasurements, 'shawl'),
+                            { immediateSync: true }
+                          );
+                          if (!sim.isRunning) sim.setIsRunning(true);
+                        }}
+                        className={`h-8 px-2.5 rounded-xs border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                          hasSimpleCloth ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                        }`}
+                      >
+                        <span>Simple Cloth</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="sim3d-multilayer-toggle-btn"
+                        aria-pressed={hasMultiLayer}
+                        title="Toggle a real sewn second outer cloth layer (L1) with multi-layer self-collision"
+                        onClick={() =>
+                          sim.updatePattern2DDocument(prev => toggleGarmentMultiLayer(prev), {
+                            immediateSync: true
+                          })
+                        }
+                        className={`h-8 px-2.5 rounded-xs border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                          hasMultiLayer ? 'bg-indigo-600 text-white border-indigo-600' : tileIdleCls
+                        }`}
+                      >
+                        <Layers className="w-3.5 h-3.5" />
+                        <span>{hasMultiLayer ? '2 Layers' : '+ Multi-Layer'}</span>
+                      </button>
+                    </>
+                  );
+                })()}
                 <button
                   type="button"
                   data-testid="sim3d-dock-explode-btn"
@@ -1537,6 +1585,28 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                         Stay Tape {activeBand.stayTapeEnabled ? 'ON' : 'OFF'}
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      data-testid="sim3d-band-add-3d-btn"
+                      disabled={!hasZoneEdges && !activeBand.hasDedicatedBand}
+                      title="Draft and sew real physical 3D ribbed/interfaced band panels for this contact zone"
+                      onClick={() =>
+                        sim.updatePattern2DDocument(
+                          prev => ensurePhysicalBandPieces(prev, activeBandZone),
+                          { immediateSync: true }
+                        )
+                      }
+                      className={`h-6.5 px-2 rounded-xs border text-[10px] font-mono cursor-pointer disabled:opacity-40 ${
+                        activeBand.hasDedicatedBand
+                          ? 'bg-sky-600 text-white border-sky-600'
+                          : 'bg-[#C2593F] text-white border-[#C2593F]'
+                      }`}
+                    >
+                      {activeBand.hasDedicatedBand
+                        ? `3D ${activeBandSpec.shortLabel} Band ✓`
+                        : `+ Add 3D ${activeBandSpec.shortLabel} Band`}
+                    </button>
 
                     <button
                       type="button"

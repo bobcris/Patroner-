@@ -14,6 +14,7 @@ import React, {
 } from 'react';
 import { EXTENDED_SIMULATION_FABRICS } from '../../../engine/fabric/simulation-fabric-library';
 import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types';
+import type { BodyMeasurements } from '../../../types';
 import { useProjectWorkspace } from '../../../state/ProjectWorkspaceContext';
 import { useOptionalPatternProposalSummary } from '../../pattern-workspace/PatternProposalSummaryContext';
 import { RIGGED_AVATAR_PRESETS } from './avatar-rig-math';
@@ -190,7 +191,9 @@ export interface SimulationRuntimeContextValue {
   readonly foldStrength: number;
   readonly activeTrimKind: TrimHardwareKind;
   readonly brushRadiusM: number;
+  readonly grabIntensity: number;
   readonly pushDirection: 'out' | 'in';
+  readonly effectiveMeasurements: BodyMeasurements;
   readonly sculptStrength: number;
   readonly symmetryMirror: boolean;
   readonly paintMode: PaintBrushMode;
@@ -299,6 +302,7 @@ export interface SimulationRuntimeContextValue {
   readonly setFoldStrength: (strength: number) => void;
   readonly setActiveTrimKind: (kind: TrimHardwareKind) => void;
   readonly setBrushRadiusM: (radiusM: number) => void;
+  readonly setGrabIntensity: (intensity: number) => void;
   readonly setPushDirection: (dir: 'out' | 'in') => void;
   readonly setSculptStrength: (strength: number) => void;
   readonly toggleSymmetryMirror: () => void;
@@ -547,6 +551,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const [foldStrength, setFoldStrength] = useState<number>(0.8);
   const [activeTrimKind, setActiveTrimKind] = useState<TrimHardwareKind>('brass-button');
   const [brushRadiusM, setBrushRadiusM] = useState<number>(0.11);
+  const [grabIntensity, setGrabIntensity] = useState<number>(0.75);
   const [pushDirection, setPushDirection] = useState<'out' | 'in'>('out');
   const [sculptStrength, setSculptStrength] = useState<number>(0.65);
   const [symmetryMirror, setSymmetryMirror] = useState<boolean>(true);
@@ -888,8 +893,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     stepInFlightRef.current = false;
 
     const usePattern2DForMesh =
-      pattern2DCustomEditedRef.current ||
-      (resolvedPatternArchetype !== 'tailored-suit' && !construction.modularDesign?.enabled);
+      pattern2DCustomEditedRef.current || !construction.modularDesign?.enabled;
 
     const config: SimulationConfig = {
       revisionId: revId,
@@ -3183,7 +3187,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       foldStrength,
       activeTrimKind,
       brushRadiusM,
+      grabIntensity,
       pushDirection,
+      effectiveMeasurements,
       sculptStrength,
       symmetryMirror,
       paintMode,
@@ -3282,6 +3288,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setFoldStrength,
       setActiveTrimKind,
       setBrushRadiusM,
+      setGrabIntensity,
       setPushDirection,
       setSculptStrength,
       toggleSymmetryMirror,
@@ -3431,7 +3438,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       foldStrength,
       activeTrimKind,
       brushRadiusM,
+      grabIntensity,
       pushDirection,
+      effectiveMeasurements,
       sculptStrength,
       symmetryMirror,
       paintMode,

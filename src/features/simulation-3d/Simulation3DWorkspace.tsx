@@ -451,7 +451,8 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           sim.setGrabHandle({
             vertexIndex: hit.vertexIndex,
             targetPos: hit.worldPoint,
-            radiusM: Math.max(0.12, sim.brushRadiusM)
+            radiusM: Math.max(0.12, sim.brushRadiusM),
+            intensity: sim.grabIntensity
           });
         }
         return;
@@ -605,7 +606,8 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           sim.setGrabHandle({
             vertexIndex: grabAnchorRef.current.vertexIndex,
             targetPos: projected,
-            radiusM: Math.max(0.12, sim.brushRadiusM)
+            radiusM: Math.max(0.12, sim.brushRadiusM),
+            intensity: sim.grabIntensity
           });
         }
         return;
