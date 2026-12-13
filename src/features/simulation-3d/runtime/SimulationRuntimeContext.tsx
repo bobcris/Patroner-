@@ -384,6 +384,7 @@ export interface SimulationRuntimeContextValue {
       | 'showStudioGrid'
       | 'showSeamLines'
       | 'showArrangementPoints'
+      | 'showCollisionMesh'
   ) => void;
   readonly togglePieceVisibility: (pieceId: string) => void;
   readonly enterProposalPreview: () => void;
@@ -612,6 +613,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     showStudioGrid: true,
     showSeamLines: true,
     showArrangementPoints: false,
+    showCollisionMesh: false,
     hiddenPieceIds: new Set()
   });
 
@@ -2946,6 +2948,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         | 'showStudioGrid'
         | 'showSeamLines'
         | 'showArrangementPoints'
+        | 'showCollisionMesh'
     ) => {
       setSceneVisibility(prev => {
         const next: SceneVisibilityFlags = {

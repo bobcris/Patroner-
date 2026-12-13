@@ -224,6 +224,7 @@ export class RiggedAvatarEngine {
   private surfaceBvh: AvatarSurfaceBVH | null = null;
   private bodyProfile: AvatarBodyProfile | null = null;
   private calibratedCapsules: readonly CalibratedCapsuleSpec[] = [];
+  private lastSkeletonCapsules: readonly SkeletonColliderCapsule[] = [];
   private surfaceDirty = true;
   private restWaistAnchor: RestBoneAnchor | null = null;
   private restBustAnchor: RestBoneAnchor | null = null;
@@ -261,6 +262,22 @@ export class RiggedAvatarEngine {
 
   public isActiveRiggedAvatar(): boolean {
     return this.presetId !== 'dress-form' && this.currentRoot !== null;
+  }
+
+  public getCollisionSurfaceGeometry(): THREE.BufferGeometry | null {
+    if (!this.surfaceBvh || !this.currentRoot || this.presetId === 'dress-form') return null;
+    return this.surfaceBvh.getCollisionGeometry();
+  }
+
+  public getLastSkeletonCapsules(): readonly SkeletonColliderCapsule[] {
+    if (this.presetId === 'dress-form' || !this.currentRoot) return [];
+    if (this.lastSkeletonCapsules.length === 0) {
+      const frame = this.extractSkeletonColliders(undefined, undefined, true);
+      if (frame) {
+        this.lastSkeletonCapsules = frame.capsules;
+      }
+    }
+    return this.lastSkeletonCapsules;
   }
 
   public getBodyProfile(): AvatarBodyProfile | null {
@@ -1307,8 +1324,8 @@ export class RiggedAvatarEngine {
         dists.push(Math.hypot(p.x - qx, p.y - qy, p.z - qz));
       }
       dists.sort((x, y) => x - y);
-      const p90 = dists[Math.min(dists.length - 1, Math.floor(dists.length * 0.90))] ?? minR;
-      return Math.max(minR, Math.min(maxR, p90));
+      const p78 = dists[Math.min(dists.length - 1, Math.floor(dists.length * 0.78))] ?? minR;
+      return Math.max(minR, Math.min(maxR, p78));
     };
 
     for (const [key, m] of rawMap.entries()) {
@@ -1765,6 +1782,8 @@ export class RiggedAvatarEngine {
         );
       }
     }
+
+    this.lastSkeletonCapsules = capsules;
 
     return {
       hipsDelta: [hipsDx, hipsDy, hipsDz],

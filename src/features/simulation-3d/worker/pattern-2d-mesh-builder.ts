@@ -915,7 +915,8 @@ export function compilePattern2DDocumentTo3DMesh(
         const t0 = splits[s];
         const t1 = splits[s + 1];
         const segLen = computeEdgeArcLengthCm(piece, e, t0, t1, 12);
-        const steps = Math.max(1, Math.min(28, Math.round(segLen / hCm)));
+        const edgeH = piece.edgeCurves[e] ? hCm * 0.65 : hCm;
+        const steps = Math.max(piece.edgeCurves[e] ? 3 : 1, Math.min(32, Math.round(segLen / edgeH)));
         for (let k = 0; k < steps; k++) {
           const t = t0 + ((t1 - t0) * k) / steps;
           const pt = evaluateEdgePointLocal(piece, e, t);
@@ -978,8 +979,10 @@ export function compilePattern2DDocumentTo3DMesh(
       }
     }
 
-    // 3. Constrained-quality Bowyer-Watson Delaunay Triangulation
-    const localTris = triangulatePolygonDelaunay2D(localPts, contourPoly);
+    // 3. Constrained-quality Bowyer-Watson Delaunay Triangulation clipped against the EXACT discrete boundary ring
+    //    (prevents curved-vs-chord mismatches from deleting concave neckline or armhole triangles!)
+    const discreteContour = localPts.slice(0, boundaryCount);
+    const localTris = triangulatePolygonDelaunay2D(localPts, discreteContour);
     const localVCount = localPts.length;
 
     // 4. Wrap 2D piece onto Avatar 3D surface + emit exact 2D planar rest positions & UVs

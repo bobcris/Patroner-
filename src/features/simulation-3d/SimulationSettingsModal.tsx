@@ -923,6 +923,13 @@ export const SimulationSettingsModal: React.FC = React.memo(() => {
                   onChange={() => sim.toggleSceneFlag('showArrangementPoints')}
                   testId="sim3d-settings-vis-arrangement"
                 />
+                <ToggleRow
+                  label="Show Collision Mesh Overlay"
+                  description="Overlay the exact live BVH skin triangle surface (cyan) and inscribed collider capsules (amber/violet)."
+                  checked={sim.sceneVisibility.showCollisionMesh}
+                  onChange={() => sim.toggleSceneFlag('showCollisionMesh')}
+                  testId="sim3d-settings-vis-collision"
+                />
                 {sim.riggedAvatarPreset !== 'dress-form' && (
                   <ToggleRow
                     label="Show Skeleton Rig Overlay"

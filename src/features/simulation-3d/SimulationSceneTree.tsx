@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { Eye, EyeOff, Box, User, Pin, Grid3X3, X, Trash2 } from 'lucide-react';
+import { Eye, EyeOff, Box, User, Pin, Grid3X3, Shield, X, Trash2 } from 'lucide-react';
 import { useViewportInteraction } from '../../state/ViewportInteractionContext';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
 
@@ -66,6 +66,7 @@ export const SimulationSceneTree: React.FC = React.memo(() => {
             {(
               [
                 ['showAvatar', 'Tailoring Dress Form', User],
+                ['showCollisionMesh', 'Collision Mesh (BVH)', Shield],
                 ['showGarment', 'Cloth Garment Mesh', Box],
                 ['showSeamLines', '3D Sewing Seam Lines', Grid3X3],
                 ['showArrangementPoints', 'Arrangement Points', Grid3X3],

@@ -233,7 +233,7 @@ export class AvatarSurfaceBVH {
           if (b1 >= 0 && b1 < excludedBoneFlags.length && excludedBoneFlags[b1]) excludedW += skinWAttr.getY(v);
           if (b2 >= 0 && b2 < excludedBoneFlags.length && excludedBoneFlags[b2]) excludedW += skinWAttr.getZ(v);
           if (b3 >= 0 && b3 < excludedBoneFlags.length && excludedBoneFlags[b3]) excludedW += skinWAttr.getW(v);
-          if (excludedW > 0.32) {
+          if (excludedW > 0.52) {
             excludedVerts[vertexCursor + v] = 1;
             excludedVertCount++;
           }
@@ -331,9 +331,12 @@ export class AvatarSurfaceBVH {
             const globalV = batchCursor + v;
             if (!usedVerts[globalV]) continue;
 
-            let lx = mPos.getX(v);
-            let ly = mPos.getY(v);
-            let lz = mPos.getZ(v);
+            const baseLx = mPos.getX(v);
+            const baseLy = mPos.getY(v);
+            const baseLz = mPos.getZ(v);
+            let lx = baseLx;
+            let ly = baseLy;
+            let lz = baseLz;
             for (let m = 0; m < activeMorphs.length; m++) {
               const { attr, influence } = activeMorphs[m];
               if (morphRelative) {
@@ -341,9 +344,9 @@ export class AvatarSurfaceBVH {
                 ly += attr.getY(v) * influence;
                 lz += attr.getZ(v) * influence;
               } else {
-                lx += (attr.getX(v) - lx) * influence;
-                ly += (attr.getY(v) - ly) * influence;
-                lz += (attr.getZ(v) - lz) * influence;
+                lx += (attr.getX(v) - baseLx) * influence;
+                ly += (attr.getY(v) - baseLy) * influence;
+                lz += (attr.getZ(v) - baseLz) * influence;
               }
             }
 
@@ -397,6 +400,14 @@ export class AvatarSurfaceBVH {
 
   public get isBodyOnlyMasked(): boolean {
     return this.hasSkinWeightMask;
+  }
+
+  /**
+   * Returns the EXACT live BufferGeometry queried by `MeshBVH.closestPointToPoint` so
+   * the 3D viewport can render an honest 1:1 collision mesh overlay directly on the avatar.
+   */
+  public getCollisionGeometry(): THREE.BufferGeometry {
+    return this.collisionGeometry;
   }
 
   /**
@@ -479,6 +490,7 @@ export class AvatarSurfaceBVH {
       this.generator.generate(this.bakedGeometry);
     }
 
+    posAttr.needsUpdate = true;
     this.bvh.refit();
 
     if (!this.hasPrevPositions && posArr.length === this.prevSkinPositions.length) {
@@ -899,7 +911,8 @@ export class AvatarSurfaceBVH {
       t: number,
       minR: number,
       maxR: number,
-      fallbackR: number
+      fallbackR: number,
+      mode: 'inscribed' | 'mean' = 'inscribed'
     ): number => {
       _segA.set(ax, ay, az);
       _segB.set(bx, by, bz);
@@ -913,8 +926,9 @@ export class AvatarSurfaceBVH {
       _orthoU.crossVectors(_orthoV, _segDir).normalize();
 
       _sampleCenter.lerpVectors(_segA, _segB, t);
-      const startDist = maxR + 0.08;
-      let maxMeasured = 0;
+      const startDist = maxR + 0.14;
+      let minMeasured = Infinity;
+      let sumMeasured = 0;
       let hitCount = 0;
 
       for (let k = 0; k < 8; k++) {
@@ -935,15 +949,20 @@ export class AvatarSurfaceBVH {
         const hit = this.bvh.raycastFirst(_ray, THREE.DoubleSide);
         if (hit && hit.distance > 0.005 && hit.distance < startDist) {
           const r = startDist - hit.distance;
-          if (r >= minR * 0.7 && r <= maxR * 1.15) {
-            if (r > maxMeasured) maxMeasured = r;
+          if (r >= 0.018 && r <= maxR * 1.8) {
+            if (r < minMeasured) minMeasured = r;
+            sumMeasured += r;
             hitCount++;
           }
         }
       }
 
       if (hitCount < 3) return fallbackR;
-      return Math.max(minR, Math.min(maxR, maxMeasured));
+      // CRITICAL: Torso & limbs have elliptical cross-sections (e.g. slim front-to-back waist!).
+      // Taking `minMeasured * 0.84` inscribes every anti-tunneling capsule STRICTLY INSIDE the real
+      // BVH skin mesh so a circular capsule NEVER bulges outside the stomach, lower back, hips, or knees!
+      const rawR = mode === 'inscribed' ? minMeasured * 0.84 : (sumMeasured / hitCount) * 0.94;
+      return Math.max(minR, Math.min(maxR, rawR));
     };
 
     const specs: CalibratedCapsuleSpec[] = [];
@@ -958,42 +977,44 @@ export class AvatarSurfaceBVH {
       minB: number;
       maxB: number;
       fbB: number;
+      mode?: 'inscribed' | 'mean';
       backOffsetM?: number;
       yOffsetM?: number;
       anchorBone?: string;
     }> = [
-      // Core spine (lumbar & ribcage)
-      { boneA: 'Hips', boneB: 'Spine1', kind: 'torso', side: 'center', minA: 0.082, maxA: 0.112, fbA: 0.094, minB: 0.080, maxB: 0.110, fbB: 0.092 },
-      { boneA: 'Spine1', boneB: 'Spine2', kind: 'torso', side: 'center', minA: 0.088, maxA: 0.125, fbA: 0.104, minB: 0.094, maxB: 0.132, fbB: 0.110 },
-      { boneA: 'Spine2', boneB: 'Neck', kind: 'torso', side: 'center', minA: 0.080, maxA: 0.118, fbA: 0.095, minB: 0.052, maxB: 0.078, fbB: 0.060 },
-      // Pelvis / Buttock horizontal cross-bar (inset 35% laterally so it seals glutes cleanly without inflating side hip saddlebags!)
-      { boneA: 'LeftUpLeg', boneB: 'RightUpLeg', kind: 'torso', side: 'center', minA: 0.076, maxA: 0.098, fbA: 0.088, minB: 0.076, maxB: 0.098, fbB: 0.088, backOffsetM: -0.018, yOffsetM: 0.012, anchorBone: 'Hips' },
-      // Upper-back / Shoulder-blade horizontal cross-bar (inner clavicle/scapula span ONLY so it NEVER protrudes into armpits!)
-      { boneA: 'LeftShoulder', boneB: 'RightShoulder', kind: 'torso', side: 'center', minA: 0.058, maxA: 0.078, fbA: 0.066, minB: 0.058, maxB: 0.078, fbB: 0.066, backOffsetM: -0.014, yOffsetM: -0.040, anchorBone: 'Spine2' },
-      // Anatomical Left & Right Clavicle / Shoulder-Bridge Shelves (supports pin-free sewn dresses, tops & sleeves naturally!)
-      { boneA: 'Neck', boneB: 'LeftArm', kind: 'torso', side: 'center', minA: 0.042, maxA: 0.058, fbA: 0.048, minB: 0.040, maxB: 0.056, fbB: 0.046, yOffsetM: -0.008 },
-      { boneA: 'Neck', boneB: 'RightArm', kind: 'torso', side: 'center', minA: 0.042, maxA: 0.058, fbA: 0.048, minB: 0.040, maxB: 0.056, fbB: 0.046, yOffsetM: -0.008 },
-      // Tapered upper thighs (tagged left/right for per-region pant-leg collision masking)
-      { boneA: 'LeftUpLeg', boneB: 'LeftLeg', kind: 'leg', side: 'left', minA: 0.072, maxA: 0.094, fbA: 0.082, minB: 0.062, maxB: 0.082, fbB: 0.070 },
-      { boneA: 'RightUpLeg', boneB: 'RightLeg', kind: 'leg', side: 'right', minA: 0.072, maxA: 0.094, fbA: 0.082, minB: 0.062, maxB: 0.082, fbB: 0.070 },
-      // Explicit Patella / Knee-Cap Joint Spheres (seals protruding articulated knee balls during walk!)
-      { boneA: 'LeftLeg', boneB: 'LeftLeg', kind: 'leg', side: 'left', minA: 0.066, maxA: 0.088, fbA: 0.075, minB: 0.066, maxB: 0.088, fbB: 0.075, backOffsetM: 0.014, anchorBone: 'Hips' },
-      { boneA: 'RightLeg', boneB: 'RightLeg', kind: 'leg', side: 'right', minA: 0.066, maxA: 0.088, fbA: 0.075, minB: 0.066, maxB: 0.088, fbB: 0.075, backOffsetM: 0.014, anchorBone: 'Hips' },
-      // Tapered lower legs (knee/calf -> ankle)
-      { boneA: 'LeftLeg', boneB: 'LeftFoot', kind: 'leg', side: 'left', minA: 0.060, maxA: 0.080, fbA: 0.068, minB: 0.042, maxB: 0.058, fbB: 0.048 },
-      { boneA: 'RightLeg', boneB: 'RightFoot', kind: 'leg', side: 'right', minA: 0.060, maxA: 0.080, fbA: 0.068, minB: 0.042, maxB: 0.058, fbB: 0.048 },
-      // Upper Arms & Forearms (tagged kind: 'arm' & side: 'left'|'right' — ONLY collide with sleeve/cape vertices, NEVER snag skirts or pants!)
-      { boneA: 'LeftArm', boneB: 'LeftForeArm', kind: 'arm', side: 'left', minA: 0.034, maxA: 0.048, fbA: 0.040, minB: 0.028, maxB: 0.042, fbB: 0.034 },
-      { boneA: 'RightArm', boneB: 'RightForeArm', kind: 'arm', side: 'right', minA: 0.034, maxA: 0.048, fbA: 0.040, minB: 0.028, maxB: 0.042, fbB: 0.034 },
-      { boneA: 'LeftForeArm', boneB: 'LeftHand', kind: 'arm', side: 'left', minA: 0.028, maxA: 0.040, fbA: 0.033, minB: 0.021, maxB: 0.031, fbB: 0.025 },
-      { boneA: 'RightForeArm', boneB: 'RightHand', kind: 'arm', side: 'right', minA: 0.028, maxA: 0.040, fbA: 0.033, minB: 0.021, maxB: 0.031, fbB: 0.025 }
+      // Core spine (strictly inscribed inside slim waist/ribcage skin — BVH triangles handle exact 1:1 skin!)
+      { boneA: 'Hips', boneB: 'Spine1', kind: 'torso', side: 'center', minA: 0.044, maxA: 0.072, fbA: 0.056, minB: 0.042, maxB: 0.068, fbB: 0.054 },
+      { boneA: 'Spine1', boneB: 'Spine2', kind: 'torso', side: 'center', minA: 0.046, maxA: 0.074, fbA: 0.058, minB: 0.048, maxB: 0.078, fbB: 0.062 },
+      { boneA: 'Spine2', boneB: 'Neck', kind: 'torso', side: 'center', minA: 0.044, maxA: 0.070, fbA: 0.056, minB: 0.032, maxB: 0.048, fbB: 0.040 },
+      // Pelvis core cross-bar (inscribed strictly inside hip/glute skin — zero protruding back bulge!)
+      { boneA: 'LeftUpLeg', boneB: 'RightUpLeg', kind: 'torso', side: 'center', minA: 0.044, maxA: 0.066, fbA: 0.054, minB: 0.044, maxB: 0.066, fbB: 0.054, anchorBone: 'Hips' },
+      // Upper-chest/scapula inner core bar (strictly inside torso!)
+      { boneA: 'LeftShoulder', boneB: 'RightShoulder', kind: 'torso', side: 'center', minA: 0.036, maxA: 0.052, fbA: 0.044, minB: 0.036, maxB: 0.052, fbB: 0.044, yOffsetM: -0.032, anchorBone: 'Spine2' },
+      // Clavicle / Shoulder-Bridge inner shelf (flush inside trapezius/shoulder skin)
+      { boneA: 'Neck', boneB: 'LeftArm', kind: 'torso', side: 'center', minA: 0.030, maxA: 0.044, fbA: 0.036, minB: 0.028, maxB: 0.042, fbB: 0.034, yOffsetM: -0.016 },
+      { boneA: 'Neck', boneB: 'RightArm', kind: 'torso', side: 'center', minA: 0.030, maxA: 0.044, fbA: 0.036, minB: 0.028, maxB: 0.042, fbB: 0.034, yOffsetM: -0.016 },
+      // Tapered upper thighs (inscribed anti-tunneling core strictly inside BVH leg skin)
+      { boneA: 'LeftUpLeg', boneB: 'LeftLeg', kind: 'leg', side: 'left', minA: 0.042, maxA: 0.066, fbA: 0.054, minB: 0.036, maxB: 0.052, fbB: 0.044 },
+      { boneA: 'RightUpLeg', boneB: 'RightLeg', kind: 'leg', side: 'right', minA: 0.042, maxA: 0.066, fbA: 0.054, minB: 0.036, maxB: 0.052, fbB: 0.044 },
+      // Knee joint inner core sphere (strictly inside real knee mesh — zero oversized protruding balls!)
+      { boneA: 'LeftLeg', boneB: 'LeftLeg', kind: 'leg', side: 'left', minA: 0.034, maxA: 0.048, fbA: 0.042, minB: 0.034, maxB: 0.048, fbB: 0.042, anchorBone: 'Hips' },
+      { boneA: 'RightLeg', boneB: 'RightLeg', kind: 'leg', side: 'right', minA: 0.034, maxA: 0.048, fbA: 0.042, minB: 0.034, maxB: 0.048, fbB: 0.042, anchorBone: 'Hips' },
+      // Tapered lower legs (knee/calf -> ankle, inscribed strictly inside BVH shin skin)
+      { boneA: 'LeftLeg', boneB: 'LeftFoot', kind: 'leg', side: 'left', minA: 0.034, maxA: 0.050, fbA: 0.042, minB: 0.024, maxB: 0.036, fbB: 0.030 },
+      { boneA: 'RightLeg', boneB: 'RightFoot', kind: 'leg', side: 'right', minA: 0.034, maxA: 0.050, fbA: 0.042, minB: 0.024, maxB: 0.036, fbB: 0.030 },
+      // Upper Arms & Forearms (tagged kind: 'arm' & side: 'left'|'right' — ONLY collide with sleeves; overridden by measureMorphedArmSegments)
+      { boneA: 'LeftArm', boneB: 'LeftForeArm', kind: 'arm', side: 'left', minA: 0.032, maxA: 0.046, fbA: 0.038, minB: 0.026, maxB: 0.038, fbB: 0.032, mode: 'mean' },
+      { boneA: 'RightArm', boneB: 'RightForeArm', kind: 'arm', side: 'right', minA: 0.032, maxA: 0.046, fbA: 0.038, minB: 0.026, maxB: 0.038, fbB: 0.032, mode: 'mean' },
+      { boneA: 'LeftForeArm', boneB: 'LeftHand', kind: 'arm', side: 'left', minA: 0.026, maxA: 0.038, fbA: 0.031, minB: 0.020, maxB: 0.029, fbB: 0.024, mode: 'mean' },
+      { boneA: 'RightForeArm', boneB: 'RightHand', kind: 'arm', side: 'right', minA: 0.026, maxA: 0.038, fbA: 0.031, minB: 0.020, maxB: 0.029, fbB: 0.024, mode: 'mean' }
     ];
 
     for (const p of basePairs) {
       if (!getBoneWorldPos(boneByCanonical, p.boneA, _bonePos)) continue;
       if (!getBoneWorldPos(boneByCanonical, p.boneB, _bonePosB)) continue;
+      const sampleMode = p.mode ?? 'inscribed';
       if (p.boneA === p.boneB) {
-        // Explicit knee patella sphere: measure horizontal perimeter right at the knee joint center
+        // Explicit knee inner core sphere: measure inscribed perimeter right at the knee joint center
         const radiusKnee = measurePerpRadius(
           _bonePos.x,
           _bonePos.y - 0.04,
@@ -1004,7 +1025,8 @@ export class AvatarSurfaceBVH {
           0.5,
           p.minA,
           p.maxA,
-          p.fbA
+          p.fbA,
+          sampleMode
         );
         specs.push({
           boneA: p.boneA,
@@ -1024,8 +1046,8 @@ export class AvatarSurfaceBVH {
       const az = _bonePos.z + (p.backOffsetM ?? 0);
       const bz = _bonePosB.z + (p.backOffsetM ?? 0);
 
-      const radiusA = measurePerpRadius(_bonePos.x, ay, az, _bonePosB.x, by, bz, 0.22, p.minA, p.maxA, p.fbA);
-      const radiusB = measurePerpRadius(_bonePos.x, ay, az, _bonePosB.x, by, bz, 0.78, p.minB, p.maxB, p.fbB);
+      const radiusA = measurePerpRadius(_bonePos.x, ay, az, _bonePosB.x, by, bz, 0.22, p.minA, p.maxA, p.fbA, sampleMode);
+      const radiusB = measurePerpRadius(_bonePos.x, ay, az, _bonePosB.x, by, bz, 0.78, p.minB, p.maxB, p.fbB, sampleMode);
       specs.push({
         boneA: p.boneA,
         boneB: p.boneB,

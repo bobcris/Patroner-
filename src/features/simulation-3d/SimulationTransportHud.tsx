@@ -23,6 +23,7 @@ import {
   RefreshCcw,
   Camera,
   Bone,
+  Shield,
   Sparkles,
   SlidersHorizontal,
   Clapperboard
@@ -153,6 +154,25 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
           >
             <Bone className="w-3 h-3" />
             <span className="hidden 2xl:inline">Rig</span>
+          </button>
+        )}
+
+        {/* Live 3D Avatar Collision Mesh (BVH + Capsules) Overlay Toggle */}
+        {!compactSplit && (
+          <button
+            type="button"
+            data-testid="sim3d-hud-collider-btn"
+            aria-pressed={sim.sceneVisibility.showCollisionMesh}
+            onClick={() => sim.toggleSceneFlag('showCollisionMesh')}
+            title="Show/Hide Live Avatar Collision Mesh (Cyan = BVH Skin Surface, Amber = Core Capsules, Violet = Arms)"
+            className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+              sim.sceneVisibility.showCollisionMesh
+                ? 'bg-cyan-600 text-white hover:bg-cyan-700'
+                : idleBtnCls
+            }`}
+          >
+            <Shield className="w-3 h-3" />
+            <span className="hidden 2xl:inline">Collider</span>
           </button>
         )}
 

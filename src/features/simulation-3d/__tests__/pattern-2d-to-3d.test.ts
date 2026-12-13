@@ -148,7 +148,7 @@ test('2D CAD Face, Edge, Vertex selection, Bezier curvature, edge split & creati
 
   const origLen = computeEdgeArcLengthCm(doc.pieces[0], 1, 0, 1);
   doc = setPattern2DEdgeCurveControl(doc, firstPiece.id, 1, {
-    cpX: doc.pieces[0].vertices[1].x + 8,
+    cpX: Math.max(doc.pieces[0].vertices[1].x, doc.pieces[0].vertices[2].x) + 12,
     cpY: (doc.pieces[0].vertices[1].y + doc.pieces[0].vertices[2].y) * 0.5
   });
   const curvedLen = computeEdgeArcLengthCm(doc.pieces[0], 1, 0, 1);
@@ -530,4 +530,50 @@ test('Auto-outward triangle winding and Flip Normal / Flip All Normals invert 3D
     );
   }
 });
+
+test('AvatarSurfaceBVH exposes live collisionGeometry and inscribes torso capsules inside elliptical skin (no front/back bulge)', async () => {
+  const THREE = await import('three');
+  const { AvatarSurfaceBVH } = await import('../runtime/AvatarSurfaceBVH');
+
+  // Build an elliptical torso cylinder: wide side-to-side (rx = 0.14m), slim front-to-back (rz = 0.085m)
+  const geo = new THREE.CylinderGeometry(1, 1, 0.50, 32, 8, false);
+  geo.scale(0.14, 1.0, 0.085);
+  geo.translate(0, 1.12, 0);
+  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial());
+  mesh.name = 'AvatarBody';
+  const root = new THREE.Group();
+  root.add(mesh);
+
+  const bHips = new THREE.Bone();
+  bHips.position.set(0, 0.96, 0);
+  const bSpine1 = new THREE.Bone();
+  bSpine1.position.set(0, 1.12, 0);
+  const bSpine2 = new THREE.Bone();
+  bSpine2.position.set(0, 1.28, 0);
+  root.add(bHips, bSpine1, bSpine2);
+  root.updateMatrixWorld(true);
+
+  const bvh = new AvatarSurfaceBVH(root);
+  const colGeo = bvh.getCollisionGeometry();
+  assert.ok(colGeo && colGeo.attributes.position.count > 0, 'Must expose live BVH collision BufferGeometry');
+
+  const boneMap = new Map<string, InstanceType<typeof THREE.Bone>>([
+    ['Hips', bHips],
+    ['Spine1', bSpine1],
+    ['Spine2', bSpine2]
+  ]);
+  const caps = bvh.calibrateAnatomicalCapsules(boneMap);
+  assert.ok(caps.length >= 2, 'Should calibrate spine capsules');
+
+  // CRITICAL: Every torso capsule radius MUST be strictly <= the slim front-to-back skin depth (0.085m),
+  // NEVER bulging out to the wide lateral radius (0.14m)!
+  for (const cap of caps) {
+    assert.ok(
+      cap.radiusA < 0.085 && cap.radiusB < 0.085,
+      `Inscribed capsule ${cap.boneA}->${cap.boneB} (${cap.radiusA.toFixed(3)}m, ${cap.radiusB.toFixed(3)}m) must stay strictly inside 0.085m front-to-back skin depth!`
+    );
+  }
+  bvh.dispose();
+});
+
 

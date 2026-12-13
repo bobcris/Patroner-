@@ -932,6 +932,7 @@ export interface SceneVisibilityFlags {
   readonly showStudioGrid: boolean;
   readonly showSeamLines: boolean;
   readonly showArrangementPoints: boolean;
+  readonly showCollisionMesh: boolean;
   readonly hiddenPieceIds: ReadonlySet<string>;
 }
 

@@ -39,6 +39,7 @@ import {
   type SimulationLightingPreset,
   type SimulationSettingsConfig,
   type SimulationVisualizationMode,
+  type SkeletonColliderCapsule,
   type SkeletonColliderFrame,
   type SurfaceTapeMeasure,
   type WindVectorConfig
@@ -330,6 +331,16 @@ export class ThreeRendererAdapter implements RendererPort {
   private leftShoulderPivot: THREE.Group | null = null;
   private rightShoulderPivot: THREE.Group | null = null;
   private arrangementGroup: THREE.Group | null = null;
+  private collisionDebugGroup: THREE.Group | null = null;
+  private collisionBvhSolidMesh: THREE.Mesh | null = null;
+  private collisionBvhWireMesh: THREE.Mesh | null = null;
+  private collisionBvhGeoRef: THREE.BufferGeometry | null = null;
+  private collisionDressFormGroup: THREE.Group | null = null;
+  private collisionCapsulesGroup: THREE.Group | null = null;
+  private collisionBvhSolidMat: THREE.MeshBasicMaterial | null = null;
+  private collisionBvhWireMat: THREE.MeshBasicMaterial | null = null;
+  private collisionCoreCapMat: THREE.MeshBasicMaterial | null = null;
+  private collisionArmCapMat: THREE.MeshBasicMaterial | null = null;
   private dressFormLinenTex: THREE.CanvasTexture | null = null;
   private lastMeasurements: BodyMeasurements | null = null;
   private lastPoseId: ExtendedAvatarPoseId = 'CANONICAL_A_POSE';
@@ -451,6 +462,7 @@ export class ThreeRendererAdapter implements RendererPort {
     showStudioGrid: true,
     showSeamLines: true,
     showArrangementPoints: false,
+    showCollisionMesh: false,
     hiddenPieceIds: new Set()
   };
 
@@ -666,12 +678,13 @@ export class ThreeRendererAdapter implements RendererPort {
       bumpScale: 0.004,
       side: THREE.FrontSide
     });
-    // CLO3D-style distinct matte cool-slate back-face shader so flipped/inside-out normals stand out immediately!
+    // CLO3D-style distinct matte cool steel-slate back-face shader so flipped/inside-out normals stand out immediately!
     this.garmentBackfaceMaterial = new THREE.MeshStandardMaterial({
-      color: '#5C6778',
-      emissive: '#10151E',
-      roughness: 0.92,
-      metalness: 0.05,
+      color: '#889BB8',
+      emissive: '#1D2B40',
+      emissiveIntensity: 0.32,
+      roughness: 0.9,
+      metalness: 0.04,
       side: THREE.BackSide
     });
     this.garmentThickMaterial = new THREE.MeshPhysicalMaterial({
@@ -1218,6 +1231,9 @@ export class ThreeRendererAdapter implements RendererPort {
     }
 
     this.buildAvatarGroup(measurements, poseId, this.avatarStyle, walkPhaseRad);
+    if (this.visibility.showCollisionMesh) {
+      this.syncCollisionMeshOverlay();
+    }
     this.requestRender();
   }
 
@@ -1267,9 +1283,25 @@ export class ThreeRendererAdapter implements RendererPort {
         (normAttr.array as Float32Array).set(frame.normals);
         normAttr.needsUpdate = true;
       }
-      if (frame.indices && (!this.garmentGeo.index || this.garmentGeo.index.array.length !== frame.indices.length)) {
-        topologyChanged = true;
-        this.garmentGeo.setIndex(new THREE.BufferAttribute(frame.indices, 1));
+      if (frame.indices) {
+        if (!this.garmentGeo.index || this.garmentGeo.index.array.length !== frame.indices.length) {
+          topologyChanged = true;
+          this.garmentGeo.setIndex(new THREE.BufferAttribute(frame.indices, 1));
+        } else {
+          const curIdx = this.garmentGeo.index.array as Uint32Array;
+          let windingChanged = false;
+          for (let k = 0; k < frame.indices.length; k++) {
+            if (curIdx[k] !== frame.indices[k]) {
+              windingChanged = true;
+              break;
+            }
+          }
+          if (windingChanged) {
+            curIdx.set(frame.indices);
+            this.garmentGeo.index.needsUpdate = true;
+            topologyChanged = true;
+          }
+        }
       }
     }
     if (topologyChanged) {
@@ -2419,7 +2451,205 @@ export class ThreeRendererAdapter implements RendererPort {
       }
     }
     if (this.arrangementGroup) this.arrangementGroup.visible = flags.showArrangementPoints;
+    this.syncCollisionMeshOverlay();
     this.requestRender();
+  }
+
+  private clearCollisionOwnedChildren(group: THREE.Group | null): void {
+    if (!group) return;
+    while (group.children.length > 0) {
+      const child = group.children[group.children.length - 1];
+      group.remove(child);
+      child.traverse(obj => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.isMesh && mesh.geometry && mesh.geometry !== this.collisionBvhGeoRef) {
+          mesh.geometry.dispose();
+        }
+      });
+    }
+  }
+
+  private buildDressFormCollisionGeometry(measurements: BodyMeasurements): THREE.BufferGeometry {
+    const rings = 34;
+    const segs = 32;
+    const yMin = 0.08;
+    const yMax = 1.445;
+    const positions = new Float32Array((rings + 1) * (segs + 1) * 3);
+    const indices: number[] = [];
+    for (let r = 0; r <= rings; r++) {
+      const y = yMin + ((yMax - yMin) * r) / rings;
+      const { rx, rz } = evaluateAvatarRadiusAtY(y, measurements);
+      for (let s = 0; s <= segs; s++) {
+        const theta = (s / segs) * Math.PI * 2;
+        const idx = (r * (segs + 1) + s) * 3;
+        positions[idx] = Math.sin(theta) * rx;
+        positions[idx + 1] = y;
+        positions[idx + 2] = Math.cos(theta) * rz;
+      }
+    }
+    for (let r = 0; r < rings; r++) {
+      for (let s = 0; s < segs; s++) {
+        const a = r * (segs + 1) + s;
+        const b = a + 1;
+        const c = (r + 1) * (segs + 1) + s;
+        const d = c + 1;
+        indices.push(a, c, b, b, c, d);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  private syncCollisionMeshOverlay(liveCapsules?: readonly SkeletonColliderCapsule[]): void {
+    if (this.disposed || !this.scene) return;
+    if (!this.visibility.showCollisionMesh) {
+      if (this.collisionDebugGroup) {
+        this.collisionDebugGroup.visible = false;
+      }
+      return;
+    }
+
+    if (!this.collisionDebugGroup) {
+      this.collisionDebugGroup = new THREE.Group();
+      this.collisionDebugGroup.name = 'avatar-collision-mesh-overlay';
+      this.collisionDebugGroup.renderOrder = 18;
+      this.collisionBvhSolidMat = new THREE.MeshBasicMaterial({
+        color: '#06B6D4',
+        transparent: true,
+        opacity: 0.18,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1
+      });
+      this.collisionBvhWireMat = new THREE.MeshBasicMaterial({
+        color: '#22D3EE',
+        wireframe: true,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false
+      });
+      this.collisionCoreCapMat = new THREE.MeshBasicMaterial({
+        color: '#F59E0B',
+        wireframe: true,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false
+      });
+      this.collisionArmCapMat = new THREE.MeshBasicMaterial({
+        color: '#A855F7',
+        wireframe: true,
+        transparent: true,
+        opacity: 0.75,
+        depthWrite: false
+      });
+      this.collisionDressFormGroup = new THREE.Group();
+      this.collisionCapsulesGroup = new THREE.Group();
+      this.collisionDebugGroup.add(this.collisionDressFormGroup);
+      this.collisionDebugGroup.add(this.collisionCapsulesGroup);
+      this.scene.add(this.collisionDebugGroup);
+    }
+
+    this.collisionDebugGroup.visible = true;
+
+    const useRigged =
+      this.activeRiggedPreset !== 'dress-form' && this.riggedAvatar.isActiveRiggedAvatar();
+    const bvhGeo = useRigged ? this.riggedAvatar.getCollisionSurfaceGeometry() : null;
+
+    // 1. Exact Live AvatarSurfaceBVH Triangle Mesh (shared BufferGeometry — zero copy, 1:1 with solver!)
+    if (bvhGeo && this.collisionBvhSolidMat && this.collisionBvhWireMat) {
+      if (this.collisionBvhGeoRef !== bvhGeo) {
+        if (this.collisionBvhSolidMesh) {
+          this.collisionDebugGroup.remove(this.collisionBvhSolidMesh);
+          this.collisionBvhSolidMesh = null;
+        }
+        if (this.collisionBvhWireMesh) {
+          this.collisionDebugGroup.remove(this.collisionBvhWireMesh);
+          this.collisionBvhWireMesh = null;
+        }
+        this.collisionBvhGeoRef = bvhGeo;
+        this.collisionBvhSolidMesh = new THREE.Mesh(bvhGeo, this.collisionBvhSolidMat);
+        this.collisionBvhSolidMesh.frustumCulled = false;
+        this.collisionBvhSolidMesh.renderOrder = 18;
+        this.collisionBvhWireMesh = new THREE.Mesh(bvhGeo, this.collisionBvhWireMat);
+        this.collisionBvhWireMesh.frustumCulled = false;
+        this.collisionBvhWireMesh.renderOrder = 19;
+        this.collisionDebugGroup.add(this.collisionBvhSolidMesh);
+        this.collisionDebugGroup.add(this.collisionBvhWireMesh);
+      }
+      if (this.collisionBvhSolidMesh) this.collisionBvhSolidMesh.visible = true;
+      if (this.collisionBvhWireMesh) this.collisionBvhWireMesh.visible = true;
+      if (this.collisionDressFormGroup) this.collisionDressFormGroup.visible = false;
+    } else {
+      if (this.collisionBvhSolidMesh) this.collisionBvhSolidMesh.visible = false;
+      if (this.collisionBvhWireMesh) this.collisionBvhWireMesh.visible = false;
+      // Parametric Dress Form exact collision surface
+      if (this.collisionDressFormGroup && this.collisionBvhSolidMat && this.collisionBvhWireMat) {
+        this.clearCollisionOwnedChildren(this.collisionDressFormGroup);
+        const meas = this.lastMeasurements ?? {
+          bust: 90,
+          waist: 72,
+          lowHip: 96,
+          highHip: 86,
+          shoulderWidth: 39,
+          height: 168
+        };
+        const dfGeo = this.buildDressFormCollisionGeometry(meas as BodyMeasurements);
+        const dfSolid = new THREE.Mesh(dfGeo, this.collisionBvhSolidMat);
+        const dfWire = new THREE.Mesh(dfGeo, this.collisionBvhWireMat);
+        this.collisionDressFormGroup.add(dfSolid);
+        this.collisionDressFormGroup.add(dfWire);
+        this.collisionDressFormGroup.visible = true;
+      }
+    }
+
+    // 2. Live Skeleton Collider Capsules (Amber = inscribed inner torso/leg anti-tunneling core, Violet = arm colliders)
+    if (this.collisionCapsulesGroup && this.collisionCoreCapMat && this.collisionArmCapMat) {
+      this.clearCollisionOwnedChildren(this.collisionCapsulesGroup);
+      const capsules = useRigged
+        ? (liveCapsules ?? this.riggedAvatar.getLastSkeletonCapsules())
+        : [];
+      const upVec = new THREE.Vector3(0, 1, 0);
+      const segVec = new THREE.Vector3();
+      const midVec = new THREE.Vector3();
+      const qAlign = new THREE.Quaternion();
+
+      for (let c = 0; c < capsules.length; c++) {
+        const cap = capsules[c];
+        const rA = Math.max(0.008, cap.radius);
+        const rB = Math.max(0.008, cap.radiusB ?? cap.radius);
+        const mat = cap.kind === 'arm' ? this.collisionArmCapMat : this.collisionCoreCapMat;
+        segVec.set(cap.bx - cap.ax, cap.by - cap.ay, cap.bz - cap.az);
+        const len = segVec.length();
+
+        if (len < 0.004) {
+          const sph = new THREE.Mesh(new THREE.SphereGeometry(rA, 12, 8), mat);
+          sph.position.set(cap.ax, cap.ay, cap.az);
+          this.collisionCapsulesGroup.add(sph);
+        } else {
+          // Tapered frustum + endcap spheres matching exact capsule SDF
+          const cyl = new THREE.Mesh(new THREE.CylinderGeometry(rB, rA, len, 12, 1, true), mat);
+          midVec.set((cap.ax + cap.bx) * 0.5, (cap.ay + cap.by) * 0.5, (cap.az + cap.bz) * 0.5);
+          cyl.position.copy(midVec);
+          qAlign.setFromUnitVectors(upVec, segVec.clone().normalize());
+          cyl.quaternion.copy(qAlign);
+          this.collisionCapsulesGroup.add(cyl);
+
+          const capA = new THREE.Mesh(new THREE.SphereGeometry(rA, 10, 6), mat);
+          capA.position.set(cap.ax, cap.ay, cap.az);
+          this.collisionCapsulesGroup.add(capA);
+
+          const capB = new THREE.Mesh(new THREE.SphereGeometry(rB, 10, 6), mat);
+          capB.position.set(cap.bx, cap.by, cap.bz);
+          this.collisionCapsulesGroup.add(capB);
+        }
+      }
+      this.collisionCapsulesGroup.visible = capsules.length > 0;
+    }
   }
 
   public async setRiggedAvatarPreset(
@@ -2429,6 +2659,7 @@ export class ThreeRendererAdapter implements RendererPort {
     const status = await this.riggedAvatar.loadPreset(presetId);
     if (this.disposed) return status;
     this.syncAvatarVisibility();
+    this.syncCollisionMeshOverlay();
     this.lastAvatarTickMs = performance.now();
     this.requestRender();
     return status;
@@ -2442,6 +2673,7 @@ export class ThreeRendererAdapter implements RendererPort {
     const status = await this.riggedAvatar.loadCustomUrl(blobUrl, label);
     if (this.disposed) return status;
     this.syncAvatarVisibility();
+    this.syncCollisionMeshOverlay();
     this.lastAvatarTickMs = performance.now();
     this.requestRender();
     return status;
@@ -2542,6 +2774,9 @@ export class ThreeRendererAdapter implements RendererPort {
         this.arrangementGroup.position.set(skel.pelvisCenter[0], 0, skel.pelvisCenter[2]);
       }
       this.arrangementGroup.rotation.y = skel.hipsYawRad;
+    }
+    if (this.visibility.showCollisionMesh) {
+      this.syncCollisionMeshOverlay(skel?.capsules);
     }
     return skel;
   }
@@ -2956,6 +3191,21 @@ export class ThreeRendererAdapter implements RendererPort {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    if (this.collisionDebugGroup) {
+      this.clearCollisionOwnedChildren(this.collisionDressFormGroup);
+      this.clearCollisionOwnedChildren(this.collisionCapsulesGroup);
+      this.scene?.remove(this.collisionDebugGroup);
+      this.collisionDebugGroup = null;
+      this.collisionBvhSolidMesh = null;
+      this.collisionBvhWireMesh = null;
+      this.collisionBvhGeoRef = null;
+      this.collisionDressFormGroup = null;
+      this.collisionCapsulesGroup = null;
+    }
+    this.collisionBvhSolidMat?.dispose();
+    this.collisionBvhWireMat?.dispose();
+    this.collisionCoreCapMat?.dispose();
+    this.collisionArmCapMat?.dispose();
     this.riggedAvatar.dispose();
     this.controls?.dispose();
     this.controls = null;
