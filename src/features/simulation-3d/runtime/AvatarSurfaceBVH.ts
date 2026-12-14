@@ -49,6 +49,15 @@ const NON_BODY_ACCESSORY_MESH_PATTERN =
  * attract, grab, or snap body garments (skirts, dresses, tunics, gowns, corsets).
  * Torso, pelvis, shoulders/clavicles, neck, thighs, knees, calves, and feet stay included.
  */
+export function isHeadBoneName(boneName: string): boolean {
+  if (!boneName) return false;
+  const canonical = canonicalizeBoneName(boneName);
+  if (canonical === 'Head') return true;
+  return /(^|[_:\-\s.])(head|jaw|eye|eyebrow|eyelash|ear|nose|mouth|lip|tongue|teeth|hair|scalp)/i.test(
+    boneName.toLowerCase()
+  );
+}
+
 export function isExcludedLimbOrHeadBone(boneName: string): boolean {
   if (!boneName) return false;
   const canonical = canonicalizeBoneName(boneName);
@@ -156,9 +165,14 @@ interface CompactSkinnedBodyBatch {
 export class AvatarSurfaceBVH {
   private readonly generator: StaticGeometryGenerator;
   private readonly bakedGeometry: THREE.BufferGeometry;
-  /** Lightweight wrapper sharing `bakedGeometry.attributes.position` with a body-only filtered index */
+  /** Lightweight wrapper sharing `bakedGeometry.attributes.position` with a body-only filtered index (torso + legs) */
   private readonly collisionGeometry: THREE.BufferGeometry;
+  /** Exact skinned arm/deltoid/forearm/hand triangle mesh for 1:1 sleeve & cuff collision (shares position buffer) */
+  private readonly armCollisionGeometry: THREE.BufferGeometry | null;
+  /** Seamless 1:1 complete avatar body + shoulders + arms + legs collision mesh (shares position buffer) */
+  private readonly fullCollisionGeometry: THREE.BufferGeometry;
   private readonly bvh: MeshBVH;
+  private readonly armBvh: MeshBVH | null;
   private readonly prevSkinPositions: Float32Array;
   private readonly hasSkinWeightMask: boolean;
   private readonly skinnedBatches: readonly CompactSkinnedBodyBatch[];
@@ -203,8 +217,13 @@ export class AvatarSurfaceBVH {
     const posAttr = this.bakedGeometry.attributes.position as THREE.BufferAttribute;
     const totalVerts = posAttr.count;
 
-    // 2. Build per-vertex skin-weight exclusion mask for arms, forearms, hands, fingers, and head
+    // 2. Build per-vertex skin-weight masks:
+    //    - `excludedVerts`: arms, forearms, hands, fingers, head (excluded from torso/skirt bodyBvh)
+    //    - `headVerts`: head/cranium ONLY (excluded from fullCollisionGeometry & armBvh)
+    //    - `armVerts`: upperarms, forearms, hands, fingers (included in exact armBvh for 1:1 sleeve collision!)
     const excludedVerts = new Uint8Array(totalVerts);
+    const headVerts = new Uint8Array(totalVerts);
+    const armVerts = new Uint8Array(totalVerts);
     let excludedVertCount = 0;
     let vertexCursor = 0;
 
@@ -218,39 +237,78 @@ export class AvatarSurfaceBVH {
       if (skinned.isSkinnedMesh && skinned.skeleton && skinIdxAttr && skinWAttr) {
         const bones = skinned.skeleton.bones;
         const excludedBoneFlags = new Uint8Array(bones.length);
+        const headBoneFlags = new Uint8Array(bones.length);
+        const armBoneFlags = new Uint8Array(bones.length);
         for (let b = 0; b < bones.length; b++) {
-          if (isExcludedLimbOrHeadBone(bones[b]?.name ?? '')) {
-            excludedBoneFlags[b] = 1;
-          }
+          const bName = bones[b]?.name ?? '';
+          const isHead = isHeadBoneName(bName);
+          const isExcl = isExcludedLimbOrHeadBone(bName);
+          if (isExcl) excludedBoneFlags[b] = 1;
+          if (isHead) headBoneFlags[b] = 1;
+          else if (isExcl) armBoneFlags[b] = 1;
         }
         for (let v = 0; v < mCount && vertexCursor + v < totalVerts; v++) {
           let excludedW = 0;
+          let headW = 0;
+          let armW = 0;
           const b0 = Math.round(skinIdxAttr.getX(v));
           const b1 = Math.round(skinIdxAttr.getY(v));
           const b2 = Math.round(skinIdxAttr.getZ(v));
           const b3 = Math.round(skinIdxAttr.getW(v));
-          if (b0 >= 0 && b0 < excludedBoneFlags.length && excludedBoneFlags[b0]) excludedW += skinWAttr.getX(v);
-          if (b1 >= 0 && b1 < excludedBoneFlags.length && excludedBoneFlags[b1]) excludedW += skinWAttr.getY(v);
-          if (b2 >= 0 && b2 < excludedBoneFlags.length && excludedBoneFlags[b2]) excludedW += skinWAttr.getZ(v);
-          if (b3 >= 0 && b3 < excludedBoneFlags.length && excludedBoneFlags[b3]) excludedW += skinWAttr.getW(v);
+          const w0 = skinWAttr.getX(v);
+          const w1 = skinWAttr.getY(v);
+          const w2 = skinWAttr.getZ(v);
+          const w3 = skinWAttr.getW(v);
+          if (b0 >= 0 && b0 < excludedBoneFlags.length) {
+            if (excludedBoneFlags[b0]) excludedW += w0;
+            if (headBoneFlags[b0]) headW += w0;
+            if (armBoneFlags[b0]) armW += w0;
+          }
+          if (b1 >= 0 && b1 < excludedBoneFlags.length) {
+            if (excludedBoneFlags[b1]) excludedW += w1;
+            if (headBoneFlags[b1]) headW += w1;
+            if (armBoneFlags[b1]) armW += w1;
+          }
+          if (b2 >= 0 && b2 < excludedBoneFlags.length) {
+            if (excludedBoneFlags[b2]) excludedW += w2;
+            if (headBoneFlags[b2]) headW += w2;
+            if (armBoneFlags[b2]) armW += w2;
+          }
+          if (b3 >= 0 && b3 < excludedBoneFlags.length) {
+            if (excludedBoneFlags[b3]) excludedW += w3;
+            if (headBoneFlags[b3]) headW += w3;
+            if (armBoneFlags[b3]) armW += w3;
+          }
           if (excludedW > 0.52) {
             excludedVerts[vertexCursor + v] = 1;
             excludedVertCount++;
           }
+          if (headW > 0.52) {
+            headVerts[vertexCursor + v] = 1;
+          }
+          if (armW > 0.18) {
+            armVerts[vertexCursor + v] = 1;
+          }
         }
       } else if (isExcludedLimbOrHeadBone(mesh.name)) {
+        const isHead = isHeadBoneName(mesh.name);
         for (let v = 0; v < mCount && vertexCursor + v < totalVerts; v++) {
           excludedVerts[vertexCursor + v] = 1;
           excludedVertCount++;
+          if (isHead) headVerts[vertexCursor + v] = 1;
+          else armVerts[vertexCursor + v] = 1;
         }
       }
       vertexCursor += mCount;
     }
 
-    // 3. Build Body-Only filtered index buffer so hands/arms/head physically DO NOT EXIST in the collision BVH
+    // 3. Build Body-Only filtered index buffer (torso + legs), Arm-Only index buffer (shoulders + arms + hands),
+    //    and Full 1:1 Avatar Body+Arms index buffer (complete human mesh collider excluding only head/hair accessories!)
     const rawIndex = this.bakedGeometry.index;
     const rawTriCount = rawIndex ? Math.floor(rawIndex.count / 3) : Math.floor(totalVerts / 3);
     const filteredList: number[] = [];
+    const armList: number[] = [];
+    const fullList: number[] = [];
 
     if (excludedVertCount > 0 && rawTriCount > 0) {
       const rawArr = rawIndex ? rawIndex.array : null;
@@ -261,6 +319,12 @@ export class AvatarSurfaceBVH {
         const ic = rawArr ? rawArr[f3 + 2] : f3 + 2;
         if (!excludedVerts[ia] && !excludedVerts[ib] && !excludedVerts[ic]) {
           filteredList.push(ia, ib, ic);
+        }
+        if (!headVerts[ia] && !headVerts[ib] && !headVerts[ic]) {
+          fullList.push(ia, ib, ic);
+          if (armVerts[ia] || armVerts[ib] || armVerts[ic]) {
+            armList.push(ia, ib, ic);
+          }
         }
       }
     }
@@ -277,21 +341,47 @@ export class AvatarSurfaceBVH {
       this.hasSkinWeightMask = false;
     }
 
+    if (armList.length >= 48) {
+      this.armCollisionGeometry = new THREE.BufferGeometry();
+      this.armCollisionGeometry.setAttribute('position', posAttr);
+      const armIdxBuf = totalVerts > 65535 ? new Uint32Array(armList) : new Uint16Array(armList);
+      this.armCollisionGeometry.setIndex(new THREE.BufferAttribute(armIdxBuf, 1));
+      this.armBvh = new MeshBVH(this.armCollisionGeometry);
+    } else {
+      this.armCollisionGeometry = null;
+      this.armBvh = null;
+    }
+
+    if (fullList.length >= 192) {
+      this.fullCollisionGeometry = new THREE.BufferGeometry();
+      this.fullCollisionGeometry.setAttribute('position', posAttr);
+      const fullIdxBuf = totalVerts > 65535 ? new Uint32Array(fullList) : new Uint16Array(fullList);
+      this.fullCollisionGeometry.setIndex(new THREE.BufferAttribute(fullIdxBuf, 1));
+    } else {
+      this.fullCollisionGeometry = this.collisionGeometry;
+    }
+
     this.bvh = new MeshBVH(this.collisionGeometry);
 
-    // 4. Build compact Body-Only Direct Linear Blend Skinning batches so animated updates skin ONLY
-    // torso & leg collision vertices (~25-35% of full avatar) in a zero-alloc typed-array loop!
+    // 4. Build compact Direct Linear Blend Skinning batches over ALL active collision vertices
+    //    (torso + shoulders + arms + waist + hips + legs) in a single zero-alloc typed-array loop!
     const usedVerts = new Uint8Array(totalVerts);
-    const colIndex = this.collisionGeometry.index;
-    if (colIndex) {
-      const idxArr = colIndex.array;
-      for (let k = 0; k < idxArr.length; k++) {
-        const vi = idxArr[k];
-        if (vi < totalVerts) usedVerts[vi] = 1;
+    const markIndexVerts = (geo: THREE.BufferGeometry | null) => {
+      if (!geo) return;
+      const idx = geo.index;
+      if (idx) {
+        const arr = idx.array;
+        for (let k = 0; k < arr.length; k++) {
+          const vi = arr[k];
+          if (vi < totalVerts) usedVerts[vi] = 1;
+        }
+      } else {
+        usedVerts.fill(1);
       }
-    } else {
-      usedVerts.fill(1);
-    }
+    };
+    markIndexVerts(this.collisionGeometry);
+    markIndexVerts(this.armCollisionGeometry);
+    markIndexVerts(this.fullCollisionGeometry);
 
     const batches: CompactSkinnedBodyBatch[] = [];
     let allActiveMeshesSkinned = true;
@@ -398,16 +488,29 @@ export class AvatarSurfaceBVH {
     return idx ? Math.floor(idx.count / 3) : Math.floor((pos?.count ?? 0) / 3);
   }
 
+  public get armTriangleCount(): number {
+    if (!this.armCollisionGeometry) return 0;
+    const idx = this.armCollisionGeometry.index;
+    return idx ? Math.floor(idx.count / 3) : 0;
+  }
+
   public get isBodyOnlyMasked(): boolean {
     return this.hasSkinWeightMask;
   }
 
   /**
-   * Returns the EXACT live BufferGeometry queried by `MeshBVH.closestPointToPoint` so
-   * the 3D viewport can render an honest 1:1 collision mesh overlay directly on the avatar.
+   * Returns the body-only (torso + legs) BufferGeometry queried by `this.bvh` for torso/skirt/pant collision.
    */
   public getCollisionGeometry(): THREE.BufferGeometry {
     return this.collisionGeometry;
+  }
+
+  /**
+   * Returns the complete 1:1 avatar mesh collider geometry (torso + waist + shoulders + arms + forearms + legs)
+   * sharing the exact live skinned position buffer used by `this.bvh` and `this.armBvh`.
+   */
+  public getFullCollisionGeometry(): THREE.BufferGeometry {
+    return this.fullCollisionGeometry;
   }
 
   /**
@@ -492,6 +595,9 @@ export class AvatarSurfaceBVH {
 
     posAttr.needsUpdate = true;
     this.bvh.refit();
+    if (this.armBvh) {
+      this.armBvh.refit();
+    }
 
     if (!this.hasPrevPositions && posArr.length === this.prevSkinPositions.length) {
       this.prevSkinPositions.set(posArr);
@@ -988,11 +1094,11 @@ export class AvatarSurfaceBVH {
       { boneA: 'Spine2', boneB: 'Neck', kind: 'torso', side: 'center', minA: 0.044, maxA: 0.070, fbA: 0.056, minB: 0.032, maxB: 0.048, fbB: 0.040 },
       // Pelvis core cross-bar (inscribed strictly inside hip/glute skin — zero protruding back bulge!)
       { boneA: 'LeftUpLeg', boneB: 'RightUpLeg', kind: 'torso', side: 'center', minA: 0.044, maxA: 0.066, fbA: 0.054, minB: 0.044, maxB: 0.066, fbB: 0.054, anchorBone: 'Hips' },
-      // Upper-chest/scapula inner core bar (strictly inside torso!)
-      { boneA: 'LeftShoulder', boneB: 'RightShoulder', kind: 'torso', side: 'center', minA: 0.036, maxA: 0.052, fbA: 0.044, minB: 0.036, maxB: 0.052, fbB: 0.044, yOffsetM: -0.032, anchorBone: 'Spine2' },
-      // Clavicle / Shoulder-Bridge inner shelf (flush inside trapezius/shoulder skin)
-      { boneA: 'Neck', boneB: 'LeftArm', kind: 'torso', side: 'center', minA: 0.030, maxA: 0.044, fbA: 0.036, minB: 0.028, maxB: 0.042, fbB: 0.034, yOffsetM: -0.016 },
-      { boneA: 'Neck', boneB: 'RightArm', kind: 'torso', side: 'center', minA: 0.030, maxA: 0.044, fbA: 0.036, minB: 0.028, maxB: 0.042, fbB: 0.034, yOffsetM: -0.016 },
+      // Upper-chest/scapula inner core bar (strictly deep inside torso — BVH triangles handle exact shoulder/chest skin!)
+      { boneA: 'LeftShoulder', boneB: 'RightShoulder', kind: 'torso', side: 'center', minA: 0.022, maxA: 0.032, fbA: 0.026, minB: 0.022, maxB: 0.032, fbB: 0.026, yOffsetM: -0.042, anchorBone: 'Spine2' },
+      // Clavicle / Shoulder-Bridge deep bone core (strictly INSIDE real trapezius/shoulder BVH mesh — ZERO floating ridge!)
+      { boneA: 'Neck', boneB: 'LeftArm', kind: 'torso', side: 'center', minA: 0.018, maxA: 0.024, fbA: 0.020, minB: 0.016, maxB: 0.022, fbB: 0.018, yOffsetM: -0.030 },
+      { boneA: 'Neck', boneB: 'RightArm', kind: 'torso', side: 'center', minA: 0.018, maxA: 0.024, fbA: 0.020, minB: 0.016, maxB: 0.022, fbB: 0.018, yOffsetM: -0.030 },
       // Tapered upper thighs (inscribed anti-tunneling core strictly inside BVH leg skin)
       { boneA: 'LeftUpLeg', boneB: 'LeftLeg', kind: 'leg', side: 'left', minA: 0.042, maxA: 0.066, fbA: 0.054, minB: 0.036, maxB: 0.052, fbB: 0.044 },
       { boneA: 'RightUpLeg', boneB: 'RightLeg', kind: 'leg', side: 'right', minA: 0.042, maxA: 0.066, fbA: 0.054, minB: 0.036, maxB: 0.052, fbB: 0.044 },
@@ -1121,11 +1227,16 @@ export class AvatarSurfaceBVH {
     }
     const prevFaces = this.prevContactFaces;
 
+    const armIndexAttr = this.armCollisionGeometry?.index ?? null;
+    const armIndexArr = armIndexAttr ? armIndexAttr.array : null;
+    const armTriCount = this.armTriangleCount;
+
     for (let i = 0; i < nVerts; i++) {
       // outwardDirs length encoding:
-      //   len < 0.2 (lenSq < 0.04)  -> Sleeves (skip body BVH completely; collided via side-masked arm capsules)
+      //   len < 0.2 (lenSq < 0.04)  -> Sleeves & wrist cuffs (collide directly against exact avatar `armBvh` triangles!)
       //   0.2 <= len < 0.74 (lenSq < 0.55) -> Bifurcated trouser leg tube (same-side hits only, NO skirt cross-raycast)
       //   len >= 0.74 -> Torso / pelvis / skirt / dress
+      let isSleeveVert = false;
       let isLegTube = false;
       let rawOx = 0;
       let rawOz = 1;
@@ -1133,8 +1244,12 @@ export class AvatarSurfaceBVH {
         rawOx = outwardDirs[i * 2];
         rawOz = outwardDirs[i * 2 + 1];
         const outLenSq = rawOx * rawOx + rawOz * rawOz;
-        if (outLenSq < 0.04) continue;
-        isLegTube = outLenSq < 0.55;
+        if (outLenSq < 0.04) {
+          if (!this.armBvh || armTriCount === 0) continue;
+          isSleeveVert = true;
+        } else {
+          isLegTube = outLenSq < 0.55;
+        }
       }
       const i3 = i * 3;
       const vx = clothPositions[i3];
@@ -1142,18 +1257,22 @@ export class AvatarSurfaceBVH {
       const vz = clothPositions[i3 + 2];
       _pt.set(vx, vy, vz);
 
+      const activeBvh = isSleeveVert ? this.armBvh! : this.bvh;
+      const activeIndexArr = isSleeveVert ? armIndexArr : indexArr;
+      const activeTriCount = isSleeveVert ? armTriCount : triCount;
+
       // NeDO temporal face-hint tightened BVH query
       const effectiveSearchR = this.tightenSearchRadiusWithFaceHint(
         vx,
         vy,
         vz,
         prevFaces[i],
-        searchRadiusM,
-        triCount,
+        isSleeveVert ? Math.min(searchRadiusM, 0.075) : searchRadiusM,
+        activeTriCount,
         posArr,
-        indexArr
+        activeIndexArr
       );
-      const hit = this.bvh.closestPointToPoint(_pt, _hitTarget, 0, effectiveSearchR);
+      const hit = activeBvh.closestPointToPoint(_pt, _hitTarget, 0, effectiveSearchR);
       if (!hit || hit.faceIndex < 0) {
         prevFaces[i] = -1;
         continue;
@@ -1163,13 +1282,13 @@ export class AvatarSurfaceBVH {
       const localVx = (vx - this.bodyCenterX) * cosYaw - (vz - this.bodyCenterZ) * sinYaw;
       const localHitX = (hit.point.x - this.bodyCenterX) * cosYaw - (hit.point.z - this.bodyCenterZ) * sinYaw;
 
-      // Bifurcated trouser legs MUST NEVER collide with skin triangles on the opposite leg!
-      if (isLegTube && Math.abs(localVx) > 0.012 && localVx * localHitX < -0.0002) {
+      // Bifurcated trouser legs & sleeves MUST NEVER collide with skin triangles on the opposite side!
+      if ((isLegTube || isSleeveVert) && Math.abs(localVx) > 0.012 && localVx * localHitX < -0.0002) {
         continue;
       }
 
       // Fallback lateral arm filter ONLY when mesh had no skin-weight mask
-      if (!this.hasSkinWeightMask) {
+      if (!isSleeveVert && !this.hasSkinWeightMask) {
         const hitLatX = Math.abs(localHitX);
         if (vy > this.waistY + 0.04) {
           if (Math.abs(localVx) < this.bustArmpitHalfX + 0.045 && hitLatX > this.bustArmpitHalfX) {
@@ -1181,9 +1300,9 @@ export class AvatarSurfaceBVH {
       }
 
       const f3 = hit.faceIndex * 3;
-      const ia = indexArr ? indexArr[f3] : f3;
-      const ib = indexArr ? indexArr[f3 + 1] : f3 + 1;
-      const ic = indexArr ? indexArr[f3 + 2] : f3 + 2;
+      const ia = activeIndexArr ? activeIndexArr[f3] : f3;
+      const ib = activeIndexArr ? activeIndexArr[f3 + 1] : f3 + 1;
+      const ic = activeIndexArr ? activeIndexArr[f3 + 2] : f3 + 2;
 
       const a3 = ia * 3;
       const b3 = ib * 3;
@@ -1211,8 +1330,8 @@ export class AvatarSurfaceBVH {
       }
 
       // Guard against internal recessed joint faces pointing inward toward body spine (skirts/torso ONLY;
-      // inner-thigh leg triangles legitimately point inward toward the thigh gap!)
-      if (!isLegTube) {
+      // inner-thigh leg triangles & sleeve arm triangles legitimately face all 360° around their limb!)
+      if (!isLegTube && !isSleeveVert) {
         const radX = hit.point.x - this.bodyCenterX;
         const radZ = hit.point.z - this.bodyCenterZ;
         const radLen = Math.hypot(radX, radZ);
@@ -1225,11 +1344,11 @@ export class AvatarSurfaceBVH {
         }
       }
 
-      // Side-aware limb guard for single-tube skirts/dresses ONLY (never run on bifurcated trouser leg tubes!)
+      // Side-aware limb guard for single-tube skirts/dresses ONLY (never run on bifurcated trouser leg tubes or sleeves!)
       let hitX = hit.point.x;
       let hitY = hit.point.y;
       let hitZ = hit.point.z;
-      if (!isLegTube && hasOutDirs && vy < this.pelvisY + 0.02 && _faceN.x * outX + _faceN.z * outZ < -0.08) {
+      if (!isLegTube && !isSleeveVert && hasOutDirs && vy < this.pelvisY + 0.02 && _faceN.x * outX + _faceN.z * outZ < -0.08) {
         const exitPt = this.findOutwardLimbExitPoint(vx, vy, vz, outX, outZ, cosYaw, sinYaw);
         if (exitPt) {
           hitX = exitPt.x;
@@ -1441,8 +1560,13 @@ export class AvatarSurfaceBVH {
       return true;
     };
 
+    const armIndexAttrProj = this.armCollisionGeometry?.index ?? null;
+    const armIndexArrProj = armIndexAttrProj ? armIndexAttrProj.array : null;
+    const armTriCountProj = this.armTriangleCount;
+
     const projectSingleVertex = (i: number, recordNear: boolean) => {
-      // Skip sleeve vertices (lenSq < 0.04) and detect bifurcated trouser legs (0.04 <= lenSq < 0.55)
+      // Route sleeve vertices (lenSq < 0.04) directly to exact `armBvh` triangles!
+      let isSleeveVert = false;
       let isLegTube = false;
       let rawOx = 0;
       let rawOz = 1;
@@ -1450,14 +1574,68 @@ export class AvatarSurfaceBVH {
         rawOx = outwardDirs[i * 2];
         rawOz = outwardDirs[i * 2 + 1];
         const outLenSq = rawOx * rawOx + rawOz * rawOz;
-        if (outLenSq < 0.04) return;
-        isLegTube = outLenSq < 0.55;
+        if (outLenSq < 0.04) {
+          if (!this.armBvh || armTriCountProj === 0) return;
+          isSleeveVert = true;
+        } else {
+          isLegTube = outLenSq < 0.55;
+        }
       }
       const i3 = i * 3;
       const vx = clothPositions[i3];
       const vy = clothPositions[i3 + 1];
       const vz = clothPositions[i3 + 2];
       _pt.set(vx, vy, vz);
+
+      if (isSleeveVert) {
+        const armSearch = Math.min(searchRadius, 0.072);
+        const tightenedArmR = this.tightenSearchRadiusWithFaceHint(
+          vx,
+          vy,
+          vz,
+          prevProjFaces[i],
+          armSearch,
+          armTriCountProj,
+          posArr,
+          armIndexArrProj
+        );
+        const hitArm = this.armBvh!.closestPointToPoint(_pt, _hitTarget, 0, tightenedArmR);
+        if (!hitArm || hitArm.faceIndex < 0) {
+          prevProjFaces[i] = -1;
+          return;
+        }
+        prevProjFaces[i] = hitArm.faceIndex;
+        const localVxA = (vx - this.bodyCenterX) * cosYaw - (vz - this.bodyCenterZ) * sinYaw;
+        const localHitXA = (hitArm.point.x - this.bodyCenterX) * cosYaw - (hitArm.point.z - this.bodyCenterZ) * sinYaw;
+        if (Math.abs(localVxA) > 0.012 && localVxA * localHitXA < -0.0002) return;
+        const f3 = hitArm.faceIndex * 3;
+        const ia = armIndexArrProj ? armIndexArrProj[f3] : f3;
+        const ib = armIndexArrProj ? armIndexArrProj[f3 + 1] : f3 + 1;
+        const ic = armIndexArrProj ? armIndexArrProj[f3 + 2] : f3 + 2;
+        const a3 = ia * 3, b3 = ib * 3, c3 = ic * 3;
+        _v0.set(posArr[a3], posArr[a3 + 1], posArr[a3 + 2]);
+        _v1.set(posArr[b3], posArr[b3 + 1], posArr[b3 + 2]);
+        _v2.set(posArr[c3], posArr[c3 + 1], posArr[c3 + 2]);
+        _e1.subVectors(_v1, _v0);
+        _e2.subVectors(_v2, _v0);
+        _faceN.crossVectors(_e1, _e2);
+        const nLen = _faceN.length();
+        if (nLen < 1e-8) return;
+        _faceN.multiplyScalar(1 / nLen);
+        const signedDistArm =
+          (vx - hitArm.point.x) * _faceN.x +
+          (vy - hitArm.point.y) * _faceN.y +
+          (vz - hitArm.point.z) * _faceN.z;
+        const armClearance = clearanceM + 0.0012;
+        if (signedDistArm < armClearance) {
+          const push = Math.min(0.042, armClearance - signedDistArm);
+          clothPositions[i3] = vx + _faceN.x * push;
+          clothPositions[i3 + 1] = Math.max(0.02, vy + _faceN.y * push);
+          clothPositions[i3 + 2] = vz + _faceN.z * push;
+          projectedCount++;
+        }
+        return;
+      }
 
       // NeDO temporal face-hint tightened closest-point query: prunes 2-4x more BVH nodes losslessly!
       const tightenedSearchR = this.tightenSearchRadiusWithFaceHint(
@@ -1755,6 +1933,15 @@ export class AvatarSurfaceBVH {
     this.disposed = true;
     if (this.collisionGeometry !== this.bakedGeometry) {
       this.collisionGeometry.dispose();
+    }
+    if (this.armCollisionGeometry) {
+      this.armCollisionGeometry.dispose();
+    }
+    if (
+      this.fullCollisionGeometry !== this.collisionGeometry &&
+      this.fullCollisionGeometry !== this.bakedGeometry
+    ) {
+      this.fullCollisionGeometry.dispose();
     }
     this.bakedGeometry.dispose();
   }

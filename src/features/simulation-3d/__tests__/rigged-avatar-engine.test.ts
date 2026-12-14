@@ -20,6 +20,7 @@ import {
 } from '../runtime/avatar-rig-math';
 import {
   isExcludedLimbOrHeadBone,
+  isHeadBoneName,
   isNonBodyAccessoryMeshName
 } from '../runtime/AvatarSurfaceBVH';
 import { ClothSimKernel } from '../worker/cloth-sim-kernel';
@@ -226,6 +227,13 @@ test('BVH skin-weight exclusion strips hands, forearms, arms, head, and hair/eye
   assert.equal(isNonBodyAccessoryMeshName('Eyelashes'), true);
   assert.equal(isNonBodyAccessoryMeshName('Teeth'), true);
   assert.equal(isNonBodyAccessoryMeshName('base'), false);
+
+  // Head-only exclusion keeps arms in full 1:1 collider mesh while stripping head cranium
+  assert.equal(isHeadBoneName('head'), true);
+  assert.equal(isHeadBoneName('HeadTop_End'), true);
+  assert.equal(isHeadBoneName('upperarm_l'), false);
+  assert.equal(isHeadBoneName('lowerarm_r'), false);
+  assert.equal(isHeadBoneName('pelvis'), false);
 });
 
 test('ClothSimKernel couples live animated skeleton bone capsules and pelvis motion into XPBD cloth vertices', () => {

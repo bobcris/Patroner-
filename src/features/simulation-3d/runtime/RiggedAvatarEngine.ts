@@ -266,7 +266,7 @@ export class RiggedAvatarEngine {
 
   public getCollisionSurfaceGeometry(): THREE.BufferGeometry | null {
     if (!this.surfaceBvh || !this.currentRoot || this.presetId === 'dress-form') return null;
-    return this.surfaceBvh.getCollisionGeometry();
+    return this.surfaceBvh.getFullCollisionGeometry();
   }
 
   public getLastSkeletonCapsules(): readonly SkeletonColliderCapsule[] {

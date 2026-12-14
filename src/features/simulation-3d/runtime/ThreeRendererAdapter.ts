@@ -2519,19 +2519,22 @@ export class ThreeRendererAdapter implements RendererPort {
       this.collisionBvhSolidMat = new THREE.MeshBasicMaterial({
         color: '#06B6D4',
         transparent: true,
-        opacity: 0.18,
+        opacity: 0.22,
         depthWrite: false,
         side: THREE.DoubleSide,
         polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3
       });
       this.collisionBvhWireMat = new THREE.MeshBasicMaterial({
         color: '#22D3EE',
         wireframe: true,
         transparent: true,
-        opacity: 0.72,
-        depthWrite: false
+        opacity: 0.76,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4
       });
       this.collisionCoreCapMat = new THREE.MeshBasicMaterial({
         color: '#F59E0B',
@@ -2607,12 +2610,14 @@ export class ThreeRendererAdapter implements RendererPort {
       }
     }
 
-    // 2. Live Skeleton Collider Capsules (Amber = inscribed inner torso/leg anti-tunneling core, Violet = arm colliders)
+    // 2. When exact 1:1 Avatar Surface BVH mesh is active, show ONLY the honest 1:1 avatar mesh collider
+    //    (hide coarse capsule wireframes; only display fallback capsules if no BVH mesh exists!)
     if (this.collisionCapsulesGroup && this.collisionCoreCapMat && this.collisionArmCapMat) {
       this.clearCollisionOwnedChildren(this.collisionCapsulesGroup);
-      const capsules = useRigged
-        ? (liveCapsules ?? this.riggedAvatar.getLastSkeletonCapsules())
-        : [];
+      const capsules =
+        useRigged && !bvhGeo
+          ? (liveCapsules ?? this.riggedAvatar.getLastSkeletonCapsules())
+          : [];
       const upVec = new THREE.Vector3(0, 1, 0);
       const segVec = new THREE.Vector3();
       const midVec = new THREE.Vector3();

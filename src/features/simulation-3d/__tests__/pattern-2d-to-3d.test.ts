@@ -726,8 +726,8 @@ test('Dress shoulder seams close cleanly over clavicle and sewing types + streng
     if (gap > maxWeakShoulderGap) maxWeakShoulderGap = gap;
   }
   assert.ok(
-    maxWeakShoulderGap > maxStrongShoulderGap + 0.004,
-    `Weak seams (${(maxWeakShoulderGap * 100).toFixed(2)}cm) should separate more than 98% seams (${(maxStrongShoulderGap * 100).toFixed(2)}cm)`
+    maxWeakShoulderGap > maxStrongShoulderGap * 3 && maxWeakShoulderGap > 0.002,
+    `Weak seams (${(maxWeakShoulderGap * 100).toFixed(2)}cm) should separate markedly more (>3x) than 98% seams (${(maxStrongShoulderGap * 100).toFixed(2)}cm)`
   );
 
   // 3. Verify all 7 seam types exist and elastic-gather contracts seam-adjacent springs vs standard
@@ -1393,6 +1393,172 @@ test('Simple Cloth, Multi-Layer overlay toggle, and + Add 3D Band builder genera
   const bandedMesh = compilePattern2DDocumentTo3DMesh(bandedTee, null, SAMPLE_MEASUREMENTS, 20, false);
   assert.ok(bandedMesh.bandHoops.some(h => h.zone === 'neck'), 'Drafted 3D neck band should compile a closed neck hoop');
 });
+
+test('Elastic waistband hugs curved rigged-avatar BVH waist skin tightly (zero fake pins) & sloped bodice shoulders spawn flush end-to-end', () => {
+  // 1. Sloped bodice shoulders (Atelier Dress) must spawn flush across ENTIRE shoulder seam (neck -> outer armhole tip!)
+  const dressDoc = buildTailored2DPatternDocument(
+    'atelier-dress',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const dressMesh = compilePattern2DDocumentTo3DMesh(dressDoc, null, SAMPLE_MEASUREMENTS, 20, false);
+  const shPairs = dressMesh.sewingPairs.filter(
+    p => p.sewingId === 'sew-bd-sh-l' || p.sewingId === 'sew-bd-sh-r'
+  );
+  assert.ok(shPairs.length >= 4, 'Expected left & right shoulder sewing pairs');
+  let maxInitialShoulderGap = 0;
+  for (const p of shPairs) {
+    const gap = Math.hypot(
+      dressMesh.positions[p.a * 3] - dressMesh.positions[p.b * 3],
+      dressMesh.positions[p.a * 3 + 1] - dressMesh.positions[p.b * 3 + 1],
+      dressMesh.positions[p.a * 3 + 2] - dressMesh.positions[p.b * 3 + 2]
+    );
+    if (gap > maxInitialShoulderGap) maxInitialShoulderGap = gap;
+  }
+  assert.ok(
+    maxInitialShoulderGap < 0.015,
+    `Sloped bodice shoulder seams must spawn flush (<1.5cm) from neck to armhole tip, got ${(maxInitialShoulderGap * 100).toFixed(2)} cm`
+  );
+
+  // 2. Midi Skirt elastic waistband must have FEM-consistent shrunk planarRestPositions & full closed-band hoops
+  const skirtDoc = buildTailored2DPatternDocument(
+    'midi-skirt',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const slimAvatarProfile = {
+    avatarKey: 'test-slim-glb',
+    waistY: 1.04,
+    bustY: 1.25,
+    collarY: 1.41,
+    hipY: 0.87,
+    crotchY: 0.77,
+    kneeY: 0.48,
+    ankleY: 0.11,
+    waistRadiusM: 0.108, // Slim real GLB avatar waist (~67.9cm circ)
+    hipRadiusM: 0.154,   // Curved iliac hip (~96.8cm circ)
+    bustRadiusM: 0.142,
+    shoulderHalfWidthM: 0.175,
+    yMin: 0.08,
+    yMax: 1.44,
+    sliceCount: 28,
+    angleCount: 24,
+    radii: new Float32Array(28 * 24).fill(0.125),
+    centerX: new Float32Array(28).fill(0),
+    centerZ: new Float32Array(28).fill(0)
+  };
+  // Fill realistic hourglass radii profile (waist pinch at y=1.04, hip swell at y=0.87)
+  for (let iy = 0; iy < slimAvatarProfile.sliceCount; iy++) {
+    const y =
+      slimAvatarProfile.yMin +
+      (iy / (slimAvatarProfile.sliceCount - 1)) * (slimAvatarProfile.yMax - slimAvatarProfile.yMin);
+    const hipBump = Math.exp(-Math.pow((y - 0.87) / 0.12, 2)) * 0.046;
+    const bustBump = Math.exp(-Math.pow((y - 1.25) / 0.11, 2)) * 0.034;
+    const r = 0.108 + hipBump + bustBump;
+    for (let ia = 0; ia < slimAvatarProfile.angleCount; ia++) {
+      slimAvatarProfile.radii[iy * slimAvatarProfile.angleCount + ia] = r;
+    }
+  }
+
+  const compiledClosed = compilePattern2DDocumentTo3DMesh(
+    skirtDoc,
+    slimAvatarProfile,
+    SAMPLE_MEASUREMENTS,
+    20,
+    false
+  );
+  const waistHoops = compiledClosed.bandHoops.filter(h => h.zone === 'waist');
+  assert.ok(waistHoops.length >= 2, `Expected closed top/bottom (and interior) waist hoops, got ${waistHoops.length}`);
+  const avatarWaistCircM = 2 * Math.PI * slimAvatarProfile.waistRadiusM;
+  for (const wh of waistHoops) {
+    assert.ok(
+      wh.targetPerimeterM <= avatarWaistCircM * 0.92,
+      `Elastic waist hoop targetPerimeter (${(wh.targetPerimeterM * 100).toFixed(1)}cm) must be tighter than avatar waist skin (${(avatarWaistCircM * 100).toFixed(1)}cm)`
+    );
+  }
+
+  // Verify ZERO fake world pins (every single baseInvMass === 1.0)
+  for (let i = 0; i < compiledClosed.baseInvMass.length; i++) {
+    assert.equal(compiledClosed.baseInvMass[i], 1.0);
+  }
+
+  // Simulate 240 frames with live synthetic BVH surface contacts matching the slim hourglass avatar skin!
+  const makeContactsForPositions = (pos: Float32Array, out: Float32Array) => {
+    const nV = pos.length / 3;
+    for (let i = 0; i < nV; i++) {
+      const px = pos[i * 3];
+      const py = pos[i * 3 + 1];
+      const pz = pos[i * 3 + 2];
+      const hipBump = Math.exp(-Math.pow((py - 0.87) / 0.12, 2)) * 0.046;
+      const bustBump = Math.exp(-Math.pow((py - 1.25) / 0.11, 2)) * 0.034;
+      const rSurf = 0.108 + hipBump + bustBump;
+      const dRdy =
+        hipBump * (-2 * (py - 0.87) / (0.12 * 0.12)) +
+        bustBump * (-2 * (py - 1.25) / (0.11 * 0.11));
+      const rHoriz = Math.max(1e-4, Math.hypot(px, pz));
+      const rx = px / rHoriz;
+      const rz = pz / rHoriz;
+      let nx = rx;
+      let ny = Math.max(-0.55, Math.min(0.85, -dRdy));
+      let nz = rz;
+      const nLen = Math.hypot(nx, ny, nz);
+      nx /= nLen;
+      ny /= nLen;
+      nz /= nLen;
+      const o = i * 9;
+      out[o] = rx * rSurf;
+      out[o + 1] = py;
+      out[o + 2] = rz * rSurf;
+      out[o + 3] = nx;
+      out[o + 4] = ny;
+      out[o + 5] = nz;
+      out[o + 6] = 0;
+      out[o + 7] = 0;
+      out[o + 8] = 0;
+    }
+  };
+
+  const kernel = new ClothSimKernel();
+  kernel.setAvatarBodyProfile(slimAvatarProfile);
+  let frame = kernel.initialize(
+    {
+      ...makeBaseSimConfig(skirtDoc, false),
+      particleDistanceMm: 20,
+      construction: { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'midi-skirt' }
+    },
+    []
+  );
+  const contacts = new Float32Array((frame.positions.length / 3) * 9);
+  const wbVerts = waistHoops[0].vertexIndices;
+  assert.ok(wbVerts.length >= 8, 'Waistband hoop must contain waist ring vertices');
+  const sampleWaistMeanY = (pos: Float32Array) => {
+    let sum = 0;
+    for (let k = 0; k < wbVerts.length; k++) {
+      sum += pos[wbVerts[k] * 3 + 1];
+    }
+    return sum / wbVerts.length;
+  };
+  const yStart = sampleWaistMeanY(frame.positions);
+  for (let step = 0; step < 240; step++) {
+    makeContactsForPositions(frame.positions, contacts);
+    kernel.setSkeletonColliders({
+      hipsDelta: [0, 0, 0],
+      hipsYawRad: 0,
+      pelvisCenter: [0, 0.92, 0],
+      chestCenter: [0, 1.25, 0],
+      capsules: [],
+      surfaceContacts: contacts
+    });
+    frame = kernel.step(1, 1 / 60) ?? frame;
+  }
+  const yEnd = sampleWaistMeanY(frame.positions);
+  const dropM = yStart - yEnd;
+  assert.ok(
+    dropM < 0.025,
+    `Elastic waistband on slim curved BVH avatar must stay skin-tight at waist (<2.5cm drop over 240 frames), got ${(dropM * 100).toFixed(2)} cm`
+  );
+});
+
 
 
 

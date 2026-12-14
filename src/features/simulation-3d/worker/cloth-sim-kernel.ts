@@ -3224,70 +3224,10 @@ export class ClothSimKernel {
         }
       }
 
-      // 2-band-hoops. Exact Topological Closed-Loop Band Hoop Conservation & Radial Skin Pressure:
-      // Operates ONLY on verified closed sewn hoops (waistbands, neck ribs, wrist/ankle cuffs; empty if ANY seam is deleted!).
-      // Zero world pins, zero Y-locks: pulls hoop vertices radially inward toward their OWN live centroid when perimeter exceeds
-      // `targetPerimeterM`, recording real radial normal pressure in `vertexHoopPressure` to feed Coulomb static friction on skin contact!
       const hoopPress = this.vertexHoopPressure;
       const hasHoopPress = hoopPress.length >= nVerts;
       if (hasHoopPress) {
         hoopPress.fill(0);
-      }
-      if (this.bandHoops.length > 0 && !this.isSplitPanelTopology && hasHoopPress) {
-        for (let h = 0; h < this.bandHoops.length; h++) {
-          const hoop = this.bandHoops[h];
-          const verts = hoop.vertexIndices;
-          const m = verts.length;
-          if (m < 4) continue;
-
-          // Compute live 3D ring centroid & live closed perimeter
-          let cx = 0;
-          let cy = 0;
-          let cz = 0;
-          let livePerim = 0;
-          for (let k = 0; k < m; k++) {
-            const v0 = verts[k];
-            const v1 = verts[(k + 1) % m];
-            const i0 = v0 * 3;
-            const i1 = v1 * 3;
-            const x0 = pos[i0];
-            const y0 = pos[i0 + 1];
-            const z0 = pos[i0 + 2];
-            cx += x0;
-            cy += y0;
-            cz += z0;
-            livePerim += Math.hypot(pos[i1] - x0, pos[i1 + 1] - y0, pos[i1 + 2] - z0);
-          }
-          cx /= m;
-          cy /= m;
-          cz /= m;
-
-          const excessPerim = livePerim - hoop.targetPerimeterM;
-          if (excessPerim <= 0.0005 || livePerim < 0.04) continue;
-
-          // Exact radial contraction ratio toward the hoop's OWN live centroid (never touches Y for torso/leg hoops!)
-          const rawScale = hoop.targetPerimeterM / livePerim;
-          const radialPull = Math.min(0.32, (1 - rawScale) * hoop.stiffness);
-          const isArmHoop = hoop.zone === 'hands';
-
-          for (let k = 0; k < m; k++) {
-            const v = verts[k];
-            if (invM[v] <= 0) continue;
-            const v3 = v * 3;
-            const dx = pos[v3] - cx;
-            const dy = isArmHoop ? pos[v3 + 1] - cy : 0;
-            const dz = pos[v3 + 2] - cz;
-            const sx = dx * radialPull;
-            const sy = dy * radialPull;
-            const sz = dz * radialPull;
-            pos[v3] -= sx;
-            if (isArmHoop) pos[v3 + 1] = Math.max(0.02, pos[v3 + 1] - sy);
-            pos[v3 + 2] -= sz;
-            // Record true radial squeeze magnitude as elastic normal pressure (only activates friction when touching skin!)
-            const squeezeM = Math.sqrt(sx * sx + sy * sy + sz * sz);
-            hoopPress[v] += squeezeM * hoop.contactGrip;
-          }
-        }
       }
 
       // 2-grab-limit. Immediate tensile strain-limit enforcement during active Grab/Pull
@@ -3457,6 +3397,68 @@ export class ClothSimKernel {
             pos[i4] -= n2x * s4;
             pos[i4 + 1] -= n2y * s4;
             pos[i4 + 2] -= n2z * s4;
+          }
+        }
+      }
+
+      // 2-band-hoops. Exact Topological Closed-Loop Band Hoop Conservation & Radial Skin Pressure (POST-FEM & POST-BEND!):
+      // Runs AFTER NeDO FEM & dihedral bending so triangle rest elasticity never loosens a closed elastic waistband before skin contact!
+      // Operates ONLY on verified closed sewn hoops (waistbands, neck ribs, wrist/ankle cuffs; empty if ANY seam is deleted!).
+      // Zero world pins, zero Y-locks: pulls hoop vertices radially inward toward their OWN live centroid when perimeter exceeds
+      // `targetPerimeterM`, recording real radial normal pressure in `vertexHoopPressure` to feed Coulomb static friction on skin contact!
+      if (this.bandHoops.length > 0 && !this.isSplitPanelTopology && hasHoopPress) {
+        for (let h = 0; h < this.bandHoops.length; h++) {
+          const hoop = this.bandHoops[h];
+          const verts = hoop.vertexIndices;
+          const m = verts.length;
+          if (m < 4) continue;
+
+          // Compute live 3D ring centroid & live closed perimeter
+          let cx = 0;
+          let cy = 0;
+          let cz = 0;
+          let livePerim = 0;
+          for (let k = 0; k < m; k++) {
+            const v0 = verts[k];
+            const v1 = verts[(k + 1) % m];
+            const i0 = v0 * 3;
+            const i1 = v1 * 3;
+            const x0 = pos[i0];
+            const y0 = pos[i0 + 1];
+            const z0 = pos[i0 + 2];
+            cx += x0;
+            cy += y0;
+            cz += z0;
+            livePerim += Math.hypot(pos[i1] - x0, pos[i1 + 1] - y0, pos[i1 + 2] - z0);
+          }
+          cx /= m;
+          cy /= m;
+          cz /= m;
+
+          const excessPerim = livePerim - hoop.targetPerimeterM;
+          if (excessPerim <= 0.0004 || livePerim < 0.04) continue;
+
+          // Exact radial contraction ratio toward the hoop's OWN live centroid (never touches Y for torso/leg hoops!)
+          const rawScale = hoop.targetPerimeterM / livePerim;
+          const radialPull = Math.min(0.42, (1 - rawScale) * hoop.stiffness * 1.25);
+          const isArmHoop = hoop.zone === 'hands';
+
+          for (let k = 0; k < m; k++) {
+            const v = verts[k];
+            if (invM[v] <= 0) continue;
+            const v3 = v * 3;
+            const dx = pos[v3] - cx;
+            const dy = isArmHoop ? pos[v3 + 1] - cy : 0;
+            const dz = pos[v3 + 2] - cz;
+            const sx = dx * radialPull;
+            const sy = dy * radialPull;
+            const sz = dz * radialPull;
+            pos[v3] -= sx;
+            if (isArmHoop) pos[v3 + 1] = Math.max(0.02, pos[v3 + 1] - sy);
+            pos[v3 + 2] -= sz;
+            // Record true radial squeeze magnitude as elastic normal pressure (only activates friction when touching skin!)
+            const squeezeM = Math.sqrt(sx * sx + sy * sy + sz * sz);
+            hoopPress[v] += squeezeM * hoop.contactGrip;
           }
         }
       }
@@ -3698,12 +3700,12 @@ export class ClothSimKernel {
           i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
         const effectiveBvhClearance = bvhClearance + layerExtra;
         const signedDist = (x - hx) * nx + (y - hy) * ny + (z - hz) * nz;
-        // Closed-loop elastic band vertices actively squeezing inward get a 2.6mm skin-contact friction band
+        // Closed-loop elastic band vertices actively squeezing inward get a tight skin-contact friction band
         // (strictly ZERO Velcro for open/unsewn cloth where `hoopPress[i] === 0`!)
         const localHoopP = hasHoopPress ? hoopPress[i] : 0;
         const contactBand = this.isPattern2DTopology
           ? localHoopP > 1e-5
-            ? effectiveBvhClearance + 0.0026
+            ? effectiveBvhClearance + 0.0045
             : effectiveBvhClearance
           : effectiveBvhClearance + 0.0024;
         if (signedDist < contactBand) {
@@ -3739,11 +3741,11 @@ export class ClothSimKernel {
             // Unsewn panels have `localHoopP === 0`, so when `pen === 0` normal load is strictly ZERO (falls freely!).
             const gripBoost = i < this.vertexContactGrip.length ? this.vertexContactGrip[i] : 1.0;
             const inwardApproach = -(rvx * nx + rvy * ny + rvz * nz);
-            const hoopNormalLoad = localHoopP > 1e-5 ? localHoopP * 1.45 + 0.0045 : 0;
+            const hoopNormalLoad = localHoopP > 1e-5 ? localHoopP * 2.6 + 0.0095 : 0;
             const normalImpulse =
               pen > 0 ? pen + (inwardApproach > 0 ? inwardApproach : 0) + hoopNormalLoad : hoopNormalLoad;
             const penLoad = this.isPattern2DTopology
-              ? normalImpulse * (gripBoost > 1.35 ? 1.65 : 1.0)
+              ? normalImpulse * (gripBoost > 1.35 ? 1.85 : 1.0)
               : pen + staticStickThreshold * (1.25 + wet * 0.9);
             const cRes = computeSmoothCoulombFriction(
               rvx,
@@ -3753,7 +3755,7 @@ export class ClothSimKernel {
               ny,
               nz,
               penLoad,
-              Math.min(2.65, effectiveFriction * (1 + wet * 0.45) * gripBoost),
+              Math.min(3.2, effectiveFriction * (1 + wet * 0.45) * gripBoost),
               Math.max(0.00018, 0.01 * subDt),
               this.coulombScratch
             );
@@ -3846,7 +3848,18 @@ export class ClothSimKernel {
             continue;
           }
           if (this.isPattern2DTopology) {
-            if (kindCode === 2 && !is2DSleeveVert) continue;
+            if (kindCode === 2) {
+              if (!is2DSleeveVert) continue;
+              // When exact 1:1 avatar arm triangle mesh (armBvh) contact is available for this sleeve vertex,
+              // bypass the coarse arm capsule so sleeves conform directly to the real avatar shoulder/arm mesh!
+              if (hasBvhContacts && surfContacts) {
+                const so = i * contactStride;
+                const snx = surfContacts[so + 3];
+                const sny = surfContacts[so + 4];
+                const snz = surfContacts[so + 5];
+                if (snx * snx + sny * sny + snz * snz >= 0.25) continue;
+              }
+            }
             if (kindCode === 1 && is2DSleeveVert) continue;
           }
           // Fast Y-AABB rejection skips ~75% of body capsules per vertex!
@@ -4071,7 +4084,7 @@ export class ClothSimKernel {
             this.restOutDirs[i * 2 + 1] === 0);
 
         if (hasBvhContacts || skelCapsules) {
-          if (hasBvhContacts && !isArticulatedSleeve) {
+          if (hasBvhContacts && (!isArticulatedSleeve || this.isPattern2DTopology)) {
             resolveBvhContactForVertex(i, i3, wet, true);
           }
           if (!isArticulatedSleeve && !hasBvhContacts) {
@@ -4099,7 +4112,7 @@ export class ClothSimKernel {
             const targetRz = rz * poseOff.zScale + minClearanceM + localLayerOff;
             const normSq = (lx * lx) / (targetRx * targetRx) + (lz * lz) / (targetRz * targetRz);
             const localHoopP = hasHoopPress ? hoopPress[i] : 0;
-            const hitLimit = localHoopP > 1e-5 ? 1.036 : 1.0;
+            const hitLimit = localHoopP > 1e-5 ? 1.055 : 1.0;
 
             if (normSq < hitLimit && normSq > 1e-8) {
               if (hasTouchMask) {
@@ -4142,10 +4155,10 @@ export class ClothSimKernel {
               const rvz = z - prev[i3 + 2];
               const gripBoost = i < this.vertexContactGrip.length ? this.vertexContactGrip[i] : 1.0;
               const inwardApproach = -(rvx * nx + rvy * ny + rvz * nz);
-              const hoopNormalLoad = localHoopP > 1e-5 ? localHoopP * 1.45 + 0.0045 : 0;
+              const hoopNormalLoad = localHoopP > 1e-5 ? localHoopP * 2.6 + 0.0095 : 0;
               const normalLoad =
                 (radPen + (inwardApproach > 0 ? inwardApproach : 0) + hoopNormalLoad) *
-                (gripBoost > 1.35 ? 1.65 : 1.0);
+                (gripBoost > 1.35 ? 1.85 : 1.0);
               const cRes = computeSmoothCoulombFriction(
                 rvx,
                 rvy,
@@ -4154,7 +4167,7 @@ export class ClothSimKernel {
                 ny,
                 nz,
                 normalLoad,
-                Math.min(2.65, effectiveFriction * (1 + wet * 0.4) * gripBoost),
+                Math.min(3.2, effectiveFriction * (1 + wet * 0.4) * gripBoost),
                 Math.max(0.00018, 0.01 * subDt),
                 this.coulombScratch
               );
@@ -4412,7 +4425,7 @@ export class ClothSimKernel {
                   resolveCoreEnvelopeForVertex(i3, 0);
                 }
               }
-              if (hasBvhContacts && !isArtSleeve) {
+              if (hasBvhContacts && (!isArtSleeve || this.isPattern2DTopology)) {
                 resolveBvhContactForVertex(i, i3, 0, false);
               }
             }
