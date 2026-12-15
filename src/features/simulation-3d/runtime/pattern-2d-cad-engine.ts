@@ -52,6 +52,11 @@ export type Pattern2DArrangementZone =
   | 'cuff-right'
   | 'ankle-left'
   | 'ankle-right'
+  | 'corset-front'
+  | 'corset-back'
+  | 'cape-back'
+  | 'cape-front-left'
+  | 'cape-front-right'
   | 'simple-cloth'
   | 'custom-front'
   | 'custom-back';
@@ -2508,13 +2513,13 @@ export function buildTailored2DPatternDocument(
   // 2. CREWNECK T-SHIRT / SWEATSHIRT — Tailored Bodice + Anatomical Set-In Sleeves + Real Rib Bands!
   if (archetype === 'crew-tshirt' || archetype === 'sweatshirt') {
     const isSweat = archetype === 'sweatshirt';
-    const chestHalf = (bustCm * (isSweat ? 0.545 : 0.505) + easeCm * 0.45) * 0.5;
+    const chestHalf = (bustCm * (isSweat ? 0.545 : 0.505) + easeCm * 0.5) * 0.5;
     const hemHalf = chestHalf * (isSweat ? 0.92 : 0.97);
-    const shoulderHalf = Math.max(chestHalf * 0.84, 18.8);
+    const shoulderHalf = Math.max(chestHalf * 0.84, 18.4);
     const neckHalf = 8.0;
     const ribWaistH = isSweat ? 6.2 : 0;
     const bodyLen = Math.max(44, (isSweat ? 55 : 57) + (construction.hemDeltaCm || 0) * 0.6 - ribWaistH);
-    // True anatomical armscye depth (~19.5cm) aligns sleeve cap directly onto avatar deltoid/armpit!
+    // True anatomical armscye depth (~18.5-19.5cm) aligns sleeve cap directly onto avatar deltoid/armpit!
     const armholeDrop = isSweat ? 19.5 : 18.5;
     const cx = chestHalf + 2;
 
@@ -3089,16 +3094,16 @@ export function buildTailored2DPatternDocument(
   // 3. TAILORED PANTS / JOGGERS — 4 Trouser Legs + Real Contoured Waistband (+ Ribbed Ankle Cuffs on Joggers!)
   if (archetype === 'tailored-pants' || archetype === 'joggers') {
     const isJoggers = archetype === 'joggers';
-    const waistQuarter = (waistCm * 0.94 + easeCm * 0.45) * 0.25;
+    const waistQuarter = (waistCm * 0.96 + easeCm * 0.5) * 0.25;
     const hipQuarter = (hipCm + (isJoggers ? 8 : 4) + easeCm) * 0.25;
     const wbHeightCm = 4.6;
     const ankleCuffH = isJoggers ? 6.0 : 0;
-    const crotchDrop = 24.5;
-    const legLen = Math.max(66, 94 - wbHeightCm - ankleCuffH + (construction.hemDeltaCm || 0));
-    const hemHalf = isJoggers ? 12.2 : 18.2;
+    const crotchDrop = 24.0;
+    const legLen = Math.max(64, 88 - wbHeightCm - ankleCuffH + (construction.hemDeltaCm || 0));
+    const hemHalf = isJoggers ? 12.2 : 17.8;
     const kneeY = crotchDrop + (legLen - crotchDrop) * 0.45;
-    const frontExt = 4.5;
-    const backExt = 7.6;
+    const frontExt = 4.2;
+    const backExt = 6.8;
 
     const makeFrontLeg = (id: string, name: string, code: string, boardX: number, isAvatarLeft: boolean): Pattern2DPiece => {
       const ox = isAvatarLeft ? hipQuarter + frontExt + 4 : 4;
@@ -4025,16 +4030,430 @@ export function buildTailored2DPatternDocument(
     };
   }
 
-  // 4. DEFAULT COUTURE BODICE / DRESS / GOWN / TOP / SUIT — Sculpted Bodice + Skirt Panels!
-  const isCrop = archetype === 'cropped-top' || archetype === 'corset-peplum';
+  // 3c. STRAPLESS CONTOURED CORSET — Sculpted Sweetheart Bustier (Bust-to-Low-Waist, ZERO neck straps!)
+  if (archetype === 'corset-peplum') {
+    const bustHalf = Math.max(17.5, (bustCm * 0.485 + easeCm * 0.5) * 0.5);
+    const waistHalf = Math.max(14.5, (waistCm * 0.485 + easeCm * 0.5) * 0.5);
+    const lowHipHalf = Math.max(waistHalf * 1.12, (hipCm * 0.495 + easeCm * 0.45) * 0.5);
+    const corsetH = 34.0;
+    const waistRowY = 22.5;
+    const cxC = Math.max(bustHalf, lowHipHalf) + 2;
+
+    const corsetFront: Pattern2DPiece = {
+      id: 'pat-corset-f',
+      name: 'Corset Front Bustier',
+      code: 'CS-F',
+      fillHex: '#F7F4EE',
+      boardX: 10,
+      boardY: 12,
+      vertices: makeVerts([
+        [cxC - bustHalf, 2.2],             // 0: Upper Right Underarm (-X)
+        [cxC, 4.2],                        // 1: Sweetheart Center Dip
+        [cxC + bustHalf, 2.2],             // 2: Upper Left Underarm (+X)
+        [cxC + waistHalf, waistRowY],      // 3: Waist Left (+X)
+        [cxC + lowHipHalf, corsetH],       // 4: Low Front Left (+X)
+        [cxC, corsetH + 2.2],              // 5: Pointed Basque Front Hem
+        [cxC - lowHipHalf, corsetH],       // 6: Low Front Right (-X)
+        [cxC - waistHalf, waistRowY]       // 7: Waist Right (-X)
+      ]),
+      edgeCurves: {
+        0: { cpX: cxC - bustHalf * 0.48, cpY: 0.4 }, // Right sweetheart bust arch
+        1: { cpX: cxC + bustHalf * 0.48, cpY: 0.4 }, // Left sweetheart bust arch
+        2: { cpX: cxC + (bustHalf + waistHalf) * 0.48, cpY: waistRowY * 0.56 }, // Left upper side waist contour
+        7: { cpX: cxC - (bustHalf + waistHalf) * 0.48, cpY: waistRowY * 0.56 }  // Right upper side waist contour
+      },
+      arrangementZone: 'corset-front',
+      layerIndex: 0,
+      anchorEdgeIndices: [0, 1],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['piping'].finish, elasticEnabled: true, elasticRatioPct: 96, elasticStrength: 78, contactGrip: 88 },
+        1: { ...EDGE_FINISH_PRESETS['piping'].finish, elasticEnabled: true, elasticRatioPct: 96, elasticStrength: 78, contactGrip: 88 },
+        4: { ...EDGE_FINISH_PRESETS['piping'].finish, elasticEnabled: true, elasticRatioPct: 97, elasticStrength: 58, contactGrip: 84 },
+        5: { ...EDGE_FINISH_PRESETS['piping'].finish, elasticEnabled: true, elasticRatioPct: 97, elasticStrength: 58, contactGrip: 84 }
+      }
+    };
+
+    const corsetBack: Pattern2DPiece = {
+      id: 'pat-corset-b',
+      name: 'Corset Back Panel',
+      code: 'CS-B',
+      fillHex: '#F2EEE6',
+      boardX: Number((10 + cxC * 2 + 10).toFixed(1)),
+      boardY: 12,
+      vertices: makeVerts([
+        [cxC - bustHalf * 0.96, 2.2],       // 0: Upper Left (+X on avatar back)
+        [cxC + bustHalf * 0.96, 2.2],       // 1: Upper Right (-X on avatar back)
+        [cxC + waistHalf * 0.96, waistRowY],// 2: Waist Right (-X)
+        [cxC + lowHipHalf * 0.96, corsetH], // 3: Low Back Right (-X)
+        [cxC - lowHipHalf * 0.96, corsetH], // 4: Low Back Left (+X)
+        [cxC - waistHalf * 0.96, waistRowY] // 5: Waist Left (+X)
+      ]),
+      edgeCurves: {
+        0: { cpX: cxC, cpY: 2.8 }, // Gentle back neckline curve
+        1: { cpX: cxC + (bustHalf + waistHalf) * 0.47, cpY: waistRowY * 0.56 }, // Right upper side waist contour
+        5: { cpX: cxC - (bustHalf + waistHalf) * 0.47, cpY: waistRowY * 0.56 }  // Left upper side waist contour
+      },
+      arrangementZone: 'corset-back',
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['piping'].finish, elasticEnabled: true, elasticRatioPct: 96, elasticStrength: 78, contactGrip: 88 },
+        3: { ...EDGE_FINISH_PRESETS['piping'].finish, elasticEnabled: true, elasticRatioPct: 97, elasticStrength: 58, contactGrip: 84 }
+      }
+    };
+
+    return {
+      version: 1,
+      archetypeId: archetype,
+      pieces: [corsetFront, corsetBack],
+      sewingLines: [
+        // Left Side Upper (Front +X edge 2 <-> Back +X edge 5)
+        {
+          id: 'sew-cs-l-hi',
+          label: 'Corset Left Side Upper',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[0],
+          a: { pieceId: corsetFront.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+          b: { pieceId: corsetBack.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'flat-felled',
+          foldAngleDeg: 180,
+          strength: 99,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        // Left Side Lower (Front +X edge 3 <-> Back +X edge 4)
+        {
+          id: 'sew-cs-l-lo',
+          label: 'Corset Left Side Lower',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[0],
+          a: { pieceId: corsetFront.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          b: { pieceId: corsetBack.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'flat-felled',
+          foldAngleDeg: 180,
+          strength: 99,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        // Right Side Upper (Front -X edge 7 <-> Back -X edge 1)
+        {
+          id: 'sew-cs-r-hi',
+          label: 'Corset Right Side Upper',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[2],
+          a: { pieceId: corsetFront.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+          b: { pieceId: corsetBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'flat-felled',
+          foldAngleDeg: 180,
+          strength: 99,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        // Right Side Lower (Front -X edge 6 <-> Back -X edge 2)
+        {
+          id: 'sew-cs-r-lo',
+          label: 'Corset Right Side Lower',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[2],
+          a: { pieceId: corsetFront.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+          b: { pieceId: corsetBack.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'flat-felled',
+          foldAngleDeg: 180,
+          strength: 99,
+          stayTape: true,
+          seamPress: 'flat'
+        }
+      ]
+    };
+  }
+
+  // 3d. COUTURE SHOULDER CAPE — Sculpted Open-Front Flowing Shoulder Cape (Back + Front Left + Front Right)
+  if (archetype === 'couture-cape') {
+    const neckHalf = 8.2;
+    const capeLen = Math.max(54, 72 + (construction.hemDeltaCm || 0) * 0.7);
+    const backShoulderHalf = 22.0;
+    const backHemHalf = Math.max(46, 54 * flare);
+    const frontHemW = Math.max(24, 29 * flare);
+    const cxCp = backHemHalf + 2;
+
+    const capeBack: Pattern2DPiece = {
+      id: 'pat-cape-b',
+      name: 'Cape Back Cascade',
+      code: 'CP-B',
+      fillHex: '#F2EEE6',
+      boardX: 8,
+      boardY: 10,
+      vertices: makeVerts([
+        [cxCp - neckHalf, 0],            // 0: Neck Left (+X)
+        [cxCp + neckHalf, 0],            // 1: Neck Right (-X)
+        [cxCp + backShoulderHalf, 4.0],  // 2: Shoulder Right (-X)
+        [cxCp + backHemHalf, capeLen],   // 3: Hem Right (-X)
+        [cxCp - backHemHalf, capeLen],   // 4: Hem Left (+X)
+        [cxCp - backShoulderHalf, 4.0]   // 5: Shoulder Left (+X)
+      ]),
+      edgeCurves: {
+        0: { cpX: cxCp, cpY: 2.8 },
+        3: { cpX: cxCp, cpY: capeLen + 6.5 }
+      },
+      arrangementZone: 'cape-back',
+      layerIndex: 0,
+      anchorEdgeIndices: [1, 5],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['neck-band'].finish, elasticRatioPct: 92, elasticStrength: 86, contactGrip: 88 }
+      }
+    };
+
+    const capeFrontL: Pattern2DPiece = {
+      id: 'pat-cape-fl',
+      name: 'Cape Front Left',
+      code: 'CP-FL',
+      fillHex: '#F7F4EE',
+      boardX: Number((10 + cxCp * 2 + 8).toFixed(1)),
+      boardY: 10,
+      vertices: makeVerts([
+        [0, 6.2],                        // 0: CF Neck Opening
+        [neckHalf, 0],                   // 1: Neck Point
+        [backShoulderHalf, 4.0],         // 2: Outer Shoulder (+X)
+        [frontHemW, capeLen * 0.92],     // 3: Outer Hem (+X)
+        [0, capeLen * 0.92]              // 4: CF Hem
+      ]),
+      edgeCurves: {
+        0: { cpX: neckHalf * 0.42, cpY: 5.5 },
+        3: { cpX: frontHemW * 0.5, cpY: capeLen * 0.92 + 3.0 }
+      },
+      arrangementZone: 'cape-front-left',
+      layerIndex: 0,
+      anchorEdgeIndices: [1],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['neck-band'].finish, elasticRatioPct: 92, elasticStrength: 86, contactGrip: 88 }
+      }
+    };
+
+    const oxFr = frontHemW + 2;
+    const capeFrontR: Pattern2DPiece = {
+      id: 'pat-cape-fr',
+      name: 'Cape Front Right',
+      code: 'CP-FR',
+      fillHex: '#F7F4EE',
+      boardX: Number((10 + cxCp * 2 + 8 + frontHemW + 8).toFixed(1)),
+      boardY: 10,
+      vertices: makeVerts([
+        [oxFr - neckHalf, 0],                // 0: Neck Point
+        [oxFr, 6.2],                         // 1: CF Neck Opening
+        [oxFr, capeLen * 0.92],              // 2: CF Hem
+        [oxFr - frontHemW, capeLen * 0.92],  // 3: Outer Hem (-X)
+        [oxFr - backShoulderHalf, 4.0]       // 4: Outer Shoulder (-X)
+      ]),
+      edgeCurves: {
+        0: { cpX: oxFr - neckHalf * 0.42, cpY: 5.5 },
+        2: { cpX: oxFr - frontHemW * 0.5, cpY: capeLen * 0.92 + 3.0 }
+      },
+      arrangementZone: 'cape-front-right',
+      layerIndex: 0,
+      anchorEdgeIndices: [4],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['neck-band'].finish, elasticRatioPct: 92, elasticStrength: 86, contactGrip: 88 }
+      }
+    };
+
+    return {
+      version: 1,
+      archetypeId: archetype,
+      pieces: [capeBack, capeFrontL, capeFrontR],
+      sewingLines: [
+        // Left Shoulder (+X): Cape Front Left (edge 1) <-> Cape Back Left (edge 5)
+        {
+          id: 'sew-cp-sh-l',
+          label: 'Cape Left Shoulder',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[1],
+          a: { pieceId: capeFrontL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          b: { pieceId: capeBack.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'standard',
+          foldAngleDeg: 180,
+          strength: 99,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        // Right Shoulder (-X): Cape Front Right (edge 4) <-> Cape Back Right (edge 1)
+        {
+          id: 'sew-cp-sh-r',
+          label: 'Cape Right Shoulder',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[1],
+          a: { pieceId: capeFrontR.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+          b: { pieceId: capeBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'standard',
+          foldAngleDeg: 180,
+          strength: 99,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        // Front Throat Collar Clasp (top 10% of CF opening) so the cape hangs naturally from the shoulders!
+        {
+          id: 'sew-cp-clasp',
+          label: 'Cape Throat Collar Clasp',
+          kind: 'free',
+          colorHex: CLO_SEWING_PALETTE[3],
+          a: { pieceId: capeFrontL.id, edgeIndex: 4, tStart: 0.90, tEnd: 1.0 },
+          b: { pieceId: capeFrontR.id, edgeIndex: 1, tStart: 0.0, tEnd: 0.10 },
+          reversed: true,
+          seamType: 'standard',
+          foldAngleDeg: 180,
+          strength: 99,
+          stayTape: true,
+          seamPress: 'flat'
+        }
+      ]
+    };
+  }
+
+  // 3e. DRAPED TUNIC — Relaxed Continuous Shoulder-to-Thigh Silhouette (No Waist Cut Seam!)
+  if (archetype === 'draped-tunic') {
+    const chestHalf = (bustCm * 0.525 + easeCm * 0.5) * 0.5;
+    const hemHalf = Math.max(chestHalf * 1.12, (hipCm * 0.56 + easeCm * 0.5) * 0.5) * flare;
+    const shoulderHalf = Math.max(chestHalf * 0.80, 17.8);
+    const armholeDrop = 19.5;
+    const tunicLen = Math.max(58, 70 + (construction.hemDeltaCm || 0) * 0.7);
+    const cxT = Math.max(chestHalf, hemHalf, shoulderHalf) + 2;
+
+    const tunicFront: Pattern2DPiece = {
+      id: 'pat-tunic-f',
+      name: 'Tunic Front',
+      code: 'TN-F',
+      fillHex: '#F7F4EE',
+      boardX: 10,
+      boardY: 8,
+      vertices: makeVerts([
+        [cxT - 8.2, 0],
+        [cxT + 8.2, 0],
+        [cxT + shoulderHalf, 3.2],
+        [cxT + chestHalf, armholeDrop],
+        [cxT + hemHalf, tunicLen],
+        [cxT - hemHalf, tunicLen],
+        [cxT - chestHalf, armholeDrop],
+        [cxT - shoulderHalf, 3.2]
+      ]),
+      edgeCurves: {
+        0: { cpX: cxT, cpY: 8.8 },
+        2: { cpX: cxT + shoulderHalf * 0.78, cpY: armholeDrop * 0.76 },
+        4: { cpX: cxT, cpY: tunicLen + 2.5 },
+        6: { cpX: cxT - shoulderHalf * 0.78, cpY: armholeDrop * 0.76 }
+      },
+      arrangementZone: 'bodice-front',
+      layerIndex: 0,
+      anchorEdgeIndices: [1, 7],
+      edgeFinishes: { 0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish } }
+    };
+
+    const tunicBack: Pattern2DPiece = {
+      id: 'pat-tunic-b',
+      name: 'Tunic Back',
+      code: 'TN-B',
+      fillHex: '#F2EEE6',
+      boardX: Number((10 + cxT * 2 + 10).toFixed(1)),
+      boardY: 8,
+      vertices: makeVerts([
+        [cxT - 8.0, 0],
+        [cxT + 8.0, 0],
+        [cxT + shoulderHalf, 3.2],
+        [cxT + chestHalf, armholeDrop],
+        [cxT + hemHalf, tunicLen],
+        [cxT - hemHalf, tunicLen],
+        [cxT - chestHalf, armholeDrop],
+        [cxT - shoulderHalf, 3.2]
+      ]),
+      edgeCurves: {
+        0: { cpX: cxT, cpY: 2.8 },
+        2: { cpX: cxT + shoulderHalf * 0.80, cpY: armholeDrop * 0.76 },
+        4: { cpX: cxT, cpY: tunicLen + 2.5 },
+        6: { cpX: cxT - shoulderHalf * 0.80, cpY: armholeDrop * 0.76 }
+      },
+      arrangementZone: 'bodice-back',
+      layerIndex: 0,
+      anchorEdgeIndices: [1, 7],
+      edgeFinishes: { 0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish } }
+    };
+
+    return {
+      version: 1,
+      archetypeId: archetype,
+      pieces: [tunicFront, tunicBack],
+      sewingLines: [
+        {
+          id: 'sew-tn-sh-l',
+          label: 'Tunic Left Shoulder',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[1],
+          a: { pieceId: tunicFront.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          b: { pieceId: tunicBack.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'standard',
+          foldAngleDeg: 180,
+          strength: 99,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-tn-sh-r',
+          label: 'Tunic Right Shoulder',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[1],
+          a: { pieceId: tunicFront.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+          b: { pieceId: tunicBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'standard',
+          foldAngleDeg: 180,
+          strength: 99,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-tn-side-l',
+          label: 'Tunic Left Side',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[0],
+          a: { pieceId: tunicFront.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          b: { pieceId: tunicBack.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'standard',
+          foldAngleDeg: 180,
+          strength: 95,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-tn-side-r',
+          label: 'Tunic Right Side',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[2],
+          a: { pieceId: tunicFront.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+          b: { pieceId: tunicBack.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'standard',
+          foldAngleDeg: 180,
+          strength: 95,
+          seamPress: 'flat'
+        }
+      ]
+    };
+  }
+
+  // 4. DEFAULT COUTURE BODICE / DRESS / GOWN / CROP TOP — Sculpted Bodice + Skirt Panels!
+  const isCrop = archetype === 'cropped-top';
   const isGown = archetype === 'wrap-gown' || archetype === 'ballgown';
-  const chestHalf = (bustCm * 0.505 + easeCm * 0.35) * 0.5;
-  const waistHalf = (waistCm * 0.495 + easeCm * 0.3) * 0.5;
-  const hipHalf = (hipCm * 0.51 + easeCm * 0.45) * 0.5;
+  const chestHalf = (bustCm * 0.505 + easeCm * 0.5) * 0.5;
+  const waistHalf = (waistCm * 0.495 + easeCm * 0.5) * 0.5;
+  const hipHalf = (hipCm * 0.51 + easeCm * 0.5) * 0.5;
   const shoulderHalf = Math.max(chestHalf * 0.78, 17.5);
   const armholeDrop = 19.5;
-  const bodiceH = 38.5;
-  const skirtH = isCrop ? 0 : Math.max(40, (isGown ? 92 : 56) + (construction.hemDeltaCm || 0));
+  const bodiceH = isCrop ? 34.5 : 38.5;
+  const skirtH = isCrop ? 0 : Math.max(40, (isGown ? 90 : 56) + (construction.hemDeltaCm || 0));
   const hemHalf = hipHalf * (isGown ? 1.48 * flare : 1.24 * flare);
   const cxB = Math.max(chestHalf, shoulderHalf) + 2;
 

@@ -941,6 +941,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       activeOutwardDirsRef.current = readyFrame.outwardDirs;
     }
     lastCorrectedPositionsRef.current = null;
+    bvhStepCounterRef.current = 0;
     const renderer = rendererRef.current;
     if (renderer && riggedAvatarPresetRef.current !== 'dress-form' && !arrangedExploded) {
       const skelFrame = renderer.getSkeletonColliderFrame(
@@ -1747,6 +1748,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         activeOutwardDirsRef.current = readyFrame.outwardDirs;
       }
       lastCorrectedPositionsRef.current = null;
+      bvhStepCounterRef.current = 0;
 
       const renderer = rendererRef.current;
       if (renderer && riggedAvatarPresetRef.current !== 'dress-form' && !nextExploded) {

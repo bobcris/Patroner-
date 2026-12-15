@@ -177,7 +177,8 @@ export function evaluateAvatarRadiusAtY(
     { y: 1.04, rx: waistRx, rz: waistRz },
     { y: 1.24, rx: bustRx, rz: bustRz },
     { y: 1.38, rx: shoulderRx, rz: shoulderRz },
-    { y: 1.46, rx: 0.068, rz: 0.064 }
+    { y: 1.425, rx: 0.064, rz: 0.060 },
+    { y: 1.46, rx: 0.056, rz: 0.054 }
   ];
 
   if (y <= stops[0].y) return { rx: stops[0].rx, rz: stops[0].rz };
@@ -624,6 +625,13 @@ export class ClothSimKernel {
     this.pins = [...pins];
     this.grabHandle = null;
     this.prevFrameCapsules = null;
+    if (this.skeletonColliders) {
+      this.skeletonColliders = {
+        ...this.skeletonColliders,
+        surfaceContacts: undefined,
+        syncedPositions: undefined
+      };
+    }
 
     if (this.arrangedExploded) {
       this.buildSplitPanelGarmentMesh(config);
@@ -788,10 +796,17 @@ export class ClothSimKernel {
       this.prevFrameCapsules = null;
     }
 
-    if (frame && frame.reuseSurfaceContacts && !frame.surfaceContacts && prevFrame?.surfaceContacts) {
+    const curVertCount = Math.floor(this.positions.length / 3);
+    const prevSurf = prevFrame?.surfaceContacts;
+    const prevSurfMatchesMesh = Boolean(
+      prevSurf &&
+        curVertCount > 0 &&
+        (prevSurf.length === curVertCount * 9 || prevSurf.length === curVertCount * 8)
+    );
+    if (frame && frame.reuseSurfaceContacts && !frame.surfaceContacts && prevSurfMatchesMesh && prevSurf) {
       this.skeletonColliders = {
         ...frame,
-        surfaceContacts: prevFrame.surfaceContacts
+        surfaceContacts: prevSurf
       };
     } else {
       this.skeletonColliders = frame;
@@ -3586,8 +3601,13 @@ export class ClothSimKernel {
       const collisionThickM = Math.max(0.0015, Math.min(0.016, (ov.collisionThicknessMm ?? 2.5) * 0.001));
       const minClearanceM = collisionThickM;
       const surfContacts = skel?.surfaceContacts;
-      const contactStride = surfContacts && surfContacts.length >= nVerts * 9 ? 9 : 8;
-      const hasBvhContacts = Boolean(surfContacts && surfContacts.length >= nVerts * contactStride);
+      const contactStride =
+        surfContacts && surfContacts.length === nVerts * 9
+          ? 9
+          : surfContacts && surfContacts.length === nVerts * 8
+            ? 8
+            : 0;
+      const hasBvhContacts = contactStride > 0;
       const bvhClearance = collisionThickM;
       const skelCapsules = skel && skel.capsules.length > 0 ? skel.capsules : null;
       const prevCapsules =
@@ -3696,6 +3716,17 @@ export class ClothSimKernel {
         const hy = surfContacts[o + 1];
         const hz = surfContacts[o + 2];
 
+        // Prevent trouser inseam vertices from ever being blasted across the opposite thigh by an opposite-leg BVH hit!
+        if (this.isPattern2DTopology && y < pelvisY - 0.06) {
+          const archBvh = this.resolveArchetype(this.config!);
+          if (archBvh === 'tailored-pants' || archBvh === 'joggers') {
+            const restX = this.restPositions[i3];
+            if ((restX > 0.012 && hx < -0.012 && nx < -0.15) || (restX < -0.012 && hx > 0.012 && nx > 0.15)) {
+              return false;
+            }
+          }
+        }
+
         const layerExtra =
           i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
         const effectiveBvhClearance = bvhClearance + layerExtra;
@@ -3714,7 +3745,8 @@ export class ClothSimKernel {
           }
           let pen = 0;
           if (signedDist < effectiveBvhClearance) {
-            pen = effectiveBvhClearance - signedDist;
+            // Cap single-substep push to 3.5cm so an occluded crease/chin/opposite-limb hit never teleports a vertex into a spike
+            pen = Math.min(0.035, effectiveBvhClearance - signedDist);
             x += nx * pen;
             // Full upward normal support on shoulders/hips for pin-free 2D garments
             y = Math.max(0.02, y + ny * pen * (this.isPattern2DTopology ? 1.0 : 0.78));
@@ -3788,8 +3820,8 @@ export class ClothSimKernel {
         const localEvalY = Math.max(0.66, Math.min(1.44, y - (skel?.waistOffsetY ?? 0)));
         const { rx, rz } = evaluateAvatarRadiusAtY(localEvalY, measurements);
         const fitNow = skelFit + ((skel?.chestFitScale ?? skelFit) - skelFit) * upperBlend;
-        const envRx = Math.max(rx * fitNow, 0.148) + skelClearance;
-        const envRz = Math.max(rz * fitNow, 0.144) + skelClearance;
+        const envRx = rx * fitNow + skelClearance;
+        const envRz = rz * fitNow + skelClearance;
         const lx = x - envCx;
         const lz = z - envCz;
         const normSq = (lx * lx) / (envRx * envRx) + (lz * lz) / (envRz * envRz);
@@ -3835,11 +3867,12 @@ export class ClothSimKernel {
         const hasArticulatedMeta = this.isArticulatedTopology && i < this.vertexRegion.length;
         const vRegion = hasArticulatedMeta ? this.vertexRegion[i] : 0;
         const vLayerOff = i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
-        const is2DSleeveVert =
-          this.isPattern2DTopology &&
-          hasRestOutDirs &&
-          this.restOutDirs[i * 2] === 0 &&
-          this.restOutDirs[i * 2 + 1] === 0;
+        const raw2DOx = this.isPattern2DTopology && hasRestOutDirs ? this.restOutDirs[i * 2] : 1;
+        const raw2DOz = this.isPattern2DTopology && hasRestOutDirs ? this.restOutDirs[i * 2 + 1] : 0;
+        const raw2DLenSq = raw2DOx * raw2DOx + raw2DOz * raw2DOz;
+        const is2DSleeveVert = this.isPattern2DTopology && hasRestOutDirs && raw2DLenSq < 0.04;
+        const is2DLegVert = this.isPattern2DTopology && hasRestOutDirs && raw2DLenSq >= 0.04 && raw2DLenSq < 0.55;
+        const vertRestX = is2DLegVert ? this.restPositions[i3] : 0;
 
         for (let c = 0; c < activeCapCount; c++) {
           const kindCode = this.capKindCode[c];
@@ -3860,7 +3893,14 @@ export class ClothSimKernel {
                 if (snx * snx + sny * sny + snz * snz >= 0.25) continue;
               }
             }
-            if (kindCode === 1 && is2DSleeveVert) continue;
+            if (kindCode === 1) {
+              if (is2DSleeveVert) continue;
+              if (is2DLegVert) {
+                if ((vertRestX > 0.006 && this.capSideCode[c] === 2) || (vertRestX < -0.006 && this.capSideCode[c] === 1)) {
+                  continue;
+                }
+              }
+            }
           }
           // Fast Y-AABB rejection skips ~75% of body capsules per vertex!
           if (py < this.capMinY[c] || py > this.capMaxY[c]) continue;
@@ -4100,7 +4140,51 @@ export class ClothSimKernel {
         } else if (this.isPattern2DTopology) {
           // Parametric Dress Form true 3D sloped-normal collision (ZERO Velcro! Unsewn panels fall freely,
           // while sewn waistbands rest genuinely on hips and sewn dresses rest genuinely on sloped shoulders!)
-          if (y <= 1.445) {
+          const archNow = this.resolveArchetype(this.config);
+          const isTrouserArch = archNow === 'tailored-pants' || archNow === 'joggers';
+          const crotchSplitY = 0.805;
+
+          if (isTrouserArch && y < crotchSplitY) {
+            // Dual-leg anatomical cylinder collider below crotch so trouser crotch & inseams never explode outward!
+            const sideSign = x >= 0 ? 1 : -1;
+            const legT = Math.max(0, Math.min(1, (crotchSplitY - y) / Math.max(0.25, crotchSplitY - 0.10)));
+            const legCx = sideSign * (0.088 + (0.075 - 0.088) * legT);
+            const legR = 0.080 + (0.048 - 0.080) * legT + minClearanceM;
+            const dlx = x - legCx;
+            const dlz = z;
+            const dSq = dlx * dlx + dlz * dlz;
+            if (dSq < legR * legR && dSq > 1e-8) {
+              if (hasTouchMask) touchMask[i] = 1;
+              const d = Math.sqrt(dSq);
+              const invD = 1 / d;
+              const nx = dlx * invD;
+              const nz = dlz * invD;
+              const pen = legR - d;
+              x = legCx + nx * legR;
+              z = nz * legR;
+              pos[i3] = x;
+              pos[i3 + 2] = z;
+              const rvx = x - prev[i3];
+              const rvy = pos[i3 + 1] - prev[i3 + 1];
+              const rvz = z - prev[i3 + 2];
+              const gripBoost = i < this.vertexContactGrip.length ? this.vertexContactGrip[i] : 1.0;
+              const cRes = computeSmoothCoulombFriction(
+                rvx,
+                rvy,
+                rvz,
+                nx,
+                0,
+                nz,
+                pen + (hasHoopPress ? hoopPress[i] * 2.0 : 0),
+                Math.min(3.2, effectiveFriction * (1 + wet * 0.4) * gripBoost),
+                Math.max(0.00018, 0.01 * subDt),
+                this.coulombScratch
+              );
+              prev[i3] = x - cRes.rvx;
+              prev[i3 + 1] = pos[i3 + 1] - cRes.rvy;
+              prev[i3 + 2] = z - cRes.rvz;
+            }
+          } else if (y <= 1.485) {
             const { rx, rz } = evaluateAvatarRadiusAtY(y, measurements);
             const poseOff = evaluatePoseCenterOffsetAtY(y, poseId, this.walkPhaseRad);
             const cx = poseOff.cx;
@@ -4249,11 +4333,27 @@ export class ClothSimKernel {
           const mx = (pos[a3] + pos[b3]) * 0.5;
           const mz = (pos[a3 + 2] + pos[b3 + 2]) * 0.5;
 
+          const is2DLegEdge =
+            this.isPattern2DTopology &&
+            hasRestOutDirs &&
+            !isSleeveEdge &&
+            (() => {
+              const la = this.restOutDirs[idxA * 2] * this.restOutDirs[idxA * 2] + this.restOutDirs[idxA * 2 + 1] * this.restOutDirs[idxA * 2 + 1];
+              const lb = this.restOutDirs[idxB * 2] * this.restOutDirs[idxB * 2] + this.restOutDirs[idxB * 2 + 1] * this.restOutDirs[idxB * 2 + 1];
+              return (la >= 0.04 && la < 0.55) || (lb >= 0.04 && lb < 0.55);
+            })();
+          const edgeRestMx = is2DLegEdge ? (this.restPositions[a3] + this.restPositions[b3]) * 0.5 : 0;
+
           for (let c = 0; c < activeCapCount; c++) {
             const capKind = this.capKindCode[c];
             if (isSleeveEdge ? capKind !== 2 : capKind !== 1) continue;
             if (edgeRegion >= 0 && !canRegionCollideWithCapsule(edgeRegion, capKind, this.capSideCode[c])) {
               continue;
+            }
+            if (is2DLegEdge && capKind === 1) {
+              if ((edgeRestMx > 0.006 && this.capSideCode[c] === 2) || (edgeRestMx < -0.006 && this.capSideCode[c] === 1)) {
+                continue;
+              }
             }
             if (my < this.capMinY[c] || my > this.capMaxY[c]) continue;
             const ax = this.capAx[c];
@@ -4469,21 +4569,51 @@ export class ClothSimKernel {
             pos[b3 + 1] -= cy * wb;
             pos[b3 + 2] -= cz * wb;
           }
-          // Project both joined seam vertices outside the body surface, then share the
-          // outer-crest midpoint so opposite sides of the clavicle/shoulder never split apart.
+          // Project both joined seam vertices outside the exact body surface, then share the
+          // outer-crest midpoint so opposite sides of the clavicle/shoulder/waist never split or explode!
+          const projectParametricSeamVert = (vIdx: number, v3: number) => {
+            const py = pos[v3 + 1];
+            if (py > 1.485 || py < 0.04) return;
+            const archS = this.resolveArchetype(this.config!);
+            if ((archS === 'tailored-pants' || archS === 'joggers') && py < 0.805) return;
+            const { rx, rz } = evaluateAvatarRadiusAtY(py, measurements);
+            const poseOff = evaluatePoseCenterOffsetAtY(py, poseId, this.walkPhaseRad);
+            const lOff = vIdx < this.vertexLayerOffset.length ? this.vertexLayerOffset[vIdx] : 0;
+            const tRx = rx + minClearanceM + lOff;
+            const tRz = rz * poseOff.zScale + minClearanceM + lOff;
+            const lx = pos[v3] - poseOff.cx;
+            const lz = pos[v3 + 2] - poseOff.cz;
+            const nSq = (lx * lx) / (tRx * tRx) + (lz * lz) / (tRz * tRz);
+            if (nSq < 1.0 && nSq > 1e-8) {
+              const sc = 1.0 / Math.sqrt(nSq);
+              pos[v3] = poseOff.cx + lx * sc;
+              pos[v3 + 2] = poseOff.cz + lz * sc;
+            }
+          };
+
           if (hasBvhContacts) {
             resolveBvhContactForVertex(pair.a, a3, 0, false);
             resolveBvhContactForVertex(pair.b, b3, 0, false);
           } else if (prof) {
-            resolveTorsoBackstopForVertex(pair.a, a3);
-            resolveTorsoBackstopForVertex(pair.b, b3);
+            const isSleevePair =
+              this.isPattern2DTopology &&
+              hasRestOutDirs &&
+              this.restOutDirs[pair.a * 2] === 0 &&
+              this.restOutDirs[pair.a * 2 + 1] === 0;
+            if (!isSleevePair) {
+              resolveTorsoBackstopForVertex(pair.a, a3);
+              resolveTorsoBackstopForVertex(pair.b, b3);
+            }
+          } else if (this.isPattern2DTopology) {
+            projectParametricSeamVert(pair.a, a3);
+            projectParametricSeamVert(pair.b, b3);
           } else {
             resolveCoreEnvelopeForVertex(a3, 0);
             resolveCoreEnvelopeForVertex(b3, 0);
           }
           if (wa > 0 && wb > 0) {
             const mx = (pos[a3] + pos[b3]) * 0.5;
-            const my = Math.max(pos[a3 + 1], pos[b3 + 1]) * 0.5 + (pos[a3 + 1] + pos[b3 + 1]) * 0.25;
+            const my = (pos[a3 + 1] + pos[b3 + 1]) * 0.5;
             const mz = (pos[a3 + 2] + pos[b3 + 2]) * 0.5;
             pos[a3] += (mx - pos[a3]) * lockGain;
             pos[a3 + 1] += (my - pos[a3 + 1]) * lockGain;
@@ -4496,8 +4626,8 @@ export class ClothSimKernel {
               pos[b3] = pos[a3];
               pos[b3 + 1] = pos[a3 + 1];
               pos[b3 + 2] = pos[a3 + 2];
-            } else if (!prof) {
-              resolveCoreEnvelopeForVertex(a3, 0);
+            } else if (!prof && this.isPattern2DTopology) {
+              projectParametricSeamVert(pair.a, a3);
               pos[b3] = pos[a3];
               pos[b3 + 1] = pos[a3 + 1];
               pos[b3 + 2] = pos[a3 + 2];
@@ -4676,6 +4806,9 @@ export class ClothSimKernel {
   private resolveArchetype(config: SimulationConfig): Exclude<GarmentArchetypeId, 'auto'> {
     if (this.construction.archetype !== 'auto') {
       return this.construction.archetype;
+    }
+    if (config.pattern2DDocument?.archetypeId) {
+      return config.pattern2DDocument.archetypeId;
     }
     return config.garmentCategory === 'skirt' ? 'midi-skirt' : 'atelier-dress';
   }
@@ -5899,8 +6032,14 @@ export class ClothSimKernel {
     const nVerts = pos.length / 3;
     const measurements = this.config.measurements;
     const poseId: ExtendedAvatarPoseId = this.walkCycleEnabled ? 'CATWALK_WALK' : this.config.poseId;
-    const warpMod = Math.max(150, this.fabric.directional.warp.tensileModulusN ?? 480);
-    const weftMod = Math.max(120, this.fabric.directional.weft.tensileModulusN ?? warpMod * 0.88);
+    const fProf = resolveCloFabricProfile(this.fabric);
+    const stretchMult = this.solverParams.stretchStiffness;
+    const warpMod =
+      Math.max(120, this.fabric.directional.warp.tensileModulusN ?? 480) *
+      Math.max(0.22, fProf.stretchWarp * this.physicsOverride.warpStretch * stretchMult);
+    const weftMod =
+      Math.max(100, this.fabric.directional.weft.tensileModulusN ?? (this.fabric.directional.warp.tensileModulusN ?? 480) * 0.88) *
+      Math.max(0.20, fProf.stretchWeft * this.physicsOverride.weftStretch * stretchMult);
     const thicknessM = Math.max(0.0004, this.physicsOverride.thicknessMm * 0.001);
 
     this.strainMap.fill(0);
@@ -5930,10 +6069,13 @@ export class ClothSimKernel {
       const dz = pos[b3 + 2] - pos[a3 + 2];
       const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
       const baseLen = spBaseRest[spIdx];
-      const strainRatio = Math.abs(dist - baseLen) / (baseLen > 1e-5 ? baseLen : 1e-5);
-      const strainPct = strainRatio * 100;
+      const safeBaseLen = baseLen > 1e-5 ? baseLen : 1e-5;
+      // Real textile mechanics: cloth carries tensile stress only in elongation; compression buckles into folds!
+      const tensileRatio = dist > baseLen ? (dist - baseLen) / safeBaseLen : 0;
+      const compRatio = dist < baseLen ? (baseLen - dist) / safeBaseLen : 0;
+      const strainPct = (tensileRatio + compRatio * 0.12) * 100;
       const modulus = (spFlags[spIdx] & 2) !== 0 ? weftMod : warpMod;
-      const stressKpa = Math.min(100, strainRatio * modulus * invThick320);
+      const stressKpa = Math.min(180, tensileRatio * modulus * invThick320);
 
       this.strainMap[idxA] += strainPct;
       this.strainMap[idxB] += strainPct;
@@ -5945,8 +6087,13 @@ export class ClothSimKernel {
 
     const skel = this.skeletonColliders;
     const surf = skel?.surfaceContacts;
-    const fitContactStride = surf && surf.length >= nVerts * 9 ? 9 : 8;
-    const hasBvhSurf = Boolean(surf && surf.length >= nVerts * fitContactStride);
+    const fitContactStride =
+      surf && surf.length === nVerts * 9
+        ? 9
+        : surf && surf.length === nVerts * 8
+          ? 8
+          : 0;
+    const hasBvhSurf = fitContactStride > 0;
     const skelCaps = skel && skel.capsules.length > 0 ? skel.capsules : null;
     const hipsDx = skel ? skel.hipsDelta[0] : 0;
     const hipsDz = skel ? skel.hipsDelta[2] : 0;

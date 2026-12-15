@@ -401,7 +401,9 @@ function fallbackDressFormRadiusAtY(
     { y: 0.85, rx: (hipCircM / (2 * Math.PI)) * 1.16, rz: (hipCircM / (2 * Math.PI)) * 0.84 },
     { y: 1.04, rx: (waistCircM / (2 * Math.PI)) * 1.14, rz: (waistCircM / (2 * Math.PI)) * 0.84 },
     { y: 1.24, rx: (bustCircM / (2 * Math.PI)) * 1.14, rz: (bustCircM / (2 * Math.PI)) * 0.86 },
-    { y: 1.42, rx: (bustCircM / (2 * Math.PI)) * 1.16, rz: (bustCircM / (2 * Math.PI)) * 0.64 }
+    { y: 1.38, rx: (bustCircM / (2 * Math.PI)) * 1.16, rz: (bustCircM / (2 * Math.PI)) * 0.64 },
+    { y: 1.43, rx: 0.064, rz: 0.060 },
+    { y: 1.48, rx: 0.056, rz: 0.054 }
   ];
   if (y <= stops[0].y) return stops[0];
   if (y >= stops[stops.length - 1].y) return stops[stops.length - 1];
@@ -614,17 +616,21 @@ function map2DPointToAvatar3D(
     thetaStart: number,
     thetaEnd: number,
     allowFlareLift: boolean,
-    extraRadialM = 0
+    extraRadialM = 0,
+    uOverride?: number,
+    rowWidthOverrideM?: number
   ): BodySurfacePoint => {
-    const y = Math.max(ankleY + 0.04, yTopM - yDropM);
-    const theta = thetaStart + uRow * (thetaEnd - thetaStart);
+    const y = Math.max(0.04, yTopM - yDropM);
+    const uUse = uOverride !== undefined ? uOverride : uRow;
+    const wUseM = rowWidthOverrideM !== undefined ? rowWidthOverrideM : rowWidthM;
+    const theta = thetaStart + uUse * (thetaEnd - thetaStart);
     const spanRad = Math.max(0.25, Math.abs(thetaEnd - thetaStart));
     let flareLiftM = 0;
     if (allowFlareLift) {
       const refSample = sampleAvatarBodyProfileOrDefault(profile, measurements, y, theta);
       const bodyArcM = refSample.radius * spanRad;
-      const excessArcM = Math.max(0, rowWidthM - bodyArcM);
-      flareLiftM = Math.min(0.26, (excessArcM / spanRad) * (0.28 + 0.72 * vNorm));
+      const excessArcM = Math.max(0, wUseM - bodyArcM);
+      flareLiftM = Math.min(0.26, (excessArcM / spanRad) * (0.35 + 0.65 * vNorm));
     }
     return sampleTorsoSurface(profile, measurements, y, theta, baseSkinEaseM + flareLiftM + extraRadialM);
   };
@@ -748,7 +754,27 @@ function map2DPointToAvatar3D(
     };
   }
 
-  // --- BODICE / TOP / JACKET ZONES (Unified Front/Back Sectors + Anatomical Clavicle/Shoulder Bridge!) ---
+  // --- STRAPLESS SCULPTED CORSET ZONES (Bust-to-Low-Waist Contour — ZERO Neck Straps, ZERO Armpit Wings!) ---
+  if (zone === 'corset-front' || zone === 'corset-back') {
+    const isBackCorset = zone === 'corset-back';
+    const corsetTopY = Math.min(collarY - 0.145, bustY + 0.036) + (isBackCorset ? -0.008 : 0);
+    const estY = Math.max(hipY - 0.08, corsetTopY - yDropM);
+    let bustLiftM = 0;
+    if (!isBackCorset && estY > bustY - 0.08 && estY < bustY + 0.08) {
+      const bustDist = (estY - bustY) / 0.065;
+      bustLiftM = Math.exp(-bustDist * bustDist) * 0.006;
+    }
+    // Wrap smoothly onto torso contours at spawn (exact 2D planarRest & springs enforce true 2D pattern measurements!)
+    return wrapSectorRowAroundTorso(
+      corsetTopY,
+      isBackCorset ? Math.PI * 0.5 : -Math.PI * 0.5,
+      isBackCorset ? Math.PI * 1.5 : Math.PI * 0.5,
+      false,
+      bustLiftM
+    );
+  }
+
+  // --- BODICE / TOP / JACKET / CAPE ZONES (Isometric Armhole Cutouts + Exact Half-Bodice Shoulder Bridge!) ---
   if (
     zone === 'bodice-front' ||
     zone === 'jacket-front-left' ||
@@ -756,58 +782,94 @@ function map2DPointToAvatar3D(
     zone === 'bodice-back' ||
     zone === 'jacket-back' ||
     zone === 'bodice-back-left' ||
-    zone === 'bodice-back-right'
+    zone === 'bodice-back-right' ||
+    zone === 'cape-back' ||
+    zone === 'cape-front-left' ||
+    zone === 'cape-front-right'
   ) {
     const isBack =
       zone === 'bodice-back' ||
       zone === 'jacket-back' ||
       zone === 'bodice-back-left' ||
-      zone === 'bodice-back-right';
+      zone === 'bodice-back-right' ||
+      zone === 'cape-back';
+    const isCapeZone =
+      zone === 'cape-back' || zone === 'cape-front-left' || zone === 'cape-front-right';
+    const isHalfFrontLeft = zone === 'jacket-front-left' || zone === 'cape-front-left';
+    const isHalfFrontRight = zone === 'jacket-front-right' || zone === 'cape-front-right';
+    const isHalfBackLeft = zone === 'bodice-back-left';
+    const isHalfBackRight = zone === 'bodice-back-right';
+    const isHalfPanel = isHalfFrontLeft || isHalfFrontRight || isHalfBackLeft || isHalfBackRight;
 
     const leftArm = profile?.limbSegments?.leftArm;
     const rightArm = profile?.limbSegments?.rightArm;
     const armJointY =
       leftArm && rightArm ? (leftArm.a[1] + rightArm.a[1]) * 0.5 : Math.min(collarY - 0.03, bustY + 0.14);
     const armRadTop = leftArm ? leftArm.radiusA : 0.052;
-    // Seat top shoulder seam cleanly right onto the real shoulder/clavicle surface (no floating shoulder-pad gap!)
     const shoulderTopY = Math.max(collarY - 0.006, armJointY + armRadTop * 0.90);
-    // For short dress bodices (<= 46cm), align bottom waist edge smoothly with DS-F/DS-B top while clearing shoulders
-    const isDressBodice = bounds.height <= 46;
+    // For short dress bodices (36..44cm), align bottom waist edge smoothly with DS-F/DS-B top while clearing shoulders
+    const isDressBodice = !isCapeZone && bounds.height >= 36.5 && bounds.height <= 44.5;
     const yTop = isDressBodice
       ? Math.max(shoulderTopY + 0.006, waistY - 0.010 + bounds.height / 100)
-      : shoulderTopY + 0.008;
+      : shoulderTopY + (isCapeZone ? 0.014 : 0.008);
 
     let thetaStart = -Math.PI * 0.5;
     let thetaEnd = Math.PI * 0.5;
-    if (zone === 'jacket-front-left') {
+    if (isHalfFrontLeft) {
       thetaStart = 0;
       thetaEnd = Math.PI * 0.5;
-    } else if (zone === 'jacket-front-right') {
+    } else if (isHalfFrontRight) {
       thetaStart = -Math.PI * 0.5;
       thetaEnd = 0;
-    } else if (zone === 'bodice-back' || zone === 'jacket-back') {
+    } else if (zone === 'bodice-back' || zone === 'jacket-back' || zone === 'cape-back') {
       thetaStart = Math.PI * 0.5;
       thetaEnd = Math.PI * 1.5;
-    } else if (zone === 'bodice-back-left') {
+    } else if (isHalfBackLeft) {
       thetaStart = Math.PI * 0.5;
       thetaEnd = Math.PI;
-    } else if (zone === 'bodice-back-right') {
+    } else if (isHalfBackRight) {
       thetaStart = Math.PI;
       thetaEnd = Math.PI * 1.5;
     }
 
-    // Smooth bust-apex chord clearance (+8.5mm) on front bodices so frame-0 paused cloth clears curved bust skin cleanly
-    const estY = Math.max(ankleY + 0.04, yTop - yDropM);
-    let bustLiftM = 0;
+    // Isometric upper-chest preservation: NEVER stretch narrow armhole/lapel cutout rows across the full [-π/2..+π/2] arc!
+    // Reference the true full-chest span at armpit depth so cutouts stay authentically carved with minimal initial strain.
+    const armholeDropM = isCapeZone ? 0.18 : 0.20;
+    let uTorso = uRow;
+    let torsoWidthForEaseM = rowWidthM;
+    if (yDropM < armholeDropM) {
+      const armholeRefYCm = Math.min(bounds.maxY - 1, bounds.minY + armholeDropM * 100);
+      const armSpan = computeRowSpanAtY(contourPoly, armholeRefYCm, bounds);
+      const armRefW = Math.max(12, armSpan.maxX - armSpan.minX);
+      const uFullChest = isHalfFrontLeft
+        ? Math.max(0, Math.min(1, (localX - bounds.minX) / Math.max(12, armSpan.maxX - bounds.minX)))
+        : isHalfFrontRight
+          ? Math.max(0, Math.min(1, (localX - armSpan.minX) / Math.max(12, bounds.maxX - armSpan.minX)))
+          : Math.max(0, Math.min(1, (localX - armSpan.minX) / armRefW));
+      const cutBlend = Math.max(0, Math.min(1, 1 - yDropM / armholeDropM));
+      const sCut = cutBlend * cutBlend * (3 - 2 * cutBlend);
+      uTorso = uRow + (uFullChest - uRow) * sCut;
+      torsoWidthForEaseM = (armRefW / 100) * sCut + rowWidthM * (1 - sCut);
+    }
+
+    const estY = Math.max(0.04, yTop - yDropM);
+    let bustLiftM = isCapeZone ? 0.022 : 0;
     if (!isBack && estY > bustY - 0.11 && estY < bustY + 0.11) {
       const bustDist = (estY - bustY) / 0.075;
-      bustLiftM = Math.exp(-bustDist * bustDist) * 0.0085;
+      bustLiftM += Math.exp(-bustDist * bustDist) * 0.0085;
     }
-    const pTorso = wrapSectorRowAroundTorso(yTop, thetaStart, thetaEnd, true, bustLiftM);
+    const pTorso = wrapSectorRowAroundTorso(
+      yTop,
+      thetaStart,
+      thetaEnd,
+      true,
+      bustLiftM,
+      uTorso,
+      torsoWidthForEaseM
+    );
 
-    // Above armpit (~21cm from top): smoothly lift & align onto the real anatomical shoulder bridge
+    // Above armpit (~20cm from top): smoothly seat onto the real anatomical shoulder bridge
     // so Front & Back shoulder seams meet flush right above the clavicle and armholes clear the deltoids!
-    const armholeDropM = 0.21;
     if (yDropM < armholeDropM) {
       const yokeT = Math.max(0, Math.min(1, 1 - yDropM / armholeDropM));
       const sYoke = yokeT * yokeT * (3 - 2 * yokeT);
@@ -828,28 +890,55 @@ function map2DPointToAvatar3D(
             ? torsoCenter.cx
             : 0;
 
-      // Exact anatomical lateral X: Front (+1), Back (-1) so Front 2D-Right (+X) meets Back 2D-Left (+X)!
-      const xSign = isBack ? -1 : 1;
-      const pieceHalfWidthM = Math.max(0.14, bounds.width / 200);
+      // Exact anatomical lateral offset from torso center-front/center-back centerline:
+      // Handles BOTH full-width front/back panels AND half-width blazer/cape fronts with ZERO center overlap!
       const avatarShoulderHalfX =
         leftArm && rightArm
           ? Math.max(0.155, Math.abs(leftArm.a[0] - rightArm.a[0]) * 0.5 + 0.012)
           : Math.max(0.165, (measurements.bust || 90) / 560);
-      const xScale = Math.min(1.12, Math.max(0.86, avatarShoulderHalfX / pieceHalfWidthM));
-      const bridgeX = shoulderCx + xSign * xOffsetFromCenterM * xScale;
+
+      let signedCenterOffsetM: number;
+      let refHalfSpanM: number;
+      if (isHalfFrontLeft) {
+        // CF is at bounds.minX -> maps strictly to avatar Left (+X: [0 .. +shoulderHalfX])
+        signedCenterOffsetM = Math.max(0, (localX - bounds.minX) / 100);
+        refHalfSpanM = Math.max(0.15, bounds.width / 100);
+      } else if (isHalfFrontRight) {
+        // CF is at bounds.maxX -> maps strictly to avatar Right (-X: [-shoulderHalfX .. 0])
+        signedCenterOffsetM = -Math.max(0, (bounds.maxX - localX) / 100);
+        refHalfSpanM = Math.max(0.15, bounds.width / 100);
+      } else if (isHalfBackLeft) {
+        // CB is at bounds.maxX -> maps strictly to avatar Left (+X: [0 .. +shoulderHalfX])
+        signedCenterOffsetM = Math.max(0, (bounds.maxX - localX) / 100);
+        refHalfSpanM = Math.max(0.15, bounds.width / 100);
+      } else if (isHalfBackRight) {
+        // CB is at bounds.minX -> maps strictly to avatar Right (-X: [-shoulderHalfX .. 0])
+        signedCenterOffsetM = -Math.max(0, (localX - bounds.minX) / 100);
+        refHalfSpanM = Math.max(0.15, bounds.width / 100);
+      } else {
+        const xSign = isBack ? -1 : 1;
+        signedCenterOffsetM = xSign * xOffsetFromCenterM;
+        refHalfSpanM = Math.max(0.15, bounds.width / 200);
+      }
+
+      const xScale = isCapeZone
+        ? Math.min(1.15, Math.max(0.88, (avatarShoulderHalfX + 0.02) / Math.max(0.18, refHalfSpanM)))
+        : Math.min(1.06, Math.max(0.86, avatarShoulderHalfX / Math.max(0.16, refHalfSpanM)));
+      // For half-front lapel panels with a small CF opening gap (e.g. blazer 2.4cm lapel), keep neck corners aligned with JK-B!
+      const halfLapelShiftM = isHalfPanel && !isBack ? (isHalfFrontLeft ? 0.012 : -0.012) : 0;
+      const bridgeX = shoulderCx + signedCenterOffsetM * xScale + halfLapelShiftM;
 
       // Front/back depth tapers smoothly to meet across the ENTIRE sloped shoulder seam (neck -> outer armhole tip!)
-      // Outside the neckline opening (|x| >= 4.8cm), track exact local shoulder contour Y so sloped outer shoulder tips meet flush!
       const zSign = isBack ? -1 : 1;
       const chestSurfaceSample = sampleTorsoSurface(
         profile,
         measurements,
         Math.min(collarY - 0.02, pTorso.y),
         isBack ? Math.PI : 0,
-        baseSkinEaseM + 0.009
+        baseSkinEaseM + 0.009 + (isCapeZone ? 0.014 : 0)
       );
       const chestHalfDepth = Math.max(0.068, Math.abs(chestSurfaceSample.z - shoulderCz));
-      const absOffX = Math.abs(xOffsetFromCenterM);
+      const absOffX = Math.abs(signedCenterOffsetM);
       const strapRaw = Math.max(0, Math.min(1, (absOffX - 0.048) / 0.024));
       const strapBlend = strapRaw * strapRaw * (3 - 2 * strapRaw);
       const colTopYCm = computeColumnTopYAtX(contourPoly, localX, bounds);
@@ -858,12 +947,10 @@ function map2DPointToAvatar3D(
       const shoulderZT = Math.max(0, Math.min(1, 1 - dropBelowShoulderM / 0.165));
       const sShoulderZ = shoulderZT * shoulderZT * (3 - 2 * shoulderZT);
 
-      // Convex cosine shoulder profile prevents front/back triangles from cutting chords through the clavicle dome
       const convexArchZ = Math.pow(Math.max(0, 1 - sShoulderZ), 0.72);
       const bridgeZOffset = 0.0018 + convexArchZ * (chestHalfDepth - 0.0018) + explodeRadialM;
       const bridgeZ = shoulderCz + zSign * bridgeZOffset;
 
-      // Flush anatomical trapezius arch: hugs the real shoulder surface without lifting into winged shoulder pads
       const clavicleDomeLift = Math.sin(yokeT * Math.PI * 0.5) * 0.005;
       const bridgeY = pTorso.y + sYoke * 0.006 + clavicleDomeLift;
 
@@ -871,7 +958,6 @@ function map2DPointToAvatar3D(
       let y = pTorso.y + (bridgeY - pTorso.y) * sYoke;
       let z = pTorso.z + (bridgeZ - pTorso.z) * sShoulderZ;
 
-      // Guarantee upper chest/back points stay cleanly outside the real torso skin profile without splitting shoulder seams
       if (profile && sShoulderZ < 0.88) {
         const thetaHere = Math.atan2(x - shoulderCx, z - shoulderCz);
         const skinAtY = sampleAvatarBodyProfile(profile, Math.min(collarY - 0.01, y), thetaHere);
@@ -1067,14 +1153,16 @@ function map2DPointToAvatar3D(
     let y = arm.cy + oy * r;
     let z = arm.cz + oz * r;
 
-    // Smoothly seat the sleeve cap right onto the bodice armhole ring (rounded deltoid dome with zero pointy ears!)
+    // Smoothly seat the sleeve cap right onto the bodice armhole ring (aligned with bodice shoulder tip + underarm!)
     if (capBlend < 1) {
       const capWeight = (1 - capBlend) * (1 - capBlend);
-      const shoulderTopY = Math.max(collarY - 0.008, p0y + radShoulder * 0.85) + layerEaseM * 0.6;
-      const apexLift = Math.max(0, cosP) * (shoulderTopY - y);
-      y += apexLift * capWeight * 0.72;
-      // Draw cap apex medially over the deltoid crown right onto the bodice shoulder tip!
-      x -= outwardSign * (0.016 + Math.max(0, cosP) * 0.022) * capWeight;
+      const shoulderTopY = Math.max(collarY - 0.008, p0y + radShoulder * 0.85) + layerEaseM * 0.35;
+      const underarmTargetY = shoulderTopY - 0.19;
+      const targetCapY = underarmTargetY + (shoulderTopY - underarmTargetY) * (0.5 + 0.5 * cosP);
+      y += (targetCapY - y) * capWeight * 0.86;
+      // Align sleeve cap X plane with the bodice armhole edge (shoulder tip at top, side chest at underarm)
+      const sideChestX = outwardSign * (Math.abs(p0x) + (cosP < 0 ? -0.008 : -0.018));
+      x += (sideChestX - x) * capWeight * 0.85;
     }
 
     return {
@@ -1109,8 +1197,9 @@ function map2DPointToAvatar3D(
       x: ax0 + sinP * r,
       y,
       z: az0 + cosP * r,
-      outX: sinP,
-      outZ: cosP,
+      // Length 0.5 sentinel marks bifurcated leg/ankle tube in AvatarSurfaceBVH (same-side collision, NO skirt cross-leg raycast!)
+      outX: sinP * 0.5,
+      outZ: cosP * 0.5,
       normalX: sinP,
       normalY: 0,
       normalZ: cosP
@@ -1131,7 +1220,8 @@ function map2DPointToAvatar3D(
     const topX = thigh ? thigh.a[0] : isLeft ? 0.088 : -0.088;
     const botX = shin ? shin.b[0] : thigh ? thigh.b[0] : isLeft ? 0.075 : -0.075;
     const legTopY = waistY - 0.025;
-    const y = Math.max(ankleY + 0.06, legTopY - yDropM);
+    // Preserve full 2D trouser leg length down to ankle/floor without flat-clamping rows into zero-length edges!
+    const y = Math.max(0.03, legTopY - yDropM);
     const legT = Math.max(0, Math.min(1, (hipY - y) / Math.max(0.25, hipY - ankleY)));
     const legCx = topX + (botX - topX) * legT;
     const topZ = thigh ? thigh.a[2] : 0;
@@ -1139,7 +1229,7 @@ function map2DPointToAvatar3D(
     const legCz = topZ + (botZ - topZ) * legT;
     const radTop = thigh ? thigh.radiusA : 0.084;
     const radBot = shin ? shin.radiusB : thigh ? thigh.radiusB : 0.052;
-    const legR = Math.max(radTop + (radBot - radTop) * legT + 0.015, rowWidthM / Math.PI) + explodeRadialM;
+    const legR = Math.max(radTop + (radBot - radTop) * legT + 0.012, rowWidthM / Math.PI) + explodeRadialM;
 
     // Exact non-crossed leg angles matching TR-FR / TR-FL / TR-BL / TR-BR sewing lines:
     // Front legs: uRow 0..1 -> -π/2 .. +π/2 (FR: Outseam -X -> Inseam +X; FL: Inseam -X -> Outseam +X)
@@ -1149,8 +1239,12 @@ function map2DPointToAvatar3D(
       : Math.PI * 0.5 + uRow * Math.PI;
     const sinP = Math.sin(legPhi);
     const cosP = Math.cos(legPhi);
+    // Keep each trouser leg's medial inseam strictly inside its own half-space (never overlapping the opposite thigh's BVH!)
+    const isMedialDir = isLeft ? sinP < 0 : sinP > 0;
+    const maxMedialRx = Math.max(0.032, Math.abs(legCx) - 0.008);
+    const rxEff = isMedialDir ? Math.min(legR, maxMedialRx) : legR;
     const legPt: BodySurfacePoint = {
-      x: legCx + sinP * legR,
+      x: legCx + sinP * rxEff,
       y,
       z: legCz + cosP * legR,
       outX: sinP,
@@ -1173,24 +1267,47 @@ function map2DPointToAvatar3D(
     const pelvisTheta = pelvisStart + uRow * (Math.PI * 0.5);
     const pelvisPt = sampleTorsoSurface(profile, measurements, y, pelvisTheta, baseSkinEaseM + 0.008);
 
-    const crotchBlendLow = hipY - 0.14;
-    const crotchBlendHigh = hipY - 0.02;
-    if (y >= crotchBlendHigh) return pelvisPt;
-    if (y <= crotchBlendLow) return legPt;
-    const rawT = (y - crotchBlendLow) / Math.max(1e-4, crotchBlendHigh - crotchBlendLow);
-    const sT = rawT * rawT * (3 - 2 * rawT);
-    const nx = legPt.normalX + (pelvisPt.normalX - legPt.normalX) * sT;
-    const nz = legPt.normalZ + (pelvisPt.normalZ - legPt.normalZ) * sT;
-    const nLen = Math.max(1e-5, Math.hypot(nx, nz));
+    const crotchBlendLow = hipY - 0.13;
+    const crotchBlendHigh = hipY - 0.01;
+    let outX = legPt.x;
+    let outZ = legPt.z;
+    let outNx = legPt.normalX;
+    let outNz = legPt.normalZ;
+    if (y >= crotchBlendHigh) {
+      outX = pelvisPt.x;
+      outZ = pelvisPt.z;
+      outNx = pelvisPt.normalX;
+      outNz = pelvisPt.normalZ;
+    } else if (y > crotchBlendLow) {
+      const rawT = (y - crotchBlendLow) / Math.max(1e-4, crotchBlendHigh - crotchBlendLow);
+      const sT = rawT * rawT * (3 - 2 * rawT);
+      outX = legPt.x + (pelvisPt.x - legPt.x) * sT;
+      outZ = legPt.z + (pelvisPt.z - legPt.z) * sT;
+      outNx = legPt.normalX + (pelvisPt.normalX - legPt.normalX) * sT;
+      outNz = legPt.normalZ + (pelvisPt.normalZ - legPt.normalZ) * sT;
+
+      // Smoothly bring the front & back crotch apex points together at the perineal inseam (z -> legCz)
+      // so TR-FR/TR-BR and TR-FL/TR-BL crotch seams start cleanly aligned instead of 8cm apart!
+      const isInseamEdge =
+        zone === 'leg-front-right' || zone === 'leg-back-left' ? uRow : 1 - uRow;
+      const crotchProximityY = Math.max(0, 1 - Math.abs(y - (hipY - 0.085)) / 0.075);
+      const crotchPull = Math.pow(Math.max(0, isInseamEdge), 2.2) * crotchProximityY * 0.72;
+      if (crotchPull > 1e-4) {
+        outX += (legCx * 0.12 - outX) * crotchPull;
+        outZ += (legCz - outZ) * crotchPull;
+      }
+    }
+    const nLen = Math.max(1e-5, Math.hypot(outNx, outNz));
     return {
-      x: legPt.x + (pelvisPt.x - legPt.x) * sT,
+      x: outX,
       y,
-      z: legPt.z + (pelvisPt.z - legPt.z) * sT,
-      outX: nx / nLen,
-      outZ: nz / nLen,
-      normalX: nx / nLen,
+      z: outZ,
+      // Length 0.5 sentinel marks bifurcated trouser leg tube in AvatarSurfaceBVH (same-side collision, NO skirt cross-leg raycast!)
+      outX: (outNx / nLen) * 0.5,
+      outZ: (outNz / nLen) * 0.5,
+      normalX: outNx / nLen,
       normalY: 0,
-      normalZ: nz / nLen
+      normalZ: outNz / nLen
     };
   }
 
@@ -1267,7 +1384,7 @@ export function compilePattern2DDocumentTo3DMesh(
   const matchedSubSegSteps = new Map<string, number>();
   const subSegKey = (pieceId: string, edgeIndex: number, t0: number, t1: number) =>
     `${pieceId}:${edgeIndex}:${Math.round(Math.min(t0, t1) * 1000)}:${Math.round(Math.max(t0, t1) * 1000)}`;
-  const seamSpacingCm = hCm * 0.68;
+  const seamSpacingCm = hCm * 0.86;
 
   for (const seam of doc.sewingLines) {
     const pA = pieceById.get(seam.a.pieceId);
@@ -1277,9 +1394,9 @@ export function compilePattern2DDocumentTo3DMesh(
     const lenB = computeEdgeArcLengthCm(pB, seam.b.edgeIndex, seam.b.tStart, seam.b.tEnd, 14);
     const maxLen = Math.max(lenA, lenB);
     const isCurved = Boolean(pA.edgeCurves[seam.a.edgeIndex] || pB.edgeCurves[seam.b.edgeIndex]);
-    const spacing = isCurved ? hCm * 0.58 : seamSpacingCm;
-    const minSteps = maxLen >= 8 ? 5 : maxLen >= 3.5 ? 3 : 2;
-    const targetSteps = Math.max(minSteps, Math.min(44, Math.ceil(maxLen / Math.max(0.85, spacing))));
+    const spacing = isCurved ? hCm * 0.78 : seamSpacingCm;
+    const minSteps = maxLen >= 8 ? 4 : maxLen >= 3.5 ? 3 : 2;
+    const targetSteps = Math.max(minSteps, Math.min(40, Math.ceil(maxLen / Math.max(0.95, spacing))));
     const keyA = subSegKey(seam.a.pieceId, seam.a.edgeIndex, seam.a.tStart, seam.a.tEnd);
     const keyB = subSegKey(seam.b.pieceId, seam.b.edgeIndex, seam.b.tStart, seam.b.tEnd);
     const shared = Math.max(
@@ -1291,15 +1408,15 @@ export function compilePattern2DDocumentTo3DMesh(
     matchedSubSegSteps.set(keyB, shared);
   }
 
-  // Real-world anthropometric waistband sizing against the live scanned AvatarBodyProfile:
-  // If a skirt/trouser waistband drafted from nominal measurements is wider than the live avatar's
-  // actual scanned waist, compute a true tailored-fit scale (strictly < hip circumference) so closed
-  // waistbands stay up naturally through hoop tension + Coulomb static friction (ZERO fake pins!).
+  // Measurement-faithful anthropometric waistband calibration:
+  // ONLY adapt an auto-drafted default waistband to a slimmer scanned GLB avatar waist when the drafted
+  // 2D waistband matches the nominal default `measurements.waist` (within ±4cm). If the user explicitly
+  // changed Fit Ease (tight/loose) or edited the 2D pattern width, liveWaistTailorScale stays strictly 1.0
+  // so 3D physics genuinely obeys the 2D fashion pattern's exact centimeter measurements!
   let liveWaistTailorScale = 1.0;
   if (profile && profile.waistRadiusM > 0.04 && profile.hipRadiusM > profile.waistRadiusM) {
     const avatarWaistCircCm = 2 * Math.PI * profile.waistRadiusM * 100;
     const avatarHipCircCm = 2 * Math.PI * profile.hipRadiusM * 100;
-    // Measure drafted waistband/waist-opening perimeter from the document's waistband or top waist pieces
     let draftedWaistCircCm = 0;
     const wbPieces = doc.pieces.filter(
       p => p.arrangementZone === 'waistband-front' || p.arrangementZone === 'waistband-back'
@@ -1322,11 +1439,12 @@ export function compilePattern2DDocumentTo3DMesh(
         }
       }
     }
-    if (draftedWaistCircCm > 25) {
-      // Real-world elastic waistband rest length (~90% of natural waist, <= 78% of hip) so stretched elastic hugs skin tightly!
-      const maxAllowedWaistCm = Math.min(avatarWaistCircCm * 0.90, avatarHipCircCm * 0.78);
+    const nominalDefaultWaistCm = (measurements.waist || 72) * 0.96;
+    const isNominalAutoDraftedWaist = Math.abs(draftedWaistCircCm - nominalDefaultWaistCm) <= 4.0;
+    if (draftedWaistCircCm > 25 && isNominalAutoDraftedWaist) {
+      const maxAllowedWaistCm = Math.min(avatarWaistCircCm * 0.92, avatarHipCircCm * 0.80);
       if (draftedWaistCircCm > maxAllowedWaistCm) {
-        liveWaistTailorScale = Math.max(0.68, Math.min(1.0, maxAllowedWaistCm / draftedWaistCircCm));
+        liveWaistTailorScale = Math.max(0.72, Math.min(1.0, maxAllowedWaistCm / draftedWaistCircCm));
       }
     }
   }
@@ -1355,8 +1473,6 @@ export function compilePattern2DDocumentTo3DMesh(
     readonly contactGrip: number;
   }
   const candidateHoopSegs: CandidateHoopSeg[] = [];
-  // Track interior vertices of dedicated waistband panels per layer so closed waistbands squeeze uniformly (zero fake pins!)
-  const waistbandInteriorVertsByLayer = new Map<number, number[]>();
 
   // Map `pieceId:edgeIndex` -> ordered boundary vertices along that edge
   const edgeBoundaryMap = new Map<string, PieceBoundaryRecord[]>();
@@ -1389,13 +1505,13 @@ export function compilePattern2DDocumentTo3DMesh(
         const segLen = computeEdgeArcLengthCm(piece, e, t0, t1, 12);
         const matched = matchedSubSegSteps.get(subSegKey(piece.id, e, t0, t1));
         const edgeH = piece.edgeCurves[e]
-          ? hCm * 0.58
+          ? hCm * 0.78
           : isSewnEdge
             ? seamSpacingCm
-            : hCm * 0.88;
+            : hCm * 0.90;
         const fallbackSteps = Math.max(
           piece.edgeCurves[e] ? 4 : isSewnEdge && segLen >= 4 ? 3 : 1,
-          Math.min(44, Math.ceil(segLen / Math.max(0.85, edgeH)))
+          Math.min(40, Math.ceil(segLen / Math.max(0.95, edgeH)))
         );
         const steps = matched !== undefined ? matched : fallbackSteps;
 
@@ -1437,11 +1553,11 @@ export function compilePattern2DDocumentTo3DMesh(
     const boundaryCount = localPts.length;
     const discreteContour = localPts.slice(0, boundaryCount);
 
-    // 2a. Seed an inward seam-allowance offset ring just inside sewn & curved boundaries
-    //     so triangles immediately adjacent to seams, shoulders, armholes, and waistbands are crisp & uniform!
-    const seamBandOffsetCm = Math.min(hCm * 0.68, Math.max(1.05, Math.min(bounds.width, bounds.height) * 0.28));
-    const seamMinBoundarySq = (seamBandOffsetCm * 0.56) * (seamBandOffsetCm * 0.56);
-    const seamMinInteriorSq = (seamBandOffsetCm * 0.78) * (seamBandOffsetCm * 0.78);
+    // 2a. Seed a uniform inward seam-allowance offset ring matched to interior triangle spacing
+    //     so shoulders, armholes, necklines, and seams have clean isotropic triangles with ZERO slivers!
+    const seamBandOffsetCm = Math.min(hCm * 0.78, Math.max(1.15, Math.min(bounds.width, bounds.height) * 0.30));
+    const seamMinBoundarySq = (seamBandOffsetCm * 0.62) * (seamBandOffsetCm * 0.62);
+    const seamMinInteriorSq = (seamBandOffsetCm * 0.82) * (seamBandOffsetCm * 0.82);
 
     // Compute contour signed orientation (+1 CW in +Y down -> inward normal is (-dy, +dx))
     let signedArea2 = 0;
@@ -1528,7 +1644,7 @@ export function compilePattern2DDocumentTo3DMesh(
     // 3. Constrained-quality Bowyer-Watson Delaunay Triangulation + 3-pass Laplacian interior relaxation!
     //    Produces smooth, uniform, isotropic equilateral triangles with refined seam-side bands!
     const rawTris = triangulatePolygonDelaunay2D(localPts, discreteContour);
-    const localTris = relaxInteriorVertices2D(localPts, boundaryCount, discreteContour, rawTris, 3);
+    const localTris = relaxInteriorVertices2D(localPts, boundaryCount, discreteContour, rawTris, 4);
     const localVCount = localPts.length;
 
     // 4. Wrap 2D piece onto Avatar 3D surface + emit exact 2D planar rest positions & UVs
@@ -1546,12 +1662,21 @@ export function compilePattern2DDocumentTo3DMesh(
       piece.arrangementZone === 'cuff-right' ||
       piece.arrangementZone === 'ankle-left' ||
       piece.arrangementZone === 'ankle-right';
-    // Scale 2D planar FEM rest width on dedicated elastic band panels so NeDO Triangle FEM contracts WITH elastic hoops
-    // instead of fighting them outward! (Unsewn open bands still have zero hoops and fall freely under gravity.)
+    // Derive elastic band FEM rest scaling strictly from the piece's own configured edgeFinishes
+    // so disabling elastic or altering elasticRatioPct faithfully respects the 2D pattern's exact width!
+    let activeBandElasticRatio = 1.0;
+    if (isDedicatedBandPanel && piece.edgeFinishes) {
+      for (const fin of Object.values(piece.edgeFinishes)) {
+        if (fin && fin.elasticEnabled && fin.elasticStrength > 0) {
+          const r = Math.max(0.55, Math.min(1.0, fin.elasticRatioPct / 100));
+          if (r < activeBandElasticRatio) activeBandElasticRatio = r;
+        }
+      }
+    }
     const bandPlanarScaleX = isWaistbandPanel
-      ? liveWaistTailorScale * 0.86
+      ? liveWaistTailorScale * activeBandElasticRatio
       : isDedicatedBandPanel
-        ? 0.88
+        ? activeBandElasticRatio
         : 1.0;
     const pieceMidXCm = bounds.minX + bounds.width * 0.5;
 
@@ -1582,15 +1707,6 @@ export function compilePattern2DDocumentTo3DMesh(
       allBaseInvMass.push(1.0);
       allTetherTop.push(-1);
       allLayerOffset.push(piece.layerIndex * 0.012);
-
-      if (isWaistbandPanel && i >= boundaryCount) {
-        let arr = waistbandInteriorVertsByLayer.get(piece.layerIndex);
-        if (!arr) {
-          arr = [];
-          waistbandInteriorVertsByLayer.set(piece.layerIndex, arr);
-        }
-        arr.push(globalVertOffset + i);
-      }
     }
 
     // Build quick lookup from local boundary segment (a -> b) to piece edgeIndex for Edge Finishes
@@ -1798,8 +1914,8 @@ export function compilePattern2DDocumentTo3DMesh(
         }
       } else {
         // Interfaced horizontal weft & upright warp inside band panels reinforces hoop & upright stability (zero fake pins!)
-        if (isDedicatedBandPiece && absDx > absDy * 0.7) {
-          restLen = Math.max(1e-4, restLen * (isWaistbandPiece ? liveWaistTailorScale * 0.88 : 0.9));
+        if (isDedicatedBandPanel && absDx > absDy * 0.7) {
+          restLen = Math.max(1e-4, restLen * bandPlanarScaleX);
           stiffnessScale = Math.max(stiffnessScale, isWaistbandPiece ? 4.4 : 3.4);
           isStayTape = true;
         } else if (isWaistbandPiece && absDy >= absDx * 0.65) {
@@ -2252,7 +2368,7 @@ export function compilePattern2DDocumentTo3DMesh(
           targetPerimeterM = Math.min(perimM, maxHoldPerim);
         }
 
-        // Sort loop vertices by azimuth around centroid so live perimeter sum traces the physical ring accurately
+        // Sort loop vertices by azimuth around centroid so live perimeter sum traces the physical 1-ring accurately
         origArr.sort((va, vb) => {
           const aa = Math.atan2(allPos3D[va * 3] - cx, allPos3D[va * 3 + 2] - cz);
           const ab = Math.atan2(allPos3D[vb * 3] - cx, allPos3D[vb * 3 + 2] - cz);
@@ -2265,37 +2381,6 @@ export function compilePattern2DDocumentTo3DMesh(
           targetPerimeterM: Math.max(0.08, targetPerimeterM),
           stiffness: maxStiff,
           contactGrip: maxGrip
-        });
-      }
-    }
-
-    // If a closed waist hoop survived the strict 2-core test (both waistband side seams sewn closed!),
-    // also bind the waistband's interior vertex ring with identical elastic hoop tension so the full 4.5cm band hugs skin!
-    // If ANY side seam is deleted, no waist hoop survives above -> interior ring is NEVER emitted and panels drop freely.
-    const verifiedClosedWaistHoop = bandHoops.find(h => h.zone === 'waist');
-    if (verifiedClosedWaistHoop && waistbandInteriorVertsByLayer.size > 0) {
-      for (const interiorVerts of waistbandInteriorVertsByLayer.values()) {
-        if (interiorVerts.length < 6) continue;
-        let icx = 0;
-        let icz = 0;
-        for (let i = 0; i < interiorVerts.length; i++) {
-          const vi = interiorVerts[i] * 3;
-          icx += allPos3D[vi];
-          icz += allPos3D[vi + 2];
-        }
-        icx /= interiorVerts.length;
-        icz /= interiorVerts.length;
-        const sortedMid = [...interiorVerts].sort((va, vb) => {
-          const aa = Math.atan2(allPos3D[va * 3] - icx, allPos3D[va * 3 + 2] - icz);
-          const ab = Math.atan2(allPos3D[vb * 3] - icx, allPos3D[vb * 3 + 2] - icz);
-          return aa - ab;
-        });
-        bandHoops.push({
-          zone: 'waist',
-          vertexIndices: new Int32Array(sortedMid) as Int32Array<ArrayBuffer>,
-          targetPerimeterM: verifiedClosedWaistHoop.targetPerimeterM,
-          stiffness: verifiedClosedWaistHoop.stiffness,
-          contactGrip: verifiedClosedWaistHoop.contactGrip
         });
       }
     }

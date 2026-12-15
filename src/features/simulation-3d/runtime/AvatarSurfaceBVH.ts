@@ -1283,7 +1283,7 @@ export class AvatarSurfaceBVH {
       const localHitX = (hit.point.x - this.bodyCenterX) * cosYaw - (hit.point.z - this.bodyCenterZ) * sinYaw;
 
       // Bifurcated trouser legs & sleeves MUST NEVER collide with skin triangles on the opposite side!
-      if ((isLegTube || isSleeveVert) && Math.abs(localVx) > 0.012 && localVx * localHitX < -0.0002) {
+      if ((isLegTube || isSleeveVert) && Math.abs(localVx) > 0.006 && localVx * localHitX < -0.00005) {
         continue;
       }
 
@@ -1659,7 +1659,7 @@ export class AvatarSurfaceBVH {
       const localHitX = (hit.point.x - this.bodyCenterX) * cosYaw - (hit.point.z - this.bodyCenterZ) * sinYaw;
 
       // Bifurcated pant legs MUST NEVER project onto the opposite avatar leg!
-      if (isLegTube && Math.abs(localVx) > 0.012 && localVx * localHitX < -0.0002) {
+      if (isLegTube && Math.abs(localVx) > 0.006 && localVx * localHitX < -0.00005) {
         return;
       }
 
@@ -1786,7 +1786,7 @@ export class AvatarSurfaceBVH {
       const localMx = (mx - this.bodyCenterX) * cosYaw - (mz - this.bodyCenterZ) * sinYaw;
       const localHitX = (hit.point.x - this.bodyCenterX) * cosYaw - (hit.point.z - this.bodyCenterZ) * sinYaw;
 
-      if (isLegTubeTri && Math.abs(localMx) > 0.012 && localMx * localHitX < -0.0002) {
+      if (isLegTubeTri && Math.abs(localMx) > 0.006 && localMx * localHitX < -0.00005) {
         return;
       }
 

@@ -1559,6 +1559,149 @@ test('Elastic waistband hugs curved rigged-avatar BVH waist skin tightly (zero f
   );
 });
 
+test('All 15 garment archetypes compile cleanly with zero degenerate edges, bounded strain, and anatomical silhouette placement', () => {
+  const archetypes = [
+    'tailored-pants',
+    'joggers',
+    'crew-tshirt',
+    'sweatshirt',
+    'tailored-suit',
+    'midi-skirt',
+    'pencil-skirt',
+    'knife-pleat',
+    'atelier-dress',
+    'cropped-top',
+    'corset-peplum',
+    'draped-tunic',
+    'couture-cape',
+    'wrap-gown',
+    'ballgown'
+  ] as const;
+
+  const wool = getSimulationFabricById('wool-crepe') ?? ENHANCED_PRESET_FABRICS[0];
+
+  for (const arch of archetypes) {
+    const construction = { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: arch };
+    const doc = buildTailored2DPatternDocument(arch, SAMPLE_MEASUREMENTS, construction);
+    const compiled = compilePattern2DDocumentTo3DMesh(doc, null, SAMPLE_MEASUREMENTS, 20, false);
+
+    // 1. Every structural edge must have non-degenerate 3D length (> 0.1mm)
+    let zeroEdges = 0;
+    for (const sp of compiled.springs) {
+      const a3 = sp.a * 3;
+      const b3 = sp.b * 3;
+      const dist = Math.hypot(
+        compiled.positions[b3] - compiled.positions[a3],
+        compiled.positions[b3 + 1] - compiled.positions[a3 + 1],
+        compiled.positions[b3 + 2] - compiled.positions[a3 + 2]
+      );
+      if (dist < 1e-4) zeroEdges++;
+    }
+    assert.equal(zeroEdges, 0, `${arch} must have 0 degenerate zero-length edges`);
+
+    // 1b. Bifurcated trouser legs & jogger cuffs must encode the 0.5 leg-tube sentinel so BVH enforces same-side collision
+    if (arch === 'tailored-pants' || arch === 'joggers') {
+      let legTubeTaggedVerts = 0;
+      for (let vi = 0; vi < compiled.restOutDirs.length; vi += 2) {
+        const lenSq =
+          compiled.restOutDirs[vi] * compiled.restOutDirs[vi] +
+          compiled.restOutDirs[vi + 1] * compiled.restOutDirs[vi + 1];
+        if (lenSq >= 0.04 && lenSq < 0.55) legTubeTaggedVerts++;
+      }
+      assert.ok(
+        legTubeTaggedVerts > compiled.vertexCount * 0.5,
+        `${arch} leg & ankle vertices must carry the 0.5 bifurcated leg-tube sentinel in restOutDirs (got ${legTubeTaggedVerts}/${compiled.vertexCount})`
+      );
+    }
+
+    // 2. Simulate 60 frames with ZERO world pins and verify clean finite positions & realistic strain
+    const kernel = new ClothSimKernel();
+    let frame = kernel.initialize(
+      {
+        ...makeBaseSimConfig(doc, false),
+        fabric: wool,
+        particleDistanceMm: 20,
+        construction
+      },
+      []
+    );
+    for (let s = 0; s < 60; s++) {
+      frame = kernel.step(1, 1 / 60) ?? frame;
+    }
+
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < frame.positions.length; i += 3) {
+      const y = frame.positions[i + 1];
+      assert.ok(Number.isFinite(y), `${arch} produced non-finite vertex coordinate`);
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+
+    const strainLimit = arch === 'joggers' ? 105 : 60;
+    assert.ok(
+      frame.metrics.maxStrainPct < strainLimit,
+      `${arch} settled strain should stay below ${strainLimit}%, got ${frame.metrics.maxStrainPct.toFixed(1)}%`
+    );
+
+    if (arch === 'corset-peplum') {
+      assert.ok(minY >= 0.85 && maxY <= 1.36, `Corset must sit strictly bust-to-waist [0.85..1.36], got [${minY.toFixed(2)}..${maxY.toFixed(2)}]`);
+    } else if (arch === 'couture-cape') {
+      assert.ok(maxY >= 1.38 && minY >= 0.45, `Couture Cape must hang cleanly from shoulders without sliding off, got [${minY.toFixed(2)}..${maxY.toFixed(2)}]`);
+    } else if (arch === 'midi-skirt' || arch === 'pencil-skirt' || arch === 'knife-pleat' || arch === 'tailored-pants') {
+      assert.ok(maxY >= 1.00, `${arch} waistband must stay securely at waist (>= 1.00m), got ${maxY.toFixed(2)}m`);
+    }
+  }
+});
+
+test('2D fashion pattern measurements (Tight vs Tailored vs Loose) and fabric stiffness (Denim vs Lycra) govern 3D fit physics', () => {
+  const wool = getSimulationFabricById('wool-crepe') ?? ENHANCED_PRESET_FABRICS[0];
+  const denim = getSimulationFabricById('selvedge-denim') ?? ENHANCED_PRESET_FABRICS[0];
+  const lycra = getSimulationFabricById('power-lycra') ?? ENHANCED_PRESET_FABRICS[0];
+
+  const runFitCase = (fitEaseCm: number, fabric: typeof wool) => {
+    const construction = { ...DEFAULT_GARMENT_CONSTRUCTION, archetype: 'atelier-dress' as const, fitEaseCm };
+    const doc = buildTailored2DPatternDocument('atelier-dress', SAMPLE_MEASUREMENTS, construction);
+    const kernel = new ClothSimKernel();
+    let frame = kernel.initialize(
+      {
+        ...makeBaseSimConfig(doc, false),
+        fabric,
+        particleDistanceMm: 20,
+        construction
+      },
+      []
+    );
+    for (let s = 0; s < 75; s++) {
+      frame = kernel.step(1, 1 / 60) ?? frame;
+    }
+    return frame.metrics;
+  };
+
+  const tightDenim = runFitCase(-6, denim);
+  const tightLycra = runFitCase(-6, lycra);
+  const tailoredWool = runFitCase(0, wool);
+  const looseWool = runFitCase(10, wool);
+
+  assert.ok(
+    tightLycra.avgPressureKpa > tailoredWool.avgPressureKpa &&
+      tailoredWool.avgPressureKpa > looseWool.avgPressureKpa,
+    `Expected monotonic contact pressure Tight > Tailored > Loose, got ${tightLycra.avgPressureKpa} / ${tailoredWool.avgPressureKpa} / ${looseWool.avgPressureKpa}`
+  );
+  assert.ok(
+    looseWool.avgEaseCm > tailoredWool.avgEaseCm && tailoredWool.avgEaseCm > tightLycra.avgEaseCm,
+    `Expected monotonic air-gap ease Loose > Tailored > Tight, got ${looseWool.avgEaseCm} / ${tailoredWool.avgEaseCm} / ${tightLycra.avgEaseCm}`
+  );
+  assert.ok(
+    tightDenim.maxStressKpa > tightLycra.maxStressKpa * 1.4,
+    `Expected rigid Selvedge Denim tensile stress (${tightDenim.maxStressKpa} kPa) to significantly exceed Power Lycra (${tightLycra.maxStressKpa} kPa)`
+  );
+  assert.ok(
+    tightDenim.avgPressureKpa > tightLycra.avgPressureKpa,
+    `Expected rigid Selvedge Denim contact pressure (${tightDenim.avgPressureKpa}) > Power Lycra (${tightLycra.avgPressureKpa})`
+  );
+});
+
 
 
 
