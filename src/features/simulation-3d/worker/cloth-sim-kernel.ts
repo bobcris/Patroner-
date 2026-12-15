@@ -35,6 +35,7 @@ import {
   type ClothSmoothUnfoldStroke,
   type ClothSolverParams,
   type ClothTack,
+  type CompiledFeature3DAnchor,
   type CutoutPunchStroke,
   type DartPinchStroke,
   type ElasticGatherStroke,
@@ -130,6 +131,8 @@ interface SewingPair {
   readonly seamType?: Pattern2DSeamType;
   readonly stayTape?: boolean;
   readonly seamPress?: Pattern2DSeamPress;
+  readonly tAlongSeam?: number;
+  readonly zipperOpenRatio?: number;
 }
 
 const _anchorOut: [number, number, number] = [0, 0, 0];
@@ -480,6 +483,8 @@ export class ClothSimKernel {
   private vertexContactGrip = new Float32Array(0);
   /** Topological closed-loop anatomical band hoops (waist, neck, wrist, ankle) — empty if any seam is broken! */
   private bandHoops: readonly CompiledBandHoop[] = [];
+  /** Compiled 3D hardware anchors (zippers, buttons, snaps, belt loops) riding on cloth vertices */
+  private featureAnchors: readonly CompiledFeature3DAnchor[] = [];
   /** Per-substep live radial hoop squeeze pressure (meters) feeding genuine Coulomb normal load on skin contact */
   private vertexHoopPressure = new Float32Array(0);
   private springs: SpringConstraint[] = [];
@@ -654,6 +659,14 @@ export class ClothSimKernel {
       this.physicsOverride = { ...override };
     }
     this.recomputeSpringCompliances();
+    // Subtle physical settle wake so changing fabric/sliders immediately redistributes drape & folds
+    const nVerts = this.positions.length / 3;
+    for (let i = 0; i < nVerts; i++) {
+      if (this.invMass[i] > 0) {
+        const i3 = i * 3;
+        this.prevPositions[i3 + 1] = this.positions[i3 + 1] + 0.00028;
+      }
+    }
   }
 
   public updateConstruction(construction: GarmentConstructionOverride): void {
@@ -2320,14 +2333,34 @@ export class ClothSimKernel {
     const ov = this.physicsOverride;
     const fProf = resolveCloFabricProfile(this.fabric);
 
+    // Genuine physical fabric areal mass scaling (45g Silk Chiffon -> 0.55x mass, 480g Leather -> 1.65x mass)
+    // Scales invMass and inversely scales compliance so heavy fabrics carry real inertia & gravitational tension
+    // without inadvertently softening their own structural springs or locking out pneumatic/twirl dynamics.
+    const effectiveGsm = Math.max(25, this.fabric.gsm * Math.max(0.25, ov.weightScale));
+    const massScale = Math.max(0.55, Math.min(1.85, Math.pow(effectiveGsm / 220, 0.55)));
+    const nVerts = this.baseInvMass.length;
+    if (nVerts > 0 && this.invMass.length === nVerts && !(this.isSplitPanelTopology && this.sewingActive)) {
+      const invMassScale = 1 / massScale;
+      for (let i = 0; i < nVerts; i++) {
+        this.invMass[i] = this.baseInvMass[i] > 0 ? this.baseInvMass[i] * invMassScale : 0;
+      }
+      for (let p = 0; p < this.pins.length; p++) {
+        const vi = this.pins[p].vertexIndex;
+        if (vi >= 0 && vi < nVerts) {
+          this.invMass[vi] = 0;
+        }
+      }
+    }
+
     const stretchMult = this.solverParams.stretchStiffness;
     const recoveryMult = Math.min(1.5, Math.max(0.35, ov.elasticRecoveryScale ?? 1.0));
-    const warpScale = Math.min(5.5, Math.max(0.16, fProf.stretchWarp * ov.warpStretch * stretchMult * (0.75 + 0.25 * recoveryMult)));
-    const weftScale = Math.min(5.5, Math.max(0.14, fProf.stretchWeft * ov.weftStretch * stretchMult * (0.75 + 0.25 * recoveryMult)));
-    const shearScale = Math.min(4.8, Math.max(0.14, fProf.shearStiffness * ov.shearStiffness));
-    const bendWarpScale = Math.min(5.5, Math.max(0.10, fProf.bendWarp * ov.bendingStiffness * (ov.bendWarpScale ?? 1.0)));
-    const bendWeftScale = Math.min(5.5, Math.max(0.10, fProf.bendWeft * ov.bendingStiffness * (ov.bendWeftScale ?? 1.0)));
-    const shrinkFactor = Math.max(0.86, Math.min(1.10, 1 - (ov.shrinkagePct ?? 0) / 100));
+    const thicknessBendMult = Math.pow(Math.max(0.45, Math.min(2.6, (ov.thicknessMm || 0.6) / 0.6)), 0.65);
+    const warpScale = Math.min(6.0, Math.max(0.12, fProf.stretchWarp * ov.warpStretch * stretchMult * (0.72 + 0.28 * recoveryMult)));
+    const weftScale = Math.min(6.0, Math.max(0.10, fProf.stretchWeft * ov.weftStretch * stretchMult * (0.72 + 0.28 * recoveryMult)));
+    const shearScale = Math.min(5.2, Math.max(0.10, fProf.shearStiffness * ov.shearStiffness));
+    const bendWarpScale = Math.min(5.5, Math.max(0.08, fProf.bendWarp * ov.bendingStiffness * (ov.bendWarpScale ?? 1.0) * thicknessBendMult));
+    const bendWeftScale = Math.min(5.5, Math.max(0.08, fProf.bendWeft * ov.bendingStiffness * (ov.bendWeftScale ?? 1.0) * thicknessBendMult));
+    const shrinkFactor = Math.max(0.84, Math.min(1.12, 1 - (ov.shrinkagePct ?? 0) / 100));
 
     const archetype = this.resolveArchetype(this.config!);
     const pleatStiffMult =
@@ -2338,40 +2371,42 @@ export class ClothSimKernel {
           : 1.0;
     const strengthenMult = this.strengthenActive ? 4.5 : 1.0;
 
-    const warpPow = Math.pow(warpScale, 2.2);
-    const weftPow = Math.pow(weftScale, 2.2);
-    const shearPow = Math.pow(shearScale, 2.0);
-    const bendWarpPow = Math.pow(bendWarpScale, 2.35);
-    const bendWeftPow = Math.pow(bendWeftScale, 2.35);
+    // Steeper exponential stiffness response so dialing sliders from 0.25x..2.5x creates unmistakable physical behavior
+    // while keeping strict XPBD stability floors on stiff Denim/Leather bending & dihedral constraints.
+    const warpPow = Math.pow(warpScale, 2.25) * massScale;
+    const weftPow = Math.pow(weftScale, 2.25) * massScale;
+    const shearPow = Math.pow(shearScale, 2.0) * massScale;
+    const bendWarpPow = Math.pow(bendWarpScale, 1.95) * massScale;
+    const bendWeftPow = Math.pow(bendWeftScale, 1.95) * massScale;
 
     for (let i = 0; i < this.springs.length; i++) {
       const sp = this.springs[i];
       const localStiff = sp.stiffnessScale ?? 1.0;
       if (sp.kind === 'warp') {
-        sp.compliance = 0.0000032 / (warpPow * strengthenMult * localStiff);
+        sp.compliance = Math.max(0.0000035, 0.0000060 / (warpPow * strengthenMult * localStiff));
         sp.restLength = sp.baseRestLength * shrinkFactor;
       } else if (sp.kind === 'weft') {
-        sp.compliance = 0.0000042 / (weftPow * strengthenMult * localStiff);
+        sp.compliance = Math.max(0.0000045, 0.0000080 / (weftPow * strengthenMult * localStiff));
         sp.restLength = sp.baseRestLength * shrinkFactor;
       } else if (sp.kind === 'seam') {
-        sp.compliance = 0.0000024 / (Math.max(0.75, warpPow) * strengthenMult * localStiff);
-        sp.restLength = sp.baseRestLength * shrinkFactor * Math.max(0.72, Math.min(1.18, ov.seamTension));
+        sp.compliance = Math.max(0.0000025, 0.0000045 / (Math.max(0.55, warpPow) * strengthenMult * localStiff));
+        sp.restLength = sp.baseRestLength * shrinkFactor * Math.max(0.70, Math.min(1.22, ov.seamTension));
       } else if (sp.kind === 'shear') {
-        sp.compliance = 0.000095 / (shearPow * strengthenMult * localStiff);
+        sp.compliance = Math.max(0.00008, 0.00026 / (shearPow * strengthenMult * localStiff));
         sp.restLength = sp.baseRestLength * shrinkFactor;
       } else if (sp.kind === 'bend-warp') {
-        sp.compliance = 0.000075 / (bendWarpPow * strengthenMult * pleatStiffMult * localStiff);
+        sp.compliance = Math.max(0.00022, 0.00055 / (bendWarpPow * strengthenMult * pleatStiffMult * localStiff));
       } else {
-        sp.compliance = 0.000088 / (bendWeftPow * strengthenMult * pleatStiffMult * localStiff);
+        sp.compliance = Math.max(0.00025, 0.00062 / (bendWeftPow * strengthenMult * pleatStiffMult * localStiff));
       }
     }
 
-    const dihedralWarpBase = 0.000068 / (bendWarpPow * strengthenMult * pleatStiffMult);
-    const dihedralWeftBase = 0.000078 / (bendWeftPow * strengthenMult * pleatStiffMult);
+    const dihedralWarpBase = Math.max(0.00032, 0.00065 / (bendWarpPow * strengthenMult * pleatStiffMult));
+    const dihedralWeftBase = Math.max(0.00036, 0.00072 / (bendWeftPow * strengthenMult * pleatStiffMult));
     for (let k = 0; k < this.dihedralConstraints.length; k++) {
       const dc = this.dihedralConstraints[k];
       const localStiff = dc.stiffnessScale ?? 1.0;
-      dc.compliance = (dc.orientation === 'warp' ? dihedralWarpBase : dihedralWeftBase) / localStiff;
+      dc.compliance = Math.max(0.00024, (dc.orientation === 'warp' ? dihedralWarpBase : dihedralWeftBase) / localStiff);
     }
     this.soaDirty = true;
     this.syncSoABuffers();
@@ -2516,7 +2551,7 @@ export class ClothSimKernel {
     const env = this.physicsEnv;
     const fProf = resolveCloFabricProfile(this.fabric);
     const effectiveGsm = this.fabric.gsm * ov.weightScale;
-    const gsmFactor = Math.min(1.85, Math.max(0.32, effectiveGsm / 300));
+    const gsmFactor = Math.min(2.2, Math.max(0.22, effectiveGsm / 260));
     const gravityScale = this.isSplitPanelTopology && !this.sewingActive ? 0.0 : 1.0;
 
     const envGravityBase = spParams.gravityY;
@@ -2527,19 +2562,21 @@ export class ClothSimKernel {
       envDragBoost = 0.045;
     }
 
-    const gravityY = envGravityBase * (0.72 + 0.34 * gsmFactor) * gravityScale;
-    // CLO3D Internal Damping & Surface Skin Friction (fabric-authentic!)
-    const effectiveInternalDamp = fProf.internalDamping * ov.damping;
-    const baseDamp = 0.986 - effectiveInternalDamp * 0.015;
+    const gravityY = envGravityBase * (0.62 + 0.44 * gsmFactor) * gravityScale;
+    // CLO3D Internal Damping & Surface Skin Friction + Avatar Physics Skin/Body Damping!
+    const avatarBodyDamp = Math.max(0.5, Math.min(2.0, env.avatarBodyDampingScale ?? 1.0));
+    const avatarSkinFric = Math.max(0.25, Math.min(2.2, env.avatarSkinFrictionScale ?? 1.0));
+    const effectiveInternalDamp = fProf.internalDamping * ov.damping * (0.75 + 0.25 * avatarBodyDamp);
+    const baseDamp = 0.986 - effectiveInternalDamp * 0.017;
     const damping = Math.min(
-      0.994,
-      Math.max(0.87, baseDamp - (this.strengthenActive ? 0.012 : 0) - envDragBoost)
+      0.995,
+      Math.max(0.84, baseDamp - (this.strengthenActive ? 0.012 : 0) - envDragBoost)
     );
     const effectiveFriction = Math.max(
-      0.08,
-      Math.min(0.95, fProf.skinFriction * (ov.friction / 0.45))
+      0.06,
+      Math.min(1.4, fProf.skinFriction * (ov.friction / 0.45) * avatarSkinFric)
     );
-    const frictionRetain = Math.max(0.12, Math.min(0.95, 1 - effectiveFriction * 0.68));
+    const frictionRetain = Math.max(0.08, Math.min(0.96, 1 - effectiveFriction * 0.68));
     // CLO3D Buckling Ratio & Buckling Stiffness
     const effBucklingRatio = Math.max(
       0.05,
@@ -2551,8 +2588,8 @@ export class ClothSimKernel {
     );
     const buckleThresholdRad = 0.05 + effBucklingRatio * 0.52;
     const airNormalDrag = Math.min(
-      0.22,
-      (0.024 * fProf.airDragMult * spParams.airDrag) / Math.max(0.28, gsmFactor * gsmFactor)
+      0.28,
+      (0.032 * fProf.airDragMult * spParams.airDrag) / Math.max(0.22, gsmFactor * gsmFactor)
     );
     const elasticRecScale = Math.max(0.35, Math.min(1.5, ov.elasticRecoveryScale ?? 1.0));
     const maxFabricStretch = this.strengthenActive
@@ -2592,7 +2629,7 @@ export class ClothSimKernel {
       windZ = Math.cos(rad) * mag;
     }
 
-    const globalPressureAccel = Math.max(0, cons.internalPressureKpa) * 4.2;
+    const globalPressureAccel = Math.max(0, cons.internalPressureKpa) * 5.8;
     const rainWet = Math.max(0, Math.min(1, env.rainWetness));
 
     const pos = this.positions;
@@ -3122,6 +3159,9 @@ export class ClothSimKernel {
             const pair = this.sewingPairs[k];
             const rawStr = pair.strength ?? 90;
             if (rawStr <= 0) continue;
+            // Physical Zipper Unzipping: skip pairs along the unzipped top span [0 .. zipperOpenRatio]
+            const zipOpen = pair.zipperOpenRatio ?? 0;
+            if (zipOpen > 0.02 && (pair.tAlongSeam ?? 1) <= zipOpen) continue;
             const wa = invM[pair.a];
             const wb = invM[pair.b];
             const wSum = wa + wb;
@@ -3130,18 +3170,21 @@ export class ClothSimKernel {
               0.04,
               Math.min(2.2, (rawStr / 100) * globalSeamStr * (pair.stiffnessMult ?? 1.0))
             );
-            // High strength (>= 0.9) locks seams flush with near-zero compliance; low strength (0.1..0.3) behaves like loose basting
+            // High strength (>= 0.85) locks seams flush; low strength (< 0.55) behaves like loose basting with real elastic seam gape!
             const sewCompliance =
               effStr >= 0.85
                 ? baseSewComp / effStr
-                : (0.00024 / (effStr * effStr)) * invSubDtSq;
+                : (0.0018 / (effStr * effStr * effStr)) * invSubDtSq;
             const a3 = pair.a * 3;
             const b3 = pair.b * 3;
             const dx = pos[b3] - pos[a3];
             const dy = pos[b3 + 1] - pos[a3 + 1];
             const dz = pos[b3 + 2] - pos[a3 + 2];
             const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            const targetGap = solveExplodedSewing ? pair.initialGap * openRatio + 0.0004 : 0.00025;
+            const gapeAllowance = !solveExplodedSewing && effStr < 0.55 ? (0.55 - effStr) * 0.036 : 0;
+            const targetGap = solveExplodedSewing
+              ? pair.initialGap * openRatio + 0.0004
+              : 0.00025 + gapeAllowance;
             if (dist <= targetGap || dist < 1e-6) continue;
 
             const lambda = (dist - targetGap) / (wSum + sewCompliance);
@@ -3205,10 +3248,15 @@ export class ClothSimKernel {
               pos[b3 + 2] -= cz * wb;
             }
           }
-          // Couple stay-taped / high-strength sewing closures directly with the hoop pass
+          // Couple stay-taped / high-strength sewing closures directly with the hoop pass (honoring globalSeamStr & zippers!)
           for (let k = 0; k < this.sewingPairs.length; k++) {
             const pair = this.sewingPairs[k];
-            if (!pair.stayTape && (pair.strength ?? 90) < 92) continue;
+            const rawStr = pair.strength ?? 90;
+            const effStr = (rawStr / 100) * globalSeamStr * (pair.stiffnessMult ?? 1.0);
+            const zipOpen = pair.zipperOpenRatio ?? 0;
+            if (zipOpen > 0.02 && (pair.tAlongSeam ?? 1) <= zipOpen) continue;
+            if (effStr < 0.85) continue;
+            if (!pair.stayTape && rawStr < 92) continue;
             const wa = invM[pair.a];
             const wb = invM[pair.b];
             const wSum = wa + wb;
@@ -3220,7 +3268,7 @@ export class ClothSimKernel {
             const dz = pos[b3 + 2] - pos[a3 + 2];
             const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
             if (dist <= 0.00035 || dist < 1e-6) continue;
-            const lambda = ((dist - 0.0002) / wSum) * 0.92;
+            const lambda = ((dist - 0.0002) / wSum) * Math.min(0.95, 0.72 + (effStr - 0.85) * 0.28);
             const invDist = 1 / dist;
             const cx = dx * invDist * lambda;
             const cy = dy * invDist * lambda;
@@ -3316,13 +3364,14 @@ export class ClothSimKernel {
 
       // 2-bend. CLO3D Non-Linear Buckling Dihedral Bending Constraints (SoA TypedArrays)
       if (this.dihCount > 0 && (s === 0 || s === (substeps >> 1) || s === substeps - 1)) {
+        const thickBendGain = Math.pow(Math.max(0.3, Math.min(4.0, (ov.thicknessMm || 0.6) / 0.6)), 0.85);
         const baseWarpBendGain = Math.min(
-          0.72,
-          0.22 * Math.pow(Math.max(0.12, fProf.bendWarp * ov.bendingStiffness * (ov.bendWarpScale ?? 1.0)), 1.25)
+          0.86,
+          0.26 * Math.pow(Math.max(0.08, fProf.bendWarp * ov.bendingStiffness * (ov.bendWarpScale ?? 1.0) * thickBendGain), 1.45)
         );
         const baseWeftBendGain = Math.min(
-          0.72,
-          0.22 * Math.pow(Math.max(0.12, fProf.bendWeft * ov.bendingStiffness * (ov.bendWeftScale ?? 1.0)), 1.25)
+          0.86,
+          0.26 * Math.pow(Math.max(0.08, fProf.bendWeft * ov.bendingStiffness * (ov.bendWeftScale ?? 1.0) * thickBendGain), 1.45)
         );
         const nDih = this.dihCount;
         const dP1 = this.dihP1;
@@ -3478,9 +3527,16 @@ export class ClothSimKernel {
         }
       }
 
-      // 2a. Long-range inextensible warp tether pass using precomputed rest-drops (zero Math.hypot!)
-      const maxWarpStretchRatio =
-        this.strengthenActive ? 1.015 : 1.0 + Math.min(0.06, 0.028 / Math.max(0.4, ov.warpStretch));
+      // 2a. Long-range warp tether pass driven by genuine fabric maxFabricStretch & warpStretch!
+      const maxWarpStretchRatio = this.strengthenActive
+        ? 1.015
+        : Math.max(
+            1.02,
+            Math.min(
+              1.48,
+              1.0 + Math.max(0.02, (maxFabricStretch - 1.0) * 0.88) / Math.max(0.35, Math.sqrt(ov.warpStretch))
+            )
+          );
       const tetherDrop = this.tetherRestDrop;
       const tetherSc = this.tetherScale;
       const hasTetherSc = tetherSc.length >= nVerts;
@@ -3597,8 +3653,9 @@ export class ClothSimKernel {
         }
       }
 
-      // 3. Paper-Thin Skin-Conforming Collision + 3D Coulomb Static Skin Sticking
-      const collisionThickM = Math.max(0.0015, Math.min(0.016, (ov.collisionThicknessMm ?? 2.5) * 0.001));
+      // 3. Paper-Thin Skin-Conforming Collision + Avatar Soft-Tissue Cushion + 3D Coulomb Static Skin Sticking
+      const avatarSoftM = Math.max(0, Math.min(0.014, (env.avatarSoftTissueMm ?? 0) * 0.001));
+      const collisionThickM = Math.max(0.0015, Math.min(0.022, (ov.collisionThicknessMm ?? 2.5) * 0.001 + avatarSoftM));
       const minClearanceM = collisionThickM;
       const surfContacts = skel?.surfaceContacts;
       const contactStride =
@@ -4469,6 +4526,8 @@ export class ClothSimKernel {
               const pair = this.sewingPairs[k];
               const rawStr = pair.strength ?? 90;
               if (rawStr <= 0) continue;
+              const zipOpen = pair.zipperOpenRatio ?? 0;
+              if (zipOpen > 0.02 && (pair.tAlongSeam ?? 1) <= zipOpen) continue;
               const wa = invM[pair.a];
               const wb = invM[pair.b];
               const wSum = wa + wb;
@@ -4477,14 +4536,22 @@ export class ClothSimKernel {
                 0.04,
                 Math.min(2.2, (rawStr / 100) * globalSeamStr * (pair.stiffnessMult ?? 1.0))
               );
-              const postGain = effStr >= 0.85 ? Math.min(0.97, 0.82 + effStr * 0.14) : Math.min(0.75, effStr * 0.65);
+              const postGain =
+                effStr >= 0.85
+                  ? Math.min(0.97, 0.82 + effStr * 0.14)
+                  : effStr >= 0.55
+                    ? 0.24 + (effStr - 0.55) * 1.65
+                    : Math.min(0.14, effStr * effStr * 0.25);
               const a3 = pair.a * 3;
               const b3 = pair.b * 3;
               const dx = pos[b3] - pos[a3];
               const dy = pos[b3 + 1] - pos[a3 + 1];
               const dz = pos[b3 + 2] - pos[a3 + 2];
               const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-              const targetGap = this.isSplitPanelTopology ? pair.initialGap * openRatioPost + 0.0004 : 0.00025;
+              const gapeAllowance = !this.isSplitPanelTopology && effStr < 0.55 ? (0.55 - effStr) * 0.036 : 0;
+              const targetGap = this.isSplitPanelTopology
+                ? pair.initialGap * openRatioPost + 0.0004
+                : 0.00025 + gapeAllowance;
               if (dist <= targetGap || dist < 1e-6) continue;
               const lambda = ((dist - targetGap) / wSum) * postGain;
               const invDist = 1 / dist;
@@ -4539,6 +4606,8 @@ export class ClothSimKernel {
       if (!this.isSplitPanelTopology && this.sewingPairs.length > 0 && s === substeps - 1) {
         for (let k = 0; k < this.sewingPairs.length; k++) {
           const pair = this.sewingPairs[k];
+          const zipOpen = pair.zipperOpenRatio ?? 0;
+          if (zipOpen > 0.02 && (pair.tAlongSeam ?? 1) <= zipOpen) continue;
           const rawStr = pair.strength ?? 90;
           const effStr = (rawStr / 100) * globalSeamStr * (pair.stiffnessMult ?? 1.0);
           if (effStr < 0.85) continue;
@@ -4570,7 +4639,7 @@ export class ClothSimKernel {
             pos[b3 + 2] -= cz * wb;
           }
           // Project both joined seam vertices outside the exact body surface, then share the
-          // outer-crest midpoint so opposite sides of the clavicle/shoulder/waist never split or explode!
+          // outer-crest midpoint so opposite sides of the clavicle/shoulder/armhole/waist never split or gape!
           const projectParametricSeamVert = (vIdx: number, v3: number) => {
             const py = pos[v3 + 1];
             if (py > 1.485 || py < 0.04) return;
@@ -4591,15 +4660,19 @@ export class ClothSimKernel {
             }
           };
 
+          // Detect bodice <-> sleeve armhole seams so torso BVH & arm BVH never pull the front armhole apart!
+          const aOutLen = hasRestOutDirs ? Math.hypot(this.restOutDirs[pair.a * 2], this.restOutDirs[pair.a * 2 + 1]) : 1;
+          const bOutLen = hasRestOutDirs ? Math.hypot(this.restOutDirs[pair.b * 2], this.restOutDirs[pair.b * 2 + 1]) : 1;
+          const isArmholeJoin =
+            this.isPattern2DTopology &&
+            hasRestOutDirs &&
+            ((aOutLen >= 0.74 && bOutLen < 0.04) || (bOutLen >= 0.74 && aOutLen < 0.04));
+
           if (hasBvhContacts) {
             resolveBvhContactForVertex(pair.a, a3, 0, false);
             resolveBvhContactForVertex(pair.b, b3, 0, false);
           } else if (prof) {
-            const isSleevePair =
-              this.isPattern2DTopology &&
-              hasRestOutDirs &&
-              this.restOutDirs[pair.a * 2] === 0 &&
-              this.restOutDirs[pair.a * 2 + 1] === 0;
+            const isSleevePair = this.isPattern2DTopology && hasRestOutDirs && aOutLen < 0.04 && bOutLen < 0.04;
             if (!isSleevePair) {
               resolveTorsoBackstopForVertex(pair.a, a3);
               resolveTorsoBackstopForVertex(pair.b, b3);
@@ -4612,16 +4685,28 @@ export class ClothSimKernel {
             resolveCoreEnvelopeForVertex(b3, 0);
           }
           if (wa > 0 && wb > 0) {
+            // For armhole bodice<->sleeve joins, bias slightly outward so the seam clears the deltoid/axilla cleanly!
+            const armLift = isArmholeJoin ? 0.0028 : 0;
             const mx = (pos[a3] + pos[b3]) * 0.5;
             const my = (pos[a3 + 1] + pos[b3 + 1]) * 0.5;
             const mz = (pos[a3 + 2] + pos[b3 + 2]) * 0.5;
-            pos[a3] += (mx - pos[a3]) * lockGain;
-            pos[a3 + 1] += (my - pos[a3 + 1]) * lockGain;
-            pos[a3 + 2] += (mz - pos[a3 + 2]) * lockGain;
-            pos[b3] += (mx - pos[b3]) * lockGain;
-            pos[b3 + 1] += (my - pos[b3 + 1]) * lockGain;
-            pos[b3 + 2] += (mz - pos[b3 + 2]) * lockGain;
-            if (hasBvhContacts) {
+            const joinGain = isArmholeJoin ? 0.99 : lockGain;
+            pos[a3] += (mx - pos[a3]) * joinGain;
+            pos[a3 + 1] += (my - pos[a3 + 1]) * joinGain;
+            pos[a3 + 2] += (mz - pos[a3 + 2]) * joinGain;
+            pos[b3] += (mx - pos[b3]) * joinGain;
+            pos[b3 + 1] += (my - pos[b3 + 1]) * joinGain;
+            pos[b3 + 2] += (mz - pos[b3 + 2]) * joinGain;
+            if (armLift > 0) {
+              const rx = mx - chestX;
+              const rz = mz - chestZ;
+              const rLen = Math.max(1e-4, Math.hypot(rx, rz));
+              pos[a3] += (rx / rLen) * armLift;
+              pos[a3 + 2] += (rz / rLen) * armLift;
+              pos[b3] = pos[a3];
+              pos[b3 + 1] = pos[a3 + 1];
+              pos[b3 + 2] = pos[a3 + 2];
+            } else if (hasBvhContacts) {
               resolveBvhContactForVertex(pair.a, a3, 0, false);
               pos[b3] = pos[a3];
               pos[b3 + 1] = pos[a3 + 1];
@@ -5303,6 +5388,7 @@ export class ClothSimKernel {
     this.vertexMaxDrift = new Float32Array(0);
     this.vertexLayerOffset = compiled.vertexLayerOffset;
     this.bandHoops = compiled.bandHoops;
+    this.featureAnchors = compiled.featureAnchors;
     this.vertexHoopPressure = new Float32Array(vCount);
     this.gridRings = 16;
     this.gridCols = 24;
@@ -5363,7 +5449,9 @@ export class ClothSimKernel {
       stiffnessMult: pair.stiffnessMult,
       seamType: pair.seamType,
       stayTape: pair.stayTape,
-      seamPress: pair.seamPress
+      seamPress: pair.seamPress,
+      tAlongSeam: pair.tAlongSeam,
+      zipperOpenRatio: pair.zipperOpenRatio
     }));
     this.sewingThreadEdges = arrangedExploded ? compiled.sewingThreadEdges : new Uint32Array(0);
     this.soaDirty = true;
@@ -5928,7 +6016,13 @@ export class ClothSimKernel {
 
   private applyPins(): void {
     if (!(this.isSplitPanelTopology && this.sewingActive)) {
-      this.invMass.set(this.baseInvMass);
+      const effectiveGsm = this.fabric
+        ? Math.max(25, this.fabric.gsm * Math.max(0.25, this.physicsOverride.weightScale))
+        : 220;
+      const invMassScale = 1 / Math.max(0.25, Math.min(3.2, effectiveGsm / 220));
+      for (let i = 0; i < this.baseInvMass.length; i++) {
+        this.invMass[i] = this.baseInvMass[i] > 0 ? this.baseInvMass[i] * invMassScale : 0;
+      }
     }
     const nVerts = this.positions.length / 3;
     for (const pin of this.pins) {
@@ -6164,8 +6258,12 @@ export class ClothSimKernel {
       }
 
       this.easeMap[i] = radialGapCm * 2 * Math.PI * 0.35;
-      const contactFactor = Math.max(0, 1 - Math.max(0, radialGapCm) / 1.4);
-      this.pressureMap[i] = contactFactor * (0.45 + this.strainMap[i] * 0.28 + this.stressMap[i] * 0.025);
+      const contactFactor = Math.max(0, 1 - Math.max(0, radialGapCm) / 1.55);
+      const fabricMassFactor = Math.max(0.75, Math.min(1.5, (this.fabric.gsm * Math.max(0.3, this.physicsOverride.weightScale)) / 220));
+      // Laplace's law: hoop skin contact pressure combines elastic wrap strain and membrane tension T = CauchyStress * thickness
+      const membraneTension = this.stressMap[i] * (thicknessM * 1000);
+      this.pressureMap[i] =
+        contactFactor * (0.45 * (0.85 + 0.15 * fabricMassFactor) + this.strainMap[i] * 0.25 + membraneTension * 0.075);
     }
   }
 
@@ -6292,6 +6390,7 @@ export class ClothSimKernel {
       wetnessMap: wetnessOut,
       outwardDirs: includeTopology && this.restOutDirs.length > 0 ? new Float32Array(this.restOutDirs) : undefined,
       panels: includeTopology ? [...this.panels] : undefined,
+      featureAnchors: includeTopology && this.featureAnchors.length > 0 ? [...this.featureAnchors] : undefined,
       metrics
     };
   }

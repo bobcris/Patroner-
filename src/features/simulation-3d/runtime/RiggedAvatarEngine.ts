@@ -6,9 +6,11 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
+  DEFAULT_AVATAR_MORPH_OVERRIDE,
   DEFAULT_AVATAR_RIG_JOINTS,
   type AvatarBodyProfile,
   type AvatarBoneAnchorTransform,
+  type AvatarMorphOverride,
   type AvatarMotionClipId,
   type AvatarRigJointOverrides,
   type AvatarStudioFinishId,
@@ -249,6 +251,10 @@ export class RiggedAvatarEngine {
   private motionSpeed = 1.0;
   private showSkeleton = false;
   private joints: AvatarRigJointOverrides = { ...DEFAULT_AVATAR_RIG_JOINTS };
+  private bodyMorph: AvatarMorphOverride = { ...DEFAULT_AVATAR_MORPH_OVERRIDE };
+  private basePresetMorphWeights: Readonly<Record<string, number>> | undefined = undefined;
+  private baseWrapperScale = new THREE.Vector3(1, 1, 1);
+  private baseBoneScales = new Map<string, THREE.Vector3>();
   private loadSeq = 0;
   private lastError: string | null = null;
 
@@ -429,6 +435,8 @@ export class RiggedAvatarEngine {
     this.boneByCanonical.clear();
     this.canonicalToBoneName.clear();
     this.targetTPoseFrames.clear();
+    this.baseBoneScales.clear();
+    this.basePresetMorphWeights = undefined;
     this.studioBodyMeshes = [];
     this.currentModel = null;
     this.hasRestHips = false;
@@ -682,6 +690,7 @@ export class RiggedAvatarEngine {
       this.currentModel = model;
 
       // Apply anatomical morph targets (female/male/runway/athletic) before scanning & binding
+      this.basePresetMorphWeights = presetMeta?.morphWeights;
       this.applyMorphWeightsToObject(model, presetMeta?.morphWeights);
 
       // Attach matching CC0 hair directly onto the base skeleton
@@ -768,6 +777,10 @@ export class RiggedAvatarEngine {
         targetHeightM
       );
       wrapper.scale.set(scale * bodyScaleXZ[0], scale, scale * bodyScaleXZ[1]);
+      this.baseWrapperScale.copy(wrapper.scale);
+      for (const [can, bone] of this.boneByCanonical.entries()) {
+        this.baseBoneScales.set(can, bone.scale.clone());
+      }
       wrapper.updateMatrixWorld(true);
       _box3.setFromObject(wrapper);
       _box3.getCenter(_boxCenter);
@@ -778,6 +791,7 @@ export class RiggedAvatarEngine {
 
       this.currentRoot = wrapper;
       this.container.add(wrapper);
+      this.applyBodyMorphOverride(false);
 
       // 3. Build glowing X-Ray SkeletonHelper
       const skelHelper = new THREE.SkeletonHelper(model);
@@ -1439,6 +1453,184 @@ export class RiggedAvatarEngine {
     }
   }
 
+  public setBodyMorphOverride(morph: AvatarMorphOverride): void {
+    this.bodyMorph = { ...DEFAULT_AVATAR_MORPH_OVERRIDE, ...morph };
+    if (!this.currentRoot || !this.currentModel || this.presetId === 'dress-form') return;
+    this.applyBodyMorphOverride(true);
+  }
+
+  private applyBodyMorphOverride(rescanSurface: boolean): void {
+    if (!this.currentRoot || !this.currentModel) return;
+    const m = this.bodyMorph;
+    const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+    // 1. Blend MakeHuman/MPFB anatomical morph targets on top of preset base weights
+    const merged: Record<string, number> = { ...(this.basePresetMorphWeights ?? {}) };
+    const addTarget = (posKey: string, negKey: string, delta: number) => {
+      if (Math.abs(delta) < 1e-4) return;
+      const net = (merged[posKey] ?? 0) - (merged[negKey] ?? 0) + delta;
+      if (net >= 0) {
+        merged[posKey] = clamp(net, 0, 1.35);
+        merged[negKey] = 0;
+      } else {
+        merged[posKey] = 0;
+        merged[negKey] = clamp(-net, 0, 1.35);
+      }
+    };
+
+    const hMorph = clamp((m.heightDeltaCm ?? 0) / 16, -1.0, 1.0);
+    const wMorph = clamp(
+      (m.weightDelta ?? 0) + ((m.waistDeltaCm ?? 0) + (m.hipDeltaCm ?? 0) + (m.bustDeltaCm ?? 0)) * 0.012,
+      -1.0,
+      1.25
+    );
+    const musMorph = clamp(m.muscleDelta ?? 0, -1.0, 1.25);
+    const cupMorph = clamp((m.cupDelta ?? 0) + (m.bustDeltaCm ?? 0) * 0.025, -1.0, 1.35);
+
+    addTarget('height_tall', 'height_short', hMorph);
+    addTarget('weight_max', 'weight_min', wMorph);
+    addTarget('muscle_max', 'muscle_min', musMorph);
+    addTarget('breast_cup_max', 'breast_cup_min', cupMorph);
+    if (cupMorph > 0.1) {
+      merged['breast_firm_max'] = clamp((merged['breast_firm_max'] ?? 0) + cupMorph * 0.35, 0, 1);
+    }
+
+    // Apply merged weights to base model + attached hair meshes
+    this.applyMorphWeightsToObject(this.currentModel, merged);
+
+    // 2. Apply overall height scaling smoothly on wrapper Y (keeping proportional head/frame)
+    const heightScale = clamp(1 + (m.heightDeltaCm ?? 0) / 170, 0.84, 1.18);
+    const globalWidthScale = clamp(1 + (m.weightDelta ?? 0) * 0.06, 0.9, 1.14);
+    this.currentRoot.scale.set(
+      this.baseWrapperScale.x * globalWidthScale,
+      this.baseWrapperScale.y * heightScale,
+      this.baseWrapperScale.z * globalWidthScale
+    );
+
+    // 3. Apply granular per-body-part bone scaling (Neck, Shoulders, Bust, Underbust, Waist,
+    //    High Hip, Low Hip, Torso Length, Arm Length, Bicep, Wrist, Inseam, Thigh, Calf, Ankle)
+    const setBoneScale = (canonical: string, sx: number, sy: number, sz: number) => {
+      const bone = this.boneByCanonical.get(canonical);
+      const base = this.baseBoneScales.get(canonical);
+      if (!bone || !base) return;
+      bone.scale.set(
+        base.x * clamp(sx, 0.72, 1.38),
+        base.y * clamp(sy, 0.78, 1.28),
+        base.z * clamp(sz, 0.72, 1.38)
+      );
+    };
+
+    const neckGirth = 1 + (m.neckDeltaCm ?? 0) / 36;
+    const shoulderW = 1 + (m.shoulderDeltaCm ?? 0) / 38;
+    const bustGirth = 1 + (m.bustDeltaCm ?? 0) / 92;
+    const underbustGirth = 1 + (m.underbustDeltaCm ?? 0) / 80;
+    const waistGirth = 1 + (m.waistDeltaCm ?? 0) / 74;
+    const highHipGirth = 1 + (m.highHipDeltaCm ?? 0) / 88;
+    const lowHipGirth = 1 + (m.hipDeltaCm ?? 0) / 98;
+    const torsoLen = 1 + (m.torsoLengthDeltaCm ?? 0) / 42;
+    const armLen = 1 + (m.armLengthDeltaCm ?? 0) / 58;
+    const bicepGirth = 1 + (m.bicepDeltaCm ?? 0) / 29;
+    const wristGirth = 1 + (m.wristDeltaCm ?? 0) / 16.5;
+    const inseamLen = 1 + (m.inseamDeltaCm ?? 0) / 78;
+    const thighGirth = 1 + (m.thighDeltaCm ?? 0) / 56;
+    const calfGirth = 1 + (m.calfDeltaCm ?? 0) / 36;
+    const ankleGirth = 1 + (m.ankleDeltaCm ?? 0) / 22;
+
+    // Compensate child bones when scaling parent bones so proportions stay localized and crisp!
+    const pelvisX = (lowHipGirth * 0.65 + highHipGirth * 0.35);
+    const pelvisZ = (lowHipGirth * 0.72 + highHipGirth * 0.28);
+    setBoneScale('Hips', pelvisX, 1, pelvisZ);
+
+    const waistX = waistGirth / Math.max(0.75, pelvisX);
+    const waistZ = waistGirth / Math.max(0.75, pelvisZ);
+    setBoneScale('Spine', waistX, Math.sqrt(torsoLen), waistZ);
+
+    const midRibX = underbustGirth / Math.max(0.75, waistGirth);
+    const midRibZ = underbustGirth / Math.max(0.75, waistGirth);
+    setBoneScale('Spine1', midRibX, Math.sqrt(torsoLen), midRibZ);
+
+    const chestX = (bustGirth * 0.55 + shoulderW * 0.45) / Math.max(0.75, underbustGirth);
+    const chestZ = bustGirth / Math.max(0.75, underbustGirth);
+    setBoneScale('Spine2', chestX, 1, chestZ);
+
+    const chestAbsX = bustGirth * 0.55 + shoulderW * 0.45;
+    const chestAbsZ = bustGirth;
+    setBoneScale('Neck', neckGirth / Math.max(0.75, chestAbsX), 1, neckGirth / Math.max(0.75, chestAbsZ));
+    setBoneScale('Head', 1 / Math.max(0.75, neckGirth), 1, 1 / Math.max(0.75, neckGirth));
+
+    const shScaleX = shoulderW / Math.max(0.75, chestAbsX);
+    setBoneScale('LeftShoulder', shScaleX, 1, 1);
+    setBoneScale('RightShoulder', shScaleX, 1, 1);
+
+    const armComp = 1 / Math.max(0.75, shoulderW);
+    setBoneScale('LeftArm', bicepGirth * armComp, armLen, bicepGirth);
+    setBoneScale('RightArm', bicepGirth * armComp, armLen, bicepGirth);
+    const foreRatio = wristGirth / Math.max(0.75, bicepGirth);
+    setBoneScale('LeftForeArm', foreRatio, 1, foreRatio);
+    setBoneScale('RightForeArm', foreRatio, 1, foreRatio);
+    setBoneScale('LeftHand', 1 / Math.max(0.75, wristGirth), 1 / Math.max(0.8, armLen), 1 / Math.max(0.75, wristGirth));
+    setBoneScale('RightHand', 1 / Math.max(0.75, wristGirth), 1 / Math.max(0.8, armLen), 1 / Math.max(0.75, wristGirth));
+
+    const thighX = thighGirth / Math.max(0.75, pelvisX);
+    const thighZ = thighGirth / Math.max(0.75, pelvisZ);
+    setBoneScale('LeftUpLeg', thighX, Math.sqrt(inseamLen), thighZ);
+    setBoneScale('RightUpLeg', thighX, Math.sqrt(inseamLen), thighZ);
+
+    const calfRatio = calfGirth / Math.max(0.75, thighGirth);
+    setBoneScale('LeftLeg', calfRatio, Math.sqrt(inseamLen), calfRatio);
+    setBoneScale('RightLeg', calfRatio, Math.sqrt(inseamLen), calfRatio);
+
+    const ankleRatio = ankleGirth / Math.max(0.75, calfGirth);
+    setBoneScale('LeftFoot', ankleRatio, 1, ankleRatio);
+    setBoneScale('RightFoot', ankleRatio, 1, ankleRatio);
+
+    // 4. Re-ground feet flush at y = 0 after height/inseam morph
+    this.currentRoot.updateMatrixWorld(true);
+    _box3.setFromObject(this.currentRoot);
+    if (Number.isFinite(_box3.min.y)) {
+      this.currentRoot.position.y -= _box3.min.y;
+    }
+    this.currentRoot.updateMatrixWorld(true);
+    this.surfaceDirty = true;
+
+    if (rescanSurface && this.surfaceBvh) {
+      this.surfaceBvh.updateAnimatedSurface(
+        this.hasRestHips
+          ? [this.restHipsWorld.x, this.restHipsWorld.y, this.restHipsWorld.z]
+          : undefined
+      );
+      this.surfaceBvh.resetVelocityHistory();
+      this.surfaceDirty = false;
+      try {
+        const scannedProfile = this.surfaceBvh.scanBodyProfile(
+          `${this.presetId}:${this.loadedModelName}:morphed`,
+          this.boneByCanonical
+        );
+        this.calibratedCapsules = this.surfaceBvh.calibrateAnatomicalCapsules(this.boneByCanonical);
+        const measuredArms = this.measureMorphedArmSegments(this.currentRoot);
+        if (measuredArms.size > 0) {
+          this.calibratedCapsules = this.calibratedCapsules.map(spec => {
+            const ma = measuredArms.get(`${spec.boneA}->${spec.boneB}`);
+            if (!ma) return spec;
+            return {
+              ...spec,
+              radiusA: ma.radiusA,
+              radiusB: ma.radiusB,
+              localOffsetA: ma.localOffsetA,
+              localOffsetB: ma.localOffsetB
+            };
+          });
+        }
+        this.bodyProfile = {
+          ...scannedProfile,
+          limbSegments: this.bodyProfile?.limbSegments
+        };
+      } catch {
+        // Keep previous bodyProfile if rescan fails on edge geometry
+      }
+    }
+  }
+
   public setJointOverrides(joints: AvatarRigJointOverrides): void {
     this.joints = { ...joints };
     if (!this.motionPlaying && this.mixer) {
@@ -1513,6 +1705,28 @@ export class RiggedAvatarEngine {
       this.applyWorldSpaceJointOffset(spine1, this.joints.spineArchDeg * deg, 0, 0);
     }
 
+    const torsoLeanDeg = this.joints.torsoLeanDeg ?? 0;
+    if (Math.abs(torsoLeanDeg) > 0.1) {
+      const spine = this.boneByCanonical.get('Spine') ?? this.boneByCanonical.get('Spine1');
+      this.applyWorldSpaceJointOffset(spine, 0, 0, torsoLeanDeg * deg);
+    }
+
+    const shoulderLiftDeg = this.joints.shoulderLiftDeg ?? 0;
+    if (Math.abs(shoulderLiftDeg) > 0.1) {
+      this.applyWorldSpaceJointOffset(
+        this.boneByCanonical.get('LeftShoulder'),
+        0,
+        0,
+        shoulderLiftDeg * deg
+      );
+      this.applyWorldSpaceJointOffset(
+        this.boneByCanonical.get('RightShoulder'),
+        0,
+        0,
+        -shoulderLiftDeg * deg
+      );
+    }
+
     if (Math.abs(this.joints.armSpreadDeg) > 0.1) {
       this.applyWorldSpaceJointOffset(
         this.boneByCanonical.get('LeftArm'),
@@ -1534,6 +1748,22 @@ export class RiggedAvatarEngine {
         0,
         0,
         this.joints.hipSwayDeg * deg
+      );
+    }
+
+    const legStanceDeg = this.joints.legStanceDeg ?? 0;
+    if (Math.abs(legStanceDeg) > 0.1) {
+      this.applyWorldSpaceJointOffset(
+        this.boneByCanonical.get('LeftUpLeg'),
+        0,
+        0,
+        legStanceDeg * deg
+      );
+      this.applyWorldSpaceJointOffset(
+        this.boneByCanonical.get('RightUpLeg'),
+        0,
+        0,
+        -legStanceDeg * deg
       );
     }
   }

@@ -400,6 +400,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
   const [activeTab, setActiveTab] = useState<BottomDockTab>('garment');
   const [fabricCategory, setFabricCategory] = useState<'all' | FabricLibraryCategoryId>('all');
   const [motionCategory, setMotionCategory] = useState<'all' | AvatarMotionCategory>('all');
+  const [avatarSubTab, setAvatarSubTab] = useState<'avatars' | 'measurements' | 'physics'>('avatars');
   const [activeBandZone, setActiveBandZone] = useState<AnatomicalBandZone>('waist');
   const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -1959,370 +1960,745 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
             </div>
           )}
 
-          {/* 5. REAL RIGGED HUMAN AVATARS, MOCAP MOTION DECK, X-RAY RIG & LIVE BONE JOINTS */}
+          {/* 5. REAL RIGGED HUMAN AVATARS, DETAILED BODY-PART MEASUREMENTS & AVATAR PHYSICS */}
           {activeTab === 'avatar' && (
-            <div className="flex flex-col gap-2.5">
-              {/* Row 1: 6 Visual Avatar Cards + Custom .GLB Upload + X-Ray Rig + Playback & Timeline */}
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex items-center gap-1.5">
-                  {RIGGED_AVATAR_PRESETS.map(preset => {
-                    const active = sim.riggedAvatarPreset === preset.id;
+            <div className="flex flex-col gap-2">
+              {/* Sub-Tab Selector Bar: Avatars & Motion | Body Measurements | Avatar Physics & Pose */}
+              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-neutral-200/30">
+                <div className="flex items-center gap-1" role="tablist" aria-label="Avatar configuration tabs">
+                  {(
+                    [
+                      ['avatars', 'Avatars & Motion'],
+                      ['measurements', 'Body Measurements (19 Parts)'],
+                      ['physics', 'Avatar Physics & Pose']
+                    ] as const
+                  ).map(([subId, label]) => {
+                    const active = avatarSubTab === subId;
                     return (
                       <button
-                        key={preset.id}
+                        key={subId}
                         type="button"
-                        data-testid={`sim3d-avatar-${preset.id}`}
-                        onClick={() => sim.setRiggedAvatarPreset(preset.id)}
-                        title={`${preset.label} · ${preset.tag}`}
-                        className={`relative w-15 py-1.5 px-1 rounded-xs border flex flex-col items-center gap-0.5 cursor-pointer transition-colors ${
-                          active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
-                        }`}
-                      >
-                        <span
-                          className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full"
-                          style={{ backgroundColor: active ? '#FFFFFF' : preset.accentHex }}
-                        />
-                        <svg
-                          viewBox="0 0 32 32"
-                          className="w-5 h-5"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.8"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        >
-                          <path d={AVATAR_ARCHETYPE_SVG[preset.archetype]} />
-                        </svg>
-                        <span className="text-[9.5px] font-semibold leading-none">{preset.label}</span>
-                        <span className="text-[8px] font-mono opacity-75 leading-none">{preset.tag}</span>
-                      </button>
-                    );
-                  })}
-
-                  {/* Custom Rigged .GLB Avatar Upload */}
-                  <input
-                    ref={avatarFileInputRef}
-                    type="file"
-                    accept=".glb,.gltf"
-                    className="hidden"
-                    onChange={e => {
-                      const file = e.target.files?.[0];
-                      if (file) {
-                        sim.uploadCustomAvatarFile(file);
-                        e.target.value = '';
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    data-testid="sim3d-avatar-upload-glb"
-                    onClick={() => avatarFileInputRef.current?.click()}
-                    title="Upload custom rigged .GLB avatar (Mixamo / ReadyPlayerMe / VRM)"
-                    className={`w-14 py-1.5 px-1 rounded-xs border border-dashed flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${
-                      sim.riggedAvatarPreset === 'custom-glb'
-                        ? 'bg-[#C2593F] text-white border-[#C2593F]'
-                        : tileIdleCls
-                    }`}
-                  >
-                    <Upload className="w-4 h-4" />
-                    <span className="text-[9px] font-mono leading-none">+.GLB</span>
-                  </button>
-                </div>
-
-                {/* Right Studio Body Finish Dots, X-Ray Skeleton, Playback, Speed & Timeline Scrubber */}
-                {sim.riggedAvatarPreset !== 'dress-form' && (
-                  <div className="flex items-center gap-2 flex-1 min-w-[300px] justify-end">
-                    {/* 4 Unclothed Sculpted Studio Mannequin Finishes */}
-                    <div
-                      className="flex items-center gap-1 pr-1.5 border-r border-neutral-300/30"
-                      title="Sculpted Studio Avatar Finish"
-                    >
-                      {AVATAR_STUDIO_FINISHES.map(fin => {
-                        const active = sim.avatarStudioFinish === fin.id;
-                        return (
-                          <button
-                            key={fin.id}
-                            type="button"
-                            data-testid={`sim3d-avatar-finish-${fin.id}`}
-                            title={fin.label}
-                            onClick={() => sim.setAvatarStudioFinish(fin.id)}
-                            className={`w-4.5 h-4.5 rounded-full border cursor-pointer transition-transform ${
-                              active ? 'ring-2 ring-[#C2593F] ring-offset-1 scale-105' : 'border-black/25'
-                            }`}
-                            style={{ backgroundColor: fin.bodyHex }}
-                          />
-                        );
-                      })}
-                    </div>
-
-                    <button
-                      type="button"
-                      data-testid="sim3d-toggle-skeleton"
-                      aria-pressed={sim.showSkeleton}
-                      onClick={sim.toggleShowSkeleton}
-                      title="Toggle X-Ray Skeleton Rig Overlay"
-                      className={`h-8 px-2.5 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-                        sim.showSkeleton
-                          ? 'bg-sky-600 text-white border-sky-600'
-                          : tileIdleCls
-                      }`}
-                    >
-                      <Bone className="w-3.5 h-3.5" />
-                      <span>Rig</span>
-                      {sim.riggedAvatarStatus.boneCount > 0 && (
-                        <span className="opacity-80">{sim.riggedAvatarStatus.boneCount}</span>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      data-testid="sim3d-avatar-play-toggle"
-                      aria-pressed={sim.avatarMotionPlaying}
-                      onClick={sim.toggleAvatarMotionPlaying}
-                      title={sim.avatarMotionPlaying ? 'Pause avatar motion' : 'Play avatar motion'}
-                      className={`h-8 w-8 rounded-xs border flex items-center justify-center cursor-pointer shrink-0 ${
-                        sim.avatarMotionPlaying
-                          ? 'bg-emerald-600 text-white border-emerald-600'
-                          : tileIdleCls
-                      }`}
-                    >
-                      {sim.avatarMotionPlaying ? (
-                        <Pause className="w-3.5 h-3.5" />
-                      ) : (
-                        <Play className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-
-                    <div className="flex items-center gap-0.5">
-                      {([0.5, 1.0, 1.5] as const).map(spd => (
-                        <button
-                          key={spd}
-                          type="button"
-                          data-testid={`sim3d-avatar-speed-${spd}`}
-                          onClick={() => sim.setAvatarMotionSpeed(spd)}
-                          className={`h-8 px-1.5 rounded-xs border text-[9.5px] font-mono cursor-pointer ${
-                            Math.abs(sim.avatarMotionSpeed - spd) < 0.05
-                              ? 'bg-neutral-900 text-white border-neutral-900'
-                              : tileIdleCls
-                          }`}
-                        >
-                          {spd}×
-                        </button>
-                      ))}
-                    </div>
-
-                    <label className="flex flex-col gap-0.5 flex-1 max-w-[140px]">
-                      <div className="flex justify-between text-[9px] font-mono">
-                        <span className={mutedCls}>
-                          {sim.riggedAvatarStatus.loading ? 'Loading…' : 'Timeline'}
-                        </span>
-                        <span className="tabular-nums">
-                          {Math.round(sim.avatarMotionNormTime * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        data-testid="sim3d-avatar-timeline"
-                        min={0}
-                        max={0.99}
-                        step={0.01}
-                        value={sim.avatarMotionNormTime}
-                        onChange={e => sim.scrubAvatarMotion(Number(e.target.value))}
-                        className="w-full h-1 accent-sky-500 cursor-pointer"
-                      />
-                    </label>
-                  </div>
-                )}
-              </div>
-
-              {/* Row 2A: 18-Clip Categorized Human Mocap & Runway Library + Live Bone Joint Sliders */}
-              {sim.riggedAvatarPreset !== 'dress-form' ? (
-                <div className="flex flex-col gap-2 pt-1.5 border-t border-neutral-200/20">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1" role="tablist" aria-label="Animation categories">
-                      {(
-                        [
-                          ['all', `All (${AVATAR_MOTION_CATALOG.length})`],
-                          ['runway', 'Runway'],
-                          ['pose', 'Poses'],
-                          ['dance', 'Dance'],
-                          ['motion', 'Motion'],
-                          ['fit', 'Fit']
-                        ] as const
-                      ).map(([catId, label]) => {
-                        const active = motionCategory === catId;
-                        return (
-                          <button
-                            key={catId}
-                            type="button"
-                            data-testid={`sim3d-motion-cat-${catId}`}
-                            aria-pressed={active}
-                            onClick={() => setMotionCategory(catId)}
-                            className={`h-6 px-2 rounded-xs border text-[9.5px] font-mono cursor-pointer transition-colors ${
-                              active ? 'bg-neutral-900 text-white border-neutral-900' : tileIdleCls
-                            }`}
-                          >
-                            {label}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Live Interactive Bone Joint Rig Sliders */}
-                    <div className="flex items-center gap-2 flex-1 min-w-[260px] max-w-[420px]">
-                      <div className="grid grid-cols-4 gap-2 flex-1">
-                        {(
-                          [
-                            ['Head', 'headYawDeg', -45, 45, sim.avatarJoints.headYawDeg],
-                            ['Spine', 'spineArchDeg', -25, 25, sim.avatarJoints.spineArchDeg],
-                            ['Arms', 'armSpreadDeg', -35, 45, sim.avatarJoints.armSpreadDeg],
-                            ['Hips', 'hipSwayDeg', -25, 25, sim.avatarJoints.hipSwayDeg]
-                          ] as const
-                        ).map(([label, key, min, max, val]) => (
-                          <label key={key} className="flex flex-col gap-0.5">
-                            <div className="flex items-center justify-between text-[9px] font-mono">
-                              <span className={mutedCls}>{label}</span>
-                              <span className="tabular-nums">{val > 0 ? `+${val}°` : `${val}°`}</span>
-                            </div>
-                            <input
-                              type="range"
-                              data-testid={`sim3d-joint-${key}`}
-                              min={min}
-                              max={max}
-                              step={1}
-                              value={val}
-                              onChange={e => sim.updateAvatarJoints({ [key]: Number(e.target.value) })}
-                              className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                            />
-                          </label>
-                        ))}
-                      </div>
-
-                      <button
-                        type="button"
-                        data-testid="sim3d-reset-joints"
-                        title="Reset live bone joint rig"
-                        onClick={sim.resetAvatarJoints}
-                        className={`p-1.5 rounded-xs border cursor-pointer shrink-0 ${tileIdleCls}`}
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1 max-h-[62px] overflow-y-auto pr-1">
-                    {AVATAR_MOTION_CATALOG.filter(
-                      m => motionCategory === 'all' || m.category === motionCategory
-                    ).map(motion => {
-                      const active = sim.avatarMotionClip === motion.id;
-                      return (
-                        <button
-                          key={motion.id}
-                          type="button"
-                          data-testid={`sim3d-motion-${motion.id}`}
-                          aria-pressed={active}
-                          onClick={() => sim.setAvatarMotionClip(motion.id)}
-                          className={`h-6.5 px-2 rounded-xs border text-[10px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                            active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
-                          }`}
-                        >
-                          {motion.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : (
-                /* Row 2B: Classic Parametric Tailor Dress Form Poses, Finishes & Body Morphs */
-                <div className="flex flex-wrap items-center justify-between gap-4 pt-1.5 border-t border-neutral-200/20">
-                  <div className="flex items-center gap-1.5">
-                    {POSE_CARDS.map(pose => {
-                      const active = sim.poseId === pose.id;
-                      return (
-                        <button
-                          key={pose.id}
-                          type="button"
-                          data-testid={`sim3d-pose-${pose.id}`}
-                          onClick={() => sim.setPoseId(pose.id)}
-                          className={`w-13 py-1.5 rounded-xs border flex flex-col items-center gap-1 cursor-pointer ${
-                            active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
-                          }`}
-                        >
-                          <svg
-                            viewBox="0 0 32 32"
-                            className="w-5 h-5"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <path d={pose.svgPath} />
-                          </svg>
-                          <span className="text-[9px] font-medium leading-none">{pose.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-1">
-                    {(
-                      [
-                        ['linen-form', 'Linen'],
-                        ['studio-mannequin', 'Studio'],
-                        ['xray-glass', 'X-Ray'],
-                        ['wireframe', 'Cage']
-                      ] as ReadonlyArray<readonly [AvatarDisplayStyle, string]>
-                    ).map(([styleId, label]) => (
-                      <button
-                        key={styleId}
-                        type="button"
-                        onClick={() => sim.setAvatarStyle(styleId)}
-                        className={`h-6 px-2 rounded-xs border text-[10px] font-medium cursor-pointer ${
-                          sim.avatarStyle === styleId
-                            ? 'bg-neutral-900 text-white border-neutral-900'
+                        role="tab"
+                        aria-selected={active}
+                        data-testid={`sim3d-avatar-subtab-${subId}`}
+                        onClick={() => setAvatarSubTab(subId)}
+                        className={`h-6.5 px-2.5 rounded-xs border text-[10px] font-medium cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#C2593F] text-white border-[#C2593F]'
                             : tileIdleCls
                         }`}
                       >
                         {label}
                       </button>
-                    ))}
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-2 text-[9.5px] font-mono tabular-nums">
+                  <span className={mutedCls}>
+                    H {Math.round(sim.effectiveMeasurements.height ?? 168)} · B{' '}
+                    {Math.round(sim.effectiveMeasurements.bust ?? 90)} · W{' '}
+                    {Math.round(sim.effectiveMeasurements.waist)} · Hip{' '}
+                    {Math.round(sim.effectiveMeasurements.lowHip)} cm
+                  </span>
+                </div>
+              </div>
+
+              {avatarSubTab === 'avatars' && (
+                <div className="flex flex-col gap-2.5">
+                  {/* Row 1: 6 Visual Avatar Cards + Custom .GLB Upload + X-Ray Rig + Playback & Timeline */}
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-1.5">
+                      {RIGGED_AVATAR_PRESETS.map(preset => {
+                        const active = sim.riggedAvatarPreset === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            data-testid={`sim3d-avatar-${preset.id}`}
+                            onClick={() => sim.setRiggedAvatarPreset(preset.id)}
+                            title={`${preset.label} · ${preset.tag}`}
+                            className={`relative w-15 py-1.5 px-1 rounded-xs border flex flex-col items-center gap-0.5 cursor-pointer transition-colors ${
+                              active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                            }`}
+                          >
+                            <span
+                              className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full"
+                              style={{ backgroundColor: active ? '#FFFFFF' : preset.accentHex }}
+                            />
+                            <svg
+                              viewBox="0 0 32 32"
+                              className="w-5 h-5"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            >
+                              <path d={AVATAR_ARCHETYPE_SVG[preset.archetype]} />
+                            </svg>
+                            <span className="text-[9.5px] font-semibold leading-none">{preset.label}</span>
+                            <span className="text-[8px] font-mono opacity-75 leading-none">{preset.tag}</span>
+                          </button>
+                        );
+                      })}
+
+                      {/* Custom Rigged .GLB Avatar Upload */}
+                      <input
+                        ref={avatarFileInputRef}
+                        type="file"
+                        accept=".glb,.gltf"
+                        className="hidden"
+                        onChange={e => {
+                          const file = e.target.files?.[0];
+                          if (file) {
+                            sim.uploadCustomAvatarFile(file);
+                            e.target.value = '';
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        data-testid="sim3d-avatar-upload-glb"
+                        onClick={() => avatarFileInputRef.current?.click()}
+                        title="Upload custom rigged .GLB avatar (Mixamo / ReadyPlayerMe / VRM)"
+                        className={`w-14 py-1.5 px-1 rounded-xs border border-dashed flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${
+                          sim.riggedAvatarPreset === 'custom-glb'
+                            ? 'bg-[#C2593F] text-white border-[#C2593F]'
+                            : tileIdleCls
+                        }`}
+                      >
+                        <Upload className="w-4 h-4" />
+                        <span className="text-[9px] font-mono leading-none">+.GLB</span>
+                      </button>
+                    </div>
+
+                    {/* Right Studio Body Finish Dots, X-Ray Skeleton, Playback, Speed & Timeline Scrubber */}
+                    {sim.riggedAvatarPreset !== 'dress-form' && (
+                      <div className="flex items-center gap-2 flex-1 min-w-[300px] justify-end">
+                        <div
+                          className="flex items-center gap-1 pr-1.5 border-r border-neutral-300/30"
+                          title="Sculpted Studio Avatar Finish"
+                        >
+                          {AVATAR_STUDIO_FINISHES.map(fin => {
+                            const active = sim.avatarStudioFinish === fin.id;
+                            return (
+                              <button
+                                key={fin.id}
+                                type="button"
+                                data-testid={`sim3d-avatar-finish-${fin.id}`}
+                                title={fin.label}
+                                onClick={() => sim.setAvatarStudioFinish(fin.id)}
+                                className={`w-4.5 h-4.5 rounded-full border cursor-pointer transition-transform ${
+                                  active ? 'ring-2 ring-[#C2593F] ring-offset-1 scale-105' : 'border-black/25'
+                                }`}
+                                style={{ backgroundColor: fin.bodyHex }}
+                              />
+                            );
+                          })}
+                        </div>
+
+                        <button
+                          type="button"
+                          data-testid="sim3d-toggle-skeleton"
+                          aria-pressed={sim.showSkeleton}
+                          onClick={sim.toggleShowSkeleton}
+                          title="Toggle X-Ray Skeleton Rig Overlay"
+                          className={`h-8 px-2.5 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                            sim.showSkeleton
+                              ? 'bg-sky-600 text-white border-sky-600'
+                              : tileIdleCls
+                          }`}
+                        >
+                          <Bone className="w-3.5 h-3.5" />
+                          <span>Rig</span>
+                          {sim.riggedAvatarStatus.boneCount > 0 && (
+                            <span className="opacity-80">{sim.riggedAvatarStatus.boneCount}</span>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid="sim3d-avatar-play-toggle"
+                          aria-pressed={sim.avatarMotionPlaying}
+                          onClick={sim.toggleAvatarMotionPlaying}
+                          title={sim.avatarMotionPlaying ? 'Pause avatar motion' : 'Play avatar motion'}
+                          className={`h-8 w-8 rounded-xs border flex items-center justify-center cursor-pointer shrink-0 ${
+                            sim.avatarMotionPlaying
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : tileIdleCls
+                          }`}
+                        >
+                          {sim.avatarMotionPlaying ? (
+                            <Pause className="w-3.5 h-3.5" />
+                          ) : (
+                            <Play className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+
+                        <div className="flex items-center gap-0.5">
+                          {([0.5, 1.0, 1.5] as const).map(spd => (
+                            <button
+                              key={spd}
+                              type="button"
+                              data-testid={`sim3d-avatar-speed-${spd}`}
+                              onClick={() => sim.setAvatarMotionSpeed(spd)}
+                              className={`h-8 px-1.5 rounded-xs border text-[9.5px] font-mono cursor-pointer ${
+                                Math.abs(sim.avatarMotionSpeed - spd) < 0.05
+                                  ? 'bg-neutral-900 text-white border-neutral-900'
+                                  : tileIdleCls
+                              }`}
+                            >
+                              {spd}×
+                            </button>
+                          ))}
+                        </div>
+
+                        <label className="flex flex-col gap-0.5 flex-1 max-w-[140px]">
+                          <div className="flex justify-between text-[9px] font-mono">
+                            <span className={mutedCls}>
+                              {sim.riggedAvatarStatus.loading ? 'Loading…' : 'Timeline'}
+                            </span>
+                            <span className="tabular-nums">
+                              {Math.round(sim.avatarMotionNormTime * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            data-testid="sim3d-avatar-timeline"
+                            min={0}
+                            max={0.99}
+                            step={0.01}
+                            value={sim.avatarMotionNormTime}
+                            onChange={e => sim.scrubAvatarMotion(Number(e.target.value))}
+                            className="w-full h-1 accent-sky-500 cursor-pointer"
+                          />
+                        </label>
+                      </div>
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-3 gap-3 flex-1 min-w-[200px]">
-                    {(
-                      [
-                        ['Bust', 'bustDeltaCm', sim.avatarMorph.bustDeltaCm],
-                        ['Waist', 'waistDeltaCm', sim.avatarMorph.waistDeltaCm],
-                        ['Hip', 'hipDeltaCm', sim.avatarMorph.hipDeltaCm]
-                      ] as const
-                    ).map(([label, key, val]) => (
-                      <label key={key} className="flex flex-col gap-1">
-                        <div className="flex items-center justify-between text-[10px] font-mono">
-                          <span className={mutedCls}>{label}</span>
-                          <span className="tabular-nums">{val > 0 ? `+${val}` : val} cm</span>
+                  {/* Row 2A: 18-Clip Categorized Human Mocap Library */}
+                  {sim.riggedAvatarPreset !== 'dress-form' ? (
+                    <div className="flex flex-col gap-2 pt-1.5 border-t border-neutral-200/20">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1" role="tablist" aria-label="Animation categories">
+                          {(
+                            [
+                              ['all', `All (${AVATAR_MOTION_CATALOG.length})`],
+                              ['runway', 'Runway'],
+                              ['pose', 'Poses'],
+                              ['dance', 'Dance'],
+                              ['motion', 'Motion'],
+                              ['fit', 'Fit']
+                            ] as const
+                          ).map(([catId, label]) => {
+                            const active = motionCategory === catId;
+                            return (
+                              <button
+                                key={catId}
+                                type="button"
+                                data-testid={`sim3d-motion-cat-${catId}`}
+                                aria-pressed={active}
+                                onClick={() => setMotionCategory(catId)}
+                                className={`h-6 px-2 rounded-xs border text-[9.5px] font-mono cursor-pointer transition-colors ${
+                                  active ? 'bg-neutral-900 text-white border-neutral-900' : tileIdleCls
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1 max-h-[62px] overflow-y-auto pr-1">
+                        {AVATAR_MOTION_CATALOG.filter(
+                          m => motionCategory === 'all' || m.category === motionCategory
+                        ).map(motion => {
+                          const active = sim.avatarMotionClip === motion.id;
+                          return (
+                            <button
+                              key={motion.id}
+                              type="button"
+                              data-testid={`sim3d-motion-${motion.id}`}
+                              aria-pressed={active}
+                              onClick={() => sim.setAvatarMotionClip(motion.id)}
+                              className={`h-6.5 px-2 rounded-xs border text-[10px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                                active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                              }`}
+                            >
+                              {motion.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    /* Row 2B: Classic Parametric Tailor Dress Form Poses & Finishes */
+                    <div className="flex flex-wrap items-center justify-between gap-4 pt-1.5 border-t border-neutral-200/20">
+                      <div className="flex items-center gap-1.5">
+                        {POSE_CARDS.map(pose => {
+                          const active = sim.poseId === pose.id;
+                          return (
+                            <button
+                              key={pose.id}
+                              type="button"
+                              data-testid={`sim3d-pose-${pose.id}`}
+                              onClick={() => sim.setPoseId(pose.id)}
+                              className={`w-13 py-1.5 rounded-xs border flex flex-col items-center gap-1 cursor-pointer ${
+                                active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                              }`}
+                            >
+                              <svg
+                                viewBox="0 0 32 32"
+                                className="w-5 h-5"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              >
+                                <path d={pose.svgPath} />
+                              </svg>
+                              <span className="text-[9px] font-medium leading-none">{pose.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1">
+                        {(
+                          [
+                            ['linen-form', 'Linen'],
+                            ['studio-mannequin', 'Studio'],
+                            ['xray-glass', 'X-Ray'],
+                            ['wireframe', 'Cage']
+                          ] as ReadonlyArray<readonly [AvatarDisplayStyle, string]>
+                        ).map(([styleId, label]) => (
+                          <button
+                            key={styleId}
+                            type="button"
+                            onClick={() => sim.setAvatarStyle(styleId)}
+                            className={`h-6 px-2 rounded-xs border text-[10px] font-medium cursor-pointer ${
+                              sim.avatarStyle === styleId
+                                ? 'bg-neutral-900 text-white border-neutral-900'
+                                : tileIdleCls
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Sub-Tab 2: Detailed 19-Part Body Measurements + Instant Size Presets */}
+              {avatarSubTab === 'measurements' && (
+                <div className="flex flex-col gap-2">
+                  {/* Size Presets & Reset Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className={`text-[9.5px] font-mono uppercase mr-1 ${mutedCls}`}>
+                        Size Preset:
+                      </span>
+                      {(
+                        [
+                          {
+                            id: 'xs',
+                            label: 'XS',
+                            patch: { heightDeltaCm: -4, weightDelta: -0.45, bustDeltaCm: -8, waistDeltaCm: -8, hipDeltaCm: -8, shoulderDeltaCm: -3, bicepDeltaCm: -2, thighDeltaCm: -4 }
+                          },
+                          {
+                            id: 's',
+                            label: 'S',
+                            patch: { heightDeltaCm: -2, weightDelta: -0.2, bustDeltaCm: -4, waistDeltaCm: -4, hipDeltaCm: -4, shoulderDeltaCm: -1.5, bicepDeltaCm: -1, thighDeltaCm: -2 }
+                          },
+                          {
+                            id: 'm',
+                            label: 'M (Std)',
+                            patch: { heightDeltaCm: 0, weightDelta: 0, muscleDelta: 0, neckDeltaCm: 0, shoulderDeltaCm: 0, bustDeltaCm: 0, cupDelta: 0, underbustDeltaCm: 0, waistDeltaCm: 0, highHipDeltaCm: 0, hipDeltaCm: 0, torsoLengthDeltaCm: 0, armLengthDeltaCm: 0, bicepDeltaCm: 0, wristDeltaCm: 0, inseamDeltaCm: 0, thighDeltaCm: 0, calfDeltaCm: 0, ankleDeltaCm: 0 }
+                          },
+                          {
+                            id: 'l',
+                            label: 'L',
+                            patch: { heightDeltaCm: 2, weightDelta: 0.35, bustDeltaCm: 6, waistDeltaCm: 6, hipDeltaCm: 6, shoulderDeltaCm: 2, bicepDeltaCm: 2, thighDeltaCm: 4 }
+                          },
+                          {
+                            id: 'xl',
+                            label: 'XL',
+                            patch: { heightDeltaCm: 4, weightDelta: 0.7, bustDeltaCm: 12, waistDeltaCm: 12, hipDeltaCm: 12, shoulderDeltaCm: 4, bicepDeltaCm: 4, thighDeltaCm: 7 }
+                          },
+                          {
+                            id: 'petite',
+                            label: 'Petite',
+                            patch: { heightDeltaCm: -12, torsoLengthDeltaCm: -3, armLengthDeltaCm: -4, inseamDeltaCm: -6, shoulderDeltaCm: -2 }
+                          },
+                          {
+                            id: 'tall',
+                            label: 'Runway Tall',
+                            patch: { heightDeltaCm: 12, torsoLengthDeltaCm: 2, armLengthDeltaCm: 4, inseamDeltaCm: 8, weightDelta: -0.25 }
+                          },
+                          {
+                            id: 'athletic',
+                            label: 'Athletic',
+                            patch: { muscleDelta: 0.85, shoulderDeltaCm: 4, bicepDeltaCm: 3.5, thighDeltaCm: 4, calfDeltaCm: 2.5, waistDeltaCm: -2 }
+                          }
+                        ] as const
+                      ).map(preset => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          data-testid={`sim3d-size-preset-${preset.id}`}
+                          onClick={() => sim.updateAvatarMorph(preset.patch)}
+                          className={`h-6 px-2 rounded-xs border text-[9.5px] font-mono cursor-pointer transition-colors ${tileIdleCls}`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="sim3d-reset-all-measurements"
+                      onClick={sim.resetAvatarMorph}
+                      className={`h-6 px-2 rounded-xs border text-[9.5px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Reset All</span>
+                    </button>
+                  </div>
+
+                  {/* 5-Zone Granular Per-Body-Part Measurement Grid */}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 max-h-[168px] overflow-y-auto pr-1">
+                    {/* Group 1: Frame & Build */}
+                    <div className="space-y-1.5 p-1.5 rounded-xs border border-neutral-300/25">
+                      <div className={`text-[9px] font-mono uppercase tracking-wider font-semibold ${mutedCls}`}>
+                        Frame &amp; Build
+                      </div>
+                      {(
+                        [
+                          ['Height', 'heightDeltaCm', -18, 22, 1, 'cm', sim.avatarMorph.heightDeltaCm ?? 0, `${Math.round(sim.effectiveMeasurements.height ?? 168)}cm`],
+                          ['Weight', 'weightDelta', -1, 1, 0.05, '', sim.avatarMorph.weightDelta ?? 0, `${Math.round((sim.avatarMorph.weightDelta ?? 0) * 100)}%`],
+                          ['Muscle', 'muscleDelta', -1, 1, 0.05, '', sim.avatarMorph.muscleDelta ?? 0, `${Math.round((sim.avatarMorph.muscleDelta ?? 0) * 100)}%`],
+                          ['Torso Len', 'torsoLengthDeltaCm', -6, 8, 0.5, 'cm', sim.avatarMorph.torsoLengthDeltaCm ?? 0, `${(sim.avatarMorph.torsoLengthDeltaCm ?? 0) >= 0 ? '+' : ''}${sim.avatarMorph.torsoLengthDeltaCm ?? 0}`]
+                        ] as const
+                      ).map(([label, key, min, max, step, _unit, val, display]) => (
+                        <label key={key} className="flex flex-col gap-0.5">
+                          <div className="flex items-center justify-between text-[9px] font-mono">
+                            <span>{label}</span>
+                            <span className="tabular-nums font-semibold">{display}</span>
+                          </div>
+                          <input
+                            type="range"
+                            data-testid={`sim3d-morph-${key}`}
+                            min={min}
+                            max={max}
+                            step={step}
+                            value={val}
+                            onChange={e => sim.updateAvatarMorph({ [key]: Number(e.target.value) })}
+                            className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                          />
+                        </label>
+                      ))}
+                    </div>
+
+                    {/* Group 2: Neck, Shoulders & Bust */}
+                    <div className="space-y-1.5 p-1.5 rounded-xs border border-neutral-300/25">
+                      <div className={`text-[9px] font-mono uppercase tracking-wider font-semibold ${mutedCls}`}>
+                        Upper Body
+                      </div>
+                      {(
+                        [
+                          ['Neck', 'neckDeltaCm', -5, 7, 0.5, sim.avatarMorph.neckDeltaCm ?? 0, `${Math.round(sim.effectiveMeasurements.neckCircumference ?? 36)}cm`],
+                          ['Shoulders', 'shoulderDeltaCm', -6, 9, 0.5, sim.avatarMorph.shoulderDeltaCm ?? 0, `${Math.round(sim.effectiveMeasurements.acrossBack ?? 37)}cm`],
+                          ['Bust', 'bustDeltaCm', -12, 18, 1, sim.avatarMorph.bustDeltaCm ?? 0, `${Math.round(sim.effectiveMeasurements.bust ?? 90)}cm`],
+                          ['Cup Size', 'cupDelta', -1, 1, 0.1, sim.avatarMorph.cupDelta ?? 0, `${(sim.avatarMorph.cupDelta ?? 0) >= 0 ? '+' : ''}${(sim.avatarMorph.cupDelta ?? 0).toFixed(1)}`]
+                        ] as const
+                      ).map(([label, key, min, max, step, val, display]) => (
+                        <label key={key} className="flex flex-col gap-0.5">
+                          <div className="flex items-center justify-between text-[9px] font-mono">
+                            <span>{label}</span>
+                            <span className="tabular-nums font-semibold">{display}</span>
+                          </div>
+                          <input
+                            type="range"
+                            data-testid={`sim3d-morph-${key}`}
+                            min={min}
+                            max={max}
+                            step={step}
+                            value={val}
+                            onChange={e => sim.updateAvatarMorph({ [key]: Number(e.target.value) })}
+                            className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                          />
+                        </label>
+                      ))}
+                    </div>
+
+                    {/* Group 3: Mid & Lower Torso */}
+                    <div className="space-y-1.5 p-1.5 rounded-xs border border-neutral-300/25">
+                      <div className={`text-[9px] font-mono uppercase tracking-wider font-semibold ${mutedCls}`}>
+                        Waist &amp; Hips
+                      </div>
+                      {(
+                        [
+                          ['Underbust', 'underbustDeltaCm', -10, 14, 1, sim.avatarMorph.underbustDeltaCm ?? 0, `${(sim.avatarMorph.underbustDeltaCm ?? 0) >= 0 ? '+' : ''}${sim.avatarMorph.underbustDeltaCm ?? 0}cm`],
+                          ['Waist', 'waistDeltaCm', -12, 20, 1, sim.avatarMorph.waistDeltaCm ?? 0, `${Math.round(sim.effectiveMeasurements.waist)}cm`],
+                          ['High Hip', 'highHipDeltaCm', -10, 16, 1, sim.avatarMorph.highHipDeltaCm ?? 0, `${Math.round(sim.effectiveMeasurements.highHip)}cm`],
+                          ['Low Hip', 'hipDeltaCm', -12, 20, 1, sim.avatarMorph.hipDeltaCm ?? 0, `${Math.round(sim.effectiveMeasurements.lowHip)}cm`]
+                        ] as const
+                      ).map(([label, key, min, max, step, val, display]) => (
+                        <label key={key} className="flex flex-col gap-0.5">
+                          <div className="flex items-center justify-between text-[9px] font-mono">
+                            <span>{label}</span>
+                            <span className="tabular-nums font-semibold">{display}</span>
+                          </div>
+                          <input
+                            type="range"
+                            data-testid={`sim3d-morph-${key}`}
+                            min={min}
+                            max={max}
+                            step={step}
+                            value={val}
+                            onChange={e => sim.updateAvatarMorph({ [key]: Number(e.target.value) })}
+                            className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                          />
+                        </label>
+                      ))}
+                    </div>
+
+                    {/* Group 4: Arms */}
+                    <div className="space-y-1.5 p-1.5 rounded-xs border border-neutral-300/25">
+                      <div className={`text-[9px] font-mono uppercase tracking-wider font-semibold ${mutedCls}`}>
+                        Arms &amp; Hands
+                      </div>
+                      {(
+                        [
+                          ['Arm Len', 'armLengthDeltaCm', -8, 10, 0.5, sim.avatarMorph.armLengthDeltaCm ?? 0, `${Math.round(sim.effectiveMeasurements.sleeveLength ?? 59)}cm`],
+                          ['Bicep', 'bicepDeltaCm', -5, 9, 0.5, sim.avatarMorph.bicepDeltaCm ?? 0, `${Math.round(sim.effectiveMeasurements.bicepsCircumference ?? 29)}cm`],
+                          ['Wrist', 'wristDeltaCm', -3, 4, 0.5, sim.avatarMorph.wristDeltaCm ?? 0, `${(sim.effectiveMeasurements.wristCircumference ?? 16.5).toFixed(1)}cm`]
+                        ] as const
+                      ).map(([label, key, min, max, step, val, display]) => (
+                        <label key={key} className="flex flex-col gap-0.5">
+                          <div className="flex items-center justify-between text-[9px] font-mono">
+                            <span>{label}</span>
+                            <span className="tabular-nums font-semibold">{display}</span>
+                          </div>
+                          <input
+                            type="range"
+                            data-testid={`sim3d-morph-${key}`}
+                            min={min}
+                            max={max}
+                            step={step}
+                            value={val}
+                            onChange={e => sim.updateAvatarMorph({ [key]: Number(e.target.value) })}
+                            className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                          />
+                        </label>
+                      ))}
+                    </div>
+
+                    {/* Group 5: Legs */}
+                    <div className="space-y-1.5 p-1.5 rounded-xs border border-neutral-300/25">
+                      <div className={`text-[9px] font-mono uppercase tracking-wider font-semibold ${mutedCls}`}>
+                        Legs &amp; Feet
+                      </div>
+                      {(
+                        [
+                          ['Inseam', 'inseamDeltaCm', -10, 12, 1, sim.avatarMorph.inseamDeltaCm ?? 0, `${(sim.avatarMorph.inseamDeltaCm ?? 0) >= 0 ? '+' : ''}${sim.avatarMorph.inseamDeltaCm ?? 0}cm`],
+                          ['Thigh', 'thighDeltaCm', -8, 14, 1, sim.avatarMorph.thighDeltaCm ?? 0, `${(sim.avatarMorph.thighDeltaCm ?? 0) >= 0 ? '+' : ''}${sim.avatarMorph.thighDeltaCm ?? 0}cm`],
+                          ['Calf', 'calfDeltaCm', -6, 9, 0.5, sim.avatarMorph.calfDeltaCm ?? 0, `${(sim.avatarMorph.calfDeltaCm ?? 0) >= 0 ? '+' : ''}${sim.avatarMorph.calfDeltaCm ?? 0}cm`],
+                          ['Ankle', 'ankleDeltaCm', -4, 5, 0.5, sim.avatarMorph.ankleDeltaCm ?? 0, `${(sim.avatarMorph.ankleDeltaCm ?? 0) >= 0 ? '+' : ''}${sim.avatarMorph.ankleDeltaCm ?? 0}cm`]
+                        ] as const
+                      ).map(([label, key, min, max, step, val, display]) => (
+                        <label key={key} className="flex flex-col gap-0.5">
+                          <div className="flex items-center justify-between text-[9px] font-mono">
+                            <span>{label}</span>
+                            <span className="tabular-nums font-semibold">{display}</span>
+                          </div>
+                          <input
+                            type="range"
+                            data-testid={`sim3d-morph-${key}`}
+                            min={min}
+                            max={max}
+                            step={step}
+                            value={val}
+                            onChange={e => sim.updateAvatarMorph({ [key]: Number(e.target.value) })}
+                            className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Sub-Tab 3: Avatar Surface Physics, Soft-Tissue Cushion & Full 7-Joint Pose Rig */}
+              {avatarSubTab === 'physics' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Left: Avatar Surface & Tissue Physics */}
+                  <div className="p-2 rounded-xs border border-neutral-300/30 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className={`text-[9.5px] font-mono uppercase tracking-wide font-semibold ${mutedCls}`}>
+                        Avatar Surface &amp; Skin Physics
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="sim3d-reset-avatar-physics"
+                        onClick={() => {
+                          sim.updatePhysicsEnv({
+                            avatarSkinFrictionScale: 1.0,
+                            avatarSoftTissueMm: 0,
+                            avatarBodyDampingScale: 1.0
+                          });
+                          sim.updatePhysicsOverride({ collisionThicknessMm: 4.5 });
+                        }}
+                        className={`h-5 px-1.5 rounded-xs border text-[9px] font-mono cursor-pointer ${tileIdleCls}`}
+                      >
+                        Reset
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <label className="flex flex-col gap-0.5">
+                        <div className="flex items-center justify-between text-[9.5px] font-mono">
+                          <span>Skin Friction</span>
+                          <span className="tabular-nums font-semibold">
+                            {(sim.physicsEnv.avatarSkinFrictionScale ?? 1.0).toFixed(2)}×
+                          </span>
                         </div>
                         <input
                           type="range"
-                          min={-8}
-                          max={10}
-                          step={1}
-                          value={val}
-                          onChange={e => sim.updateAvatarMorph({ [key]: Number(e.target.value) })}
+                          data-testid="sim3d-avatar-skin-friction"
+                          min={0.25}
+                          max={2.2}
+                          step={0.05}
+                          value={sim.physicsEnv.avatarSkinFrictionScale ?? 1.0}
+                          onChange={e =>
+                            sim.updatePhysicsEnv({ avatarSkinFrictionScale: Number(e.target.value) })
+                          }
                           className="w-full h-1 accent-[#C2593F] cursor-pointer"
                         />
                       </label>
-                    ))}
+
+                      <label className="flex flex-col gap-0.5">
+                        <div className="flex items-center justify-between text-[9.5px] font-mono">
+                          <span>Soft-Tissue Cushion</span>
+                          <span className="tabular-nums font-semibold">
+                            {(sim.physicsEnv.avatarSoftTissueMm ?? 0).toFixed(1)} mm
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="sim3d-avatar-soft-tissue"
+                          min={0}
+                          max={14}
+                          step={0.5}
+                          value={sim.physicsEnv.avatarSoftTissueMm ?? 0}
+                          onChange={e =>
+                            sim.updatePhysicsEnv({ avatarSoftTissueMm: Number(e.target.value) })
+                          }
+                          className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                        />
+                      </label>
+
+                      <label className="flex flex-col gap-0.5">
+                        <div className="flex items-center justify-between text-[9.5px] font-mono">
+                          <span>Collision Offset</span>
+                          <span className="tabular-nums font-semibold">
+                            {(sim.physicsOverride.collisionThicknessMm ?? 6).toFixed(1)} mm
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="sim3d-avatar-collision-offset"
+                          min={2.5}
+                          max={18}
+                          step={0.5}
+                          value={sim.physicsOverride.collisionThicknessMm ?? 6}
+                          onChange={e =>
+                            sim.updatePhysicsOverride({ collisionThicknessMm: Number(e.target.value) })
+                          }
+                          className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                        />
+                      </label>
+
+                      <label className="flex flex-col gap-0.5">
+                        <div className="flex items-center justify-between text-[9.5px] font-mono">
+                          <span>Body Contact Damping</span>
+                          <span className="tabular-nums font-semibold">
+                            {(sim.physicsEnv.avatarBodyDampingScale ?? 1.0).toFixed(2)}×
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="sim3d-avatar-body-damping"
+                          min={0.5}
+                          max={2.0}
+                          step={0.05}
+                          value={sim.physicsEnv.avatarBodyDampingScale ?? 1.0}
+                          onChange={e =>
+                            sim.updatePhysicsEnv({ avatarBodyDampingScale: Number(e.target.value) })
+                          }
+                          className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                        />
+                      </label>
+                    </div>
                   </div>
 
-                  <button
-                    type="button"
-                    title="Reset avatar morphs"
-                    onClick={sim.resetAvatarMorph}
-                    className={`p-1.5 rounded-xs border cursor-pointer ${tileIdleCls}`}
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                  </button>
+                  {/* Right: Full 7-Joint Articulated Skeleton Pose Rig */}
+                  <div className="p-2 rounded-xs border border-neutral-300/30 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className={`text-[9.5px] font-mono uppercase tracking-wide font-semibold ${mutedCls}`}>
+                        Articulated Skeleton Joint Rig
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="sim3d-reset-joints"
+                        title="Reset live bone joint rig"
+                        onClick={sim.resetAvatarJoints}
+                        className={`h-5 px-1.5 rounded-xs border text-[9px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
+                      >
+                        <RefreshCw className="w-2.5 h-2.5" />
+                        <span>Reset Pose</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-2">
+                      {(
+                        [
+                          ['Head Yaw', 'headYawDeg', -45, 45, sim.avatarJoints.headYawDeg],
+                          ['Spine Arch', 'spineArchDeg', -25, 25, sim.avatarJoints.spineArchDeg],
+                          ['Torso Lean', 'torsoLeanDeg', -20, 20, sim.avatarJoints.torsoLeanDeg ?? 0],
+                          ['Arm Spread', 'armSpreadDeg', -35, 45, sim.avatarJoints.armSpreadDeg],
+                          ['Shoulders', 'shoulderLiftDeg', -18, 22, sim.avatarJoints.shoulderLiftDeg ?? 0],
+                          ['Hip Sway', 'hipSwayDeg', -25, 25, sim.avatarJoints.hipSwayDeg],
+                          ['Leg Stance', 'legStanceDeg', -12, 24, sim.avatarJoints.legStanceDeg ?? 0]
+                        ] as const
+                      ).map(([label, key, min, max, val]) => (
+                        <label key={key} className="flex flex-col gap-0.5">
+                          <div className="flex items-center justify-between text-[9px] font-mono">
+                            <span className="truncate">{label}</span>
+                            <span className="tabular-nums font-semibold">
+                              {val > 0 ? `+${val}°` : `${val}°`}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            data-testid={`sim3d-joint-${key}`}
+                            min={min}
+                            max={max}
+                            step={1}
+                            value={val}
+                            onChange={e => sim.updateAvatarJoints({ [key]: Number(e.target.value) })}
+                            className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>

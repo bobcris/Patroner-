@@ -25,7 +25,9 @@ export type Pattern2DToolId =
   | 'segment-sewing'
   | 'free-sewing'
   | 'edit-sewing'
-  | 'edge-finish';
+  | 'edge-finish'
+  | 'measure'
+  | 'garment-feature';
 
 export type Pattern2DArrangementZone =
   | 'skirt-front'
@@ -446,11 +448,55 @@ export interface Pattern2DSewingLine {
   readonly puckering?: number;
 }
 
+export type Pattern2DGarmentFeatureKind =
+  | 'zipper'
+  | 'button-row'
+  | 'snap-rivet'
+  | 'belt-loop'
+  | 'dart'
+  | 'notch'
+  | 'topstitch';
+
+export type Pattern2DHardwareFinish = 'brass' | 'silver' | 'gunmetal' | 'pearl' | 'matte-black' | 'horn';
+
+export interface Pattern2DGarmentFeature {
+  readonly id: string;
+  readonly kind: Pattern2DGarmentFeatureKind;
+  readonly label: string;
+  readonly pieceId: string;
+  /** Optional linked sewing line ID (e.g. a Zipper mounted along a center-back or fly seam) */
+  readonly sewingId?: string;
+  /** Optional edge index on `pieceId` when placed along a seam/edge */
+  readonly edgeIndex?: number;
+  /** Normalized start position along edge [0..1] */
+  readonly tStart?: number;
+  /** Normalized end position along edge [0..1] */
+  readonly tEnd?: number;
+  /** Local 2D piece coordinates in cm (used for interior buttons, snaps, darts, belt loops) */
+  readonly localX: number;
+  readonly localY: number;
+  /** Optional secondary local point (cm) for linear features like zippers, button plackets, darts, topstitch */
+  readonly localX2?: number;
+  readonly localY2?: number;
+  /** Number of discrete units (e.g. button count 1..12, belt loop count 1..8) */
+  readonly count?: number;
+  /** Diameter / width in mm (e.g. button 14mm, zipper teeth 6mm, dart intake 24mm) */
+  readonly sizeMm?: number;
+  /** Zipper open ratio 0 (fully zipped) .. 1 (fully unzipped — physically opens the 3D seam!) */
+  readonly openRatio?: number;
+  /** Hardware metal/trim finish */
+  readonly finish?: Pattern2DHardwareFinish;
+  /** Accent / thread / tape color hex */
+  readonly colorHex?: string;
+}
+
 export interface Pattern2DDocument {
   readonly version: number;
   readonly archetypeId: Exclude<GarmentArchetypeId, 'auto'>;
   readonly pieces: readonly Pattern2DPiece[];
   readonly sewingLines: readonly Pattern2DSewingLine[];
+  /** Authored garment hardware & tailoring features (zippers, buttons, snaps, belt loops, darts, notches, topstitch) */
+  readonly features?: readonly Pattern2DGarmentFeature[];
 }
 
 export type Pattern2DSelection =
@@ -458,7 +504,8 @@ export type Pattern2DSelection =
   | { readonly kind: 'face'; readonly pieceId: string }
   | { readonly kind: 'edge'; readonly pieceId: string; readonly edgeIndex: number }
   | { readonly kind: 'vertex'; readonly pieceId: string; readonly vertexIndex: number }
-  | { readonly kind: 'sewing'; readonly sewingId: string };
+  | { readonly kind: 'sewing'; readonly sewingId: string }
+  | { readonly kind: 'feature'; readonly featureId: string };
 
 export const CLO_SEWING_PALETTE: readonly string[] = [
   '#0EA5E9', // Cyan
@@ -2316,8 +2363,9 @@ export function buildTailored2DPatternDocument(
         [0, wbHeightCm]
       ]),
       edgeCurves: {
-        0: { cpX: backWaistW * 0.5, cpY: 1.6 },
-        2: { cpX: backWaistW * 0.5, cpY: wbHeightCm + 1.6 }
+        // Gentle upward rise at Center Back (-0.5cm) hugs the lower-back lordosis smoothly instead of dipping down!
+        0: { cpX: backWaistW * 0.5, cpY: -0.5 },
+        2: { cpX: backWaistW * 0.5, cpY: wbHeightCm - 0.5 }
       },
       arrangementZone: 'waistband-back',
       layerIndex: 0,
@@ -3252,8 +3300,9 @@ export function buildTailored2DPatternDocument(
         [0, wbHeightCm]
       ]),
       edgeCurves: {
-        0: { cpX: wbBackW * 0.5, cpY: 1.2 },
-        2: { cpX: wbBackW * 0.5, cpY: wbHeightCm + 1.2 }
+        // Gentle upward rise at Center Back (-0.5cm) prevents center-back hollow dip over lower spine
+        0: { cpX: wbBackW * 0.5, cpY: -0.5 },
+        2: { cpX: wbBackW * 0.5, cpY: wbHeightCm - 0.5 }
       },
       arrangementZone: 'waistband-back',
       layerIndex: 0,
@@ -4190,14 +4239,16 @@ export function buildTailored2DPatternDocument(
       vertices: makeVerts([
         [cxCp - neckHalf, 0],            // 0: Neck Left (+X)
         [cxCp + neckHalf, 0],            // 1: Neck Right (-X)
-        [cxCp + backShoulderHalf, 4.0],  // 2: Shoulder Right (-X)
+        [cxCp + backShoulderHalf, 6.4],  // 2: Rounded Shoulder Slope Right (-X)
         [cxCp + backHemHalf, capeLen],   // 3: Hem Right (-X)
         [cxCp - backHemHalf, capeLen],   // 4: Hem Left (+X)
-        [cxCp - backShoulderHalf, 4.0]   // 5: Shoulder Left (+X)
+        [cxCp - backShoulderHalf, 6.4]   // 5: Rounded Shoulder Slope Left (+X)
       ]),
       edgeCurves: {
         0: { cpX: cxCp, cpY: 2.8 },
-        3: { cpX: cxCp, cpY: capeLen + 6.5 }
+        1: { cpX: cxCp + (neckHalf + backShoulderHalf) * 0.52, cpY: 2.1 },
+        3: { cpX: cxCp, cpY: capeLen + 6.5 },
+        5: { cpX: cxCp - (neckHalf + backShoulderHalf) * 0.52, cpY: 2.1 }
       },
       arrangementZone: 'cape-back',
       layerIndex: 0,
@@ -4217,12 +4268,13 @@ export function buildTailored2DPatternDocument(
       vertices: makeVerts([
         [0, 6.2],                        // 0: CF Neck Opening
         [neckHalf, 0],                   // 1: Neck Point
-        [backShoulderHalf, 4.0],         // 2: Outer Shoulder (+X)
+        [backShoulderHalf, 6.4],         // 2: Rounded Outer Shoulder (+X)
         [frontHemW, capeLen * 0.92],     // 3: Outer Hem (+X)
         [0, capeLen * 0.92]              // 4: CF Hem
       ]),
       edgeCurves: {
         0: { cpX: neckHalf * 0.42, cpY: 5.5 },
+        1: { cpX: (neckHalf + backShoulderHalf) * 0.52, cpY: 2.1 },
         3: { cpX: frontHemW * 0.5, cpY: capeLen * 0.92 + 3.0 }
       },
       arrangementZone: 'cape-front-left',
@@ -4246,11 +4298,12 @@ export function buildTailored2DPatternDocument(
         [oxFr, 6.2],                         // 1: CF Neck Opening
         [oxFr, capeLen * 0.92],              // 2: CF Hem
         [oxFr - frontHemW, capeLen * 0.92],  // 3: Outer Hem (-X)
-        [oxFr - backShoulderHalf, 4.0]       // 4: Outer Shoulder (-X)
+        [oxFr - backShoulderHalf, 6.4]       // 4: Rounded Outer Shoulder (-X)
       ]),
       edgeCurves: {
         0: { cpX: oxFr - neckHalf * 0.42, cpY: 5.5 },
-        2: { cpX: oxFr - frontHemW * 0.5, cpY: capeLen * 0.92 + 3.0 }
+        2: { cpX: oxFr - frontHemW * 0.5, cpY: capeLen * 0.92 + 3.0 },
+        4: { cpX: oxFr - (neckHalf + backShoulderHalf) * 0.52, cpY: 2.1 }
       },
       arrangementZone: 'cape-front-right',
       layerIndex: 0,
@@ -5087,3 +5140,263 @@ export function ensurePhysicalBandPieces(
     sewingLines: [...doc.sewingLines, ...addedSeams]
   };
 }
+
+export interface GarmentFeatureSpec {
+  readonly kind: Pattern2DGarmentFeatureKind;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly defaultSizeMm: number;
+  readonly defaultCount: number;
+  readonly defaultFinish: Pattern2DHardwareFinish;
+  readonly defaultColorHex: string;
+  readonly description: string;
+}
+
+export const GARMENT_FEATURE_SPECS: Readonly<Record<Pattern2DGarmentFeatureKind, GarmentFeatureSpec>> = {
+  zipper: {
+    kind: 'zipper',
+    label: 'Zipper Closure',
+    shortLabel: 'Zipper',
+    defaultSizeMm: 6,
+    defaultCount: 1,
+    defaultFinish: 'brass',
+    defaultColorHex: '#C59A45',
+    description: 'Functional metal/invisible zipper track with live 3D open/close slider.'
+  },
+  'button-row': {
+    kind: 'button-row',
+    label: 'Buttons & Buttonholes',
+    shortLabel: 'Buttons',
+    defaultSizeMm: 14,
+    defaultCount: 5,
+    defaultFinish: 'horn',
+    defaultColorHex: '#3A2E26',
+    description: 'Spaced 4-hole buttons with stitched buttonholes along placket or cuff.'
+  },
+  'snap-rivet': {
+    kind: 'snap-rivet',
+    label: 'Snap / Metal Rivet',
+    shortLabel: 'Snap',
+    defaultSizeMm: 11,
+    defaultCount: 1,
+    defaultFinish: 'gunmetal',
+    defaultColorHex: '#64748B',
+    description: 'Metallic press-snap or denim pocket reinforcement rivet.'
+  },
+  'belt-loop': {
+    kind: 'belt-loop',
+    label: 'Waist Belt Loops',
+    shortLabel: 'Belt Loop',
+    defaultSizeMm: 12,
+    defaultCount: 2,
+    defaultFinish: 'matte-black',
+    defaultColorHex: '#475569',
+    description: 'Reinforced waistband belt carriers synced onto the 3D waist.'
+  },
+  dart: {
+    kind: 'dart',
+    label: 'Tailoring Dart',
+    shortLabel: 'Dart',
+    defaultSizeMm: 22,
+    defaultCount: 1,
+    defaultFinish: 'matte-black',
+    defaultColorHex: '#DC2626',
+    description: 'Sculptural intake dart that shapes bust, waist, or shoulder contour.'
+  },
+  notch: {
+    kind: 'notch',
+    label: 'Alignment Notch',
+    shortLabel: 'Notch',
+    defaultSizeMm: 6,
+    defaultCount: 1,
+    defaultFinish: 'matte-black',
+    defaultColorHex: '#0284C7',
+    description: 'Standard fashion CAD T-notch / V-notch marking seam alignment.'
+  },
+  topstitch: {
+    kind: 'topstitch',
+    label: 'Topstitch Line',
+    shortLabel: 'Topstitch',
+    defaultSizeMm: 4,
+    defaultCount: 1,
+    defaultFinish: 'brass',
+    defaultColorHex: '#D9A441',
+    description: 'Decorative & structural topstitching line along seams or hems.'
+  }
+};
+
+export function addPattern2DGarmentFeature(
+  doc: Pattern2DDocument,
+  feature: Omit<Pattern2DGarmentFeature, 'id'>
+): { readonly doc: Pattern2DDocument; readonly featureId: string } {
+  const id = nextUid('feat');
+  const nextFeature: Pattern2DGarmentFeature = {
+    ...feature,
+    id
+  };
+  return {
+    doc: {
+      ...doc,
+      version: doc.version + 1,
+      features: [...(doc.features ?? []), nextFeature]
+    },
+    featureId: id
+  };
+}
+
+export function updatePattern2DGarmentFeature(
+  doc: Pattern2DDocument,
+  featureId: string,
+  patch: Partial<Omit<Pattern2DGarmentFeature, 'id'>>
+): Pattern2DDocument {
+  const existing = doc.features ?? [];
+  let changed = false;
+  const next = existing.map(f => {
+    if (f.id !== featureId) return f;
+    changed = true;
+    return { ...f, ...patch };
+  });
+  if (!changed) return doc;
+  return {
+    ...doc,
+    version: doc.version + 1,
+    features: next
+  };
+}
+
+export function deletePattern2DGarmentFeature(
+  doc: Pattern2DDocument,
+  featureId: string
+): Pattern2DDocument {
+  const existing = doc.features ?? [];
+  const next = existing.filter(f => f.id !== featureId);
+  if (next.length === existing.length) return doc;
+  return {
+    ...doc,
+    version: doc.version + 1,
+    features: next
+  };
+}
+
+export interface FabricSeamRecommendation {
+  readonly seamType: Pattern2DSeamType;
+  readonly strength: number;
+  readonly topstitchHex: string;
+  readonly stayTape: boolean;
+  readonly seamPress: Pattern2DSeamPress;
+  readonly foldStrength: number;
+  readonly globalSeamStrength: number;
+}
+
+/**
+ * Recommends authentic couture seam construction, strength, stay-tape, and topstitch color
+ * for any fabric ID / category / weight so switching fabrics transforms seam behavior too.
+ */
+export function resolveFabricSeamRecommendation(fabric: {
+  readonly id: string;
+  readonly category?: string;
+  readonly gsm?: number;
+  readonly isKnit?: boolean;
+}): FabricSeamRecommendation {
+  const id = fabric.id.toLowerCase();
+  const cat = (fabric.category ?? '').toLowerCase();
+  const gsm = fabric.gsm ?? 200;
+
+  if (id.includes('denim') || id.includes('canvas') || id.includes('duck')) {
+    return {
+      seamType: 'flat-felled',
+      strength: 98,
+      topstitchHex: '#D9A441',
+      stayTape: true,
+      seamPress: 'ridge',
+      foldStrength: 84,
+      globalSeamStrength: 1.25
+    };
+  }
+  if (id.includes('leather') || id.includes('suede') || id.includes('neoprene') || id.includes('scuba')) {
+    return {
+      seamType: 'piped-welted',
+      strength: 99,
+      topstitchHex: '#C2B29A',
+      stayTape: true,
+      seamPress: 'ridge',
+      foldStrength: 90,
+      globalSeamStrength: 1.35
+    };
+  }
+  if (id.includes('chiffon') || id.includes('organza') || id.includes('silk') || id.includes('tulle') || id.includes('satin') || id.includes('charmeuse') || id.includes('georgette')) {
+    return {
+      seamType: 'french',
+      strength: 86,
+      topstitchHex: '#E8DFD1',
+      stayTape: false,
+      seamPress: 'flat',
+      foldStrength: 46,
+      globalSeamStrength: 0.92
+    };
+  }
+  if (fabric.isKnit || id.includes('jersey') || id.includes('lycra') || id.includes('knit') || id.includes('fleece') || id.includes('rib') || id.includes('mesh') || cat.includes('knit') || cat.includes('stretch')) {
+    return {
+      seamType: 'overlock-stretch',
+      strength: 84,
+      topstitchHex: '#94A3B8',
+      stayTape: false,
+      seamPress: 'flat',
+      foldStrength: 24,
+      globalSeamStrength: 0.88
+    };
+  }
+  if (id.includes('tweed') || id.includes('wool') || id.includes('melton') || id.includes('cashmere') || id.includes('velvet') || gsm >= 280) {
+    return {
+      seamType: 'turned',
+      strength: 95,
+      topstitchHex: '#B89B6A',
+      stayTape: true,
+      seamPress: 'open',
+      foldStrength: 72,
+      globalSeamStrength: 1.15
+    };
+  }
+  return {
+    seamType: 'standard',
+    strength: 90,
+    topstitchHex: '#C8A054',
+    stayTape: false,
+    seamPress: 'flat',
+    foldStrength: 34,
+    globalSeamStrength: 1.0
+  };
+}
+
+/**
+ * Applies a fabric's recommended seam construction across a 2D pattern document's seams
+ * (preserving structural waistband/cuff stay-tapes and user zipper links).
+ */
+export function applyFabricSeamProfile(
+  doc: Pattern2DDocument,
+  fabric: { readonly id: string; readonly category?: string; readonly gsm?: number; readonly isKnit?: boolean }
+): { readonly doc: Pattern2DDocument; readonly recommendation: FabricSeamRecommendation } {
+  const rec = resolveFabricSeamRecommendation(fabric);
+  const spec = SEAM_TYPE_SPECS[rec.seamType];
+  const nextSeams = doc.sewingLines.map(seam => {
+    const isStructuralBand = /waist|band|cuff|shoulder|neck|armhole/i.test(seam.label);
+    return {
+      ...seam,
+      seamType: rec.seamType,
+      strength: isStructuralBand ? Math.max(rec.strength, 94) : rec.strength,
+      foldAngleDeg: spec.defaultFoldAngleDeg,
+      foldStrength: rec.foldStrength,
+      stayTape: isStructuralBand ? seam.stayTape ?? true : rec.stayTape,
+      seamPress: rec.seamPress
+    };
+  });
+  return {
+    doc: {
+      ...doc,
+      version: doc.version + 1,
+      sewingLines: nextSeams
+    },
+    recommendation: rec
+  };
+}
+

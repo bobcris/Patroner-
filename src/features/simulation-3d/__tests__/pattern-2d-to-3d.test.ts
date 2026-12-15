@@ -21,8 +21,11 @@ import {
 import {
   ANATOMICAL_BAND_SPECS,
   EDGE_FINISH_PRESETS,
+  GARMENT_FEATURE_SPECS,
   SEAM_TYPE_SPECS,
+  addPattern2DGarmentFeature,
   addPattern2DSewingLine,
+  applyFabricSeamProfile,
   applyPattern2DEdgeFinishPreset,
   autoApplyContactEdgeFinishes,
   autoApplyStayTapeToStructuralSeams,
@@ -32,6 +35,7 @@ import {
   computeEdgeArcLengthCm,
   createPattern2DPolygonPiece,
   createPattern2DRectanglePiece,
+  deletePattern2DGarmentFeature,
   deletePattern2DSewingLine,
   deleteVertexFromPattern2DPiece,
   duplicatePattern2DPiece,
@@ -49,10 +53,12 @@ import {
   movePattern2DEdge,
   movePattern2DPieceOnBoard,
   movePattern2DVertex,
+  resolveFabricSeamRecommendation,
   setPattern2DEdgeCurveControl,
   toggleGarmentMultiLayer,
   updateAllPattern2DSewingStrength,
   updateAnatomicalContactBand,
+  updatePattern2DGarmentFeature,
   updatePattern2DSewingLine
 } from '../runtime/pattern-2d-cad-engine';
 import {
@@ -1701,6 +1707,132 @@ test('2D fashion pattern measurements (Tight vs Tailored vs Loose) and fabric st
     `Expected rigid Selvedge Denim contact pressure (${tightDenim.avgPressureKpa}) > Power Lycra (${tightLycra.avgPressureKpa})`
   );
 });
+
+test('Garment features (Zipper, Buttons, Darts, Notches), live 3D zipper unzipping, and fabric-driven seam profiles work end-to-end', () => {
+  assert.equal(Object.keys(GARMENT_FEATURE_SPECS).length, 7);
+
+  // 1. Fabric-to-seam adaptation: Denim -> flat-felled, Silk -> french, Knit -> overlock-stretch, Leather -> piped-welted
+  const baseDoc = buildTailored2DPatternDocument(
+    'midi-skirt',
+    SAMPLE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const denimRec = resolveFabricSeamRecommendation({ id: 'selvedge-denim', category: 'denim', gsm: 410 });
+  assert.equal(denimRec.seamType, 'flat-felled');
+  assert.ok(denimRec.globalSeamStrength > 1.15);
+
+  const silkRec = resolveFabricSeamRecommendation({ id: 'silk-chiffon', category: 'silk', gsm: 38 });
+  assert.equal(silkRec.seamType, 'french');
+
+  const knitRec = resolveFabricSeamRecommendation({ id: 'power-lycra', category: 'stretch', gsm: 210, isKnit: true });
+  assert.equal(knitRec.seamType, 'overlock-stretch');
+
+  const leatherRec = resolveFabricSeamRecommendation({ id: 'lambskin-leather', category: 'leather', gsm: 560 });
+  assert.equal(leatherRec.seamType, 'piped-welted');
+
+  const denimApplied = applyFabricSeamProfile(baseDoc, { id: 'selvedge-denim', category: 'denim', gsm: 410 });
+  assert.ok(denimApplied.doc.sewingLines.every(s => s.seamType === 'flat-felled'));
+
+  // 2. Garment Feature CRUD + 3D hardware anchor compilation + Zipper physically unzips a 3D seam
+  const targetSeam = baseDoc.sewingLines.find(s => s.id === 'sew-skirt-cb') ?? baseDoc.sewingLines[0];
+  const hostPiece = baseDoc.pieces.find(p => p.id === targetSeam.a.pieceId) ?? baseDoc.pieces[0];
+  const zStart = hostPiece.vertices[targetSeam.a.edgeIndex] ?? hostPiece.vertices[0];
+  const zEnd = hostPiece.vertices[(targetSeam.a.edgeIndex + 1) % hostPiece.vertices.length] ?? hostPiece.vertices[1];
+  let featDoc = baseDoc;
+  const zipAdd = addPattern2DGarmentFeature(featDoc, {
+    kind: 'zipper',
+    label: 'Center-Back Metal Zipper',
+    pieceId: targetSeam.a.pieceId,
+    sewingId: targetSeam.id,
+    edgeIndex: targetSeam.a.edgeIndex,
+    tStart: 0.05,
+    tEnd: 0.85,
+    localX: zStart.x,
+    localY: zStart.y,
+    localX2: zEnd.x,
+    localY2: zEnd.y,
+    openRatio: 0,
+    finish: 'brass',
+    colorHex: '#D4AF37',
+    sizeMm: 8
+  });
+  featDoc = zipAdd.doc;
+
+  const btnAdd = addPattern2DGarmentFeature(featDoc, {
+    kind: 'button-row',
+    label: 'Horn Buttons',
+    pieceId: baseDoc.pieces[0].id,
+    edgeIndex: 0,
+    tStart: 0.15,
+    tEnd: 0.85,
+    localX: 8,
+    localY: 6,
+    localX2: 8,
+    localY2: 32,
+    count: 4,
+    finish: 'horn',
+    colorHex: '#8C6239',
+    sizeMm: 14
+  });
+  featDoc = btnAdd.doc;
+  assert.equal(featDoc.features?.length, 2);
+
+  // Closed zipper (0% open) vs Open zipper (85% open) must produce measurable 3D seam opening
+  const closedCompiled = compilePattern2DDocumentTo3DMesh(featDoc, null, SAMPLE_MEASUREMENTS, 20, false);
+  assert.ok(closedCompiled.featureAnchors.length >= 2, 'Expected compiled 3D hardware anchors for zipper + button row');
+  assert.ok(
+    closedCompiled.sewingPairs.some(p => p.sewingId === targetSeam.id && (p.zipperOpenRatio ?? 0) === 0),
+    'Closed zipper should compile zipperOpenRatio=0 on linked seam'
+  );
+
+  const openDoc = updatePattern2DGarmentFeature(featDoc, zipAdd.featureId, { openRatio: 0.85 });
+  const openCompiled = compilePattern2DDocumentTo3DMesh(openDoc, null, SAMPLE_MEASUREMENTS, 20, false);
+  assert.ok(
+    openCompiled.sewingPairs.some(p => p.sewingId === targetSeam.id && (p.zipperOpenRatio ?? 0) > 0.8),
+    'Open zipper should compile zipperOpenRatio=0.85 onto linked seam pairs'
+  );
+
+  const measureSeamGap = (doc: typeof featDoc): number => {
+    const kernel = new ClothSimKernel();
+    const compiled = compilePattern2DDocumentTo3DMesh(doc, null, SAMPLE_MEASUREMENTS, 20, false);
+    const pairs = compiled.sewingPairs.filter(p => p.sewingId === targetSeam.id && (p.tAlongSeam ?? 0) <= 0.75);
+    const initFrame = kernel.initialize(makeBaseSimConfig(doc, false), []);
+    assert.ok((initFrame.featureAnchors?.length ?? 0) >= 2, 'ClothSimKernel should emit featureAnchors for 3D hardware');
+    let frame = initFrame;
+    for (let i = 0; i < 40; i++) frame = kernel.step(1, 1 / 60) ?? frame;
+    let sum = 0;
+    for (const p of pairs) {
+      sum += Math.hypot(
+        frame.positions[p.a * 3] - frame.positions[p.b * 3],
+        frame.positions[p.a * 3 + 1] - frame.positions[p.b * 3 + 1],
+        frame.positions[p.a * 3 + 2] - frame.positions[p.b * 3 + 2]
+      );
+    }
+    return sum / Math.max(1, pairs.length);
+  };
+
+  const closedGap = measureSeamGap(featDoc);
+  const openGap = measureSeamGap(openDoc);
+  assert.ok(
+    openGap > closedGap + 0.002,
+    `Expected 85% open zipper seam gap (${(openGap * 100).toFixed(2)}cm) to visibly exceed closed zipper gap (${(closedGap * 100).toFixed(2)}cm)`
+  );
+
+  // Delete feature
+  const afterDelete = deletePattern2DGarmentFeature(openDoc, btnAdd.featureId);
+  assert.equal(afterDelete.features?.length, 1);
+
+  // 3. Verify screenshot geometry fixes: curved cape deltoid shoulder + upward back waistband curve
+  const capeDoc = buildTailored2DPatternDocument('couture-cape', SAMPLE_MEASUREMENTS, DEFAULT_GARMENT_CONSTRUCTION);
+  const capeFront = capeDoc.pieces[0];
+  assert.ok(
+    Object.keys(capeFront.edgeCurves).length >= 2,
+    'Couture cape front must have curved outer deltoid shoulder edges (no sharp triangular wing)'
+  );
+  const wbBack = baseDoc.pieces.find(p => p.arrangementZone === 'waistband-back');
+  assert.ok(wbBack && wbBack.edgeCurves[0] && wbBack.edgeCurves[0].cpY < 0, 'Back waistband top edge must contour slightly upward at center-back');
+});
+
 
 
 

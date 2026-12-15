@@ -21,6 +21,7 @@
 import type { BodyMeasurements } from '../../../types';
 import type {
   AvatarBodyProfile,
+  CompiledFeature3DAnchor,
   GarmentPanelDescriptor,
   ParticleDistanceMm
 } from '../ports/simulation-ports';
@@ -87,6 +88,10 @@ export interface Compiled2DTo3DSewingPair {
   readonly seamPress: Pattern2DSeamPress;
   /** Physical seam puckering intensity (0..100) */
   readonly puckering: number;
+  /** Normalized position [0..1] along seam (used by zippers to unzip cleanly from top to openRatio) */
+  readonly tAlongSeam?: number;
+  /** Linked zipper open ratio 0 (zipped) .. 1 (fully unzipped) */
+  readonly zipperOpenRatio?: number;
 }
 
 export interface CompiledBandHoop {
@@ -121,6 +126,8 @@ export interface Compiled2DTo3DMesh {
   readonly sewingPairs: readonly Compiled2DTo3DSewingPair[];
   /** Closed-loop anatomical band hoops (waist, neck, wrist, ankle) verified strictly from live sewn topology */
   readonly bandHoops: readonly CompiledBandHoop[];
+  /** Compiled 3D hardware anchors (zippers, buttons, snaps, belt loops) riding on cloth vertices */
+  readonly featureAnchors: readonly CompiledFeature3DAnchor[];
   readonly panels: readonly GarmentPanelDescriptor[];
 }
 
@@ -1146,23 +1153,25 @@ function map2DPointToAvatar3D(
     const oz = btz * cosP + bfz * (frontSign * sinP);
 
     const rFromPattern = Math.max(arm.limbR + 0.017, (rowWidthM / (2 * Math.PI)) * 0.96);
-    const capTaper = capBlend < 1 && cosP > 0 ? 1 - (1 - capBlend) * (1 - capBlend) * cosP * 0.58 : 1;
+    const smoothCapCurve = Math.sin(capBlend * Math.PI * 0.5);
+    const capTaper = capBlend < 1 && cosP > 0 ? 1 - (1 - smoothCapCurve) * cosP * 0.62 : 1;
     const r = rFromPattern * capTaper + layerEaseM * (0.55 + 0.45 * capBlend) + explodeRadialM;
 
     let x = arm.cx + ox * r;
     let y = arm.cy + oy * r;
     let z = arm.cz + oz * r;
 
-    // Smoothly seat the sleeve cap right onto the bodice armhole ring (aligned with bodice shoulder tip + underarm!)
+    // Smoothly seat the sleeve cap right onto the bodice armhole ring with rounded deltoid contour (zero boxy shoulder corners!)
     if (capBlend < 1) {
-      const capWeight = (1 - capBlend) * (1 - capBlend);
-      const shoulderTopY = Math.max(collarY - 0.008, p0y + radShoulder * 0.85) + layerEaseM * 0.35;
+      const capWeight = (1 - smoothCapCurve) * (1 - smoothCapCurve * 0.4);
+      const shoulderTopY = Math.max(collarY - 0.014, p0y + radShoulder * 0.78) + layerEaseM * 0.35;
       const underarmTargetY = shoulderTopY - 0.19;
-      const targetCapY = underarmTargetY + (shoulderTopY - underarmTargetY) * (0.5 + 0.5 * cosP);
-      y += (targetCapY - y) * capWeight * 0.86;
-      // Align sleeve cap X plane with the bodice armhole edge (shoulder tip at top, side chest at underarm)
-      const sideChestX = outwardSign * (Math.abs(p0x) + (cosP < 0 ? -0.008 : -0.018));
-      x += (sideChestX - x) * capWeight * 0.85;
+      const deltoidRound = 0.5 + 0.5 * Math.sign(cosP) * Math.pow(Math.abs(cosP), 0.85);
+      const targetCapY = underarmTargetY + (shoulderTopY - underarmTargetY) * deltoidRound;
+      y += (targetCapY - y) * capWeight * 0.82;
+      // Gently round the shoulder cap inward toward the bodice armhole seam so front armpit & shoulder crown sit flush
+      const sideChestX = outwardSign * (Math.abs(p0x) + (cosP < 0 ? -0.014 : -0.024));
+      x += (sideChestX - x) * capWeight * 0.82;
     }
 
     return {
@@ -2116,6 +2125,21 @@ export function compilePattern2DDocumentTo3DMesh(
       : 1;
     const gatherRatio = Math.max(0.5, Math.min(2.5, lenA / Math.max(0.5, lenB)));
 
+    // Check if an authored Zipper feature is mounted on this seam so its openRatio physically unzips the 3D seam!
+    let seamZipperOpen = 0;
+    const docFeatures = doc.features ?? [];
+    for (let fIdx = 0; fIdx < docFeatures.length; fIdx++) {
+      const feat = docFeatures[fIdx];
+      if (feat.kind !== 'zipper') continue;
+      const matchById = feat.sewingId === seam.id;
+      const matchByEdge =
+        (feat.pieceId === seam.a.pieceId && feat.edgeIndex === seam.a.edgeIndex) ||
+        (feat.pieceId === seam.b.pieceId && feat.edgeIndex === seam.b.edgeIndex);
+      if (matchById || matchByEdge) {
+        seamZipperOpen = Math.max(seamZipperOpen, Math.max(0, Math.min(1, feat.openRatio ?? 0)));
+      }
+    }
+
     const seenPair = new Set<string>();
     const pairedSeq: Array<{ readonly vA: number; readonly vB: number }> = [];
     for (let k = 0; k < pairCount; k++) {
@@ -2149,7 +2173,9 @@ export function compilePattern2DDocumentTo3DMesh(
         gatherRatioPct,
         stayTape,
         seamPress,
-        puckering
+        puckering,
+        tAlongSeam: frac,
+        zipperOpenRatio: seamZipperOpen
       });
       sewingThreadEdgeList.push(vA, vB);
     }
@@ -2386,6 +2412,78 @@ export function compilePattern2DDocumentTo3DMesh(
     }
   }
 
+  // 8. Compile 3D Garment Feature Anchors (Zippers, Buttons, Snaps, Belt Loops) mapped onto live cloth vertices!
+  const featureAnchors: CompiledFeature3DAnchor[] = [];
+  const docFeaturesList = doc.features ?? [];
+  if (docFeaturesList.length > 0 && panels.length > 0) {
+    const panelByPieceId = new Map(panels.map(p => [p.pieceId, p]));
+    const findNearestVertexOnPiece = (pieceId: string, localXCm: number, localYCm: number): number => {
+      const panel = panelByPieceId.get(pieceId);
+      if (!panel) return -1;
+      const tx = localXCm / 100;
+      const ty = -localYCm / 100;
+      let bestIdx = -1;
+      let bestDistSq = Infinity;
+      const start = panel.vertexStart;
+      const end = start + panel.vertexCount;
+      for (let v = start; v < end; v++) {
+        const px = allPlanarRest[v * 3];
+        const py = allPlanarRest[v * 3 + 1];
+        const dx = px - tx;
+        const dy = py - ty;
+        const dSq = dx * dx + dy * dy;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestIdx = v;
+        }
+      }
+      return bestIdx;
+    };
+
+    for (const feat of docFeaturesList) {
+      const piece = pieceById.get(feat.pieceId);
+      if (!piece) continue;
+      const indices: number[] = [];
+      if (feat.kind === 'zipper') {
+        const x1 = feat.localX;
+        const y1 = feat.localY;
+        const x2 = feat.localX2 ?? feat.localX;
+        const y2 = feat.localY2 ?? feat.localY + 18;
+        const steps = 10;
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps;
+          const vIdx = findNearestVertexOnPiece(feat.pieceId, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
+          if (vIdx >= 0) indices.push(vIdx);
+        }
+      } else if (feat.kind === 'button-row' || feat.kind === 'belt-loop') {
+        const cnt = Math.max(1, Math.min(12, Math.round(feat.count ?? (feat.kind === 'button-row' ? 5 : 2))));
+        const x1 = feat.localX;
+        const y1 = feat.localY;
+        const x2 = feat.localX2 ?? feat.localX;
+        const y2 = feat.localY2 ?? (feat.kind === 'button-row' ? feat.localY + 28 : feat.localY);
+        for (let i = 0; i < cnt; i++) {
+          const t = cnt === 1 ? 0 : i / (cnt - 1);
+          const vIdx = findNearestVertexOnPiece(feat.pieceId, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
+          if (vIdx >= 0) indices.push(vIdx);
+        }
+      } else {
+        const vIdx = findNearestVertexOnPiece(feat.pieceId, feat.localX, feat.localY);
+        if (vIdx >= 0) indices.push(vIdx);
+      }
+      if (indices.length > 0) {
+        featureAnchors.push({
+          id: feat.id,
+          kind: feat.kind,
+          vertexIndices: indices,
+          sizeMm: feat.sizeMm ?? 12,
+          openRatio: Math.max(0, Math.min(1, feat.openRatio ?? 0)),
+          finish: feat.finish ?? 'brass',
+          colorHex: feat.colorHex ?? '#C59A45'
+        });
+      }
+    }
+  }
+
   return {
     vertexCount: globalVertOffset,
     positions: new Float32Array(allPos3D) as Float32Array<ArrayBuffer>,
@@ -2404,6 +2502,7 @@ export function compilePattern2DDocumentTo3DMesh(
     dihedrals: allDihedrals,
     sewingPairs,
     bandHoops,
+    featureAnchors,
     panels
   };
 }

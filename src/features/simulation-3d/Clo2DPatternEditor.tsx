@@ -7,29 +7,37 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeftRight,
   Copy,
+  Download,
   FlipHorizontal2,
   FlipVertical2,
+  Gem,
   GitCommitHorizontal,
+  Grid3X3,
   Layers,
   Link2,
+  Magnet,
   Maximize2,
   MousePointer2,
   PenTool,
   PlusCircle,
   RefreshCw,
   RotateCcw,
+  Ruler,
   Scissors,
   Sliders,
   Sparkles,
   Spline,
   Square,
   Trash2,
+  Upload,
   X
 } from 'lucide-react';
 import {
   ANATOMICAL_BAND_SPECS,
   EDGE_FINISH_PRESETS,
+  GARMENT_FEATURE_SPECS,
   SEAM_TYPE_SPECS,
+  addPattern2DGarmentFeature,
   addPattern2DSewingLine,
   applyPattern2DEdgeFinishPreset,
   autoApplyContactEdgeFinishes,
@@ -39,6 +47,7 @@ import {
   computePolygonAreaCm2,
   createPattern2DPolygonPiece,
   createPattern2DRectanglePiece,
+  deletePattern2DGarmentFeature,
   deletePattern2DPiece,
   deletePattern2DSewingLine,
   deleteVertexFromPattern2DPiece,
@@ -64,6 +73,7 @@ import {
   setPattern2DEdgeFinish,
   updateAllPattern2DSewingStrength,
   updateAnatomicalContactBand,
+  updatePattern2DGarmentFeature,
   updatePattern2DPieceMeta,
   updatePattern2DSewingLine,
   type AnatomicalBandZone,
@@ -71,6 +81,9 @@ import {
   type Pattern2DDocument,
   type Pattern2DEdgeFinish,
   type Pattern2DEdgeFinishPreset,
+  type Pattern2DGarmentFeature,
+  type Pattern2DGarmentFeatureKind,
+  type Pattern2DHardwareFinish,
   type Pattern2DPiece,
   type Pattern2DPoint,
   type Pattern2DSeamPress,
@@ -78,6 +91,8 @@ import {
   type Pattern2DSewingLine,
   type Pattern2DToolId
 } from './runtime/pattern-2d-cad-engine';
+import { exportPattern2DToSvg } from './runtime/pattern-file-importer';
+import { PatternImportModal } from './PatternImportModal';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
 
 const ARRANGEMENT_ZONE_OPTIONS: ReadonlyArray<{
@@ -168,7 +183,37 @@ type DragOperation =
       readonly kind: 'create-rect';
       readonly startBoard: Pattern2DPoint;
       readonly currentBoard: Pattern2DPoint;
+    }
+  | {
+      readonly kind: 'measure-tape';
+      readonly startBoard: Pattern2DPoint;
+      readonly currentBoard: Pattern2DPoint;
     };
+
+interface SavedBoardMeasurement {
+  readonly id: string;
+  readonly a: Pattern2DPoint;
+  readonly b: Pattern2DPoint;
+}
+
+interface BoardGuideLine {
+  readonly id: string;
+  readonly orientation: 'v' | 'h';
+  readonly posCm: number;
+}
+
+const HARDWARE_FINISH_OPTIONS: ReadonlyArray<{
+  readonly id: Pattern2DHardwareFinish;
+  readonly label: string;
+  readonly hex: string;
+}> = [
+  { id: 'brass', label: 'Antique Brass', hex: '#C8A15A' },
+  { id: 'silver', label: 'Polished Silver', hex: '#D4D9DF' },
+  { id: 'gunmetal', label: 'Gunmetal', hex: '#4B525C' },
+  { id: 'pearl', label: 'Mother of Pearl', hex: '#F4F1EA' },
+  { id: 'matte-black', label: 'Matte Black', hex: '#232428' },
+  { id: 'horn', label: 'Natural Horn', hex: '#6B4E37' }
+];
 
 function buildPieceSvgPath(piece: Pattern2DPiece): string {
   const n = piece.vertices.length;
@@ -346,6 +391,25 @@ const TOOL_GROUPS: ReadonlyArray<{
         Icon: Layers
       }
     ]
+  },
+  {
+    group: 'Draft & Trims',
+    items: [
+      {
+        id: 'measure',
+        label: 'Tape',
+        keyHint: 'T',
+        title: '2D Tape Measure (T) — Click and drag to measure exact cm/in distance, ΔX, ΔY & angle',
+        Icon: Ruler
+      },
+      {
+        id: 'garment-feature',
+        label: 'Trims',
+        keyHint: 'H',
+        title: 'Garment Features (H) — Add Zippers (live 3D unzip!), Buttons, Snaps, Belt Loops, Darts, Notches & Topstitch',
+        Icon: Gem
+      }
+    ]
   }
 ];
 
@@ -379,6 +443,35 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
   const [segDraft, setSegDraft] = useState<SegmentSewDraftState | null>(null);
   const [freeDraft, setFreeDraft] = useState<FreeSewDraftState | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  // Rulers, Drafting Grid, Snap-to-Grid, Guides, Tape Measure, Garment Features & Pattern Importer
+  const [showRulers, setShowRulers] = useState<boolean>(true);
+  const [unitSystem, setUnitSystem] = useState<'cm' | 'in'>('cm');
+  const [showGrid, setShowGrid] = useState<boolean>(true);
+  const [gridStepChoice, setGridStepChoice] = useState<'auto' | 1 | 5 | 10>('auto');
+  const [snapStepCm, setSnapStepCm] = useState<0 | 0.5 | 1 | 2>(0);
+  const [guides, setGuides] = useState<BoardGuideLine[]>([]);
+  const [measurements, setMeasurements] = useState<SavedBoardMeasurement[]>([]);
+  const [activeFeatureKind, setActiveFeatureKind] = useState<Pattern2DGarmentFeatureKind>('zipper');
+  const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
+
+  const snapPt = useCallback(
+    (pt: Pattern2DPoint): Pattern2DPoint => {
+      if (snapStepCm <= 0) return pt;
+      return {
+        x: Math.round(pt.x / snapStepCm) * snapStepCm,
+        y: Math.round(pt.y / snapStepCm) * snapStepCm
+      };
+    },
+    [snapStepCm]
+  );
+
+  const formatDist = useCallback(
+    (cm: number): string => {
+      return unitSystem === 'in' ? `${(cm / 2.54).toFixed(2)} in` : `${cm.toFixed(1)} cm`;
+    },
+    [unitSystem]
+  );
 
   const lastArchetypeRef = useRef<string>(doc.archetypeId);
   useEffect(() => {
@@ -504,6 +597,12 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
       } else if (k === 'k') {
         e.preventDefault();
         sim.setPattern2DTool('edge-finish');
+      } else if (k === 't') {
+        e.preventDefault();
+        sim.setPattern2DTool('measure');
+      } else if (k === 'h') {
+        e.preventDefault();
+        sim.setPattern2DTool('garment-feature');
       } else if (k === 'f') {
         e.preventDefault();
         if (selection.kind === 'face' || selection.kind === 'edge' || selection.kind === 'vertex') {
@@ -517,7 +616,14 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
           flashNotice('Flipped 3D surface normals for all pattern pieces.');
         }
       } else if (k === 'backspace' || k === 'delete') {
-        if (selection.kind === 'sewing') {
+        if (selection.kind === 'feature') {
+          e.preventDefault();
+          sim.updatePattern2DDocument(
+            prev => deletePattern2DGarmentFeature(prev, selection.featureId),
+            { immediateSync: true }
+          );
+          sim.setPattern2DSelection({ kind: 'none' });
+        } else if (selection.kind === 'sewing') {
           e.preventDefault();
           sim.updatePattern2DDocument(prev => deletePattern2DSewingLine(prev, selection.sewingId), {
             immediateSync: true
@@ -539,7 +645,7 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
         }
       }
     },
-    [doc.pieces.length, finishPolygonCreation, polyPoints.length, selection, sim, tool]
+    [doc.pieces.length, finishPolygonCreation, flashNotice, polyPoints.length, selection, sim, tool]
   );
 
   const handleWheel = useCallback(
@@ -603,9 +709,139 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
       }
       if (e.button !== 0) return;
 
-      const boardPt = clientToBoard(e.clientX, e.clientY);
+      const rawBoardPt = clientToBoard(e.clientX, e.clientY);
+      const boardPt = snapPt(rawBoardPt);
       const hitTolVertex = Math.max(2.6, boardUnitsPerPx * 11);
       const hitTolEdge = Math.max(2.4, boardUnitsPerPx * 10);
+
+      // 0A. TAPE MEASURE TOOL (T)
+      if (tool === 'measure') {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setDragOp({
+          kind: 'measure-tape',
+          startBoard: boardPt,
+          currentBoard: boardPt
+        });
+        return;
+      }
+
+      // 0B. GARMENT FEATURES TOOL (H) — Place Zippers, Buttons, Snaps, Belt Loops, Darts, Notches, Topstitch
+      if (tool === 'garment-feature') {
+        // First check if user clicked an existing feature to select it
+        for (const feat of doc.features ?? []) {
+          const fp = doc.pieces.find(p => p.id === feat.pieceId);
+          if (!fp) continue;
+          const ax = fp.boardX + feat.localX;
+          const ay = fp.boardY + feat.localY;
+          const bx = fp.boardX + (feat.localX2 ?? feat.localX);
+          const by = fp.boardY + (feat.localY2 ?? feat.localY);
+          const mx = (ax + bx) * 0.5;
+          const my = (ay + by) * 0.5;
+          if (
+            Math.hypot(rawBoardPt.x - mx, rawBoardPt.y - my) <= hitTolEdge * 1.6 ||
+            Math.hypot(rawBoardPt.x - ax, rawBoardPt.y - ay) <= hitTolEdge * 1.2 ||
+            Math.hypot(rawBoardPt.x - bx, rawBoardPt.y - by) <= hitTolEdge * 1.2
+          ) {
+            sim.setPattern2DSelection({ kind: 'feature', featureId: feat.id });
+            return;
+          }
+        }
+
+        // Check if clicking near an edge (ideal for Zippers, Notches, Topstitch, Belt Loops)
+        const edgeHit = hitTestPattern2DEdge(doc, rawBoardPt.x, rawBoardPt.y, hitTolEdge * 1.8);
+        const faceHit = hitTestPattern2DFace(doc, rawBoardPt.x, rawBoardPt.y);
+        const targetPiece = edgeHit
+          ? doc.pieces.find(p => p.id === edgeHit.pieceId)
+          : faceHit;
+        if (!targetPiece) {
+          flashNotice('Click on a pattern piece or edge to place this garment feature.');
+          return;
+        }
+
+        const bounds = getPieceLocalBoundsCm(targetPiece);
+        const localClick: Pattern2DPoint = {
+          x: boardPt.x - targetPiece.boardX,
+          y: boardPt.y - targetPiece.boardY
+        };
+
+        let startLocal = localClick;
+        let endLocal: Pattern2DPoint = { x: localClick.x, y: localClick.y + 12 };
+        let attachedEdgeIndex: number | undefined;
+        let attachedSewingId: string | undefined;
+
+        if (activeFeatureKind === 'zipper' || activeFeatureKind === 'topstitch') {
+          if (edgeHit && edgeHit.pieceId === targetPiece.id) {
+            attachedEdgeIndex = edgeHit.edgeIndex;
+            const p0 = evaluateEdgePointBoard(targetPiece, edgeHit.edgeIndex, 0.06);
+            const p1 = evaluateEdgePointBoard(targetPiece, edgeHit.edgeIndex, 0.94);
+            startLocal = { x: p0.x - targetPiece.boardX, y: p0.y - targetPiece.boardY };
+            endLocal = { x: p1.x - targetPiece.boardX, y: p1.y - targetPiece.boardY };
+            if (activeFeatureKind === 'zipper') {
+              const matchedSeam = doc.sewingLines.find(
+                s =>
+                  (s.a.pieceId === targetPiece.id && s.a.edgeIndex === edgeHit.edgeIndex) ||
+                  (s.b.pieceId === targetPiece.id && s.b.edgeIndex === edgeHit.edgeIndex)
+              );
+              attachedSewingId = matchedSeam?.id;
+            }
+          } else {
+            const halfLen = Math.max(8, Math.min(20, bounds.height * 0.36));
+            startLocal = { x: localClick.x, y: Math.max(bounds.minY + 1, localClick.y - halfLen * 0.5) };
+            endLocal = { x: localClick.x, y: Math.min(bounds.maxY - 1, localClick.y + halfLen * 0.5) };
+          }
+        } else if (activeFeatureKind === 'button-row') {
+          const rowHalf = Math.max(6, Math.min(18, bounds.height * 0.34));
+          startLocal = { x: localClick.x, y: Math.max(bounds.minY + 2, localClick.y - rowHalf) };
+          endLocal = { x: localClick.x, y: Math.min(bounds.maxY - 2, localClick.y + rowHalf) };
+        } else if (activeFeatureKind === 'snap-rivet') {
+          startLocal = localClick;
+          endLocal = { x: localClick.x, y: localClick.y + 0.5 };
+        } else if (activeFeatureKind === 'belt-loop') {
+          startLocal = { x: localClick.x, y: localClick.y - 2.2 };
+          endLocal = { x: localClick.x, y: localClick.y + 2.2 };
+        } else if (activeFeatureKind === 'dart') {
+          startLocal = { x: localClick.x, y: Math.max(bounds.minY + 1, localClick.y - 5.5) };
+          endLocal = { x: localClick.x, y: Math.min(bounds.maxY - 1, localClick.y + 5.5) };
+        } else if (activeFeatureKind === 'notch') {
+          if (edgeHit && edgeHit.pieceId === targetPiece.id) {
+            attachedEdgeIndex = edgeHit.edgeIndex;
+            const ep = evaluateEdgePointBoard(targetPiece, edgeHit.edgeIndex, edgeHit.t);
+            const tan = evaluateEdgeTangent(targetPiece, edgeHit.edgeIndex, edgeHit.t);
+            startLocal = { x: ep.x - targetPiece.boardX, y: ep.y - targetPiece.boardY };
+            endLocal = {
+              x: startLocal.x - tan.y * 1.4,
+              y: startLocal.y + tan.x * 1.4
+            };
+          } else {
+            startLocal = localClick;
+            endLocal = { x: localClick.x, y: localClick.y + 1.4 };
+          }
+        }
+
+        const spec = GARMENT_FEATURE_SPECS[activeFeatureKind];
+        const added = addPattern2DGarmentFeature(doc, {
+          kind: activeFeatureKind,
+          label: `${spec.label} (${targetPiece.code})`,
+          pieceId: targetPiece.id,
+          localX: startLocal.x,
+          localY: startLocal.y,
+          localX2: endLocal.x,
+          localY2: endLocal.y,
+          edgeIndex: attachedEdgeIndex,
+          sewingId: attachedSewingId,
+          count: spec.defaultCount,
+          sizeMm: spec.defaultSizeMm,
+          openRatio: activeFeatureKind === 'zipper' ? 0 : undefined,
+          finish: spec.defaultFinish,
+          colorHex: spec.defaultColorHex
+        });
+        sim.updatePattern2DDocument(() => added.doc, { immediateSync: true });
+        sim.setPattern2DSelection({ kind: 'feature', featureId: added.featureId });
+        flashNotice(
+          `Added ${spec.label} to ${targetPiece.code}${attachedSewingId ? ' (linked to 3D seam!)' : ' & synced to 3D'}.`
+        );
+        return;
+      }
 
       // 1. CREATE RECTANGLE
       if (tool === 'create-rect') {
@@ -921,6 +1157,7 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
       });
     },
     [
+      activeFeatureKind,
       boardUnitsPerPx,
       clientToBoard,
       doc,
@@ -931,6 +1168,7 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
       segDraft,
       selectedEdgeCurveHandle,
       sim,
+      snapPt,
       tool,
       viewBox
     ]
@@ -938,8 +1176,9 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
 
   const handleBoardPointerMove = useCallback(
     (e: React.PointerEvent<SVGSVGElement>) => {
-      const boardPt = clientToBoard(e.clientX, e.clientY);
-      setCursorBoard(boardPt);
+      const rawBoardPt = clientToBoard(e.clientX, e.clientY);
+      const boardPt = snapPt(rawBoardPt);
+      setCursorBoard(rawBoardPt);
 
       if (dragOp) {
         if (dragOp.kind === 'pan') {
@@ -957,6 +1196,11 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
             x: dragOp.startViewBox.x - dx,
             y: dragOp.startViewBox.y - dy
           });
+          return;
+        }
+
+        if (dragOp.kind === 'measure-tape') {
+          setDragOp({ ...dragOp, currentBoard: boardPt });
           return;
         }
 
@@ -1018,7 +1262,7 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
       const hitTolEdge = Math.max(2.4, boardUnitsPerPx * 10);
 
       if (tool === 'select-vertex') {
-        const vHit = hitTestPattern2DVertex(doc, boardPt.x, boardPt.y, hitTolVertex * 1.2);
+        const vHit = hitTestPattern2DVertex(doc, rawBoardPt.x, rawBoardPt.y, hitTolVertex * 1.2);
         setHoverVertex(vHit ? { pieceId: vHit.pieceId, vertexIndex: vHit.vertexIndex } : null);
         setHoverEdge(null);
         setHoverSewingId(null);
@@ -1027,9 +1271,13 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
         tool === 'add-point' ||
         tool === 'segment-sewing' ||
         tool === 'free-sewing' ||
-        tool === 'edge-finish'
+        tool === 'edge-finish' ||
+        (tool === 'garment-feature' &&
+          (activeFeatureKind === 'zipper' ||
+            activeFeatureKind === 'notch' ||
+            activeFeatureKind === 'topstitch'))
       ) {
-        const eHit = hitTestPattern2DEdge(doc, boardPt.x, boardPt.y, hitTolEdge * 1.3);
+        const eHit = hitTestPattern2DEdge(doc, rawBoardPt.x, rawBoardPt.y, hitTolEdge * 1.3);
         setHoverEdge(
           eHit
             ? {
@@ -1043,7 +1291,7 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
         setHoverVertex(null);
         setHoverSewingId(null);
       } else if (tool === 'edit-sewing') {
-        const sHit = hitTestPattern2DSewing(doc, boardPt.x, boardPt.y, hitTolEdge * 1.4);
+        const sHit = hitTestPattern2DSewing(doc, rawBoardPt.x, rawBoardPt.y, hitTolEdge * 1.4);
         setHoverSewingId(sHit ? sHit.id : null);
         setHoverEdge(null);
         setHoverVertex(null);
@@ -1053,7 +1301,7 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
         setHoverSewingId(null);
       }
     },
-    [boardUnitsPerPx, clientToBoard, doc, dragOp, sim, tool]
+    [activeFeatureKind, boardUnitsPerPx, clientToBoard, doc, dragOp, sim, snapPt, tool]
   );
 
   const handleBoardPointerUp = useCallback(
@@ -1063,7 +1311,23 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
       }
       if (!dragOp) return;
 
-      if (dragOp.kind === 'create-rect') {
+      if (dragOp.kind === 'measure-tape') {
+        const dist = Math.hypot(
+          dragOp.currentBoard.x - dragOp.startBoard.x,
+          dragOp.currentBoard.y - dragOp.startBoard.y
+        );
+        if (dist >= 1.0) {
+          setMeasurements(prev => [
+            ...prev.slice(-7),
+            {
+              id: `meas-${Date.now().toString(36)}`,
+              a: dragOp.startBoard,
+              b: dragOp.currentBoard
+            }
+          ]);
+          flashNotice(`Measured ${formatDist(dist)}`);
+        }
+      } else if (dragOp.kind === 'create-rect') {
         const x0 = Math.min(dragOp.startBoard.x, dragOp.currentBoard.x);
         const y0 = Math.min(dragOp.startBoard.y, dragOp.currentBoard.y);
         const w = Math.abs(dragOp.currentBoard.x - dragOp.startBoard.x);
@@ -1077,7 +1341,7 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
       }
       setDragOp(null);
     },
-    [doc, dragOp, flashNotice, sim]
+    [doc, dragOp, flashNotice, formatDist, sim]
   );
 
   // Selected entity metadata for contextual bottom property bar
@@ -1121,19 +1385,72 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
     return { pA, pB, lenA, lenB, ratio };
   }, [doc.pieces, selectedSewing]);
 
-  // Grid line positions in cm
+  const selectedFeature = useMemo<Pattern2DGarmentFeature | null>(() => {
+    if (selection.kind !== 'feature') return null;
+    return (doc.features ?? []).find(f => f.id === selection.featureId) ?? null;
+  }, [doc.features, selection]);
+
+  const handleExportSvg = useCallback(() => {
+    const svgText = exportPattern2DToSvg(doc);
+    const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `patroner-pattern-${doc.archetypeId}.svg`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    flashNotice('Exported 1:1 metric 2D pattern as SVG.');
+  }, [doc, flashNotice]);
+
+  // Grid line positions in cm (configurable step + major/minor lines)
   const gridLines = useMemo(() => {
-    const step = viewBox.w > 190 ? 20 : viewBox.w > 95 ? 10 : 5;
+    const autoStep = viewBox.w > 190 ? 20 : viewBox.w > 95 ? 10 : 5;
+    const step = gridStepChoice === 'auto' ? autoStep : gridStepChoice;
     const xs: number[] = [];
     const ys: number[] = [];
     const startX = Math.floor(viewBox.x / step) * step;
     const endX = viewBox.x + viewBox.w;
-    for (let x = startX; x <= endX; x += step) xs.push(x);
+    for (let x = startX; x <= endX && xs.length < 240; x += step) xs.push(x);
     const startY = Math.floor(viewBox.y / step) * step;
     const endY = viewBox.y + viewBox.h;
-    for (let y = startY; y <= endY; y += step) ys.push(y);
+    for (let y = startY; y <= endY && ys.length < 240; y += step) ys.push(y);
     return { xs, ys, step };
-  }, [viewBox]);
+  }, [gridStepChoice, viewBox]);
+
+  // Calibrated Top & Left Ruler Ticks
+  const rulerTicks = useMemo(() => {
+    const unitPerCm = unitSystem === 'in' ? 1 / 2.54 : 1;
+    const majorUnit = unitSystem === 'in' ? (viewBox.w > 150 ? 10 : 5) : viewBox.w > 180 ? 20 : 10;
+    const majorCm = majorUnit / unitPerCm;
+    const minorCm = majorCm / 5;
+    const xTicks: Array<{ posCm: number; label: string | null; major: boolean }> = [];
+    const yTicks: Array<{ posCm: number; label: string | null; major: boolean }> = [];
+    const xStart = Math.floor(viewBox.x / minorCm) * minorCm;
+    const xEnd = viewBox.x + viewBox.w;
+    for (let x = xStart; x <= xEnd && xTicks.length < 220; x += minorCm) {
+      const idx = Math.round(x / minorCm);
+      const major = idx % 5 === 0;
+      xTicks.push({
+        posCm: x,
+        label: major ? `${Math.round(x * unitPerCm)}` : null,
+        major
+      });
+    }
+    const yStart = Math.floor(viewBox.y / minorCm) * minorCm;
+    const yEnd = viewBox.y + viewBox.h;
+    for (let y = yStart; y <= yEnd && yTicks.length < 220; y += minorCm) {
+      const idx = Math.round(y / minorCm);
+      const major = idx % 5 === 0;
+      yTicks.push({
+        posCm: y,
+        label: major ? `${Math.round(y * unitPerCm)}` : null,
+        major
+      });
+    }
+    return { xTicks, yTicks };
+  }, [unitSystem, viewBox]);
 
   const strokeUnit = Math.max(0.28, viewBox.w * 0.0024);
 
@@ -1207,6 +1524,28 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            data-testid="sim3d-2d-import-btn"
+            onClick={() => setImportModalOpen(true)}
+            title="Import 2D Pattern (SVG, DXF / ASTM-AAMA, OBJ, JSON)"
+            className="h-6 px-1.5 rounded-xs border border-[#C2593F]/40 bg-[#FDEEE8] hover:bg-[#F8DBD0] text-[#9E3E26] text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Upload className="w-3 h-3" />
+            <span>Import</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="sim3d-2d-export-svg-btn"
+            onClick={handleExportSvg}
+            title="Export 1:1 Metric 2D Pattern as SVG"
+            className="h-6 px-1.5 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 text-neutral-700 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Download className="w-3 h-3" />
+            <span>SVG</span>
+          </button>
+
           <button
             type="button"
             data-testid="sim3d-2d-autosync-btn"
@@ -1396,11 +1735,155 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
         </div>
       </div>
 
-      {/* Interactive Multi-Step Tool Guide Banner (Polygon Creation / Segment Sewing / Free Sewing / Edge Fold) */}
+      {/* Drafting Precision Controls: Rulers, Units (cm/in), Grid Step, Snap-to-Grid & Guides */}
+      <div
+        data-testid="sim3d-2d-drafting-bar"
+        className="px-2 py-1 bg-[#F5F2EB] border-b border-neutral-300 flex flex-wrap items-center justify-between gap-1.5 text-[9.5px] font-mono shrink-0"
+      >
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            data-testid="sim3d-2d-toggle-rulers"
+            aria-pressed={showRulers}
+            onClick={() => setShowRulers(v => !v)}
+            title="Toggle Calibrated Rulers (Click ruler to drop Guide Lines)"
+            className={`h-5 px-1.5 rounded-xs border inline-flex items-center gap-1 cursor-pointer ${
+              showRulers
+                ? 'bg-neutral-900 text-white border-neutral-900'
+                : 'bg-white border-neutral-300 text-neutral-700'
+            }`}
+          >
+            <Ruler className="w-2.5 h-2.5" />
+            <span>Rulers</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="sim3d-2d-toggle-units"
+            onClick={() => setUnitSystem(u => (u === 'cm' ? 'in' : 'cm'))}
+            title="Switch Measurement Units between Centimeters and Inches"
+            className="h-5 px-1.5 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 text-neutral-800 cursor-pointer"
+          >
+            {unitSystem.toUpperCase()}
+          </button>
+
+          <button
+            type="button"
+            data-testid="sim3d-2d-toggle-grid"
+            aria-pressed={showGrid}
+            onClick={() => setShowGrid(v => !v)}
+            title="Toggle 2D Metric Drafting Grid"
+            className={`h-5 px-1.5 rounded-xs border inline-flex items-center gap-1 cursor-pointer ${
+              showGrid
+                ? 'bg-neutral-900 text-white border-neutral-900'
+                : 'bg-white border-neutral-300 text-neutral-700'
+            }`}
+          >
+            <Grid3X3 className="w-2.5 h-2.5" />
+            <span>Grid</span>
+          </button>
+
+          <select
+            aria-label="Drafting grid spacing"
+            data-testid="sim3d-2d-grid-step"
+            value={gridStepChoice}
+            onChange={e =>
+              setGridStepChoice(
+                e.target.value === 'auto' ? 'auto' : (Number(e.target.value) as 1 | 5 | 10)
+              )
+            }
+            className="h-5 px-1 rounded-xs border border-neutral-300 bg-white text-[9.5px] text-neutral-800"
+          >
+            <option value="auto">Auto</option>
+            <option value="1">1 cm</option>
+            <option value="5">5 cm</option>
+            <option value="10">10 cm</option>
+          </select>
+
+          <label className="inline-flex items-center gap-1 ml-1 text-neutral-600">
+            <Magnet className="w-2.5 h-2.5" />
+            <select
+              aria-label="Snap to grid increment"
+              data-testid="sim3d-2d-snap-select"
+              value={snapStepCm}
+              onChange={e => setSnapStepCm(Number(e.target.value) as 0 | 0.5 | 1 | 2)}
+              className="h-5 px-1 rounded-xs border border-neutral-300 bg-white text-[9.5px] text-neutral-800"
+            >
+              <option value="0">Snap: OFF</option>
+              <option value="0.5">Snap 0.5cm</option>
+              <option value="1">Snap 1cm</option>
+              <option value="2">Snap 2cm</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="flex items-center gap-1">
+          {guides.length > 0 && (
+            <button
+              type="button"
+              data-testid="sim3d-2d-clear-guides"
+              onClick={() => setGuides([])}
+              className="h-5 px-1.5 rounded-xs border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 cursor-pointer"
+            >
+              Clear {guides.length} Guide{guides.length === 1 ? '' : 's'}
+            </button>
+          )}
+          {measurements.length > 0 && (
+            <button
+              type="button"
+              data-testid="sim3d-2d-clear-measures"
+              onClick={() => setMeasurements([])}
+              className="h-5 px-1.5 rounded-xs border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 cursor-pointer"
+            >
+              Clear {measurements.length} Tape
+            </button>
+          )}
+          {(doc.features?.length ?? 0) > 0 && (
+            <span className="px-1.5 py-0.5 rounded-xs bg-amber-100/80 text-amber-950">
+              {doc.features?.length} trim{(doc.features?.length ?? 0) === 1 ? '' : 's'}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Garment Feature Sub-Toolbar when Garment Feature Tool (H) is active */}
+      {tool === 'garment-feature' && (
+        <div
+          data-testid="sim3d-2d-feature-bar"
+          className="px-2 py-1 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center gap-1 shrink-0"
+        >
+          <span className="text-[9.5px] font-mono font-semibold text-amber-900 mr-0.5">
+            Place:
+          </span>
+          {(Object.keys(GARMENT_FEATURE_SPECS) as Pattern2DGarmentFeatureKind[]).map(kind => {
+            const spec = GARMENT_FEATURE_SPECS[kind];
+            const active = activeFeatureKind === kind;
+            return (
+              <button
+                key={kind}
+                type="button"
+                data-testid={`sim3d-2d-feature-kind-${kind}`}
+                aria-pressed={active}
+                onClick={() => setActiveFeatureKind(kind)}
+                className={`h-5.5 px-2 rounded-xs border text-[9.5px] font-medium cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-[#C2593F] text-white border-[#C2593F]'
+                    : 'bg-white border-amber-300 text-amber-950 hover:bg-amber-100'
+                }`}
+              >
+                {spec.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Interactive Multi-Step Tool Guide Banner (Polygon / Sewing / Edge Fold / Measure / Features) */}
       {(tool === 'create-polygon' ||
         tool === 'segment-sewing' ||
         tool === 'free-sewing' ||
         tool === 'edge-finish' ||
+        tool === 'measure' ||
         statusNotice) && (
         <div
           data-testid="sim3d-2d-tool-banner"
@@ -1409,23 +1892,25 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
           <span className="truncate font-medium">
             {statusNotice
               ? statusNotice
-              : tool === 'edge-finish'
-                ? 'Edge Fold & Contact Elastic (K): Click any pattern edge to fold/sew hems or bind Neck, Wrist, Waist/Hip & Ankle contact zones.'
-                : tool === 'create-polygon'
-                  ? polyPoints.length === 0
-                    ? 'Polygon (G): Click points on the drafting board to trace a new pattern.'
-                    : `Polygon (G): ${polyPoints.length} vertices placed — click start vertex or Finish to close.`
-                  : tool === 'segment-sewing'
-                    ? !segDraft
-                      ? 'Segment Sewing (N): Click Edge A on any pattern piece.'
-                      : 'Segment Sewing (N): Now click target Edge B to stitch the two segments.'
-                    : !freeDraft
-                      ? 'Free Sewing (M) [1/4]: Click Start point along Edge A.'
-                      : freeDraft.step === 1
-                        ? 'Free Sewing (M) [2/4]: Click End point along Edge A.'
-                        : freeDraft.step === 2
-                          ? `Free Sewing (M) [3/4]: Span A = ${(freeDraft.lengthACm ?? 0).toFixed(1)} cm — Click Start point on Edge B.`
-                          : `Free Sewing (M) [4/4]: Click End on Edge B (blue tick = exact ${(freeDraft.lengthACm ?? 0).toFixed(1)} cm match).`}
+              : tool === 'measure'
+                ? 'Tape Measure (T): Click and drag anywhere on the pattern board to measure distance, ΔX, ΔY & angle.'
+                : tool === 'edge-finish'
+                  ? 'Edge Fold & Contact Elastic (K): Click any pattern edge to fold/sew hems or bind Neck, Wrist, Waist/Hip & Ankle contact zones.'
+                  : tool === 'create-polygon'
+                    ? polyPoints.length === 0
+                      ? 'Polygon (G): Click points on the drafting board to trace a new pattern.'
+                      : `Polygon (G): ${polyPoints.length} vertices placed — click start vertex or Finish to close.`
+                    : tool === 'segment-sewing'
+                      ? !segDraft
+                        ? 'Segment Sewing (N): Click Edge A on any pattern piece.'
+                        : 'Segment Sewing (N): Now click target Edge B to stitch the two segments.'
+                      : !freeDraft
+                        ? 'Free Sewing (M) [1/4]: Click Start point along Edge A.'
+                        : freeDraft.step === 1
+                          ? 'Free Sewing (M) [2/4]: Click End point along Edge A.'
+                          : freeDraft.step === 2
+                            ? `Free Sewing (M) [3/4]: Span A = ${(freeDraft.lengthACm ?? 0).toFixed(1)} cm — Click Start point on Edge B.`
+                            : `Free Sewing (M) [4/4]: Click End on Edge B (blue tick = exact ${(freeDraft.lengthACm ?? 0).toFixed(1)} cm match).`}
           </span>
 
           <div className="flex items-center gap-1 shrink-0">
@@ -1456,8 +1941,130 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
         </div>
       )}
 
-      {/* Main Interactive SVG 2D Drafting & Sewing Canvas */}
+      {/* Main Interactive SVG 2D Drafting & Sewing Canvas with Calibrated Top & Left Rulers */}
       <div className="flex-1 min-h-0 relative overflow-hidden bg-[#F7F5F0]">
+        {/* Top Calibrated Horizontal Ruler (Click to add Vertical Guide Line) */}
+        {showRulers && (
+          <div
+            data-testid="sim3d-2d-ruler-top"
+            title="Click horizontal ruler to drop a vertical Guide Line"
+            onClick={e => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const frac = (e.clientX - rect.left) / Math.max(1, rect.width);
+              const posCm = viewBox.x + frac * viewBox.w;
+              setGuides(prev => [
+                ...prev,
+                { id: `gv-${Date.now().toString(36)}`, orientation: 'v', posCm }
+              ]);
+              flashNotice(`Added vertical guide at X = ${formatDist(posCm)}`);
+            }}
+            className="absolute top-0 left-5 right-0 h-5 z-10 bg-[#ECE8DF] border-b border-neutral-300 cursor-col-resize overflow-hidden"
+          >
+            <svg className="w-full h-full" preserveAspectRatio="none">
+              {rulerTicks.xTicks.map((tk, idx) => {
+                const pct = ((tk.posCm - viewBox.x) / viewBox.w) * 100;
+                return (
+                  <g key={`rx-${idx}`}>
+                    <line
+                      x1={`${pct}%`}
+                      y1={tk.major ? 4 : 12}
+                      x2={`${pct}%`}
+                      y2={20}
+                      stroke={tk.major ? '#525252' : '#A3A3A3'}
+                      strokeWidth={1}
+                    />
+                    {tk.label !== null && (
+                      <text
+                        x={`${pct}%`}
+                        y={11}
+                        dx={2}
+                        fontSize={8.5}
+                        fontFamily="ui-monospace, monospace"
+                        fill="#404040"
+                      >
+                        {tk.label}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+              {/* Live Cursor Tick */}
+              <line
+                x1={`${((cursorBoard.x - viewBox.x) / viewBox.w) * 100}%`}
+                y1={0}
+                x2={`${((cursorBoard.x - viewBox.x) / viewBox.w) * 100}%`}
+                y2={20}
+                stroke="#C2593F"
+                strokeWidth={1.5}
+              />
+            </svg>
+          </div>
+        )}
+
+        {/* Left Calibrated Vertical Ruler (Click to add Horizontal Guide Line) */}
+        {showRulers && (
+          <div
+            data-testid="sim3d-2d-ruler-left"
+            title="Click vertical ruler to drop a horizontal Guide Line"
+            onClick={e => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const frac = (e.clientY - rect.top) / Math.max(1, rect.height);
+              const posCm = viewBox.y + frac * viewBox.h;
+              setGuides(prev => [
+                ...prev,
+                { id: `gh-${Date.now().toString(36)}`, orientation: 'h', posCm }
+              ]);
+              flashNotice(`Added horizontal guide at Y = ${formatDist(posCm)}`);
+            }}
+            className="absolute top-5 left-0 bottom-0 w-5 z-10 bg-[#ECE8DF] border-r border-neutral-300 cursor-row-resize overflow-hidden"
+          >
+            <svg className="w-full h-full" preserveAspectRatio="none">
+              {rulerTicks.yTicks.map((tk, idx) => {
+                const pct = ((tk.posCm - viewBox.y) / viewBox.h) * 100;
+                return (
+                  <g key={`ry-${idx}`}>
+                    <line
+                      x1={tk.major ? 4 : 12}
+                      y1={`${pct}%`}
+                      x2={20}
+                      y2={`${pct}%`}
+                      stroke={tk.major ? '#525252' : '#A3A3A3'}
+                      strokeWidth={1}
+                    />
+                    {tk.label !== null && (
+                      <text
+                        x={2}
+                        y={`${pct}%`}
+                        dy={9}
+                        fontSize={8}
+                        fontFamily="ui-monospace, monospace"
+                        fill="#404040"
+                      >
+                        {tk.label}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+              <line
+                x1={0}
+                y1={`${((cursorBoard.y - viewBox.y) / viewBox.h) * 100}%`}
+                x2={20}
+                y2={`${((cursorBoard.y - viewBox.y) / viewBox.h) * 100}%`}
+                stroke="#C2593F"
+                strokeWidth={1.5}
+              />
+            </svg>
+          </div>
+        )}
+
+        {/* Ruler Corner Unit Badge */}
+        {showRulers && (
+          <div className="absolute top-0 left-0 w-5 h-5 z-20 bg-[#E5E0D6] border-r border-b border-neutral-300 flex items-center justify-center text-[7.5px] font-mono font-bold text-neutral-700">
+            {unitSystem}
+          </div>
+        )}
+
         <svg
           ref={svgRef}
           data-testid="sim3d-2d-svg-board"
@@ -1471,7 +2078,7 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
               finishPolygonCreation();
             }
           }}
-          className={`w-full h-full touch-none ${
+          className={`w-full h-full touch-none ${showRulers ? 'pt-5 pl-5' : ''} ${
             dragOp?.kind === 'pan'
               ? 'cursor-grabbing'
               : tool === 'select-face'
@@ -1480,14 +2087,69 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
           }`}
         >
           {/* Metric 2D Drafting Grid */}
-          <g stroke="#E5E0D6" strokeWidth={strokeUnit * 0.55}>
-            {gridLines.xs.map(x => (
-              <line key={`gx-${x}`} x1={x} y1={viewBox.y} x2={x} y2={viewBox.y + viewBox.h} />
-            ))}
-            {gridLines.ys.map(y => (
-              <line key={`gy-${y}`} x1={viewBox.x} y1={y} x2={viewBox.x + viewBox.w} y2={y} />
-            ))}
-          </g>
+          {showGrid && (
+            <g stroke="#E5E0D6" strokeWidth={strokeUnit * 0.55}>
+              {gridLines.xs.map(x => {
+                const isMajor = Math.abs(x % (gridLines.step * 5)) < 1e-4;
+                return (
+                  <line
+                    key={`gx-${x}`}
+                    x1={x}
+                    y1={viewBox.y}
+                    x2={x}
+                    y2={viewBox.y + viewBox.h}
+                    stroke={isMajor ? '#D4CEC2' : '#E8E3D9'}
+                    strokeWidth={isMajor ? strokeUnit * 0.85 : strokeUnit * 0.45}
+                  />
+                );
+              })}
+              {gridLines.ys.map(y => {
+                const isMajor = Math.abs(y % (gridLines.step * 5)) < 1e-4;
+                return (
+                  <line
+                    key={`gy-${y}`}
+                    x1={viewBox.x}
+                    y1={y}
+                    x2={viewBox.x + viewBox.w}
+                    y2={y}
+                    stroke={isMajor ? '#D4CEC2' : '#E8E3D9'}
+                    strokeWidth={isMajor ? strokeUnit * 0.85 : strokeUnit * 0.45}
+                  />
+                );
+              })}
+            </g>
+          )}
+
+          {/* User-Dropped Guide Lines */}
+          {guides.length > 0 && (
+            <g pointerEvents="none">
+              {guides.map(g =>
+                g.orientation === 'v' ? (
+                  <line
+                    key={g.id}
+                    x1={g.posCm}
+                    y1={viewBox.y}
+                    x2={g.posCm}
+                    y2={viewBox.y + viewBox.h}
+                    stroke="#0284C7"
+                    strokeWidth={strokeUnit * 0.9}
+                    strokeDasharray={`${(strokeUnit * 4).toFixed(2)} ${(strokeUnit * 2.5).toFixed(2)}`}
+                  />
+                ) : (
+                  <line
+                    key={g.id}
+                    x1={viewBox.x}
+                    y1={g.posCm}
+                    x2={viewBox.x + viewBox.w}
+                    y2={g.posCm}
+                    stroke="#0284C7"
+                    strokeWidth={strokeUnit * 0.9}
+                    strokeDasharray={`${(strokeUnit * 4).toFixed(2)} ${(strokeUnit * 2.5).toFixed(2)}`}
+                  />
+                )
+              )}
+            </g>
+          )}
 
           {/* 2D Pattern Pieces (Faces + Grainlines + Labels) */}
           {doc.pieces.map(piece => {
@@ -1959,6 +2621,7 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
               tool === 'select-vertex' ||
               (selection.kind !== 'none' &&
                 selection.kind !== 'sewing' &&
+                selection.kind !== 'feature' &&
                 selection.pieceId === piece.id);
             if (!showVerts) return null;
             return (
@@ -2048,11 +2711,280 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
               </g>
             );
           })()}
+          {/* Garment Features Overlay: Zippers, Buttons, Snaps, Belt Loops, Darts, Notches, Topstitch */}
+          {(doc.features ?? []).map(feat => {
+            const piece = doc.pieces.find(p => p.id === feat.pieceId);
+            if (!piece) return null;
+            const ax = piece.boardX + feat.localX;
+            const ay = piece.boardY + feat.localY;
+            const bx = piece.boardX + (feat.localX2 ?? feat.localX);
+            const by = piece.boardY + (feat.localY2 ?? feat.localY);
+            const dx = bx - ax;
+            const dy = by - ay;
+            const len = Math.max(0.5, Math.hypot(dx, dy));
+            const ux = dx / len;
+            const uy = dy / len;
+            const nx = -uy;
+            const ny = ux;
+            const isSel = selection.kind === 'feature' && selection.featureId === feat.id;
+            const color = feat.colorHex || '#C8A15A';
+
+            return (
+              <g
+                key={feat.id}
+                data-feature-id={feat.id}
+                data-feature-kind={feat.kind}
+                onClick={ev => {
+                  ev.stopPropagation();
+                  sim.setPattern2DSelection({ kind: 'feature', featureId: feat.id });
+                }}
+                className="cursor-pointer"
+              >
+                {feat.kind === 'zipper' && (() => {
+                  const teethCount = Math.max(5, Math.min(24, Math.round(len / 1.4)));
+                  const openRatio = Math.max(0, Math.min(1, feat.openRatio ?? 0));
+                  const sx = ax + dx * openRatio;
+                  const sy = ay + dy * openRatio;
+                  return (
+                    <g>
+                      <line
+                        x1={ax}
+                        y1={ay}
+                        x2={bx}
+                        y2={by}
+                        stroke={isSel ? '#C2593F' : '#404040'}
+                        strokeWidth={strokeUnit * 3.0}
+                        strokeLinecap="round"
+                        opacity={0.35}
+                      />
+                      {Array.from({ length: teethCount }).map((_, idx) => {
+                        const t = idx / Math.max(1, teethCount - 1);
+                        const tx = ax + dx * t;
+                        const ty = ay + dy * t;
+                        const split = t < openRatio ? strokeUnit * 2.2 : strokeUnit * 0.7;
+                        return (
+                          <line
+                            key={idx}
+                            x1={tx - nx * (strokeUnit * 1.4 + split)}
+                            y1={ty - ny * (strokeUnit * 1.4 + split)}
+                            x2={tx + nx * (strokeUnit * 1.4 + split)}
+                            y2={ty + ny * (strokeUnit * 1.4 + split)}
+                            stroke={color}
+                            strokeWidth={strokeUnit * 1.15}
+                          />
+                        );
+                      })}
+                      {/* Zipper Slider Pull */}
+                      <rect
+                        x={sx - strokeUnit * 2.6}
+                        y={sy - strokeUnit * 2.6}
+                        width={strokeUnit * 5.2}
+                        height={strokeUnit * 5.2}
+                        rx={strokeUnit * 0.9}
+                        fill={color}
+                        stroke={isSel ? '#C2593F' : '#1F1D1B'}
+                        strokeWidth={strokeUnit * 1.1}
+                      />
+                    </g>
+                  );
+                })()}
+
+                {feat.kind === 'button-row' && (() => {
+                  const count = Math.max(1, Math.min(12, feat.count ?? 5));
+                  const rad = Math.max(strokeUnit * 2.4, ((feat.sizeMm ?? 14) / 10) * 0.52);
+                  return (
+                    <g>
+                      {Array.from({ length: count }).map((_, idx) => {
+                        const t = count === 1 ? 0.5 : idx / (count - 1);
+                        const cx = ax + dx * t;
+                        const cy = ay + dy * t;
+                        return (
+                          <g key={idx}>
+                            <line
+                              x1={cx - nx * rad * 1.4}
+                              y1={cy - ny * rad * 1.4}
+                              x2={cx + nx * rad * 1.4}
+                              y2={cy + ny * rad * 1.4}
+                              stroke="#78716C"
+                              strokeWidth={strokeUnit * 0.7}
+                            />
+                            <circle
+                              cx={cx}
+                              cy={cy}
+                              r={rad}
+                              fill={color}
+                              stroke={isSel ? '#C2593F' : '#292524'}
+                              strokeWidth={strokeUnit * 0.95}
+                            />
+                            <circle cx={cx - rad * 0.25} cy={cy - rad * 0.25} r={rad * 0.14} fill="#292524" />
+                            <circle cx={cx + rad * 0.25} cy={cy + rad * 0.25} r={rad * 0.14} fill="#292524" />
+                          </g>
+                        );
+                      })}
+                    </g>
+                  );
+                })()}
+
+                {feat.kind === 'snap-rivet' && (
+                  <g>
+                    <circle
+                      cx={ax}
+                      cy={ay}
+                      r={strokeUnit * 3.0}
+                      fill={color}
+                      stroke={isSel ? '#C2593F' : '#1F1D1B'}
+                      strokeWidth={strokeUnit * 1.0}
+                    />
+                    <circle
+                      cx={ax}
+                      cy={ay}
+                      r={strokeUnit * 1.3}
+                      fill="none"
+                      stroke="#1F1D1B"
+                      strokeWidth={strokeUnit * 0.7}
+                    />
+                  </g>
+                )}
+
+                {feat.kind === 'belt-loop' && (
+                  <g>
+                    <line
+                      x1={ax}
+                      y1={ay}
+                      x2={bx}
+                      y2={by}
+                      stroke={color}
+                      strokeWidth={strokeUnit * 3.8}
+                      strokeLinecap="butt"
+                    />
+                    <line
+                      x1={ax - nx * strokeUnit * 2.4}
+                      y1={ay - ny * strokeUnit * 2.4}
+                      x2={ax + nx * strokeUnit * 2.4}
+                      y2={ay + ny * strokeUnit * 2.4}
+                      stroke={isSel ? '#C2593F' : '#1F1D1B'}
+                      strokeWidth={strokeUnit * 1.1}
+                    />
+                    <line
+                      x1={bx - nx * strokeUnit * 2.4}
+                      y1={by - ny * strokeUnit * 2.4}
+                      x2={bx + nx * strokeUnit * 2.4}
+                      y2={by + ny * strokeUnit * 2.4}
+                      stroke={isSel ? '#C2593F' : '#1F1D1B'}
+                      strokeWidth={strokeUnit * 1.1}
+                    />
+                  </g>
+                )}
+
+                {feat.kind === 'dart' && (() => {
+                  const mx = (ax + bx) * 0.5;
+                  const my = (ay + by) * 0.5;
+                  const w = Math.max(1.2, (feat.sizeMm ?? 18) / 10);
+                  return (
+                    <polygon
+                      points={`${ax.toFixed(2)},${ay.toFixed(2)} ${(mx + nx * w * 0.5).toFixed(2)},${(my + ny * w * 0.5).toFixed(2)} ${bx.toFixed(2)},${by.toFixed(2)} ${(mx - nx * w * 0.5).toFixed(2)},${(my - ny * w * 0.5).toFixed(2)}`}
+                      fill="rgba(225,29,72,0.14)"
+                      stroke={isSel ? '#C2593F' : '#E11D48'}
+                      strokeWidth={strokeUnit * 1.4}
+                    />
+                  );
+                })()}
+
+                {feat.kind === 'notch' && (
+                  <g>
+                    <line
+                      x1={ax}
+                      y1={ay}
+                      x2={bx}
+                      y2={by}
+                      stroke={isSel ? '#C2593F' : '#0284C7'}
+                      strokeWidth={strokeUnit * 2.1}
+                    />
+                    <line
+                      x1={bx - nx * strokeUnit * 2.4}
+                      y1={by - ny * strokeUnit * 2.4}
+                      x2={bx + nx * strokeUnit * 2.4}
+                      y2={by + ny * strokeUnit * 2.4}
+                      stroke={isSel ? '#C2593F' : '#0284C7'}
+                      strokeWidth={strokeUnit * 1.8}
+                    />
+                  </g>
+                )}
+
+                {feat.kind === 'topstitch' && (
+                  <g>
+                    <line
+                      x1={ax + nx * strokeUnit * 1.4}
+                      y1={ay + ny * strokeUnit * 1.4}
+                      x2={bx + nx * strokeUnit * 1.4}
+                      y2={by + ny * strokeUnit * 1.4}
+                      stroke={color}
+                      strokeWidth={strokeUnit * 1.25}
+                      strokeDasharray={`${(strokeUnit * 2.4).toFixed(2)} ${(strokeUnit * 1.6).toFixed(2)}`}
+                    />
+                    <line
+                      x1={ax + nx * strokeUnit * 3.0}
+                      y1={ay + ny * strokeUnit * 3.0}
+                      x2={bx + nx * strokeUnit * 3.0}
+                      y2={by + ny * strokeUnit * 3.0}
+                      stroke={color}
+                      strokeWidth={strokeUnit * 1.15}
+                      strokeDasharray={`${(strokeUnit * 2.4).toFixed(2)} ${(strokeUnit * 1.6).toFixed(2)}`}
+                    />
+                  </g>
+                )}
+              </g>
+            );
+          })}
+
+          {/* Saved & Active 2D Tape Measurements (Distance, ΔX, ΔY, Angle) */}
+          {[
+            ...measurements,
+            ...(dragOp?.kind === 'measure-tape'
+              ? [{ id: 'live-measure', a: dragOp.startBoard, b: dragOp.currentBoard }]
+              : [])
+          ].map(m => {
+            const dx = m.b.x - m.a.x;
+            const dy = m.b.y - m.a.y;
+            const dist = Math.hypot(dx, dy);
+            const angDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+            const mx = (m.a.x + m.b.x) * 0.5;
+            const my = (m.a.y + m.b.y) * 0.5;
+            return (
+              <g key={m.id} pointerEvents="none">
+                <line
+                  x1={m.a.x}
+                  y1={m.a.y}
+                  x2={m.b.x}
+                  y2={m.b.y}
+                  stroke="#D97706"
+                  strokeWidth={strokeUnit * 1.8}
+                  strokeDasharray={`${(strokeUnit * 3).toFixed(2)} ${(strokeUnit * 1.8).toFixed(2)}`}
+                />
+                <circle cx={m.a.x} cy={m.a.y} r={strokeUnit * 2.6} fill="#D97706" stroke="#FFFFFF" strokeWidth={strokeUnit * 0.9} />
+                <circle cx={m.b.x} cy={m.b.y} r={strokeUnit * 2.6} fill="#D97706" stroke="#FFFFFF" strokeWidth={strokeUnit * 0.9} />
+                <text
+                  x={mx}
+                  y={my - strokeUnit * 4.5}
+                  textAnchor="middle"
+                  fontSize={Math.max(2.3, strokeUnit * 6.8)}
+                  fontFamily="ui-monospace, monospace"
+                  fontWeight="700"
+                  fill="#92400E"
+                >
+                  {formatDist(dist)} ({Math.abs(dx).toFixed(1)}×{Math.abs(dy).toFixed(1)} · {angDeg.toFixed(0)}°)
+                </text>
+              </g>
+            );
+          })}
         </svg>
 
         {/* Bottom-Left Metric Board Coordinate Readout */}
-        <div className="pointer-events-none absolute bottom-2 left-2 px-1.5 py-0.5 rounded-xs bg-white/95 border border-neutral-300 text-[9.5px] font-mono text-neutral-600 tabular-nums">
-          X {cursorBoard.x.toFixed(1)} cm · Y {cursorBoard.y.toFixed(1)} cm · Grid {gridLines.step}cm
+        <div
+          className={`pointer-events-none absolute bottom-2 ${showRulers ? 'left-7' : 'left-2'} px-1.5 py-0.5 rounded-xs bg-white/95 border border-neutral-300 text-[9.5px] font-mono text-neutral-600 tabular-nums`}
+        >
+          X {formatDist(cursorBoard.x)} · Y {formatDist(cursorBoard.y)} · Grid {gridLines.step}cm
+          {snapStepCm > 0 ? ` · Snap ${snapStepCm}cm` : ''}
         </div>
       </div>
 
@@ -2760,6 +3692,178 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
           );
         })()}
 
+        {selection.kind === 'feature' && selectedFeature && (() => {
+          const spec = GARMENT_FEATURE_SPECS[selectedFeature.kind];
+          const hostPiece = doc.pieces.find(p => p.id === selectedFeature.pieceId);
+          return (
+            <div data-testid="sim3d-2d-feature-inspector" className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="px-1.5 py-0.5 rounded-xs bg-amber-600 text-white font-mono text-[9.5px] font-semibold">
+                    {spec.shortLabel} · {hostPiece?.code ?? 'PC'}
+                  </span>
+                  <span className="font-semibold text-neutral-900">{selectedFeature.label}</span>
+                  {selectedFeature.sewingId && (
+                    <span className="text-[9.5px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-xs">
+                      3D Seam Linked
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <select
+                    aria-label="Hardware finish"
+                    data-testid="sim3d-2d-feature-finish"
+                    value={selectedFeature.finish ?? 'brass'}
+                    onChange={e => {
+                      const finish = e.target.value as Pattern2DHardwareFinish;
+                      const opt = HARDWARE_FINISH_OPTIONS.find(o => o.id === finish);
+                      sim.updatePattern2DDocument(
+                        prev =>
+                          updatePattern2DGarmentFeature(prev, selectedFeature.id, {
+                            finish,
+                            colorHex: opt?.hex ?? selectedFeature.colorHex
+                          }),
+                        { immediateSync: true }
+                      );
+                    }}
+                    className="h-6 px-1.5 rounded-xs border border-neutral-300 bg-neutral-50 text-[10px] text-neutral-900"
+                  >
+                    {HARDWARE_FINISH_OPTIONS.map(opt => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  <input
+                    type="color"
+                    aria-label="Feature color"
+                    value={selectedFeature.colorHex || '#C8A15A'}
+                    onChange={e =>
+                      sim.updatePattern2DDocument(
+                        prev =>
+                          updatePattern2DGarmentFeature(prev, selectedFeature.id, {
+                            colorHex: e.target.value
+                          }),
+                        { immediateSync: true }
+                      )
+                    }
+                    className="h-6 w-7 rounded-xs border border-neutral-300 cursor-pointer"
+                  />
+
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-feature-delete"
+                    onClick={() => {
+                      sim.updatePattern2DDocument(
+                        prev => deletePattern2DGarmentFeature(prev, selectedFeature.id),
+                        { immediateSync: true }
+                      );
+                      sim.setPattern2DSelection({ kind: 'none' });
+                    }}
+                    title="Delete Garment Feature"
+                    className="h-6 px-1.5 rounded-xs border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 inline-flex items-center cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5 pt-1 border-t border-neutral-200">
+                {selectedFeature.kind === 'zipper' && (
+                  <label className="flex flex-col gap-0.5 col-span-2">
+                    <div className="flex items-center justify-between text-[9.5px] font-mono">
+                      <span className="text-neutral-700 font-semibold">
+                        Zipper Open / Unzip (Live 3D)
+                      </span>
+                      <span className="tabular-nums font-bold text-[#C2593F]">
+                        {Math.round((selectedFeature.openRatio ?? 0) * 100)}% Open
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="sim3d-2d-zipper-open-slider"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={selectedFeature.openRatio ?? 0}
+                      onChange={e =>
+                        sim.updatePattern2DDocument(
+                          prev =>
+                            updatePattern2DGarmentFeature(prev, selectedFeature.id, {
+                              openRatio: Number(e.target.value)
+                            }),
+                          { immediateSync: true }
+                        )
+                      }
+                      className="w-full h-1.5 accent-[#C2593F] cursor-pointer"
+                    />
+                  </label>
+                )}
+
+                {(selectedFeature.kind === 'button-row' ||
+                  selectedFeature.kind === 'snap-rivet' ||
+                  selectedFeature.kind === 'belt-loop') && (
+                  <label className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[9.5px] font-mono">
+                      <span className="text-neutral-600">Count</span>
+                      <span className="tabular-nums font-semibold">
+                        {selectedFeature.count ?? 1}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="sim3d-2d-feature-count"
+                      min={1}
+                      max={12}
+                      step={1}
+                      value={selectedFeature.count ?? 1}
+                      onChange={e =>
+                        sim.updatePattern2DDocument(
+                          prev =>
+                            updatePattern2DGarmentFeature(prev, selectedFeature.id, {
+                              count: Number(e.target.value)
+                            }),
+                          { immediateSync: true }
+                        )
+                      }
+                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                    />
+                  </label>
+                )}
+
+                <label className="flex flex-col gap-0.5">
+                  <div className="flex items-center justify-between text-[9.5px] font-mono">
+                    <span className="text-neutral-600">Size</span>
+                    <span className="tabular-nums font-semibold">
+                      {selectedFeature.sizeMm ?? 14} mm
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    data-testid="sim3d-2d-feature-size"
+                    min={6}
+                    max={32}
+                    step={1}
+                    value={selectedFeature.sizeMm ?? 14}
+                    onChange={e =>
+                      sim.updatePattern2DDocument(
+                        prev =>
+                          updatePattern2DGarmentFeature(prev, selectedFeature.id, {
+                            sizeMm: Number(e.target.value)
+                          }),
+                        { immediateSync: true }
+                      )
+                    }
+                    className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                  />
+                </label>
+              </div>
+            </div>
+          );
+        })()}
+
         {selection.kind === 'none' && (() => {
           const bands = inspectAnatomicalContactBands(doc);
           return (
@@ -2803,12 +3907,24 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                 })}
               </div>
               <span className="font-mono text-neutral-400 shrink-0">
-                Face(A) · Edge(E) · Fold(K) · Sew(N/M/B)
+                Face(A) · Edge(E) · Tape(T) · Trims(H) · Sew(N/M/B)
               </span>
             </div>
           );
         })()}
       </div>
+
+      {/* Multi-Format 2D Pattern Importer Modal (SVG, DXF/ASTM-AAMA, OBJ, JSON) */}
+      <PatternImportModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        onImportDocument={(importedDoc, summary) => {
+          sim.updatePattern2DDocument(() => importedDoc, { immediateSync: true });
+          sim.setPattern2DSelection({ kind: 'none' });
+          setViewBox(computeDocumentBounds(importedDoc));
+          flashNotice(summary);
+        }}
+      />
     </div>
   );
 });

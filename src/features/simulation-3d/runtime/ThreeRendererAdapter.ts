@@ -14,6 +14,7 @@ import {
   DEFAULT_WIND_CONFIG,
   type AvatarBodyProfile,
   type AvatarDisplayStyle,
+  type AvatarMorphOverride,
   type AvatarMotionClipId,
   type AvatarRigJointOverrides,
   type AvatarStudioFinishId,
@@ -22,6 +23,7 @@ import {
   type ClothPin,
   type ClothTack,
   type ClothTrimAttachment,
+  type CompiledFeature3DAnchor,
   type ExtendedAvatarPoseId,
   type GarmentAppearanceOptions,
   type GarmentPanelDescriptor,
@@ -50,6 +52,7 @@ import {
 } from '../worker/cloth-sim-kernel';
 import {
   FABRIC_VISUAL_STYLES,
+  buildGarmentFeatureUnitMesh,
   buildTrimHardwareMesh,
   createContactShadowTexture,
   createCoutureTextileMaps,
@@ -403,6 +406,10 @@ export class ThreeRendererAdapter implements RendererPort {
 
   private trimsGroup: THREE.Group | null = null;
   private activeTrims: readonly ClothTrimAttachment[] = [];
+
+  private featureGroup: THREE.Group | null = null;
+  private activeFeatureAnchors: readonly CompiledFeature3DAnchor[] = [];
+  private activeFeatureUnits: Array<{ readonly vertexIndex: number; readonly obj: THREE.Object3D }> = [];
 
   private tapeGroup: THREE.Group | null = null;
   private activeTapeMeasures: readonly SurfaceTapeMeasure[] = [];
@@ -818,6 +825,11 @@ export class ThreeRendererAdapter implements RendererPort {
     this.trimsGroup.name = 'cloth-trims-group';
     scene.add(this.trimsGroup);
 
+    // 2D-Authored 3D Garment Features Group (Zippers, Buttons, Snaps, Belt Loops)
+    this.featureGroup = new THREE.Group();
+    this.featureGroup.name = 'cloth-garment-features-group';
+    scene.add(this.featureGroup);
+
     // 3D Tailor Tape Measure Group
     this.tapeGroup = new THREE.Group();
     this.tapeGroup.name = 'cloth-tape-measures-group';
@@ -1208,9 +1220,15 @@ export class ThreeRendererAdapter implements RendererPort {
     const styleChanged = Boolean(avatarStyle && avatarStyle !== this.avatarStyle);
     const measChanged =
       !this.lastMeasurements ||
+      this.lastMeasurements.height !== measurements.height ||
       this.lastMeasurements.bust !== measurements.bust ||
       this.lastMeasurements.waist !== measurements.waist ||
-      this.lastMeasurements.lowHip !== measurements.lowHip;
+      this.lastMeasurements.highHip !== measurements.highHip ||
+      this.lastMeasurements.lowHip !== measurements.lowHip ||
+      this.lastMeasurements.neckCircumference !== measurements.neckCircumference ||
+      this.lastMeasurements.acrossBack !== measurements.acrossBack ||
+      this.lastMeasurements.bicepsCircumference !== measurements.bicepsCircumference ||
+      this.lastMeasurements.sleeveLength !== measurements.sleeveLength;
     const poseChanged = poseId !== this.lastPoseId;
 
     this.lastMeasurements = measurements;
@@ -1322,7 +1340,7 @@ export class ThreeRendererAdapter implements RendererPort {
     // Update extruded inner shell for Thick Surface Mode (synced with live scissor cuts!)
     this.updateThickInnerShell(frame, topologyChanged);
 
-    // Update PBR weave + print/finish maps if fabric or printFinish changed
+    // Update PBR weave + tangent-space normalMap + roughnessMap + print/finish maps if fabric or printFinish changed
     const cacheKey = `${fabric.id}::${this.appearance.printFinish}`;
     if (this.activeMaterialCacheKey !== cacheKey) {
       this.activeMaterialCacheKey = cacheKey;
@@ -1330,7 +1348,7 @@ export class ThreeRendererAdapter implements RendererPort {
       let maps = this.fabricTextureCache.get(cacheKey);
       if (!maps) {
         const maxAniso = this.renderer?.capabilities.getMaxAnisotropy() ?? 4;
-        maps = createCoutureTextileMaps(style, this.appearance.printFinish, maxAniso);
+        maps = createCoutureTextileMaps(style, this.appearance.printFinish, maxAniso, fabric.id);
         this.fabricTextureCache.set(cacheKey, maps);
       }
       this.activeFabricMaps = maps;
@@ -1340,20 +1358,36 @@ export class ThreeRendererAdapter implements RendererPort {
       for (const mat of [this.garmentMaterial, this.garmentThickMaterial]) {
         if (!mat) continue;
         mat.map = activeAlbedo;
+        // Keep tactile normalMap & roughnessMap active across ALL render tiers so dark & light weaves stay vivid!
+        mat.normalMap = maps.normal;
+        const nScale = mat === this.garmentThickMaterial ? maps.normalStrength * 1.35 : maps.normalStrength;
+        mat.normalScale.set(nScale, nScale);
+        mat.roughnessMap = maps.roughnessMap;
         mat.bumpMap = isFastMatte ? null : maps.bump;
         mat.bumpScale = isFastMatte ? 0 : mat === this.garmentThickMaterial ? maps.bumpScale * 1.65 : maps.bumpScale;
-        mat.roughness = isFastMatte ? Math.max(0.72, maps.roughness) : maps.roughness;
-        mat.metalness = isFastMatte ? 0 : maps.metalness;
-        mat.sheen = isFastMatte ? 0 : maps.sheen;
+        mat.roughness = maps.roughness;
+        mat.metalness = isFastMatte ? maps.metalness * 0.5 : maps.metalness;
+        mat.sheen = isFastMatte ? Math.min(0.65, maps.sheen) : maps.sheen;
         mat.sheenRoughness = maps.sheenRoughness;
         mat.iridescence = isFastMatte ? 0 : maps.iridescence;
-        mat.clearcoat = isFastMatte ? 0 : mat === this.garmentThickMaterial ? Math.max(0.14, maps.clearcoat) : maps.clearcoat;
-        mat.envMapIntensity = isFastMatte ? 0.35 : 1.0;
+        mat.clearcoat = isFastMatte
+          ? maps.clearcoat * 0.65
+          : mat === this.garmentThickMaterial
+            ? Math.max(0.14, maps.clearcoat)
+            : maps.clearcoat;
+        mat.envMapIntensity = isFastMatte ? 0.65 : 1.05;
         mat.transparent = maps.transparent;
         mat.opacity = maps.opacity;
         mat.depthWrite = !maps.transparent;
         mat.needsUpdate = true;
       }
+    }
+
+    // Rebuild 2D-authored 3D garment hardware (Zippers, Buttons, Snaps, Belt Loops) whenever topology updates
+    if (frame.featureAnchors !== undefined) {
+      this.rebuildGarmentFeatureHardware(frame.featureAnchors);
+    } else if (topologyChanged && this.activeFeatureAnchors.length > 0) {
+      this.rebuildGarmentFeatureHardware([]);
     }
 
     // Update topstitch color
@@ -1375,6 +1409,7 @@ export class ThreeRendererAdapter implements RendererPort {
     this.updateSewingThreadGeometry(frame.positions, frame.metrics.sewingClosurePct);
     this.updateTackLinesGeometry(frame.positions);
     this.updateTrimPositions(frame.positions, frame.normals);
+    this.updateGarmentFeatureHardwarePositions(frame.positions, frame.normals);
     this.updateTapeMeasureGeometry(frame.positions);
     this.updateChalkStrokesGeometry(frame.positions);
     this.applyGarmentVisualizationAndColors();
@@ -1570,6 +1605,83 @@ export class ThreeRendererAdapter implements RendererPort {
       );
       this.tmpQuat.setFromUnitVectors(this.tmpZAxis, this.tmpVecC);
       meshGroup.quaternion.copy(this.tmpQuat);
+    }
+  }
+
+  private rebuildGarmentFeatureHardware(anchors: readonly CompiledFeature3DAnchor[]): void {
+    this.activeFeatureAnchors = anchors;
+    this.activeFeatureUnits = [];
+    if (!this.featureGroup) return;
+    while (this.featureGroup.children.length > 0) {
+      const child = this.featureGroup.children[0];
+      child.traverse(obj => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          m.geometry?.dispose();
+          if (Array.isArray(m.material)) m.material.forEach(mat => mat.dispose());
+          else m.material?.dispose();
+        }
+      });
+      this.featureGroup.remove(child);
+    }
+
+    for (const anchor of anchors) {
+      if (anchor.kind === 'zipper') {
+        const verts = anchor.vertexIndices;
+        if (verts.length === 0) continue;
+        const sliderIdx = Math.min(verts.length - 1, Math.max(0, Math.round(anchor.openRatio * (verts.length - 1))));
+        for (let i = 0; i < verts.length; i++) {
+          const isSlider = i === sliderIdx;
+          const unit = buildGarmentFeatureUnitMesh(
+            isSlider ? 'zipper-slider' : 'zipper-tooth',
+            anchor.finish,
+            anchor.colorHex,
+            anchor.sizeMm
+          );
+          this.featureGroup.add(unit);
+          this.activeFeatureUnits.push({ vertexIndex: verts[i], obj: unit });
+        }
+      } else if (anchor.kind === 'button-row') {
+        for (const vIdx of anchor.vertexIndices) {
+          const unit = buildGarmentFeatureUnitMesh('button', anchor.finish, anchor.colorHex, anchor.sizeMm);
+          this.featureGroup.add(unit);
+          this.activeFeatureUnits.push({ vertexIndex: vIdx, obj: unit });
+        }
+      } else if (anchor.kind === 'snap-rivet') {
+        for (const vIdx of anchor.vertexIndices) {
+          const unit = buildGarmentFeatureUnitMesh('snap', anchor.finish, anchor.colorHex, anchor.sizeMm);
+          this.featureGroup.add(unit);
+          this.activeFeatureUnits.push({ vertexIndex: vIdx, obj: unit });
+        }
+      } else if (anchor.kind === 'belt-loop') {
+        for (const vIdx of anchor.vertexIndices) {
+          const unit = buildGarmentFeatureUnitMesh('belt-loop', anchor.finish, anchor.colorHex, anchor.sizeMm);
+          this.featureGroup.add(unit);
+          this.activeFeatureUnits.push({ vertexIndex: vIdx, obj: unit });
+        }
+      }
+    }
+  }
+
+  private updateGarmentFeatureHardwarePositions(positions: Float32Array, normals: Float32Array): void {
+    if (!this.featureGroup || this.activeFeatureUnits.length === 0) return;
+    const nVerts = positions.length / 3;
+    for (let i = 0; i < this.activeFeatureUnits.length; i++) {
+      const unit = this.activeFeatureUnits[i];
+      const vIdx = Math.min(nVerts - 1, Math.max(0, unit.vertexIndex)) * 3;
+      this.tmpVecC.set(normals[vIdx], normals[vIdx + 1], normals[vIdx + 2]);
+      if (this.tmpVecC.lengthSq() < 1e-6) {
+        this.tmpVecC.set(0, 0, 1);
+      } else {
+        this.tmpVecC.normalize();
+      }
+      unit.obj.position.set(
+        positions[vIdx] + this.tmpVecC.x * 0.0025,
+        positions[vIdx + 1] + this.tmpVecC.y * 0.0025,
+        positions[vIdx + 2] + this.tmpVecC.z * 0.0025
+      );
+      this.tmpQuat.setFromUnitVectors(this.tmpZAxis, this.tmpVecC);
+      unit.obj.quaternion.copy(this.tmpQuat);
     }
   }
 
@@ -2727,6 +2839,14 @@ export class ThreeRendererAdapter implements RendererPort {
     this.requestRender();
   }
 
+  public setAvatarMorphOverride(morph: AvatarMorphOverride): void {
+    this.riggedAvatar.setBodyMorphOverride(morph);
+    if (this.visibility.showCollisionMesh) {
+      this.syncCollisionMeshOverlay();
+    }
+    this.requestRender();
+  }
+
   public setAvatarMotionTimeCallback(cb: ((normalizedTime: number) => void) | null): void {
     this.avatarMotionTimeCb = cb;
   }
@@ -2851,23 +2971,27 @@ export class ThreeRendererAdapter implements RendererPort {
     for (const mat of [this.garmentMaterial, this.garmentThickMaterial]) {
       if (!mat) continue;
       if (maps) {
+        mat.normalMap = maps.normal;
+        const nScale = mat === this.garmentThickMaterial ? maps.normalStrength * 1.35 : maps.normalStrength;
+        mat.normalScale.set(nScale, nScale);
+        mat.roughnessMap = maps.roughnessMap;
         mat.bumpMap = isFastMatte ? null : maps.bump;
         mat.bumpScale = isFastMatte
           ? 0
           : mat === this.garmentThickMaterial
             ? maps.bumpScale * 1.65
             : maps.bumpScale;
-        mat.roughness = isFastMatte ? Math.max(0.72, maps.roughness) : maps.roughness;
-        mat.metalness = isFastMatte ? 0 : maps.metalness;
-        mat.sheen = isFastMatte ? 0 : maps.sheen;
+        mat.roughness = maps.roughness;
+        mat.metalness = isFastMatte ? maps.metalness * 0.5 : maps.metalness;
+        mat.sheen = isFastMatte ? Math.min(0.65, maps.sheen) : maps.sheen;
         mat.iridescence = isFastMatte ? 0 : maps.iridescence;
         mat.clearcoat = isFastMatte
-          ? 0
+          ? maps.clearcoat * 0.65
           : mat === this.garmentThickMaterial
             ? Math.max(0.14, maps.clearcoat)
             : maps.clearcoat;
       }
-      mat.envMapIntensity = isFastMatte ? 0.35 : 1.0;
+      mat.envMapIntensity = isFastMatte ? 0.65 : 1.05;
       mat.needsUpdate = true;
     }
     this.requestRender();
@@ -3244,6 +3368,8 @@ export class ThreeRendererAdapter implements RendererPort {
     for (const maps of this.fabricTextureCache.values()) {
       maps.albedo.dispose();
       maps.bump.dispose();
+      maps.normal.dispose();
+      maps.roughnessMap.dispose();
     }
     this.fabricTextureCache.clear();
 

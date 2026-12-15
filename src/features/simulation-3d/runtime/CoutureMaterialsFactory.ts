@@ -28,6 +28,8 @@ export const FABRIC_VISUAL_STYLES: Readonly<Record<string, FabricVisualStyle>> =
 export interface ProceduralTextileTextures {
   readonly albedo: THREE.CanvasTexture;
   readonly bump: THREE.CanvasTexture;
+  readonly normal: THREE.CanvasTexture;
+  readonly roughnessMap: THREE.CanvasTexture;
   readonly roughness: number;
   readonly metalness: number;
   readonly sheen: number;
@@ -35,18 +37,124 @@ export interface ProceduralTextileTextures {
   readonly iridescence: number;
   readonly clearcoat: number;
   readonly bumpScale: number;
+  readonly normalStrength: number;
   readonly transparent: boolean;
   readonly opacity: number;
 }
 
+type TextileArchetype =
+  | 'leather'
+  | 'sheer'
+  | 'denim'
+  | 'rib'
+  | 'velvet'
+  | 'tweed'
+  | 'satin'
+  | 'knit'
+  | 'twill'
+  | 'plain';
+
+function inferTextileArchetype(style: FabricVisualStyle, fabricId?: string): TextileArchetype {
+  const id = (fabricId ?? '').toLowerCase();
+  if (id.includes('leather') || id.includes('suede') || id.includes('scuba') || id.includes('neoprene')) return 'leather';
+  if (id.includes('chiffon') || id.includes('organza') || id.includes('tulle') || id.includes('lace') || id.includes('mesh') || id.includes('voile')) return 'sheer';
+  if (id.includes('denim') || id.includes('selvedge') || style.pattern === 'denim') return 'denim';
+  if (id.includes('rib') || id.includes('corduroy')) return 'rib';
+  if (id.includes('velvet') || id.includes('velour') || id.includes('fleece') || id.includes('cashmere')) return 'velvet';
+  if (id.includes('tweed') || id.includes('boucle') || id.includes('melton') || id.includes('herringbone')) return 'tweed';
+  if (id.includes('satin') || id.includes('charmeuse') || id.includes('duchesse') || id.includes('taffeta') || style.pattern === 'satin') return 'satin';
+  if (id.includes('knit') || id.includes('jersey') || id.includes('lycra') || id.includes('ponte') || style.pattern === 'knit') return 'knit';
+  if (id.includes('twill') || id.includes('gabardine') || id.includes('canvas') || style.pattern === 'twill') return 'twill';
+  return 'plain';
+}
+
 /**
- * Generates crisp 512px procedural albedo + micro-bump CanvasTextures for any
- * combination of base fabric weave and CLO3D couture print / finish shader.
+ * Converts a 512x512 grayscale height/bump canvas into a crisp tangent-space Normal Map
+ * via a Sobel filter and derives a matching micro-roughness variation map.
+ */
+function synthesizeNormalAndRoughnessCanvases(
+  bumpCanvas: HTMLCanvasElement,
+  strength: number,
+  baseRoughness: number
+): { readonly normalCanvas: HTMLCanvasElement; readonly roughCanvas: HTMLCanvasElement } {
+  const w = bumpCanvas.width;
+  const h = bumpCanvas.height;
+  const bCtx = bumpCanvas.getContext('2d');
+  const normalCanvas = document.createElement('canvas');
+  normalCanvas.width = w;
+  normalCanvas.height = h;
+  const nCtx = normalCanvas.getContext('2d');
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = w;
+  roughCanvas.height = h;
+  const rCtx = roughCanvas.getContext('2d');
+
+  if (!bCtx || !nCtx || !rCtx) {
+    return { normalCanvas, roughCanvas };
+  }
+
+  const src = bCtx.getImageData(0, 0, w, h).data;
+  const normImg = nCtx.createImageData(w, h);
+  const nd = normImg.data;
+  const roughImg = rCtx.createImageData(w, h);
+  const rd = roughImg.data;
+
+  const sample = (x: number, y: number): number => {
+    const wx = (x + w) % w;
+    const wy = (y + h) % h;
+    return src[(wy * w + wx) * 4] / 255;
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = sample(x - 1, y - 1);
+      const t = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const l = sample(x - 1, y);
+      const c = sample(x, y);
+      const r = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const b = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
+
+      const dX = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dY = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const nx = -dX;
+      const ny = -dY;
+      const nz = 1.0;
+      const invLen = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz);
+
+      const o = (y * w + x) * 4;
+      nd[o] = Math.round((nx * invLen * 0.5 + 0.5) * 255);
+      nd[o + 1] = Math.round((ny * invLen * 0.5 + 0.5) * 255);
+      nd[o + 2] = Math.round((nz * invLen * 0.5 + 0.5) * 255);
+      nd[o + 3] = 255;
+
+      // Recessed thread valleys have higher roughness; raised yarn crowns catch subtle studio specular
+      const microRough = Math.max(0.12, Math.min(0.98, baseRoughness + (0.5 - c) * 0.34));
+      const rv = Math.round(microRough * 255);
+      rd[o] = rv;
+      rd[o + 1] = rv;
+      rd[o + 2] = rv;
+      rd[o + 3] = 255;
+    }
+  }
+
+  nCtx.putImageData(normImg, 0, 0);
+  rCtx.putImageData(roughImg, 0, 0);
+  return { normalCanvas, roughCanvas };
+}
+
+/**
+ * Generates crisp 512px procedural Albedo + Tangent-Space Normal + Roughness + Micro-Bump CanvasTextures
+ * for any combination of fabric archetype and CLO3D couture print / finish shader.
  */
 export function createCoutureTextileMaps(
   style: FabricVisualStyle,
   printFinish: TextilePrintFinishId,
-  maxAnisotropy: number
+  maxAnisotropy: number,
+  fabricId?: string
 ): ProceduralTextileTextures {
   const size = 512;
   const albedoCanvas = document.createElement('canvas');
@@ -59,13 +167,16 @@ export function createCoutureTextileMaps(
   bumpCanvas.height = size;
   const bCtx = bumpCanvas.getContext('2d');
 
+  const archetype = inferTextileArchetype(style, fabricId);
+
   let roughness = style.roughness;
   let metalness = style.metalness;
-  let sheen = style.sheen;
+  let sheen = Math.max(0.18, style.sheen);
   let sheenRoughness = style.sheenRoughness;
-  let iridescence = style.pattern === 'satin' ? 0.18 : 0;
-  let clearcoat = style.pattern === 'satin' ? 0.14 : 0;
-  let bumpScale = style.bumpScale;
+  let iridescence = archetype === 'satin' || archetype === 'sheer' ? 0.24 : 0;
+  let clearcoat = archetype === 'satin' ? 0.16 : archetype === 'leather' ? 0.38 : 0;
+  let bumpScale = Math.max(0.0045, style.bumpScale * 1.35);
+  let normalStrength = 2.6;
   let transparent = false;
   let opacity = 1.0;
   let repeat = 5;
@@ -77,39 +188,192 @@ export function createCoutureTextileMaps(
     bCtx.fillStyle = '#808080';
     bCtx.fillRect(0, 0, size, size);
 
-    // Authentic CLO3D Fabric Micro-Weave Synthesis
+    // Authentic CLO3D Fabric Micro-Structure Synthesis (high-contrast relief so dark & light weaves pop!)
     ctx.strokeStyle = style.weaveHex;
-    bCtx.strokeStyle = '#C8C8C8';
-    if (style.pattern === 'denim') {
-      // 3x1 raw indigo selvedge twill with visible ecru weft slub peeks
-      ctx.lineWidth = 3.2;
-      ctx.globalAlpha = 0.44;
-      bCtx.lineWidth = 3.0;
-      bCtx.globalAlpha = 0.68;
-      for (let i = -size; i < size * 2; i += 7) {
-        ctx.beginPath();
-        ctx.moveTo(i, 0);
-        ctx.lineTo(i + size, size);
-        ctx.stroke();
-        bCtx.beginPath();
-        bCtx.moveTo(i, 0);
-        bCtx.lineTo(i + size, size);
-        bCtx.stroke();
+    bCtx.strokeStyle = '#DCDCDC';
+
+    if (archetype === 'leather') {
+      repeat = 6;
+      roughness = Math.min(0.42, style.roughness);
+      clearcoat = 0.42;
+      sheen = 0.28;
+      sheenRoughness = 0.32;
+      normalStrength = 3.8;
+      bumpScale = 0.0095;
+      // Full-grain pebbled leather cells with recessed pore channels
+      const cells = 36;
+      const cellSz = size / cells;
+      for (let gy = 0; gy < cells; gy++) {
+        for (let gx = 0; gx < cells; gx++) {
+          const hash = ((gx * 73856093) ^ (gy * 19349663)) & 255;
+          const jx = ((hash % 13) / 13 - 0.5) * cellSz * 0.45;
+          const jy = (((hash >> 3) % 13) / 13 - 0.5) * cellSz * 0.45;
+          const cx = (gx + 0.5) * cellSz + jx;
+          const cy = (gy + 0.5) * cellSz + jy;
+          const r = cellSz * (0.42 + (hash % 7) * 0.03);
+          const rg = bCtx.createRadialGradient(cx, cy, r * 0.15, cx, cy, r);
+          rg.addColorStop(0, '#E8E8E8');
+          rg.addColorStop(0.75, '#A0A0A0');
+          rg.addColorStop(1, '#343434');
+          bCtx.fillStyle = rg;
+          bCtx.beginPath();
+          bCtx.arc(cx, cy, r, 0, Math.PI * 2);
+          bCtx.fill();
+
+          ctx.fillStyle = hash % 2 === 0 ? 'rgba(255,255,255,0.065)' : 'rgba(0,0,0,0.08)';
+          ctx.beginPath();
+          ctx.arc(cx, cy, r * 0.85, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
-      ctx.strokeStyle = '#DCE2EA';
+    } else if (archetype === 'sheer') {
+      repeat = 8;
+      roughness = 0.34;
+      sheen = 0.88;
+      sheenRoughness = 0.26;
+      iridescence = 0.32;
+      transparent = true;
+      opacity = (fabricId ?? '').includes('tulle') ? 0.56 : 0.68;
+      normalStrength = 1.6;
+      // Open crisp gauze filament weave
+      ctx.globalAlpha = 0.34;
       ctx.lineWidth = 1.1;
-      ctx.globalAlpha = 0.16;
+      bCtx.globalAlpha = 0.62;
+      bCtx.lineWidth = 1.2;
+      for (let p = 0; p < size; p += 6) {
+        ctx.beginPath();
+        ctx.moveTo(p, 0);
+        ctx.lineTo(p, size);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, p);
+        ctx.lineTo(size, p);
+        ctx.stroke();
+        bCtx.beginPath();
+        bCtx.moveTo(p, 0);
+        bCtx.lineTo(p, size);
+        bCtx.stroke();
+        bCtx.beginPath();
+        bCtx.moveTo(0, p);
+        bCtx.lineTo(size, p);
+        bCtx.stroke();
+      }
+    } else if (archetype === 'denim') {
+      repeat = 6;
+      roughness = 0.84;
+      sheen = 0.32;
+      normalStrength = 4.2;
+      bumpScale = 0.011;
+      // Crisp 3x1 raw selvedge indigo twill wales with alternating ecru weft peeks
+      ctx.lineWidth = 3.6;
+      ctx.globalAlpha = 0.56;
+      bCtx.lineWidth = 3.4;
+      bCtx.globalAlpha = 0.82;
+      for (let i = -size; i < size * 2; i += 8) {
+        ctx.beginPath();
+        ctx.moveTo(i, 0);
+        ctx.lineTo(i + size, size);
+        ctx.stroke();
+        bCtx.beginPath();
+        bCtx.moveTo(i, 0);
+        bCtx.lineTo(i + size, size);
+        bCtx.stroke();
+      }
+      ctx.strokeStyle = '#E4EAF0';
+      ctx.lineWidth = 1.3;
+      ctx.globalAlpha = 0.24;
       for (let y = 0; y < size; y += 6) {
         ctx.beginPath();
         ctx.moveTo(0, y);
         ctx.lineTo(size, y);
         ctx.stroke();
       }
-    } else if (style.pattern === 'twill') {
-      ctx.lineWidth = 2.2;
-      ctx.globalAlpha = 0.28;
-      bCtx.lineWidth = 2.4;
-      bCtx.globalAlpha = 0.56;
+    } else if (archetype === 'rib') {
+      repeat = 7;
+      roughness = 0.82;
+      sheen = 0.42;
+      normalStrength = 4.6;
+      bumpScale = 0.012;
+      // Deep 2x2 vertical rib-knit channels
+      for (let x = 0; x < size; x += 12) {
+        ctx.fillStyle = 'rgba(255,255,255,0.11)';
+        ctx.fillRect(x, 0, 5, size);
+        ctx.fillStyle = 'rgba(0,0,0,0.18)';
+        ctx.fillRect(x + 6, 0, 5, size);
+
+        bCtx.fillStyle = '#E6E6E6';
+        bCtx.fillRect(x, 0, 5, size);
+        bCtx.fillStyle = '#2C2C2C';
+        bCtx.fillRect(x + 6, 0, 5, size);
+      }
+      ctx.strokeStyle = style.weaveHex;
+      ctx.globalAlpha = 0.22;
+      ctx.lineWidth = 1.2;
+      for (let y = 0; y < size; y += 5) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(size, y);
+        ctx.stroke();
+      }
+    } else if (archetype === 'velvet') {
+      repeat = 5;
+      roughness = 0.72;
+      sheen = 1.0;
+      sheenRoughness = 0.22;
+      normalStrength = 2.4;
+      bumpScale = 0.0065;
+      // Directional crushed pile micro-fibers
+      for (let i = 0; i < 9000; i++) {
+        const px = (i * 73) % size;
+        const py = (i * 197) % size;
+        const bright = (i & 1) === 0;
+        ctx.fillStyle = bright ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.14)';
+        ctx.fillRect(px, py, 2, 5);
+        bCtx.fillStyle = bright ? '#C2C2C2' : '#525252';
+        bCtx.fillRect(px, py, 2, 4);
+      }
+    } else if (archetype === 'tweed') {
+      repeat = 5;
+      roughness = 0.90;
+      sheen = 0.34;
+      normalStrength = 4.4;
+      bumpScale = 0.012;
+      // Multi-tone chunky wool tweed basketweave with nubby boucle slubs
+      const step = 10;
+      for (let p = 0; p < size; p += step) {
+        const alt = ((p / step) & 1) === 0;
+        ctx.strokeStyle = alt ? style.weaveHex : 'rgba(235, 226, 210, 0.35)';
+        ctx.lineWidth = alt ? 3.2 : 2.2;
+        ctx.globalAlpha = 0.48;
+        ctx.beginPath();
+        ctx.moveTo(p, 0);
+        ctx.lineTo(p, size);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, p);
+        ctx.lineTo(size, p);
+        ctx.stroke();
+
+        bCtx.strokeStyle = alt ? '#EAEAEA' : '#404040';
+        bCtx.lineWidth = 3.2;
+        bCtx.globalAlpha = 0.85;
+        bCtx.beginPath();
+        bCtx.moveTo(p, 0);
+        bCtx.lineTo(p, size);
+        bCtx.stroke();
+        bCtx.beginPath();
+        bCtx.moveTo(0, p);
+        bCtx.lineTo(size, p);
+        bCtx.stroke();
+      }
+    } else if (archetype === 'twill') {
+      repeat = 6;
+      normalStrength = 3.2;
+      bumpScale = 0.008;
+      ctx.lineWidth = 2.6;
+      ctx.globalAlpha = 0.36;
+      bCtx.lineWidth = 2.8;
+      bCtx.globalAlpha = 0.72;
       for (let i = -size; i < size * 2; i += 7) {
         ctx.beginPath();
         ctx.moveTo(i, 0);
@@ -120,13 +384,20 @@ export function createCoutureTextileMaps(
         bCtx.lineTo(i + size, size);
         bCtx.stroke();
       }
-    } else if (style.pattern === 'satin') {
+    } else if (archetype === 'satin') {
+      repeat = 6;
+      roughness = Math.min(0.28, style.roughness);
+      sheen = 0.92;
+      sheenRoughness = 0.2;
+      clearcoat = 0.22;
+      iridescence = 0.32;
+      normalStrength = 1.4;
       // Liquid silk charmeuse micro-filament sheen streaks
-      ctx.globalAlpha = 0.16;
-      ctx.lineWidth = 1.2;
-      bCtx.globalAlpha = 0.18;
-      bCtx.lineWidth = 1.0;
-      for (let x = 0; x < size; x += 5) {
+      ctx.globalAlpha = 0.22;
+      ctx.lineWidth = 1.3;
+      bCtx.globalAlpha = 0.28;
+      bCtx.lineWidth = 1.1;
+      for (let x = 0; x < size; x += 4) {
         ctx.beginPath();
         ctx.moveTo(x, 0);
         ctx.lineTo(x, size);
@@ -136,13 +407,16 @@ export function createCoutureTextileMaps(
         bCtx.lineTo(x, size);
         bCtx.stroke();
       }
-    } else if (style.pattern === 'knit') {
-      // Fine double-knit Ponte Roma vertical wales
-      ctx.globalAlpha = 0.26;
-      ctx.lineWidth = 1.6;
-      bCtx.globalAlpha = 0.50;
-      bCtx.lineWidth = 1.8;
-      for (let x = 0; x < size; x += 5) {
+    } else if (archetype === 'knit') {
+      repeat = 7;
+      normalStrength = 3.2;
+      bumpScale = 0.0082;
+      // Interlocking jersey/ponte V-wales
+      ctx.globalAlpha = 0.34;
+      ctx.lineWidth = 1.8;
+      bCtx.globalAlpha = 0.68;
+      bCtx.lineWidth = 2.0;
+      for (let x = 0; x < size; x += 6) {
         ctx.beginPath();
         ctx.moveTo(x, 0);
         ctx.lineTo(x, size);
@@ -152,20 +426,27 @@ export function createCoutureTextileMaps(
         bCtx.lineTo(x, size);
         bCtx.stroke();
       }
-      ctx.globalAlpha = 0.12;
+      ctx.globalAlpha = 0.18;
+      bCtx.globalAlpha = 0.42;
       for (let y = 0; y < size; y += 6) {
         ctx.beginPath();
         ctx.moveTo(0, y);
         ctx.lineTo(size, y);
         ctx.stroke();
+        bCtx.beginPath();
+        bCtx.moveTo(0, y);
+        bCtx.lineTo(size, y);
+        bCtx.stroke();
       }
     } else {
-      // Plain / Crepe / Organic Linen slub yarns
-      const isLinen = style.bumpScale > 0.006;
-      ctx.globalAlpha = isLinen ? 0.30 : 0.22;
-      ctx.lineWidth = isLinen ? 1.8 : 1.4;
-      bCtx.globalAlpha = isLinen ? 0.56 : 0.44;
-      bCtx.lineWidth = isLinen ? 1.8 : 1.4;
+      // Plain / Crepe / Organic Linen slub yarns with pronounced over-under texture
+      const isLinen = style.bumpScale > 0.0055 || (fabricId ?? '').includes('linen');
+      normalStrength = isLinen ? 3.8 : 2.8;
+      bumpScale = isLinen ? 0.0095 : 0.0065;
+      ctx.globalAlpha = isLinen ? 0.38 : 0.28;
+      ctx.lineWidth = isLinen ? 2.0 : 1.5;
+      bCtx.globalAlpha = isLinen ? 0.72 : 0.58;
+      bCtx.lineWidth = isLinen ? 2.0 : 1.5;
       const step = isLinen ? 8 : 6;
       for (let p = 0; p < size; p += step) {
         ctx.beginPath();
@@ -199,7 +480,6 @@ export function createCoutureTextileMaps(
       for (let y = 0; y < size; y += cell) {
         for (let x = 0; x < size; x += cell) {
           const half = cell / 2;
-          // Classic interlocking houndstooth motif
           ctx.fillRect(x, y, half, half);
           ctx.beginPath();
           ctx.moveTo(x + half, y);
@@ -224,7 +504,7 @@ export function createCoutureTextileMaps(
         }
       }
       roughness = 0.82;
-      bumpScale = 0.0055;
+      bumpScale = 0.0065;
     } else if (printFinish === 'pinstripe') {
       repeat = 5;
       ctx.fillStyle = '#1C222D';
@@ -247,45 +527,38 @@ export function createCoutureTextileMaps(
       repeat = 4;
       ctx.fillStyle = '#1F3A32';
       ctx.fillRect(0, 0, size, size);
-      // Deep navy wide bands
       ctx.fillStyle = 'rgba(26, 40, 68, 0.75)';
       ctx.fillRect(0, 110, size, 120);
       ctx.fillRect(110, 0, 120, size);
-      // Crimson couture overcheck
       ctx.fillStyle = 'rgba(155, 36, 42, 0.82)';
       ctx.fillRect(0, 290, size, 32);
       ctx.fillRect(290, 0, 32, size);
-      // Gold hairline stripe
       ctx.fillStyle = 'rgba(218, 178, 86, 0.9)';
       ctx.fillRect(0, 166, size, 8);
       ctx.fillRect(166, 0, 8, size);
       roughness = 0.84;
-      bumpScale = 0.005;
+      bumpScale = 0.006;
     } else if (printFinish === 'velvet') {
       repeat = 4;
-      // Seamless deep plum-bordeaux crushed velvet base (sheen comes from MeshPhysicalMaterial)
       ctx.fillStyle = '#581B2E';
       ctx.fillRect(0, 0, size, size);
-      // Subtle seamless vertical pile fibers & micro plush variation
       for (let i = 0; i < 6000; i++) {
         const px = (i * 73) % size;
         const py = (i * 197) % size;
         const bright = (i & 1) === 0;
         ctx.fillStyle = bright ? 'rgba(130, 44, 72, 0.18)' : 'rgba(34, 8, 16, 0.2)';
         ctx.fillRect(px, py, 2, 4);
-        bCtx.fillStyle = bright ? '#A8A8A8' : '#646464';
+        bCtx.fillStyle = bright ? '#B4B4B4' : '#585858';
         bCtx.fillRect(px, py, 2, 3);
       }
       roughness = 0.72;
       sheen = 1.0;
       sheenRoughness = 0.22;
-      bumpScale = 0.0055;
+      bumpScale = 0.0065;
     } else if (printFinish === 'metallic-lame') {
       repeat = 6;
-      // Seamless champagne-gold metallic lamé (specular highlights driven by metalness + iridescence)
       ctx.fillStyle = '#D9B872';
       ctx.fillRect(0, 0, size, size);
-      // Seamless periodic metallic warp & weft lurex threads
       for (let i = 0; i < size; i += 4) {
         const phase = Math.sin((i / size) * Math.PI * 16);
         ctx.strokeStyle = phase > 0 ? 'rgba(255, 244, 214, 0.32)' : 'rgba(148, 112, 46, 0.22)';
@@ -316,7 +589,7 @@ export function createCoutureTextileMaps(
       sheenRoughness = 0.18;
       iridescence = 0.58;
       clearcoat = 0.34;
-      bumpScale = 0.0032;
+      bumpScale = 0.0038;
     } else if (printFinish === 'silk-organza') {
       repeat = 6;
       ctx.fillStyle = '#ECE6DC';
@@ -339,7 +612,7 @@ export function createCoutureTextileMaps(
       iridescence = 0.42;
       transparent = true;
       opacity = 0.62;
-      bumpScale = 0.002;
+      bumpScale = 0.0025;
     } else if (printFinish === 'quilted-puffer') {
       repeat = 4;
       ctx.fillStyle = '#2B313B';
@@ -348,7 +621,6 @@ export function createCoutureTextileMaps(
       bCtx.fillRect(0, 0, size, size);
 
       const step = 128;
-      // Diamond quilted channels recessed into bump map
       ctx.strokeStyle = 'rgba(15, 18, 24, 0.72)';
       ctx.lineWidth = 4;
       bCtx.strokeStyle = '#202020';
@@ -372,7 +644,6 @@ export function createCoutureTextileMaps(
         bCtx.lineTo(i + size, 0);
         bCtx.stroke();
       }
-      // Subtle puffed specular highlight in center of each diamond
       for (let y = 0; y < size; y += step) {
         for (let x = 0; x < size; x += step) {
           const rg = bCtx.createRadialGradient(x + step / 2, y + step / 2, 4, x + step / 2, y + step / 2, step * 0.45);
@@ -389,27 +660,55 @@ export function createCoutureTextileMaps(
       sheen = 0.55;
       clearcoat = 0.28;
       bumpScale = 0.015;
+      normalStrength = 4.2;
     }
   }
+
+  const { normalCanvas, roughCanvas } = synthesizeNormalAndRoughnessCanvases(
+    bumpCanvas,
+    normalStrength,
+    roughness
+  );
+
+  const aniso = Math.min(8, Math.max(1, maxAnisotropy));
 
   const albedo = new THREE.CanvasTexture(albedoCanvas);
   albedo.colorSpace = THREE.SRGBColorSpace;
   albedo.wrapS = THREE.RepeatWrapping;
   albedo.wrapT = THREE.RepeatWrapping;
   albedo.repeat.set(repeat, repeat);
-  albedo.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
+  albedo.anisotropy = aniso;
   albedo.needsUpdate = true;
 
   const bump = new THREE.CanvasTexture(bumpCanvas);
+  bump.colorSpace = THREE.NoColorSpace;
   bump.wrapS = THREE.RepeatWrapping;
   bump.wrapT = THREE.RepeatWrapping;
   bump.repeat.set(repeat, repeat);
-  bump.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
+  bump.anisotropy = aniso;
   bump.needsUpdate = true;
+
+  const normal = new THREE.CanvasTexture(normalCanvas);
+  normal.colorSpace = THREE.NoColorSpace;
+  normal.wrapS = THREE.RepeatWrapping;
+  normal.wrapT = THREE.RepeatWrapping;
+  normal.repeat.set(repeat, repeat);
+  normal.anisotropy = aniso;
+  normal.needsUpdate = true;
+
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.colorSpace = THREE.NoColorSpace;
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.repeat.set(repeat, repeat);
+  roughnessMap.anisotropy = aniso;
+  roughnessMap.needsUpdate = true;
 
   return {
     albedo,
     bump,
+    normal,
+    roughnessMap,
     roughness,
     metalness,
     sheen,
@@ -417,6 +716,7 @@ export function createCoutureTextileMaps(
     iridescence,
     clearcoat,
     bumpScale,
+    normalStrength: Math.min(1.45, Math.max(0.45, normalStrength * 0.32)),
     transparent,
     opacity
   };
@@ -542,3 +842,80 @@ export function buildTrimHardwareMesh(kind: TrimHardwareKind, scale = 1): THREE.
   group.add(bar);
   return group;
 }
+
+/**
+ * Builds crisp 3D hardware units for 2D-authored Pattern2DGarmentFeature anchors
+ * (zipper teeth + pull slider, 4-hole buttons, metallic snaps/rivets, and fabric belt loops).
+ */
+export function buildGarmentFeatureUnitMesh(
+  unitKind: 'zipper-tooth' | 'zipper-slider' | 'button' | 'snap' | 'belt-loop',
+  finish: string,
+  colorHex: string,
+  sizeMm: number
+): THREE.Group {
+  const group = new THREE.Group();
+  const s = Math.max(0.5, Math.min(2.2, sizeMm / 12));
+  const finishColor =
+    finish === 'brass'
+      ? '#D6A94F'
+      : finish === 'silver'
+        ? '#DDE3EC'
+        : finish === 'gunmetal'
+          ? '#4A515D'
+          : finish === 'pearl'
+            ? '#FAF6EE'
+            : finish === 'horn'
+              ? '#4A3628'
+              : colorHex || '#27292E';
+  const isMetal = finish === 'brass' || finish === 'silver' || finish === 'gunmetal';
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: finishColor,
+    roughness: isMetal ? 0.22 : finish === 'pearl' ? 0.16 : 0.58,
+    metalness: isMetal ? 0.88 : 0.08,
+    clearcoat: finish === 'pearl' || finish === 'horn' ? 0.85 : 0.25
+  });
+
+  if (unitKind === 'zipper-tooth') {
+    const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.0075 * s, 0.004 * s, 0.003 * s), mat);
+    tooth.position.z = 0.002 * s;
+    group.add(tooth);
+    return group;
+  }
+
+  if (unitKind === 'zipper-slider') {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.011 * s, 0.016 * s, 0.006 * s), mat);
+    body.position.z = 0.004 * s;
+    group.add(body);
+    const pull = new THREE.Mesh(new THREE.BoxGeometry(0.0068 * s, 0.022 * s, 0.0024 * s), mat);
+    pull.position.set(0, -0.016 * s, 0.007 * s);
+    pull.rotation.x = -0.22;
+    group.add(pull);
+    return group;
+  }
+
+  if (unitKind === 'belt-loop') {
+    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.011 * s, 0.042 * s, 0.0045 * s), mat);
+    strap.position.z = 0.0035 * s;
+    group.add(strap);
+    return group;
+  }
+
+  if (unitKind === 'snap') {
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.0065 * s, 0.0072 * s, 0.0036 * s, 16), mat);
+    cap.rotation.x = Math.PI / 2;
+    cap.position.z = 0.0022 * s;
+    group.add(cap);
+    return group;
+  }
+
+  // 4-hole Button
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.0085 * s, 0.0085 * s, 0.0032 * s, 18), mat);
+  disc.rotation.x = Math.PI / 2;
+  disc.position.z = 0.002 * s;
+  group.add(disc);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.0076 * s, 0.0012 * s, 8, 18), mat);
+  rim.position.z = 0.0032 * s;
+  group.add(rim);
+  return group;
+}
+

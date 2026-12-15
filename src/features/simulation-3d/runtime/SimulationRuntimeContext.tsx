@@ -114,7 +114,9 @@ import {
   type BakeSettings
 } from './cloth-bake-cache';
 import {
+  applyFabricSeamProfile,
   buildTailored2DPatternDocument,
+  resolveFabricSeamRecommendation,
   type Pattern2DDocument,
   type Pattern2DSelection,
   type Pattern2DToolId
@@ -722,9 +724,47 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const effectiveMeasurements = useMemo(
     () => ({
       ...measurements,
-      bust: Math.max(76, (measurements.bust || 90) + avatarMorph.bustDeltaCm),
-      waist: Math.max(58, (measurements.waist || 72) + avatarMorph.waistDeltaCm),
-      lowHip: Math.max(82, (measurements.lowHip || 98) + avatarMorph.hipDeltaCm)
+      height: Math.max(145, Math.min(205, (measurements.height || 168) + (avatarMorph.heightDeltaCm ?? 0))),
+      neckCircumference: Math.max(
+        30,
+        (measurements.neckCircumference || 36) + (avatarMorph.neckDeltaCm ?? 0)
+      ),
+      acrossBack: Math.max(30, (measurements.acrossBack || 37) + (avatarMorph.shoulderDeltaCm ?? 0)),
+      shoulderLength: Math.max(
+        9.5,
+        (measurements.shoulderLength || 12.5) + (avatarMorph.shoulderDeltaCm ?? 0) * 0.35
+      ),
+      bust: Math.max(76, (measurements.bust || 90) + avatarMorph.bustDeltaCm + (avatarMorph.cupDelta ?? 0) * 5.5),
+      waist: Math.max(56, (measurements.waist || 72) + avatarMorph.waistDeltaCm),
+      highHip: Math.max(
+        76,
+        (measurements.highHip || 86) + (avatarMorph.highHipDeltaCm ?? 0) + avatarMorph.hipDeltaCm * 0.35
+      ),
+      lowHip: Math.max(82, (measurements.lowHip || 98) + avatarMorph.hipDeltaCm),
+      backWaistLength: Math.max(
+        34,
+        (measurements.backWaistLength || 41) + (avatarMorph.torsoLengthDeltaCm ?? 0)
+      ),
+      frontWaistLength: Math.max(
+        35,
+        (measurements.frontWaistLength || 42.5) + (avatarMorph.torsoLengthDeltaCm ?? 0)
+      ),
+      sleeveLength: Math.max(
+        48,
+        (measurements.sleeveLength || 59) + (avatarMorph.armLengthDeltaCm ?? 0)
+      ),
+      bicepsCircumference: Math.max(
+        22,
+        (measurements.bicepsCircumference || 29) + (avatarMorph.bicepDeltaCm ?? 0)
+      ),
+      wristCircumference: Math.max(
+        13,
+        (measurements.wristCircumference || 16.5) + (avatarMorph.wristDeltaCm ?? 0)
+      ),
+      skirtLength: Math.max(
+        38,
+        (measurements.skirtLength || 64) + (avatarMorph.inseamDeltaCm ?? 0) * 0.45
+      )
     }),
     [measurements, avatarMorph]
   );
@@ -753,7 +793,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   appearanceRef.current = appearance;
 
   const currentSpecRev = currentSpec.specificationRevisionId ?? `v${currentSpec.version}`;
-  const currentMeasSig = `${effectiveMeasurements.bust}-${effectiveMeasurements.waist}-${effectiveMeasurements.lowHip}-${effectiveMeasurements.skirtLength}`;
+  const currentMeasSig = `${effectiveMeasurements.height}-${effectiveMeasurements.neckCircumference}-${effectiveMeasurements.acrossBack}-${effectiveMeasurements.bust}-${effectiveMeasurements.waist}-${effectiveMeasurements.highHip}-${effectiveMeasurements.lowHip}-${effectiveMeasurements.backWaistLength}-${effectiveMeasurements.sleeveLength}-${effectiveMeasurements.bicepsCircumference}-${effectiveMeasurements.skirtLength}`;
   const modSig = construction.modularDesign?.enabled
     ? `mod:${construction.modularDesign.neckline}:${construction.modularDesign.backCut}:${construction.modularDesign.waistline}:${construction.modularDesign.skirtCut}:${construction.modularDesign.hemline}:${construction.modularDesign.sideSlitRatio}`
     : 'mod:off';
@@ -1033,6 +1073,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       const next = EXTENDED_SIMULATION_FABRICS.find(f => f.id === fabricId);
       if (!next) return;
       setSelectedFabricIdState(next.id);
+      const seamRec = resolveFabricSeamRecommendation(next);
       const nextOv: FabricPhysicsOverride = {
         ...DEFAULT_FABRIC_PHYSICS_OVERRIDE,
         collisionThicknessMm: physicsOverride.collisionThicknessMm,
@@ -1041,21 +1082,51 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         bucklingStiffness: Number(next.cloPhysics.bucklingStiffness.toFixed(2)),
         friction: Number(Math.min(0.95, Math.max(0.15, next.cloPhysics.skinFriction)).toFixed(2)),
         damping: Number(Math.min(2.0, Math.max(0.5, next.cloPhysics.internalDamping)).toFixed(2)),
+        globalSeamStrength: seamRec.globalSeamStrength,
+        topstitchHex: seamRec.topstitchHex,
         colorwayHex: null,
         printFinish: 'solid'
       };
       setPhysicsOverride(nextOv);
       solverRef.current?.updateFabric(next, nextOv);
+
+      // Automatically adapt 2D/3D seam construction (Flat-Felled on Denim, French on Silk,
+      // Overlock Stretch on Knit/Lycra, Piped-Welted on Leather, etc.) to match the new textile!
+      const { doc: adaptedDoc } = applyFabricSeamProfile(pattern2DDocumentRef.current, next);
+      if (adaptedDoc !== pattern2DDocumentRef.current) {
+        pattern2DDocumentRef.current = adaptedDoc;
+        setPattern2DDocumentState(adaptedDoc);
+        if (solverRef.current && (!construction.modularDesign?.enabled || pattern2DCustomEditedRef.current)) {
+          void solverRef.current.setPattern2DDocument(adaptedDoc, arrangedExploded).then(frame => {
+            if (!frame) return;
+            latestPositionsRef.current = frame.positions;
+            setLatestFrame(frame);
+            setMetrics(frame.metrics);
+            if (rendererRef.current) {
+              rendererRef.current.updateGarmentMesh(frame, next, {
+                ...appearanceRef.current,
+                colorwayHex: null,
+                printFinish: 'solid',
+                topstitchHex: seamRec.topstitchHex,
+                thicknessMm: next.thicknessMm
+              });
+            }
+          });
+        }
+      }
+
       const curFrame = latestFrameRef.current;
       if (rendererRef.current && curFrame) {
         rendererRef.current.updateGarmentMesh(curFrame, next, {
           ...appearanceRef.current,
           colorwayHex: null,
-          printFinish: 'solid'
+          printFinish: 'solid',
+          topstitchHex: seamRec.topstitchHex,
+          thicknessMm: next.thicknessMm
         });
       }
     },
-    [physicsOverride]
+    [arrangedExploded, construction.modularDesign?.enabled, physicsOverride]
   );
 
   const updatePhysicsOverride = useCallback(
@@ -2008,11 +2079,17 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   }, [selectedFabric]);
 
   const updateAvatarMorph = useCallback((patch: Partial<AvatarMorphOverride>) => {
-    setAvatarMorph(prev => ({ ...prev, ...patch }));
+    setAvatarMorph(prev => {
+      const next = { ...prev, ...patch };
+      rendererRef.current?.setAvatarMorphOverride(next);
+      return next;
+    });
   }, []);
 
   const resetAvatarMorph = useCallback(() => {
-    setAvatarMorph({ ...DEFAULT_AVATAR_MORPH_OVERRIDE });
+    const fresh = { ...DEFAULT_AVATAR_MORPH_OVERRIDE };
+    setAvatarMorph(fresh);
+    rendererRef.current?.setAvatarMorphOverride(fresh);
   }, []);
 
   const setPoseId = useCallback(
@@ -3099,6 +3176,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           void renderer.setRiggedAvatarPreset(riggedAvatarPreset).then(status => {
             setRiggedAvatarStatus(status);
             if (riggedAvatarPreset !== 'dress-form') {
+              renderer.setAvatarMorphOverride(avatarMorph);
               renderer.setAvatarMotionClip(avatarMotionClip);
               void syncRiggedBodyProfileAndFit(renderer);
             }

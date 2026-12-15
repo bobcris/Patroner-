@@ -212,13 +212,22 @@ export interface AvatarRigJointOverrides {
   readonly armSpreadDeg: number;
   /** Runway hip sway roll (-20..+20 deg) */
   readonly hipSwayDeg: number;
+  /** Shoulder shrug / lift (-12..+18 deg) */
+  readonly shoulderLiftDeg?: number;
+  /** Leg stance width spread (-8..+24 deg) */
+  readonly legStanceDeg?: number;
+  /** Forward / backward torso lean (-15..+15 deg) */
+  readonly torsoLeanDeg?: number;
 }
 
 export const DEFAULT_AVATAR_RIG_JOINTS: AvatarRigJointOverrides = {
   headYawDeg: 0,
   spineArchDeg: 0,
   armSpreadDeg: 0,
-  hipSwayDeg: 0
+  hipSwayDeg: 0,
+  shoulderLiftDeg: 0,
+  legStanceDeg: 0,
+  torsoLeanDeg: 0
 };
 
 export interface SkeletonColliderCapsule {
@@ -521,6 +530,12 @@ export interface PhysicsEnvironmentConfig {
   readonly angularVelocityRadSec: number;
   /** Global ambient rain wetness (0..1) */
   readonly rainWetness: number;
+  /** Avatar skin surface friction multiplier (0.25..2.2, default 1.0) */
+  readonly avatarSkinFrictionScale?: number;
+  /** Avatar soft-tissue / skin collision cushion offset in mm (0..14, default 0) */
+  readonly avatarSoftTissueMm?: number;
+  /** Avatar body contact damping multiplier (0.5..2.0, default 1.0) */
+  readonly avatarBodyDampingScale?: number;
 }
 
 export type ClothSolverQualityPreset = 'turbo' | 'fast' | 'balanced' | 'couture';
@@ -695,12 +710,47 @@ export interface AvatarMorphOverride {
   readonly bustDeltaCm: number;
   readonly waistDeltaCm: number;
   readonly hipDeltaCm: number;
+  /** Stature / height offset in cm (-16..+18) */
+  readonly heightDeltaCm?: number;
+  /** Overall body weight / volume morph (-1..+1) */
+  readonly weightDelta?: number;
+  /** Athletic muscle definition morph (-1..+1) */
+  readonly muscleDelta?: number;
+  /** Neck circumference delta in cm (-5..+8) */
+  readonly neckDeltaCm?: number;
+  /** Shoulder breadth delta in cm (-6..+10) */
+  readonly shoulderDeltaCm?: number;
+  /** Bust cup fullness morph (-1..+1) */
+  readonly cupDelta?: number;
+  /** Underbust / ribcage delta in cm (-8..+12) */
+  readonly underbustDeltaCm?: number;
+  /** High hip / abdomen delta in cm (-10..+14) */
+  readonly highHipDeltaCm?: number;
+  /** Torso length delta in cm (-6..+8) */
+  readonly torsoLengthDeltaCm?: number;
+  /** Arm length delta in cm (-6..+8) */
+  readonly armLengthDeltaCm?: number;
+  /** Upper arm / bicep circumference delta in cm (-6..+10) */
+  readonly bicepDeltaCm?: number;
+  /** Wrist circumference delta in cm (-3..+4) */
+  readonly wristDeltaCm?: number;
+  /** Inseam / leg length delta in cm (-10..+12) */
+  readonly inseamDeltaCm?: number;
+  /** Thigh circumference delta in cm (-10..+14) */
+  readonly thighDeltaCm?: number;
+  /** Calf circumference delta in cm (-6..+10) */
+  readonly calfDeltaCm?: number;
+  /** Ankle circumference delta in cm (-3..+5) */
+  readonly ankleDeltaCm?: number;
 }
 
 export const DEFAULT_PHYSICS_ENVIRONMENT: PhysicsEnvironmentConfig = {
   gravityPreset: 'earth',
   angularVelocityRadSec: 0,
-  rainWetness: 0
+  rainWetness: 0,
+  avatarSkinFrictionScale: 1.0,
+  avatarSoftTissueMm: 0,
+  avatarBodyDampingScale: 1.0
 };
 
 export const DEFAULT_WIND_CONFIG: WindVectorConfig = {
@@ -745,7 +795,23 @@ export const DEFAULT_FABRIC_PHYSICS_OVERRIDE: FabricPhysicsOverride = {
 export const DEFAULT_AVATAR_MORPH_OVERRIDE: AvatarMorphOverride = {
   bustDeltaCm: 0,
   waistDeltaCm: 0,
-  hipDeltaCm: 0
+  hipDeltaCm: 0,
+  heightDeltaCm: 0,
+  weightDelta: 0,
+  muscleDelta: 0,
+  neckDeltaCm: 0,
+  shoulderDeltaCm: 0,
+  cupDelta: 0,
+  underbustDeltaCm: 0,
+  highHipDeltaCm: 0,
+  torsoLengthDeltaCm: 0,
+  armLengthDeltaCm: 0,
+  bicepDeltaCm: 0,
+  wristDeltaCm: 0,
+  inseamDeltaCm: 0,
+  thighDeltaCm: 0,
+  calfDeltaCm: 0,
+  ankleDeltaCm: 0
 };
 
 export interface ProposalMeshProvenance {
@@ -839,7 +905,19 @@ export interface SimulationFrameOutput {
   /** Per-vertex unit XZ outward direction from rest garment topology (stride 2: [ox, oz]) for side-aware knee/limb collision */
   readonly outwardDirs?: Float32Array;
   readonly panels?: readonly GarmentPanelDescriptor[];
+  /** Live 3D hardware anchors compiled from 2D Pattern2DGarmentFeature items (zippers, buttons, snaps, belt loops) */
+  readonly featureAnchors?: readonly CompiledFeature3DAnchor[];
   readonly metrics: SimulationMetrics;
+}
+
+export interface CompiledFeature3DAnchor {
+  readonly id: string;
+  readonly kind: 'zipper' | 'button-row' | 'snap-rivet' | 'belt-loop' | 'dart' | 'notch' | 'topstitch';
+  readonly vertexIndices: readonly number[];
+  readonly sizeMm: number;
+  readonly openRatio: number;
+  readonly finish: string;
+  readonly colorHex: string;
 }
 
 /**
@@ -989,6 +1067,7 @@ export interface RendererPort {
   setShowSkeleton(show: boolean): void;
   setAvatarStudioFinish(finish: AvatarStudioFinishId): void;
   setAvatarJointOverrides(joints: AvatarRigJointOverrides): void;
+  setAvatarMorphOverride(morph: AvatarMorphOverride): void;
   setAvatarMotionTimeCallback(cb: ((normTime: number) => void) | null): void;
   /** Locks avatar animation advancement to the cloth simulation step to eliminate animation-vs-cloth lag. */
   setSimLockstepActive(active: boolean): void;
