@@ -1689,6 +1689,22 @@ export function compilePattern2DDocumentTo3DMesh(
         : 1.0;
     const pieceMidXCm = bounds.minX + bounds.width * 0.5;
 
+    const t3d = piece.transform3D;
+    const hasT3d =
+      t3d &&
+      (Math.abs(t3d.offsetX) > 1e-5 ||
+        Math.abs(t3d.offsetY) > 1e-5 ||
+        Math.abs(t3d.offsetZ) > 1e-5 ||
+        Math.abs(t3d.rotXDeg) > 1e-4 ||
+        Math.abs(t3d.rotYDeg) > 1e-4 ||
+        Math.abs(t3d.rotZDeg) > 1e-4 ||
+        Math.abs(t3d.scaleX - 1) > 1e-4 ||
+        Math.abs(t3d.scaleY - 1) > 1e-4);
+    const scaleX3d = t3d ? Math.max(0.25, Math.min(3.0, t3d.scaleX)) : 1.0;
+    const scaleY3d = t3d ? Math.max(0.25, Math.min(3.0, t3d.scaleY)) : 1.0;
+    const pieceMidYCm = bounds.minY + bounds.height * 0.5;
+    const piece3DStart = allPos3D.length;
+
     for (let i = 0; i < localVCount; i++) {
       const pt = localPts[i];
       const mapped = map2DPointToAvatar3D(
@@ -1704,8 +1720,10 @@ export function compilePattern2DDocumentTo3DMesh(
       allPos3D.push(mapped.x, mapped.y, mapped.z);
       // True flat 2D rest coords in meters (shifted by panel index so panels never collide in flat space)
       const restLocalXCm =
-        bandPlanarScaleX < 0.999 ? pieceMidXCm + (pt.x - pieceMidXCm) * bandPlanarScaleX : pt.x;
-      allPlanarRest.push(restLocalXCm / 100 + pIdx * 2.0, -pt.y / 100, 0);
+        pieceMidXCm + (pt.x - pieceMidXCm) * bandPlanarScaleX * scaleX3d;
+      const restLocalYCm =
+        pieceMidYCm + (pt.y - pieceMidYCm) * scaleY3d;
+      allPlanarRest.push(restLocalXCm / 100 + pIdx * 2.0, -restLocalYCm / 100, 0);
       allOutDirs.push(mapped.outX, mapped.outZ);
       localMappedNormals.push(mapped.normalX, mapped.normalY, mapped.normalZ);
 
@@ -1716,6 +1734,58 @@ export function compilePattern2DDocumentTo3DMesh(
       allBaseInvMass.push(1.0);
       allTetherTop.push(-1);
       allLayerOffset.push(piece.layerIndex * 0.012);
+    }
+
+    if (hasT3d && t3d && localVCount > 0) {
+      let cx3 = 0;
+      let cy3 = 0;
+      let cz3 = 0;
+      for (let i = 0; i < localVCount; i++) {
+        const base = piece3DStart + i * 3;
+        cx3 += allPos3D[base];
+        cy3 += allPos3D[base + 1];
+        cz3 += allPos3D[base + 2];
+      }
+      cx3 /= localVCount;
+      cy3 /= localVCount;
+      cz3 /= localVCount;
+
+      const rx = (t3d.rotXDeg * Math.PI) / 180;
+      const ry = (t3d.rotYDeg * Math.PI) / 180;
+      const rz = (t3d.rotZDeg * Math.PI) / 180;
+      const cosX = Math.cos(rx);
+      const sinX = Math.sin(rx);
+      const cosY = Math.cos(ry);
+      const sinY = Math.sin(ry);
+      const cosZ = Math.cos(rz);
+      const sinZ = Math.sin(rz);
+
+      for (let i = 0; i < localVCount; i++) {
+        const base = piece3DStart + i * 3;
+        let dx = (allPos3D[base] - cx3) * scaleX3d;
+        let dy = (allPos3D[base + 1] - cy3) * scaleY3d;
+        let dz = (allPos3D[base + 2] - cz3) * scaleX3d;
+
+        // Rotate X -> Y -> Z
+        const y1 = dy * cosX - dz * sinX;
+        const z1 = dy * sinX + dz * cosX;
+        dy = y1;
+        dz = z1;
+
+        const x2 = dx * cosY + dz * sinY;
+        const z2 = -dx * sinY + dz * cosY;
+        dx = x2;
+        dz = z2;
+
+        const x3 = dx * cosZ - dy * sinZ;
+        const y3 = dx * sinZ + dy * cosZ;
+        dx = x3;
+        dy = y3;
+
+        allPos3D[base] = cx3 + dx + t3d.offsetX;
+        allPos3D[base + 1] = cy3 + dy + t3d.offsetY;
+        allPos3D[base + 2] = cz3 + dz + t3d.offsetZ;
+      }
     }
 
     // Build quick lookup from local boundary segment (a -> b) to piece edgeIndex for Edge Finishes
@@ -1991,7 +2061,8 @@ export function compilePattern2DDocumentTo3DMesh(
         const bendRest = Math.max(1e-4, Math.hypot(p4.x - p3.x, p4.y - p3.y) / 100);
         const isWeftBend = absDy >= absDx;
 
-        // If this interior hinge runs adjacent to a folded hem / cuff finish, reinforce its fold angle & stiffness!
+        // If this interior hinge runs adjacent to a folded hem / cuff finish OR an authored Internal Fold Line,
+        // reinforce its fold angle & stiffness so creases genuinely fold in 3D XPBD physics!
         const foldFin =
           localBoundaryVertFinishes.get(edge.a) ??
           localBoundaryVertFinishes.get(edge.b) ??
@@ -2004,6 +2075,26 @@ export function compilePattern2DDocumentTo3DMesh(
           dihStiffScale = 1.0 + fStr * 2.4;
           const devDeg = 180 - Math.max(0, Math.min(360, foldFin.foldAngleDeg));
           dihRestAngleRad = ((devDeg * Math.PI) / 180) * 0.35 * fStr;
+        }
+
+        const pieceInternalFolds = (doc.internalLines ?? []).filter(
+          l => l.pieceId === piece.id && l.kind === 'fold' && l.foldStrength > 0
+        );
+        if (pieceInternalFolds.length > 0) {
+          const midX = (pa.x + pb.x) * 0.5;
+          const midY = (pa.y + pb.y) * 0.5;
+          const proxThresholdSq = Math.max(2.2, hCm * 0.72) ** 2;
+          for (const fLine of pieceInternalFolds) {
+            if (pointToSegmentDistSq(midX, midY, fLine.x1, fLine.y1, fLine.x2, fLine.y2) <= proxThresholdSq) {
+              const fStr = Math.max(0.1, Math.min(1, fLine.foldStrength / 100));
+              const devDeg = 180 - Math.max(0, Math.min(180, fLine.foldAngleDeg));
+              const lineRestRad = ((devDeg * Math.PI) / 180) * 0.65 * fStr;
+              const lineStiff = 1.6 + fStr * 3.2;
+              dihRestAngleRad =
+                dihRestAngleRad !== undefined ? (dihRestAngleRad + lineRestRad) * 0.5 : lineRestRad;
+              dihStiffScale = Math.max(dihStiffScale ?? 1.0, lineStiff);
+            }
+          }
         }
 
         allSprings.push({
@@ -2412,15 +2503,18 @@ export function compilePattern2DDocumentTo3DMesh(
     }
   }
 
-  // 8. Compile 3D Garment Feature Anchors (Zippers, Buttons, Snaps, Belt Loops) mapped onto live cloth vertices!
+  // 8. Compile 3D Garment Feature Anchors (Zippers, Buttons, Snaps, Belt Loops, Internal Fold & Stitch Lines)!
   const featureAnchors: CompiledFeature3DAnchor[] = [];
   const docFeaturesList = doc.features ?? [];
-  if (docFeaturesList.length > 0 && panels.length > 0) {
+  const docInternalLinesList = doc.internalLines ?? [];
+  if ((docFeaturesList.length > 0 || docInternalLinesList.length > 0) && panels.length > 0) {
     const panelByPieceId = new Map(panels.map(p => [p.pieceId, p]));
+    const pieceIndexById = new Map(doc.pieces.map((p, idx) => [p.id, idx]));
     const findNearestVertexOnPiece = (pieceId: string, localXCm: number, localYCm: number): number => {
       const panel = panelByPieceId.get(pieceId);
       if (!panel) return -1;
-      const tx = localXCm / 100;
+      const pIdxVal = pieceIndexById.get(pieceId) ?? 0;
+      const tx = localXCm / 100 + pIdxVal * 2.0;
       const ty = -localYCm / 100;
       let bestIdx = -1;
       let bestDistSq = Infinity;
@@ -2479,6 +2573,37 @@ export function compilePattern2DDocumentTo3DMesh(
           openRatio: Math.max(0, Math.min(1, feat.openRatio ?? 0)),
           finish: feat.finish ?? 'brass',
           colorHex: feat.colorHex ?? '#C59A45'
+        });
+      }
+    }
+
+    // Compile Internal Fold Lines & Stitch Lines into 3D vertex polylines
+    for (const line of docInternalLinesList) {
+      const piece = pieceById.get(line.pieceId);
+      if (!piece) continue;
+      const distCm = Math.hypot(line.x2 - line.x1, line.y2 - line.y1);
+      const steps = Math.max(4, Math.min(24, Math.ceil(distCm / 2.2)));
+      const indices: number[] = [];
+      let prevIdx = -1;
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const lx = line.x1 + (line.x2 - line.x1) * t;
+        const ly = line.y1 + (line.y2 - line.y1) * t;
+        const vIdx = findNearestVertexOnPiece(line.pieceId, lx, ly);
+        if (vIdx >= 0 && vIdx !== prevIdx) {
+          indices.push(vIdx);
+          prevIdx = vIdx;
+        }
+      }
+      if (indices.length >= 2) {
+        featureAnchors.push({
+          id: line.id,
+          kind: line.kind === 'fold' ? 'fold-line' : 'stitch-line',
+          vertexIndices: indices,
+          sizeMm: line.stitchLengthMm ?? 3,
+          openRatio: line.foldAngleDeg / 180,
+          finish: line.stitchStyle,
+          colorHex: line.colorHex
         });
       }
     }

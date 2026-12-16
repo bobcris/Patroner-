@@ -410,6 +410,16 @@ export class ThreeRendererAdapter implements RendererPort {
   private featureGroup: THREE.Group | null = null;
   private activeFeatureAnchors: readonly CompiledFeature3DAnchor[] = [];
   private activeFeatureUnits: Array<{ readonly vertexIndex: number; readonly obj: THREE.Object3D }> = [];
+  private activeFeatureLines: Array<{
+    readonly vertexIndices: readonly number[];
+    readonly line: THREE.Line;
+    readonly posArr: Float32Array;
+    readonly isDashed: boolean;
+  }> = [];
+  private transformGizmoGroup: THREE.Group | null = null;
+  private gizmoMoveGroup: THREE.Group | null = null;
+  private gizmoScaleGroup: THREE.Group | null = null;
+  private gizmoRotateGroup: THREE.Group | null = null;
 
   private tapeGroup: THREE.Group | null = null;
   private activeTapeMeasures: readonly SurfaceTapeMeasure[] = [];
@@ -885,6 +895,69 @@ export class ThreeRendererAdapter implements RendererPort {
     this.brushRing.visible = false;
     this.brushRing.name = 'clo-brush-preview-ring';
     scene.add(this.brushRing);
+
+    // Build crisp 3-axis 3D Move / Scale / Rotate Transform Gizmo for 3D panel editing
+    this.transformGizmoGroup = new THREE.Group();
+    this.transformGizmoGroup.name = 'clo-transform-3d-gizmo';
+    this.transformGizmoGroup.visible = false;
+    this.transformGizmoGroup.renderOrder = 10;
+
+    const axisSpecs: ReadonlyArray<{
+      readonly dir: THREE.Vector3;
+      readonly color: string;
+      readonly rotAxis: THREE.Euler;
+    }> = [
+      { dir: new THREE.Vector3(1, 0, 0), color: '#EF4444', rotAxis: new THREE.Euler(0, 0, -Math.PI / 2) },
+      { dir: new THREE.Vector3(0, 1, 0), color: '#22C55E', rotAxis: new THREE.Euler(0, 0, 0) },
+      { dir: new THREE.Vector3(0, 0, 1), color: '#3B82F6', rotAxis: new THREE.Euler(Math.PI / 2, 0, 0) }
+    ];
+
+    const gizmoLen = 0.22;
+    this.gizmoMoveGroup = new THREE.Group();
+    this.gizmoScaleGroup = new THREE.Group();
+    this.gizmoRotateGroup = new THREE.Group();
+
+    for (const ax of axisSpecs) {
+      const mat = new THREE.MeshBasicMaterial({ color: ax.color, depthTest: false, transparent: true, opacity: 0.92 });
+      const lineMat = new THREE.LineBasicMaterial({ color: ax.color, depthTest: false, transparent: true, opacity: 0.95 });
+
+      // Move shaft + arrow cone
+      const mLineGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0, 0),
+        ax.dir.clone().multiplyScalar(gizmoLen)
+      ]);
+      this.gizmoMoveGroup.add(new THREE.Line(mLineGeo, lineMat));
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.015, 0.044, 12), mat);
+      cone.position.copy(ax.dir).multiplyScalar(gizmoLen);
+      cone.rotation.copy(ax.rotAxis);
+      this.gizmoMoveGroup.add(cone);
+
+      // Scale shaft + cube cap
+      const sLineGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0, 0),
+        ax.dir.clone().multiplyScalar(gizmoLen)
+      ]);
+      this.gizmoScaleGroup.add(new THREE.Line(sLineGeo, lineMat.clone()));
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.026, 0.026), mat.clone());
+      box.position.copy(ax.dir).multiplyScalar(gizmoLen);
+      this.gizmoScaleGroup.add(box);
+
+      // Rotate ring
+      const torus = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.0055, 8, 48), mat.clone());
+      if (ax.dir.x > 0.5) torus.rotation.y = Math.PI / 2;
+      else if (ax.dir.y > 0.5) torus.rotation.x = Math.PI / 2;
+      this.gizmoRotateGroup.add(torus);
+    }
+
+    const centerDot = new THREE.Mesh(
+      new THREE.SphereGeometry(0.014, 12, 12),
+      new THREE.MeshBasicMaterial({ color: '#F59E0B', depthTest: false })
+    );
+    this.transformGizmoGroup.add(centerDot);
+    this.transformGizmoGroup.add(this.gizmoMoveGroup);
+    this.transformGizmoGroup.add(this.gizmoScaleGroup);
+    this.transformGizmoGroup.add(this.gizmoRotateGroup);
+    scene.add(this.transformGizmoGroup);
 
     // 3D Aerodynamic Wind Streamlines Group
     this.windGroup = new THREE.Group();
@@ -1611,6 +1684,7 @@ export class ThreeRendererAdapter implements RendererPort {
   private rebuildGarmentFeatureHardware(anchors: readonly CompiledFeature3DAnchor[]): void {
     this.activeFeatureAnchors = anchors;
     this.activeFeatureUnits = [];
+    this.activeFeatureLines = [];
     if (!this.featureGroup) return;
     while (this.featureGroup.children.length > 0) {
       const child = this.featureGroup.children[0];
@@ -1620,6 +1694,11 @@ export class ThreeRendererAdapter implements RendererPort {
           m.geometry?.dispose();
           if (Array.isArray(m.material)) m.material.forEach(mat => mat.dispose());
           else m.material?.dispose();
+        } else if ((obj as THREE.Line).isLine) {
+          const l = obj as THREE.Line;
+          l.geometry?.dispose();
+          if (Array.isArray(l.material)) l.material.forEach(mat => mat.dispose());
+          else l.material?.dispose();
         }
       });
       this.featureGroup.remove(child);
@@ -1659,12 +1738,36 @@ export class ThreeRendererAdapter implements RendererPort {
           this.featureGroup.add(unit);
           this.activeFeatureUnits.push({ vertexIndex: vIdx, obj: unit });
         }
+      } else if (anchor.kind === 'fold-line' || anchor.kind === 'stitch-line') {
+        const verts = anchor.vertexIndices;
+        if (verts.length < 2) continue;
+        const posArr = new Float32Array(verts.length * 3);
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+        const isDashed = anchor.kind === 'fold-line' || anchor.finish === 'baste' || anchor.finish === 'single';
+        const mat = isDashed
+          ? new THREE.LineDashedMaterial({
+              color: anchor.colorHex || (anchor.kind === 'fold-line' ? '#F59E0B' : '#C2593F'),
+              dashSize: anchor.kind === 'fold-line' ? 0.014 : 0.008,
+              gapSize: anchor.kind === 'fold-line' ? 0.008 : 0.005,
+              transparent: true,
+              opacity: 0.95
+            })
+          : new THREE.LineBasicMaterial({
+              color: anchor.colorHex || '#C2593F',
+              transparent: true,
+              opacity: 0.95
+            });
+        const line = new THREE.Line(geo, mat);
+        line.renderOrder = 4;
+        this.featureGroup.add(line);
+        this.activeFeatureLines.push({ vertexIndices: verts, line, posArr, isDashed });
       }
     }
   }
 
   private updateGarmentFeatureHardwarePositions(positions: Float32Array, normals: Float32Array): void {
-    if (!this.featureGroup || this.activeFeatureUnits.length === 0) return;
+    if (!this.featureGroup) return;
     const nVerts = positions.length / 3;
     for (let i = 0; i < this.activeFeatureUnits.length; i++) {
       const unit = this.activeFeatureUnits[i];
@@ -1682,6 +1785,28 @@ export class ThreeRendererAdapter implements RendererPort {
       );
       this.tmpQuat.setFromUnitVectors(this.tmpZAxis, this.tmpVecC);
       unit.obj.quaternion.copy(this.tmpQuat);
+    }
+
+    for (let i = 0; i < this.activeFeatureLines.length; i++) {
+      const entry = this.activeFeatureLines[i];
+      const verts = entry.vertexIndices;
+      const arr = entry.posArr;
+      for (let k = 0; k < verts.length; k++) {
+        const vIdx = Math.min(nVerts - 1, Math.max(0, verts[k])) * 3;
+        const nx = normals[vIdx] ?? 0;
+        const ny = normals[vIdx + 1] ?? 0;
+        const nz = normals[vIdx + 2] ?? 1;
+        const nLen = Math.hypot(nx, ny, nz) || 1;
+        arr[k * 3] = positions[vIdx] + (nx / nLen) * 0.0035;
+        arr[k * 3 + 1] = positions[vIdx + 1] + (ny / nLen) * 0.0035;
+        arr[k * 3 + 2] = positions[vIdx + 2] + (nz / nLen) * 0.0035;
+      }
+      const posAttr = entry.line.geometry.getAttribute('position') as THREE.BufferAttribute;
+      posAttr.needsUpdate = true;
+      entry.line.geometry.computeBoundingSphere();
+      if (entry.isDashed) {
+        entry.line.computeLineDistances();
+      }
     }
   }
 
@@ -2523,6 +2648,24 @@ export class ThreeRendererAdapter implements RendererPort {
     this.tmpQuat.setFromUnitVectors(this.tmpZAxis, this.tmpVecC);
     this.brushRing.quaternion.copy(this.tmpQuat);
     this.brushRing.visible = true;
+    this.requestRender();
+  }
+
+  public setTransformGizmo3D(
+    mode: 'off' | 'move' | 'scale' | 'rotate',
+    anchorWorld: readonly [number, number, number] | null
+  ): void {
+    if (!this.transformGizmoGroup) return;
+    if (mode === 'off' || !anchorWorld) {
+      this.transformGizmoGroup.visible = false;
+      this.requestRender();
+      return;
+    }
+    this.transformGizmoGroup.position.set(anchorWorld[0], anchorWorld[1], anchorWorld[2]);
+    if (this.gizmoMoveGroup) this.gizmoMoveGroup.visible = mode === 'move';
+    if (this.gizmoScaleGroup) this.gizmoScaleGroup.visible = mode === 'scale';
+    if (this.gizmoRotateGroup) this.gizmoRotateGroup.visible = mode === 'rotate';
+    this.transformGizmoGroup.visible = true;
     this.requestRender();
   }
 
@@ -3427,6 +3570,16 @@ export class ThreeRendererAdapter implements RendererPort {
       maps.roughnessMap.dispose();
     }
     this.fabricTextureCache.clear();
+
+    for (const fl of this.activeFeatureLines) {
+      fl.line.geometry.dispose();
+      (fl.line.material as THREE.Material).dispose();
+    }
+    this.activeFeatureLines.length = 0;
+    this.transformGizmoGroup = null;
+    this.gizmoMoveGroup = null;
+    this.gizmoScaleGroup = null;
+    this.gizmoRotateGroup = null;
 
     if (this.scene) {
       this.scene.traverse(obj => {

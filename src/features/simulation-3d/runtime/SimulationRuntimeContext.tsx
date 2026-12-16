@@ -114,13 +114,41 @@ import {
   type BakeSettings
 } from './cloth-bake-cache';
 import {
+  addPattern2DSewingLine,
   applyFabricSeamProfile,
   buildTailored2DPatternDocument,
   resolveFabricSeamRecommendation,
+  type Pattern2DArrangementZone,
   type Pattern2DDocument,
+  type Pattern2DInternalLine,
+  type Pattern2DInternalLineKind,
   type Pattern2DSelection,
-  type Pattern2DToolId
+  type Pattern2DStitchStyle,
+  type Pattern2DToolId,
+  type Pattern2DTransform3D
 } from './pattern-2d-cad-engine';
+import {
+  addPattern2DFormPiece,
+  addPattern2DInternalLine,
+  applyBooleanOperationToPatternDoc,
+  canRedoHistory,
+  canUndoHistory,
+  createHistoryState,
+  deletePattern2DInternalLine,
+  pushHistoryState,
+  redoHistoryState,
+  replacePresentHistoryState,
+  rotatePattern2DPiece,
+  scalePattern2DPiece,
+  translatePattern2DPiece,
+  undoHistoryState,
+  updatePattern2DInternalLine,
+  updatePattern2DPieceTransform3D,
+  type BooleanOperationKind,
+  type BooleanOperationResult,
+  type Pattern2DFormPresetId,
+  type PatternHistoryState
+} from './pattern-2d-booleans';
 import type { GarmentArchetypeId } from '../ports/simulation-ports';
 
 function resolveEffectivePatternArchetype(
@@ -264,12 +292,31 @@ export interface SimulationRuntimeContextValue {
   readonly bakePlaybackSpeed: BakePlaybackSpeed;
   readonly bakePlaybackLoop: boolean;
 
-  // CLO3D Interactive 2D Pattern CAD & Sewing Studio
+  // CLO3D Interactive 2D Pattern CAD & Sewing Studio + Unified 2D/3D Undo/Redo & CAD Authoring
   readonly pattern2DDocument: Pattern2DDocument;
   readonly pattern2DTool: Pattern2DToolId;
   readonly pattern2DSelection: Pattern2DSelection;
   readonly pattern2DAutoSync: boolean;
   readonly pattern2DCustomEdited: boolean;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+  readonly undoLabel: string | null;
+  readonly redoLabel: string | null;
+  readonly activeFormPreset: Pattern2DFormPresetId;
+  readonly activeBooleanOp: BooleanOperationKind;
+  readonly activeInternalFoldAngle: number;
+  readonly activeInternalFoldStrength: number;
+  readonly activeStitchStyle: Pattern2DStitchStyle;
+  readonly activeStitchColorHex: string;
+  readonly selectedPieceId3D: string | null;
+  readonly studioNotice: string | null;
+  readonly pending3DSewPieceId: string | null;
+  readonly pending3DLineStart: {
+    readonly pieceId: string;
+    readonly localX: number;
+    readonly localY: number;
+    readonly worldPoint: readonly [number, number, number];
+  } | null;
 
   readonly togglePlayPause: () => void;
   readonly setIsRunning: (running: boolean) => void;
@@ -430,7 +477,87 @@ export interface SimulationRuntimeContextValue {
   readonly setPattern2DAutoSync: (enabled: boolean) => void;
   readonly updatePattern2DDocument: (
     updater: (prev: Pattern2DDocument) => Pattern2DDocument,
-    options?: { readonly immediateSync?: boolean }
+    options?: {
+      readonly immediateSync?: boolean;
+      readonly skipHistory?: boolean;
+      readonly historyLabel?: string;
+    }
+  ) => void;
+  readonly beginPatternHistoryBatch: (label?: string) => void;
+  readonly undoPatternEdit: () => void;
+  readonly redoPatternEdit: () => void;
+  readonly setActiveFormPreset: (preset: Pattern2DFormPresetId) => void;
+  readonly setActiveBooleanOp: (op: BooleanOperationKind) => void;
+  readonly setActiveInternalFoldAngle: (deg: number) => void;
+  readonly setActiveInternalFoldStrength: (strength: number) => void;
+  readonly setActiveStitchStyle: (style: Pattern2DStitchStyle) => void;
+  readonly setActiveStitchColorHex: (hex: string) => void;
+  readonly setSelectedPieceId3D: (pieceId: string | null) => void;
+  readonly flashStudioNotice: (msg: string) => void;
+  readonly setPending3DSewPieceId: (pieceId: string | null) => void;
+  readonly setPending3DLineStart: (
+    pt: {
+      readonly pieceId: string;
+      readonly localX: number;
+      readonly localY: number;
+      readonly worldPoint: readonly [number, number, number];
+    } | null
+  ) => void;
+  readonly createFormPiece: (
+    preset?: Pattern2DFormPresetId,
+    options?: {
+      readonly boardX?: number;
+      readonly boardY?: number;
+      readonly widthCm?: number;
+      readonly heightCm?: number;
+      readonly arrangementZone?: Pattern2DArrangementZone;
+      readonly customAzimuthDeg?: number;
+      readonly customHeightM?: number;
+    }
+  ) => string;
+  readonly transformPiece2D: (
+    pieceId: string,
+    op: {
+      readonly dxCm?: number;
+      readonly dyCm?: number;
+      readonly scaleX?: number;
+      readonly scaleY?: number;
+      readonly rotateDeg?: number;
+    },
+    options?: { readonly skipHistory?: boolean; readonly immediateSync?: boolean }
+  ) => void;
+  readonly transformPiece3D: (
+    pieceId: string,
+    patch: Partial<Pattern2DTransform3D>,
+    options?: { readonly skipHistory?: boolean; readonly immediateSync?: boolean }
+  ) => void;
+  readonly runBooleanOperation: (
+    pieceAId: string,
+    pieceBId: string,
+    op?: BooleanOperationKind
+  ) => BooleanOperationResult;
+  readonly addInternalLine: (params: {
+    readonly pieceId: string;
+    readonly kind: Pattern2DInternalLineKind;
+    readonly x1: number;
+    readonly y1: number;
+    readonly x2: number;
+    readonly y2: number;
+    readonly foldAngleDeg?: number;
+    readonly foldStrength?: number;
+    readonly stitchStyle?: Pattern2DStitchStyle;
+    readonly colorHex?: string;
+  }) => string;
+  readonly updateInternalLine: (
+    lineId: string,
+    patch: Partial<Omit<Pattern2DInternalLine, 'id' | 'pieceId'>>
+  ) => void;
+  readonly deleteInternalLine: (lineId: string) => void;
+  readonly addSewingBetweenPieces: (
+    pieceAId: string,
+    edgeAIndex: number,
+    pieceBId: string,
+    edgeBIndex: number
   ) => void;
   readonly syncPattern2DTo3D: (explode?: boolean) => Promise<void>;
   readonly resetPattern2DFromArchetype: () => void;
@@ -832,16 +959,41 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     [construction.archetype, currentSpec.garmentCategory, currentSpec.silhouette]
   );
 
-  const [pattern2DDocument, setPattern2DDocumentState] = useState<Pattern2DDocument>(() =>
-    buildTailored2DPatternDocument(
-      resolveEffectivePatternArchetype(
-        construction.archetype,
-        currentSpec.garmentCategory,
-        currentSpec.silhouette
+  const [patternHistory, setPatternHistory] = useState<PatternHistoryState<Pattern2DDocument>>(() =>
+    createHistoryState(
+      buildTailored2DPatternDocument(
+        resolveEffectivePatternArchetype(
+          construction.archetype,
+          currentSpec.garmentCategory,
+          currentSpec.silhouette
+        ),
+        effectiveMeasurements,
+        construction
       ),
-      effectiveMeasurements,
-      construction
+      'Initial Pattern',
+      50
     )
+  );
+  const patternHistoryRef = useRef<PatternHistoryState<Pattern2DDocument>>(patternHistory);
+  patternHistoryRef.current = patternHistory;
+  const pattern2DDocument = patternHistory.present.state;
+  const setPattern2DDocumentState = useCallback(
+    (doc: Pattern2DDocument, opts?: { readonly push?: boolean; readonly label?: string }) => {
+      if (opts?.push) {
+        setPatternHistory(prev => {
+          const next = pushHistoryState(prev, doc, opts.label ?? 'Edit');
+          patternHistoryRef.current = next;
+          return next;
+        });
+      } else {
+        setPatternHistory(prev => {
+          const next = replacePresentHistoryState(prev, doc, opts?.label);
+          patternHistoryRef.current = next;
+          return next;
+        });
+      }
+    },
+    []
   );
   const pattern2DDocumentRef = useRef<Pattern2DDocument>(pattern2DDocument);
   pattern2DDocumentRef.current = pattern2DDocument;
@@ -854,6 +1006,43 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const pattern2DCustomEditedRef = useRef<boolean>(pattern2DCustomEdited);
   pattern2DCustomEditedRef.current = pattern2DCustomEdited;
   const pattern2DSyncTimerRef = useRef<number | null>(null);
+
+  // Unified 2D/3D Creation, Transform, Boolean, Fold & Stitch State
+  const [activeFormPreset, setActiveFormPreset] = useState<Pattern2DFormPresetId>('rectangle');
+  const [activeBooleanOp, setActiveBooleanOp] = useState<BooleanOperationKind>('union');
+  const [activeInternalFoldAngle, setActiveInternalFoldAngle] = useState<number>(45);
+  const [activeInternalFoldStrength, setActiveInternalFoldStrength] = useState<number>(80);
+  const [activeStitchStyle, setActiveStitchStyle] = useState<Pattern2DStitchStyle>('double-needle');
+  const [activeStitchColorHex, setActiveStitchColorHex] = useState<string>('#C2593F');
+  const [selectedPieceId3D, setSelectedPieceId3DState] = useState<string | null>(null);
+  const [pending3DSewPieceId, setPending3DSewPieceId] = useState<string | null>(null);
+  const [pending3DLineStart, setPending3DLineStart] = useState<{
+    readonly pieceId: string;
+    readonly localX: number;
+    readonly localY: number;
+    readonly worldPoint: readonly [number, number, number];
+  } | null>(null);
+  const [studioNotice, setStudioNotice] = useState<string | null>(null);
+  const studioNoticeTimerRef = useRef<number | null>(null);
+  const flashStudioNotice = useCallback((msg: string) => {
+    setStudioNotice(msg);
+    if (studioNoticeTimerRef.current !== null) {
+      window.clearTimeout(studioNoticeTimerRef.current);
+    }
+    studioNoticeTimerRef.current = window.setTimeout(() => {
+      studioNoticeTimerRef.current = null;
+      setStudioNotice(null);
+    }, 3400);
+  }, []);
+
+  const setSelectedPieceId3D = useCallback((pieceId: string | null) => {
+    setSelectedPieceId3DState(pieceId);
+    rendererRef.current?.setSelectedPieceId(pieceId);
+    if (pieceId) {
+      setPattern2DSelection({ kind: 'face', pieceId });
+    }
+  }, []);
+
   const lastPatternAutoSeedKeyRef = useRef<string>(
     `${resolvedPatternArchetype}|${baseMeasSig}|${constructionGeoSig}`
   );
@@ -869,7 +1058,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     );
     pattern2DDocumentRef.current = freshDoc;
     pattern2DCustomEditedRef.current = false;
-    setPattern2DDocumentState(freshDoc);
+    setPatternHistory(() => {
+      const next = createHistoryState(freshDoc, 'Garment Block', 50);
+      patternHistoryRef.current = next;
+      return next;
+    });
     setPattern2DCustomEdited(false);
     setPattern2DSelection({ kind: 'none' });
   }, [
@@ -1899,16 +2092,31 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     [applyPattern2DDocumentToSolver]
   );
 
+  const beginPatternHistoryBatch = useCallback((label = 'Transform') => {
+    setPatternHistory(prev => {
+      const next = pushHistoryState(prev, prev.present.state, label);
+      patternHistoryRef.current = next;
+      return next;
+    });
+  }, []);
+
   const updatePattern2DDocument = useCallback(
     (
       updater: (prev: Pattern2DDocument) => Pattern2DDocument,
-      options?: { readonly immediateSync?: boolean }
+      options?: {
+        readonly immediateSync?: boolean;
+        readonly skipHistory?: boolean;
+        readonly historyLabel?: string;
+      }
     ) => {
       const next = updater(pattern2DDocumentRef.current);
       if (next === pattern2DDocumentRef.current) return;
       pattern2DDocumentRef.current = next;
       pattern2DCustomEditedRef.current = true;
-      setPattern2DDocumentState(next);
+      setPattern2DDocumentState(next, {
+        push: !options?.skipHistory,
+        label: options?.historyLabel ?? 'Pattern Edit'
+      });
       setPattern2DCustomEdited(true);
 
       if (pattern2DAutoSyncRef.current || options?.immediateSync) {
@@ -1926,7 +2134,303 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         }
       }
     },
-    [applyPattern2DDocumentToSolver]
+    [applyPattern2DDocumentToSolver, setPattern2DDocumentState]
+  );
+
+  const undoPatternEdit = useCallback(() => {
+    if (!canUndoHistory(patternHistoryRef.current)) return;
+    const undone = undoHistoryState(patternHistoryRef.current);
+    patternHistoryRef.current = undone;
+    pattern2DDocumentRef.current = undone.present.state;
+    setPatternHistory(undone);
+    setPattern2DSelection({ kind: 'none' });
+    flashStudioNotice(`Undo: ${undone.present.label}`);
+    void applyPattern2DDocumentToSolver(undone.present.state);
+  }, [applyPattern2DDocumentToSolver, flashStudioNotice]);
+
+  const redoPatternEdit = useCallback(() => {
+    if (!canRedoHistory(patternHistoryRef.current)) return;
+    const redone = redoHistoryState(patternHistoryRef.current);
+    patternHistoryRef.current = redone;
+    pattern2DDocumentRef.current = redone.present.state;
+    setPatternHistory(redone);
+    setPattern2DSelection({ kind: 'none' });
+    flashStudioNotice(`Redo: ${redone.present.label}`);
+    void applyPattern2DDocumentToSolver(redone.present.state);
+  }, [applyPattern2DDocumentToSolver, flashStudioNotice]);
+
+  // Global Ctrl+Z / Cmd+Z & Ctrl+Shift+Z / Ctrl+Y Undo/Redo Keyboard Shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          redoPatternEdit();
+        } else {
+          undoPatternEdit();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        redoPatternEdit();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [undoPatternEdit, redoPatternEdit]);
+
+  // Keep 3D Transform Gizmo synced to selected piece centroid when Move/Scale/Rotate 3D is active
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer?.setTransformGizmo3D) return;
+    const gizmoMode =
+      studioTool === 'move-3d'
+        ? 'move'
+        : studioTool === 'scale-3d'
+          ? 'scale'
+          : studioTool === 'rotate-3d'
+            ? 'rotate'
+            : 'off';
+    if (gizmoMode === 'off') {
+      renderer.setTransformGizmo3D('off', null);
+      return;
+    }
+    const targetPieceId =
+      selectedPieceId3D ??
+      (pattern2DSelection.kind === 'face' ||
+      pattern2DSelection.kind === 'edge' ||
+      pattern2DSelection.kind === 'vertex'
+        ? pattern2DSelection.pieceId
+        : panels[0]?.pieceId ?? null);
+    const frame = latestFrameRef.current;
+    const panel = panels.find(p => p.pieceId === targetPieceId) ?? panels[0];
+    if (!frame || !panel || panel.vertexCount <= 0) {
+      renderer.setTransformGizmo3D(gizmoMode, [0, 1.1, 0.25]);
+      return;
+    }
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+    const end = Math.min(frame.positions.length / 3, panel.vertexStart + panel.vertexCount);
+    const count = Math.max(1, end - panel.vertexStart);
+    for (let v = panel.vertexStart; v < end; v++) {
+      cx += frame.positions[v * 3];
+      cy += frame.positions[v * 3 + 1];
+      cz += frame.positions[v * 3 + 2];
+    }
+    renderer.setTransformGizmo3D(gizmoMode, [cx / count, cy / count, cz / count]);
+  }, [studioTool, selectedPieceId3D, pattern2DSelection, panels, latestFrame]);
+
+  const createFormPiece = useCallback(
+    (
+      preset?: Pattern2DFormPresetId,
+      options?: {
+        readonly boardX?: number;
+        readonly boardY?: number;
+        readonly widthCm?: number;
+        readonly heightCm?: number;
+        readonly arrangementZone?: Pattern2DArrangementZone;
+        readonly customAzimuthDeg?: number;
+        readonly customHeightM?: number;
+      }
+    ): string => {
+      const formId = preset ?? activeFormPreset;
+      let createdId = '';
+      updatePattern2DDocument(
+        prev => {
+          const res = addPattern2DFormPiece(prev, formId, options);
+          createdId = res.pieceId;
+          return res.doc;
+        },
+        { immediateSync: true, historyLabel: `Create ${formId}` }
+      );
+      if (createdId) {
+        setPattern2DSelection({ kind: 'face', pieceId: createdId });
+        setSelectedPieceId3D(createdId);
+        flashStudioNotice(`Created ${formId} form panel — synced to 2D & 3D.`);
+      }
+      return createdId;
+    },
+    [activeFormPreset, updatePattern2DDocument, setSelectedPieceId3D, flashStudioNotice]
+  );
+
+  const transformPiece2D = useCallback(
+    (
+      pieceId: string,
+      op: {
+        readonly dxCm?: number;
+        readonly dyCm?: number;
+        readonly scaleX?: number;
+        readonly scaleY?: number;
+        readonly rotateDeg?: number;
+      },
+      options?: { readonly skipHistory?: boolean; readonly immediateSync?: boolean }
+    ) => {
+      updatePattern2DDocument(
+        prev => {
+          let next = prev;
+          if (op.dxCm || op.dyCm) {
+            next = translatePattern2DPiece(next, pieceId, op.dxCm ?? 0, op.dyCm ?? 0);
+          }
+          if (op.scaleX !== undefined || op.scaleY !== undefined) {
+            next = scalePattern2DPiece(next, pieceId, op.scaleX ?? 1, op.scaleY ?? 1);
+          }
+          if (op.rotateDeg) {
+            next = rotatePattern2DPiece(next, pieceId, op.rotateDeg);
+          }
+          return next;
+        },
+        {
+          immediateSync: options?.immediateSync ?? true,
+          skipHistory: options?.skipHistory,
+          historyLabel: op.rotateDeg
+            ? 'Rotate Piece'
+            : op.scaleX !== undefined || op.scaleY !== undefined
+              ? 'Scale Piece'
+              : 'Move Piece'
+        }
+      );
+    },
+    [updatePattern2DDocument]
+  );
+
+  const transformPiece3D = useCallback(
+    (
+      pieceId: string,
+      patch: Partial<Pattern2DTransform3D>,
+      options?: { readonly skipHistory?: boolean; readonly immediateSync?: boolean }
+    ) => {
+      updatePattern2DDocument(
+        prev => updatePattern2DPieceTransform3D(prev, pieceId, patch),
+        {
+          immediateSync: options?.immediateSync ?? true,
+          skipHistory: options?.skipHistory,
+          historyLabel: '3D Transform Panel'
+        }
+      );
+    },
+    [updatePattern2DDocument]
+  );
+
+  const runBooleanOperation = useCallback(
+    (pieceAId: string, pieceBId: string, op?: BooleanOperationKind): BooleanOperationResult => {
+      const opKind = op ?? activeBooleanOp;
+      const result = applyBooleanOperationToPatternDoc(
+        pattern2DDocumentRef.current,
+        pieceAId,
+        pieceBId,
+        opKind
+      );
+      if (!result.ok) {
+        flashStudioNotice(result.reason ?? 'Boolean operation failed.');
+        return result;
+      }
+      updatePattern2DDocument(() => result.doc, {
+        immediateSync: true,
+        historyLabel: `Boolean ${opKind}`
+      });
+      if (result.resultPieceId) {
+        setPattern2DSelection({ kind: 'face', pieceId: result.resultPieceId });
+        setSelectedPieceId3D(result.resultPieceId);
+      }
+      flashStudioNotice(`Boolean ${opKind.toUpperCase()} completed and synced to 3D.`);
+      return result;
+    },
+    [activeBooleanOp, updatePattern2DDocument, setSelectedPieceId3D, flashStudioNotice]
+  );
+
+  const addInternalLine = useCallback(
+    (params: {
+      readonly pieceId: string;
+      readonly kind: Pattern2DInternalLineKind;
+      readonly x1: number;
+      readonly y1: number;
+      readonly x2: number;
+      readonly y2: number;
+      readonly foldAngleDeg?: number;
+      readonly foldStrength?: number;
+      readonly stitchStyle?: Pattern2DStitchStyle;
+      readonly colorHex?: string;
+    }): string => {
+      let lineId = '';
+      updatePattern2DDocument(
+        prev => {
+          const res = addPattern2DInternalLine(prev, {
+            ...params,
+            foldAngleDeg: params.foldAngleDeg ?? activeInternalFoldAngle,
+            foldStrength: params.foldStrength ?? activeInternalFoldStrength,
+            stitchStyle: params.stitchStyle ?? activeStitchStyle,
+            colorHex:
+              params.colorHex ?? (params.kind === 'fold' ? '#D97706' : activeStitchColorHex)
+          });
+          lineId = res.lineId;
+          return res.doc;
+        },
+        {
+          immediateSync: true,
+          historyLabel: params.kind === 'fold' ? 'Add Fold Line' : 'Add Stitch Line'
+        }
+      );
+      if (lineId) {
+        setPattern2DSelection({ kind: 'internal-line', lineId });
+        flashStudioNotice(
+          params.kind === 'fold'
+            ? `Added ${params.foldAngleDeg ?? activeInternalFoldAngle}° Fold Crease Line (synced to 2D & 3D).`
+            : `Added ${params.stitchStyle ?? activeStitchStyle} Stitch Line (synced to 2D & 3D).`
+        );
+      }
+      return lineId;
+    },
+    [
+      activeInternalFoldAngle,
+      activeInternalFoldStrength,
+      activeStitchStyle,
+      activeStitchColorHex,
+      updatePattern2DDocument,
+      flashStudioNotice
+    ]
+  );
+
+  const updateInternalLine = useCallback(
+    (lineId: string, patch: Partial<Omit<Pattern2DInternalLine, 'id' | 'pieceId'>>) => {
+      updatePattern2DDocument(prev => updatePattern2DInternalLine(prev, lineId, patch), {
+        immediateSync: true,
+        historyLabel: 'Edit Internal Line'
+      });
+    },
+    [updatePattern2DDocument]
+  );
+
+  const deleteInternalLine = useCallback(
+    (lineId: string) => {
+      updatePattern2DDocument(prev => deletePattern2DInternalLine(prev, lineId), {
+        immediateSync: true,
+        historyLabel: 'Delete Internal Line'
+      });
+      setPattern2DSelection({ kind: 'none' });
+    },
+    [updatePattern2DDocument]
+  );
+
+  const addSewingBetweenPieces = useCallback(
+    (pieceAId: string, edgeAIndex: number, pieceBId: string, edgeBIndex: number) => {
+      updatePattern2DDocument(
+        prev => {
+          const res = addPattern2DSewingLine(prev, {
+            kind: 'segment',
+            a: { pieceId: pieceAId, edgeIndex: edgeAIndex, tStart: 0, tEnd: 1 },
+            b: { pieceId: pieceBId, edgeIndex: edgeBIndex, tStart: 0, tEnd: 1 }
+          });
+          return res.doc;
+        },
+        { immediateSync: true, historyLabel: '3D Sew Panels' }
+      );
+      flashStudioNotice('Stitched sewing seam between panels — synced to 2D & 3D.');
+    },
+    [updatePattern2DDocument, flashStudioNotice]
   );
 
   const resetPattern2DFromArchetype = useCallback(() => {
@@ -1937,7 +2441,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     );
     pattern2DDocumentRef.current = freshDoc;
     pattern2DCustomEditedRef.current = false;
-    setPattern2DDocumentState(freshDoc);
+    setPattern2DDocumentState(freshDoc, { push: true, label: 'Reset Pattern Block' });
     setPattern2DCustomEdited(false);
     setPattern2DSelection({ kind: 'none' });
     void applyPattern2DDocumentToSolver(freshDoc, false);
@@ -1945,7 +2449,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     resolvedPatternArchetype,
     effectiveMeasurements,
     construction,
-    applyPattern2DDocumentToSolver
+    applyPattern2DDocumentToSolver,
+    setPattern2DDocumentState
   ]);
 
   const toggleWalkCycle = useCallback(() => {
@@ -3369,6 +3874,20 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       pattern2DSelection,
       pattern2DAutoSync,
       pattern2DCustomEdited,
+      canUndo: canUndoHistory(patternHistory),
+      canRedo: canRedoHistory(patternHistory),
+      undoLabel: patternHistory.past.length > 0 ? patternHistory.past[patternHistory.past.length - 1].label : null,
+      redoLabel: patternHistory.future.length > 0 ? patternHistory.future[0].label : null,
+      activeFormPreset,
+      activeBooleanOp,
+      activeInternalFoldAngle,
+      activeInternalFoldStrength,
+      activeStitchStyle,
+      activeStitchColorHex,
+      selectedPieceId3D,
+      studioNotice,
+      pending3DSewPieceId,
+      pending3DLineStart,
       selectedFabricId,
       selectedFabric,
       fabricCatalog: EXTENDED_SIMULATION_FABRICS,
@@ -3603,6 +4122,27 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setPattern2DSelection,
       setPattern2DAutoSync,
       updatePattern2DDocument,
+      beginPatternHistoryBatch,
+      undoPatternEdit,
+      redoPatternEdit,
+      setActiveFormPreset,
+      setActiveBooleanOp,
+      setActiveInternalFoldAngle,
+      setActiveInternalFoldStrength,
+      setActiveStitchStyle,
+      setActiveStitchColorHex,
+      setSelectedPieceId3D,
+      flashStudioNotice,
+      setPending3DSewPieceId,
+      setPending3DLineStart,
+      createFormPiece,
+      transformPiece2D,
+      transformPiece3D,
+      runBooleanOperation,
+      addInternalLine,
+      updateInternalLine,
+      deleteInternalLine,
+      addSewingBetweenPieces,
       syncPattern2DTo3D,
       resetPattern2DFromArchetype,
       attachRenderer,
@@ -3823,7 +4363,31 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setBakePlaybackSpeed,
       toggleBakePlaybackLoop,
       downloadBakedMdd,
+      patternHistory,
+      activeFormPreset,
+      activeBooleanOp,
+      activeInternalFoldAngle,
+      activeInternalFoldStrength,
+      activeStitchStyle,
+      activeStitchColorHex,
+      selectedPieceId3D,
+      studioNotice,
+      pending3DSewPieceId,
+      pending3DLineStart,
       updatePattern2DDocument,
+      beginPatternHistoryBatch,
+      undoPatternEdit,
+      redoPatternEdit,
+      setSelectedPieceId3D,
+      flashStudioNotice,
+      createFormPiece,
+      transformPiece2D,
+      transformPiece3D,
+      runBooleanOperation,
+      addInternalLine,
+      updateInternalLine,
+      deleteInternalLine,
+      addSewingBetweenPieces,
       syncPattern2DTo3D,
       resetPattern2DFromArchetype,
       attachRenderer

@@ -6,10 +6,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  ChevronDown,
+  Combine,
   Copy,
   Download,
   FlipHorizontal2,
   FlipVertical2,
+  FoldVertical,
   Gem,
   GitCommitHorizontal,
   Grid3X3,
@@ -18,17 +21,24 @@ import {
   Magnet,
   Maximize2,
   MousePointer2,
+  Move,
   PenTool,
   PlusCircle,
+  Redo2,
   RefreshCw,
   RotateCcw,
+  RotateCw,
   Ruler,
+  Scaling,
   Scissors,
+  Shapes,
   Sliders,
+  SlidersHorizontal,
   Sparkles,
   Spline,
   Square,
   Trash2,
+  Undo2,
   Upload,
   X
 } from 'lucide-react';
@@ -84,13 +94,19 @@ import {
   type Pattern2DGarmentFeature,
   type Pattern2DGarmentFeatureKind,
   type Pattern2DHardwareFinish,
+  type Pattern2DInternalLine,
   type Pattern2DPiece,
   type Pattern2DPoint,
   type Pattern2DSeamPress,
   type Pattern2DSeamType,
   type Pattern2DSewingLine,
+  type Pattern2DStitchStyle,
   type Pattern2DToolId
 } from './runtime/pattern-2d-cad-engine';
+import {
+  PATTERN_2D_FORM_LIST,
+  type BooleanOperationKind
+} from './runtime/pattern-2d-booleans';
 import { exportPattern2DToSvg } from './runtime/pattern-file-importer';
 import { PatternImportModal } from './PatternImportModal';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
@@ -188,6 +204,19 @@ type DragOperation =
       readonly kind: 'measure-tape';
       readonly startBoard: Pattern2DPoint;
       readonly currentBoard: Pattern2DPoint;
+    }
+  | {
+      readonly kind: 'scale-piece';
+      readonly pieceId: string;
+      readonly centerBoard: Pattern2DPoint;
+      readonly startDist: number;
+      readonly prevScale: number;
+    }
+  | {
+      readonly kind: 'rotate-piece';
+      readonly pieceId: string;
+      readonly centerBoard: Pattern2DPoint;
+      readonly prevAngleDeg: number;
     };
 
 interface SavedBoardMeasurement {
@@ -298,6 +327,7 @@ function buildNotchTrianglePoints(
 }
 
 const TOOL_GROUPS: ReadonlyArray<{
+  readonly id: string;
   readonly group: string;
   readonly items: ReadonlyArray<{
     readonly id: Pattern2DToolId;
@@ -308,40 +338,69 @@ const TOOL_GROUPS: ReadonlyArray<{
   }>;
 }> = [
   {
+    id: 'select',
     group: 'Select',
     items: [
       {
         id: 'select-face',
         label: 'Face',
         keyHint: 'A',
-        title: 'Transform / Select Face Pattern (A) — Click to select, drag to move piece',
+        title: 'Select Face Pattern (A) — Click to select, drag to move piece',
         Icon: MousePointer2
       },
       {
         id: 'select-edge',
         label: 'Edge',
         keyHint: 'E',
-        title: 'Edit Edge & Bezier Curvature (E) — Drag edges or drag cyan Bezier handle to curve',
+        title: 'Edit Edge & Bezier Curvature (E) — Drag edges or cyan Bezier handle',
         Icon: Spline
       },
       {
         id: 'select-vertex',
         label: 'Vertex',
         keyHint: 'Z',
-        title: 'Edit Pattern Vertices (Z) — Click & drag vertices to reshape pattern',
+        title: 'Edit Pattern Vertices (Z) — Drag vertices to reshape pattern',
         Icon: GitCommitHorizontal
       }
     ]
   },
   {
+    id: 'transform',
+    group: 'Transform',
+    items: [
+      {
+        id: 'transform-move',
+        label: 'Move',
+        keyHint: 'V',
+        title: 'Move Pattern Piece (V) — Drag piece or nudge X/Y precision',
+        Icon: Move
+      },
+      {
+        id: 'transform-scale',
+        label: 'Scale',
+        keyHint: 'S',
+        title: 'Scale Pattern Piece (S) — Drag corner handles or enter W/H %',
+        Icon: Scaling
+      },
+      {
+        id: 'transform-rotate',
+        label: 'Rotate',
+        keyHint: 'Q',
+        title: 'Rotate Pattern Piece (Q) — Drag rotation handle or dial angle',
+        Icon: RotateCw
+      }
+    ]
+  },
+  {
+    id: 'create',
     group: 'Create',
     items: [
       {
-        id: 'create-polygon',
-        label: 'Poly',
-        keyHint: 'G',
-        title: 'Create Polygon Pattern (G) — Click points on board, click start point or Finish to close',
-        Icon: PenTool
+        id: 'create-form',
+        label: 'Forms',
+        keyHint: 'O',
+        title: 'Parametric Forms (O) — Place Circle, Collar, Sleeve, Pocket, Trapezoid, Ruffle',
+        Icon: Shapes
       },
       {
         id: 'create-rect',
@@ -351,16 +410,37 @@ const TOOL_GROUPS: ReadonlyArray<{
         Icon: Square
       },
       {
+        id: 'create-polygon',
+        label: 'Poly',
+        keyHint: 'G',
+        title: 'Create Polygon Pattern (G) — Click points on board to trace custom shape',
+        Icon: PenTool
+      },
+      {
         id: 'add-point',
         label: '+Pt',
         keyHint: 'X',
-        title: 'Add Point / Split Edge (X) — Click any edge to insert a new vertex',
+        title: 'Add Point / Split Edge (X) — Click any edge to insert a vertex',
         Icon: PlusCircle
       }
     ]
   },
   {
-    group: 'Sew & Edge',
+    id: 'boolean',
+    group: 'Boolean',
+    items: [
+      {
+        id: 'boolean-ops',
+        label: 'Boolean',
+        keyHint: 'U',
+        title: '2D Pattern Booleans (U) — Union, Subtract, or Intersect two overlapping patterns',
+        Icon: Combine
+      }
+    ]
+  },
+  {
+    id: 'lines',
+    group: 'Lines',
     items: [
       {
         id: 'segment-sewing',
@@ -373,44 +453,67 @@ const TOOL_GROUPS: ReadonlyArray<{
         id: 'free-sewing',
         label: 'Free Sew',
         keyHint: 'M',
-        title: 'Free Sewing (M) — Pick Start & End on Edge A, then Start & End on Edge B with auto-length match tick',
+        title: 'Free Sewing (M) — Pick partial spans on Edge A & Edge B with length match tick',
         Icon: Scissors
       },
       {
         id: 'edit-sewing',
         label: 'Edit Sew',
         keyHint: 'B',
-        title: 'Edit Sewing Lines (B) — Click a seam to tune type, strength, fold angle, gather, or delete',
+        title: 'Edit Sewing Lines (B) — Tune seam strength, fold angle, gather, or delete',
         Icon: Sliders
       },
       {
-        id: 'edge-finish',
-        label: 'Edge Fold',
-        keyHint: 'K',
-        title: 'Edge Fold & Contact Elastic (K) — Click any open edge to apply Neck, Wrist, Waist/Hip, Ankle, or Hem folding & elastic grip',
-        Icon: Layers
+        id: 'internal-fold',
+        label: 'Fold',
+        keyHint: 'L',
+        title: 'Internal Fold / Crease Line (L) — Draw fold line inside a piece (bakes 3D crease physics)',
+        Icon: FoldVertical
+      },
+      {
+        id: 'internal-stitch',
+        label: 'Stitch',
+        keyHint: 'I',
+        title: 'Internal Topstitch / Stitch Line (I) — Draw decorative stitch lines synced to 3D',
+        Icon: Spline
       }
     ]
   },
   {
-    group: 'Draft & Trims',
+    id: 'finish',
+    group: 'Trims',
     items: [
       {
-        id: 'measure',
-        label: 'Tape',
-        keyHint: 'T',
-        title: '2D Tape Measure (T) — Click and drag to measure exact cm/in distance, ΔX, ΔY & angle',
-        Icon: Ruler
+        id: 'edge-finish',
+        label: 'Edge Fold',
+        keyHint: 'K',
+        title: 'Edge Fold & Contact Elastic (K) — Bind Neck, Wrist, Waist/Hip, Ankle & Hem edges',
+        Icon: Layers
       },
       {
         id: 'garment-feature',
         label: 'Trims',
         keyHint: 'H',
-        title: 'Garment Features (H) — Add Zippers (live 3D unzip!), Buttons, Snaps, Belt Loops, Darts, Notches & Topstitch',
+        title: 'Garment Features (H) — Add Zippers, Buttons, Snaps, Belt Loops, Darts & Notches',
         Icon: Gem
+      },
+      {
+        id: 'measure',
+        label: 'Tape',
+        keyHint: 'T',
+        title: '2D Tape Measure (T) — Drag to measure exact distance, ΔX, ΔY & angle',
+        Icon: Ruler
       }
     ]
   }
+];
+
+const STITCH_STYLES_2D: ReadonlyArray<{ readonly id: Pattern2DStitchStyle; readonly label: string }> = [
+  { id: 'single', label: 'Single' },
+  { id: 'double-needle', label: 'Double' },
+  { id: 'zigzag', label: 'Zigzag' },
+  { id: 'piping', label: 'Piping' },
+  { id: 'baste', label: 'Baste' }
 ];
 
 /**
@@ -454,6 +557,14 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
   const [measurements, setMeasurements] = useState<SavedBoardMeasurement[]>([]);
   const [activeFeatureKind, setActiveFeatureKind] = useState<Pattern2DGarmentFeatureKind>('zipper');
   const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [booleanPieceAId, setBooleanPieceAId] = useState<string>('');
+  const [booleanPieceBId, setBooleanPieceBId] = useState<string>('');
+  const [internalLineDraft, setInternalLineDraft] = useState<{
+    readonly pieceId: string;
+    readonly x1: number;
+    readonly y1: number;
+  } | null>(null);
 
   const snapPt = useCallback(
     (pt: Pattern2DPoint): Pattern2DPoint => {
@@ -474,13 +585,20 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
   );
 
   const lastArchetypeRef = useRef<string>(doc.archetypeId);
+  const lastPieceCountRef = useRef<number>(doc.pieces.length);
   useEffect(() => {
     if (doc.archetypeId !== lastArchetypeRef.current) {
       lastArchetypeRef.current = doc.archetypeId;
+      lastPieceCountRef.current = doc.pieces.length;
       setViewBox(computeDocumentBounds(doc));
       setPolyPoints([]);
       setSegDraft(null);
       setFreeDraft(null);
+    } else if (doc.pieces.length > lastPieceCountRef.current) {
+      lastPieceCountRef.current = doc.pieces.length;
+      setViewBox(computeDocumentBounds(doc));
+    } else if (doc.pieces.length !== lastPieceCountRef.current) {
+      lastPieceCountRef.current = doc.pieces.length;
     }
   }, [doc]);
 
@@ -489,6 +607,7 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
     setPolyPoints([]);
     setSegDraft(null);
     setFreeDraft(null);
+    setInternalLineDraft(null);
   }, [tool]);
 
   const boardUnitsPerPx = useMemo(() => {
@@ -597,6 +716,27 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
       } else if (k === 'k') {
         e.preventDefault();
         sim.setPattern2DTool('edge-finish');
+      } else if (k === 'v') {
+        e.preventDefault();
+        sim.setPattern2DTool('transform-move');
+      } else if (k === 's') {
+        e.preventDefault();
+        sim.setPattern2DTool('transform-scale');
+      } else if (k === 'q') {
+        e.preventDefault();
+        sim.setPattern2DTool('transform-rotate');
+      } else if (k === 'o') {
+        e.preventDefault();
+        sim.setPattern2DTool('create-form');
+      } else if (k === 'u') {
+        e.preventDefault();
+        sim.setPattern2DTool('boolean-ops');
+      } else if (k === 'l') {
+        e.preventDefault();
+        sim.setPattern2DTool('internal-fold');
+      } else if (k === 'i') {
+        e.preventDefault();
+        sim.setPattern2DTool('internal-stitch');
       } else if (k === 't') {
         e.preventDefault();
         sim.setPattern2DTool('measure');
@@ -616,7 +756,11 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
           flashNotice('Flipped 3D surface normals for all pattern pieces.');
         }
       } else if (k === 'backspace' || k === 'delete') {
-        if (selection.kind === 'feature') {
+        if (selection.kind === 'internal-line') {
+          e.preventDefault();
+          sim.deleteInternalLine(selection.lineId);
+          sim.setPattern2DSelection({ kind: 'none' });
+        } else if (selection.kind === 'feature') {
           e.preventDefault();
           sim.updatePattern2DDocument(
             prev => deletePattern2DGarmentFeature(prev, selection.featureId),
@@ -714,6 +858,8 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
       const hitTolVertex = Math.max(2.6, boardUnitsPerPx * 11);
       const hitTolEdge = Math.max(2.4, boardUnitsPerPx * 10);
 
+      setOpenMenuId(null);
+
       // 0A. TAPE MEASURE TOOL (T)
       if (tool === 'measure') {
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -722,6 +868,187 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
           startBoard: boardPt,
           currentBoard: boardPt
         });
+        return;
+      }
+
+      // 0A-2. PARAMETRIC FORMS CREATOR (O) — click board to place active preset
+      if (tool === 'create-form') {
+        const createdId = sim.createFormPiece(sim.activeFormPreset, {
+          boardX: boardPt.x,
+          boardY: boardPt.y
+        });
+        sim.setPattern2DSelection({ kind: 'face', pieceId: createdId });
+        flashNotice(`Placed parametric ${sim.activeFormPreset} form & synced to 3D.`);
+        return;
+      }
+
+      // 0A-3. 2D BOOLEAN OPS (U) — click assigns Piece A, Shift+Click (or 2nd click) assigns Piece B
+      if (tool === 'boolean-ops') {
+        const faceHit = hitTestPattern2DFace(doc, rawBoardPt.x, rawBoardPt.y);
+        if (faceHit) {
+          if (e.shiftKey || (booleanPieceAId && booleanPieceAId !== faceHit.id)) {
+            setBooleanPieceBId(faceHit.id);
+            flashNotice(`Boolean Cutter B = ${faceHit.code} (${faceHit.name}). Click Union / Subtract / Intersect.`);
+          } else {
+            setBooleanPieceAId(faceHit.id);
+            sim.setPattern2DSelection({ kind: 'face', pieceId: faceHit.id });
+            flashNotice(`Boolean Base A = ${faceHit.code} (${faceHit.name}). Click a 2nd piece for B.`);
+          }
+        }
+        return;
+      }
+
+      // 0A-4. INTERNAL FOLD LINE (L) & INTERNAL STITCH LINE (I) — 2-click inside piece
+      if (tool === 'internal-fold' || tool === 'internal-stitch') {
+        // Check if clicking existing internal line to select it
+        for (const line of doc.internalLines ?? []) {
+          const lp = doc.pieces.find(p => p.id === line.pieceId);
+          if (!lp) continue;
+          const ax = lp.boardX + line.x1;
+          const ay = lp.boardY + line.y1;
+          const bx = lp.boardX + line.x2;
+          const by = lp.boardY + line.y2;
+          const dx = bx - ax;
+          const dy = by - ay;
+          const lenSq = Math.max(1e-4, dx * dx + dy * dy);
+          const t = Math.max(0, Math.min(1, ((rawBoardPt.x - ax) * dx + (rawBoardPt.y - ay) * dy) / lenSq));
+          const px = ax + dx * t;
+          const py = ay + dy * t;
+          if (Math.hypot(rawBoardPt.x - px, rawBoardPt.y - py) <= hitTolEdge * 1.4) {
+            sim.setPattern2DSelection({ kind: 'internal-line', lineId: line.id });
+            setInternalLineDraft(null);
+            return;
+          }
+        }
+
+        const faceHit = hitTestPattern2DFace(doc, rawBoardPt.x, rawBoardPt.y);
+        if (!faceHit) {
+          setInternalLineDraft(null);
+          flashNotice('Click inside a pattern piece to start a fold or stitch line.');
+          return;
+        }
+        const localX = boardPt.x - faceHit.boardX;
+        const localY = boardPt.y - faceHit.boardY;
+        if (!internalLineDraft || internalLineDraft.pieceId !== faceHit.id) {
+          setInternalLineDraft({ pieceId: faceHit.id, x1: localX, y1: localY });
+          sim.setPattern2DSelection({ kind: 'face', pieceId: faceHit.id });
+          flashNotice(
+            `${tool === 'internal-fold' ? 'Fold' : 'Stitch'} start set on ${faceHit.code} — click 2nd point.`
+          );
+        } else {
+          const lineId = sim.addInternalLine({
+            pieceId: faceHit.id,
+            kind: tool === 'internal-fold' ? 'fold' : 'stitch',
+            x1: internalLineDraft.x1,
+            y1: internalLineDraft.y1,
+            x2: localX,
+            y2: localY,
+            foldAngleDeg: sim.activeInternalFoldAngle,
+            foldStrength: sim.activeInternalFoldStrength,
+            stitchStyle: sim.activeStitchStyle,
+            colorHex: tool === 'internal-fold' ? '#F59E0B' : sim.activeStitchColorHex
+          });
+          setInternalLineDraft(null);
+          sim.setPattern2DSelection({ kind: 'internal-line', lineId });
+        }
+        return;
+      }
+
+      // 0A-5. 2D TRANSFORM TOOLS (Move / Scale / Rotate with Interactive Handles)
+      if (
+        tool === 'transform-move' ||
+        tool === 'transform-scale' ||
+        tool === 'transform-rotate'
+      ) {
+        const activePiece =
+          selection.kind === 'face' || selection.kind === 'edge' || selection.kind === 'vertex'
+            ? doc.pieces.find(p => p.id === selection.pieceId)
+            : null;
+        if (activePiece) {
+          const b = getPieceLocalBoundsCm(activePiece);
+          const bx0 = activePiece.boardX + b.minX;
+          const by0 = activePiece.boardY + b.minY;
+          const bx1 = activePiece.boardX + b.maxX;
+          const by1 = activePiece.boardY + b.maxY;
+          const centerBoard = { x: (bx0 + bx1) * 0.5, y: (by0 + by1) * 0.5 };
+          const rotHandlePt = { x: centerBoard.x, y: by0 - Math.max(4, b.height * 0.14) };
+
+          if (
+            (tool === 'transform-rotate' || tool === 'transform-scale') &&
+            Math.hypot(rawBoardPt.x - rotHandlePt.x, rawBoardPt.y - rotHandlePt.y) <=
+              hitTolVertex * 1.6
+          ) {
+            sim.beginPatternHistoryBatch(`Rotate ${activePiece.code}`);
+            e.currentTarget.setPointerCapture(e.pointerId);
+            setDragOp({
+              kind: 'rotate-piece',
+              pieceId: activePiece.id,
+              centerBoard,
+              prevAngleDeg: (Math.atan2(rawBoardPt.y - centerBoard.y, rawBoardPt.x - centerBoard.x) * 180) / Math.PI
+            });
+            return;
+          }
+
+          const corners = [
+            { x: bx0, y: by0 },
+            { x: bx1, y: by0 },
+            { x: bx1, y: by1 },
+            { x: bx0, y: by1 }
+          ];
+          const hitCorner = corners.find(
+            c => Math.hypot(rawBoardPt.x - c.x, rawBoardPt.y - c.y) <= hitTolVertex * 1.6
+          );
+          if (hitCorner && (tool === 'transform-scale' || tool === 'transform-move')) {
+            sim.beginPatternHistoryBatch(`Scale ${activePiece.code}`);
+            e.currentTarget.setPointerCapture(e.pointerId);
+            setDragOp({
+              kind: 'scale-piece',
+              pieceId: activePiece.id,
+              centerBoard,
+              startDist: Math.max(2, Math.hypot(rawBoardPt.x - centerBoard.x, rawBoardPt.y - centerBoard.y)),
+              prevScale: 1
+            });
+            return;
+          }
+        }
+
+        const faceHit = hitTestPattern2DFace(doc, rawBoardPt.x, rawBoardPt.y);
+        if (faceHit) {
+          sim.setPattern2DSelection({ kind: 'face', pieceId: faceHit.id });
+          const b = getPieceLocalBoundsCm(faceHit);
+          const centerBoard = {
+            x: faceHit.boardX + (b.minX + b.maxX) * 0.5,
+            y: faceHit.boardY + (b.minY + b.maxY) * 0.5
+          };
+          e.currentTarget.setPointerCapture(e.pointerId);
+          if (tool === 'transform-rotate') {
+            sim.beginPatternHistoryBatch(`Rotate ${faceHit.code}`);
+            setDragOp({
+              kind: 'rotate-piece',
+              pieceId: faceHit.id,
+              centerBoard,
+              prevAngleDeg: (Math.atan2(rawBoardPt.y - centerBoard.y, rawBoardPt.x - centerBoard.x) * 180) / Math.PI
+            });
+          } else if (tool === 'transform-scale') {
+            sim.beginPatternHistoryBatch(`Scale ${faceHit.code}`);
+            setDragOp({
+              kind: 'scale-piece',
+              pieceId: faceHit.id,
+              centerBoard,
+              startDist: Math.max(2, Math.hypot(rawBoardPt.x - centerBoard.x, rawBoardPt.y - centerBoard.y)),
+              prevScale: 1
+            });
+          } else {
+            sim.beginPatternHistoryBatch(`Move ${faceHit.code}`);
+            setDragOp({
+              kind: 'move-face',
+              pieceId: faceHit.id,
+              lastBoard: boardPt
+            });
+          }
+          return;
+        }
+        sim.setPattern2DSelection({ kind: 'none' });
         return;
       }
 
@@ -1159,14 +1486,17 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
     [
       activeFeatureKind,
       boardUnitsPerPx,
+      booleanPieceAId,
       clientToBoard,
       doc,
       finishPolygonCreation,
       flashNotice,
       freeDraft,
+      internalLineDraft,
       polyPoints,
       segDraft,
       selectedEdgeCurveHandle,
+      selection,
       sim,
       snapPt,
       tool,
@@ -1209,8 +1539,46 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
           const dy = boardPt.y - dragOp.lastBoard.y;
           if (Math.hypot(dx, dy) > 0.05) {
             setDragOp({ ...dragOp, lastBoard: boardPt });
-            sim.updatePattern2DDocument(prev =>
-              movePattern2DPieceOnBoard(prev, dragOp.pieceId, dx, dy)
+            sim.updatePattern2DDocument(
+              prev => movePattern2DPieceOnBoard(prev, dragOp.pieceId, dx, dy),
+              { skipHistory: true }
+            );
+          }
+          return;
+        }
+
+        if (dragOp.kind === 'scale-piece') {
+          const curDist = Math.max(
+            1,
+            Math.hypot(rawBoardPt.x - dragOp.centerBoard.x, rawBoardPt.y - dragOp.centerBoard.y)
+          );
+          const totalScale = Math.max(0.4, Math.min(2.5, curDist / dragOp.startDist));
+          const stepFactor = totalScale / Math.max(0.05, dragOp.prevScale);
+          if (Math.abs(stepFactor - 1) > 0.01) {
+            setDragOp({ ...dragOp, prevScale: totalScale });
+            sim.transformPiece2D(
+              dragOp.pieceId,
+              { scaleX: stepFactor, scaleY: stepFactor },
+              { skipHistory: true, immediateSync: false }
+            );
+          }
+          return;
+        }
+
+        if (dragOp.kind === 'rotate-piece') {
+          const curAngleDeg =
+            (Math.atan2(rawBoardPt.y - dragOp.centerBoard.y, rawBoardPt.x - dragOp.centerBoard.x) *
+              180) /
+            Math.PI;
+          let deltaDeg = curAngleDeg - dragOp.prevAngleDeg;
+          if (deltaDeg > 180) deltaDeg -= 360;
+          if (deltaDeg < -180) deltaDeg += 360;
+          if (Math.abs(deltaDeg) >= 0.6) {
+            setDragOp({ ...dragOp, prevAngleDeg: curAngleDeg });
+            sim.transformPiece2D(
+              dragOp.pieceId,
+              { rotateDeg: deltaDeg },
+              { skipHistory: true, immediateSync: false }
             );
           }
           return;
@@ -1338,6 +1706,8 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
           sim.setPattern2DSelection({ kind: 'face', pieceId: created.pieceId });
           flashNotice(`Drafted ${w.toFixed(1)} × ${h.toFixed(1)} cm panel & synced to 3D.`);
         }
+      } else if (dragOp.kind === 'scale-piece' || dragOp.kind === 'rotate-piece') {
+        void sim.syncPattern2DTo3D();
       }
       setDragOp(null);
     },
@@ -1389,6 +1759,19 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
     if (selection.kind !== 'feature') return null;
     return (doc.features ?? []).find(f => f.id === selection.featureId) ?? null;
   }, [doc.features, selection]);
+
+  const selectedInternalLine = useMemo<Pattern2DInternalLine | null>(() => {
+    if (selection.kind !== 'internal-line') return null;
+    return (doc.internalLines ?? []).find(l => l.id === selection.lineId) ?? null;
+  }, [doc.internalLines, selection]);
+
+  const effectiveBoolPieceA =
+    doc.pieces.find(p => p.id === booleanPieceAId) ??
+    (selectedPiece ?? doc.pieces[0] ?? null);
+  const effectiveBoolPieceB =
+    doc.pieces.find(p => p.id === booleanPieceBId && p.id !== effectiveBoolPieceA?.id) ??
+    doc.pieces.find(p => p.id !== effectiveBoolPieceA?.id) ??
+    null;
 
   const handleExportSvg = useCallback(() => {
     const svgText = exportPattern2DToSvg(doc);
@@ -1509,77 +1892,276 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
       onKeyDown={handleEditorKeyDown}
       className="w-[46%] min-w-[390px] max-w-[560px] h-full flex flex-col bg-[#F7F5F0] border-l border-neutral-300 text-neutral-900 select-none outline-none z-20 shrink-0"
     >
-      {/* Top Studio Header & 2D -> 3D Pipeline Controls */}
-      <div className="px-2.5 py-1.5 bg-white border-b border-neutral-300 flex items-center justify-between gap-2 shrink-0">
+      {/* Row 1: Clean Single-Line 2D Studio Header with Undo/Redo & Actions Menu */}
+      <div className="px-2.5 py-1.5 bg-white border-b border-neutral-300 flex items-center justify-between gap-1.5 shrink-0">
         <div className="min-w-0 flex items-center gap-1.5">
-          <span className="text-[11px] font-semibold tracking-tight text-neutral-900 truncate">
-            2D Pattern & Sewing
+          <span className="text-[11px] font-semibold tracking-tight text-neutral-900 whitespace-nowrap">
+            2D Pattern
           </span>
           <span
             data-testid="sim3d-2d-stats"
-            className="text-[10px] font-mono text-neutral-500 tabular-nums shrink-0"
+            className="text-[9.5px] font-mono text-neutral-500 tabular-nums whitespace-nowrap"
           >
-            {doc.pieces.length} pcs · {doc.sewingLines.length} seams
+            {doc.pieces.length}p · {doc.sewingLines.length}s
           </span>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {/* Unified Undo / Redo */}
           <button
             type="button"
-            data-testid="sim3d-2d-import-btn"
-            onClick={() => setImportModalOpen(true)}
-            title="Import 2D Pattern (SVG, DXF / ASTM-AAMA, OBJ, JSON)"
-            className="h-6 px-1.5 rounded-xs border border-[#C2593F]/40 bg-[#FDEEE8] hover:bg-[#F8DBD0] text-[#9E3E26] text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+            data-testid="sim3d-2d-undo-btn"
+            disabled={!sim.canUndo}
+            onClick={sim.undoPatternEdit}
+            title={sim.undoLabel ? `Undo: ${sim.undoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)'}
+            className="h-6 w-6 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 disabled:opacity-35 text-neutral-700 flex items-center justify-center cursor-pointer"
           >
-            <Upload className="w-3 h-3" />
-            <span>Import</span>
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            data-testid="sim3d-2d-redo-btn"
+            disabled={!sim.canRedo}
+            onClick={sim.redoPatternEdit}
+            title={sim.redoLabel ? `Redo: ${sim.redoLabel} (Ctrl+Shift+Z)` : 'Redo (Ctrl+Shift+Z)'}
+            className="h-6 w-6 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 disabled:opacity-35 text-neutral-700 flex items-center justify-center cursor-pointer"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
           </button>
 
-          <button
-            type="button"
-            data-testid="sim3d-2d-export-svg-btn"
-            onClick={handleExportSvg}
-            title="Export 1:1 Metric 2D Pattern as SVG"
-            className="h-6 px-1.5 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 text-neutral-700 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
-          >
-            <Download className="w-3 h-3" />
-            <span>SVG</span>
-          </button>
+          <div className="h-4 w-px bg-neutral-300 mx-0.5" aria-hidden="true" />
 
-          <button
-            type="button"
-            data-testid="sim3d-2d-autosync-btn"
-            aria-pressed={sim.pattern2DAutoSync}
-            onClick={() => sim.setPattern2DAutoSync(!sim.pattern2DAutoSync)}
-            title="Live Auto-Sync 2D Edits to 3D Cloth Mesh"
-            className={`h-6 px-1.5 rounded-xs border text-[9.5px] font-mono font-medium cursor-pointer transition-colors ${
-              sim.pattern2DAutoSync
-                ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                : 'bg-neutral-50 border-neutral-300 text-neutral-500'
-            }`}
-          >
-            Auto
-          </button>
+          {/* Clean File, Pattern Ops & Drafting View Popover Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              data-testid="sim3d-2d-actions-menu-btn"
+              aria-expanded={openMenuId === 'actions'}
+              onClick={() => setOpenMenuId(prev => (prev === 'actions' ? null : 'actions'))}
+              className={`h-6 px-2 rounded-xs border text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                openMenuId === 'actions'
+                  ? 'bg-neutral-900 text-white border-neutral-900'
+                  : 'bg-white border-neutral-300 text-neutral-700 hover:bg-neutral-100'
+              }`}
+            >
+              <SlidersHorizontal className="w-3 h-3" />
+              <span>Menu</span>
+              <ChevronDown className="w-2.5 h-2.5 opacity-70" />
+            </button>
+
+            {openMenuId === 'actions' && (
+              <div
+                data-testid="sim3d-2d-actions-menu"
+                className="absolute right-0 top-7 w-56 bg-white border border-neutral-300 rounded-sm shadow-lg p-1.5 z-40 space-y-1.5 text-[10.5px]"
+              >
+                <div className="px-1.5 pt-0.5 text-[9px] font-mono uppercase tracking-wider text-neutral-400">
+                  Pattern File & Sync
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-import-btn"
+                    onClick={() => {
+                      setOpenMenuId(null);
+                      setImportModalOpen(true);
+                    }}
+                    className="h-6 px-2 rounded-xs border border-[#C2593F]/40 bg-[#FDEEE8] hover:bg-[#F8DBD0] text-[#9E3E26] text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>Import</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-export-svg-btn"
+                    onClick={() => {
+                      setOpenMenuId(null);
+                      handleExportSvg();
+                    }}
+                    className="h-6 px-2 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 text-neutral-700 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Export SVG</span>
+                  </button>
+                </div>
+
+                <div className="h-px bg-neutral-200" />
+                <div className="px-1.5 text-[9px] font-mono uppercase tracking-wider text-neutral-400">
+                  Sewing & Construction
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-autosync-btn"
+                    aria-pressed={sim.pattern2DAutoSync}
+                    onClick={() => sim.setPattern2DAutoSync(!sim.pattern2DAutoSync)}
+                    className="h-6 px-2 rounded-xs hover:bg-neutral-100 text-left flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Auto-Sync to 3D</span>
+                    <span className={`font-mono text-[9.5px] ${sim.pattern2DAutoSync ? 'text-emerald-700 font-semibold' : 'text-neutral-400'}`}>
+                      {sim.pattern2DAutoSync ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-arrange-btn"
+                    onClick={() => {
+                      setOpenMenuId(null);
+                      void sim.syncPattern2DTo3D(true);
+                    }}
+                    className="h-6 px-2 rounded-xs hover:bg-neutral-100 text-left flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles className="w-3 h-3 text-sky-600" />
+                    <span>Arrange Panels in 3D</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-auto-contact-btn"
+                    onClick={() => {
+                      setOpenMenuId(null);
+                      sim.updatePattern2DDocument(prev => autoApplyContactEdgeFinishes(prev), {
+                        immediateSync: true
+                      });
+                      flashNotice('Applied elastic contact grip to neck, wrist, waist & ankle edges.');
+                    }}
+                    className="h-6 px-2 rounded-xs hover:bg-neutral-100 text-left flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Layers className="w-3 h-3 text-teal-600" />
+                    <span>Auto-Bind Contact Edges</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-stay-tape-btn"
+                    onClick={() => {
+                      setOpenMenuId(null);
+                      sim.updatePattern2DDocument(prev => autoApplyStayTapeToStructuralSeams(prev), {
+                        immediateSync: true
+                      });
+                      flashNotice('Applied Stay Tape reinforcement to structural seams.');
+                    }}
+                    className="h-6 px-2 rounded-xs hover:bg-neutral-100 text-left flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Link2 className="w-3 h-3 text-amber-600" />
+                    <span>Apply Stay Tape to Seams</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-flip-all-normals-btn"
+                    onClick={() => {
+                      setOpenMenuId(null);
+                      sim.updatePattern2DDocument(prev => flipAllPattern2DNormals(prev), {
+                        immediateSync: true
+                      });
+                      flashNotice('Flipped 3D surface normals for all pattern pieces.');
+                    }}
+                    className="h-6 px-2 rounded-xs hover:bg-neutral-100 text-left flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FlipVertical2 className="w-3 h-3 text-neutral-600" />
+                    <span>Flip All Normals (F)</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-clear-seams-btn"
+                    disabled={doc.sewingLines.length === 0}
+                    onClick={() => {
+                      setOpenMenuId(null);
+                      sim.updatePattern2DDocument(prev => clearAllPattern2DSewingLines(prev), {
+                        immediateSync: true
+                      });
+                      if (selection.kind === 'sewing') sim.setPattern2DSelection({ kind: 'none' });
+                      flashNotice('Cleared all sewing lines.');
+                    }}
+                    className="h-6 px-2 rounded-xs hover:bg-rose-50 disabled:opacity-40 text-rose-700 text-left flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Clear All Seams</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-reset-btn"
+                    onClick={() => {
+                      setOpenMenuId(null);
+                      sim.resetPattern2DFromArchetype();
+                    }}
+                    className="h-6 px-2 rounded-xs hover:bg-neutral-100 text-left flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Reset Block to Archetype</span>
+                  </button>
+                </div>
+
+                <div className="h-px bg-neutral-200" />
+                <div className="px-1.5 text-[9px] font-mono uppercase tracking-wider text-neutral-400">
+                  Drafting Board
+                </div>
+                <div className="flex flex-wrap items-center gap-1 px-1 pb-0.5 text-[9.5px] font-mono">
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-toggle-rulers"
+                    aria-pressed={showRulers}
+                    onClick={() => setShowRulers(v => !v)}
+                    className={`h-5 px-1.5 rounded-xs border cursor-pointer ${showRulers ? 'bg-neutral-900 text-white border-neutral-900' : 'bg-white border-neutral-300'}`}
+                  >
+                    Rulers
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-toggle-units"
+                    onClick={() => setUnitSystem(u => (u === 'cm' ? 'in' : 'cm'))}
+                    className="h-5 px-1.5 rounded-xs border border-neutral-300 bg-white cursor-pointer"
+                  >
+                    {unitSystem.toUpperCase()}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sim3d-2d-toggle-grid"
+                    aria-pressed={showGrid}
+                    onClick={() => setShowGrid(v => !v)}
+                    className={`h-5 px-1.5 rounded-xs border cursor-pointer ${showGrid ? 'bg-neutral-900 text-white border-neutral-900' : 'bg-white border-neutral-300'}`}
+                  >
+                    Grid
+                  </button>
+                  <select
+                    aria-label="Drafting grid spacing"
+                    data-testid="sim3d-2d-grid-step"
+                    value={gridStepChoice}
+                    onChange={e =>
+                      setGridStepChoice(
+                        e.target.value === 'auto' ? 'auto' : (Number(e.target.value) as 1 | 5 | 10)
+                      )
+                    }
+                    className="h-5 px-1 rounded-xs border border-neutral-300 bg-white text-[9.5px]"
+                  >
+                    <option value="auto">Auto</option>
+                    <option value="1">1cm</option>
+                    <option value="5">5cm</option>
+                    <option value="10">10cm</option>
+                  </select>
+                  <select
+                    aria-label="Snap to grid increment"
+                    data-testid="sim3d-2d-snap-select"
+                    value={snapStepCm}
+                    onChange={e => setSnapStepCm(Number(e.target.value) as 0 | 0.5 | 1 | 2)}
+                    className="h-5 px-1 rounded-xs border border-neutral-300 bg-white text-[9.5px]"
+                  >
+                    <option value="0">Snap Off</option>
+                    <option value="0.5">0.5cm</option>
+                    <option value="1">1cm</option>
+                    <option value="2">2cm</option>
+                  </select>
+                </div>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
             data-testid="sim3d-2d-sync-btn"
             onClick={() => void sim.syncPattern2DTo3D(false)}
             title="Compile 2D Patterns & Sewing Lines into 3D Mesh Now"
-            className="h-6 px-2 rounded-xs bg-neutral-900 hover:bg-neutral-800 text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+            className="h-6 px-2 rounded-xs bg-neutral-900 hover:bg-neutral-800 text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
             <RefreshCw className="w-3 h-3" />
-            <span>Sync 3D</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="sim3d-2d-arrange-btn"
-            onClick={() => void sim.syncPattern2DTo3D(true)}
-            title="Arrange 2D Panels around 3D Avatar with Live Sewing Threads"
-            className="h-6 px-1.5 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 text-neutral-800 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
-          >
-            <span>Arrange</span>
+            <span>Sync</span>
           </button>
 
           <button
@@ -1587,7 +2169,7 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
             data-testid="sim3d-2d-sew-drape-btn"
             onClick={handleSewAndDrape}
             title="Arrange & Live Sew Panels onto 3D Avatar"
-            className="h-6 px-2 rounded-xs bg-[#C2593F] hover:bg-[#AA4A33] text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+            className="h-6 px-2 rounded-xs bg-[#C2593F] hover:bg-[#AA4A33] text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
             <Sparkles className="w-3 h-3" />
             <span>Sew</span>
@@ -1595,12 +2177,12 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
 
           <button
             type="button"
-            data-testid="sim3d-2d-reset-btn"
-            onClick={sim.resetPattern2DFromArchetype}
-            title="Reset 2D Patterns to Tailored Block"
+            data-testid="sim3d-2d-fit-btn"
+            onClick={handleFitView}
+            title="Fit All 2D Patterns to View"
             className="h-6 w-6 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 text-neutral-600 flex items-center justify-center cursor-pointer"
           >
-            <RotateCcw className="w-3 h-3" />
+            <Maximize2 className="w-3 h-3" />
           </button>
 
           <button
@@ -1615,217 +2197,98 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
         </div>
       </div>
 
-      {/* CLO3D 2D Tool Strip: Select (Face / Edge / Vertex), Create (Poly / Rect / +Pt), Sew (Seg / Free / Edit) */}
+      {/* Row 2: Clean Categorized CAD Tool Bar with Dropdown Sub-Menus (Zero Clipping) */}
       <div
         data-testid="sim3d-2d-toolbar"
-        className="px-2 py-1.5 bg-[#EFECE5] border-b border-neutral-300 flex flex-wrap items-center gap-1.5 shrink-0"
+        className="px-1.5 py-1 bg-[#EFECE5] border-b border-neutral-300 flex flex-wrap items-center gap-1 shrink-0 relative z-30"
       >
-        {TOOL_GROUPS.map((grp, gIdx) => (
-          <React.Fragment key={grp.group}>
-            {gIdx > 0 && <div className="h-4 w-px bg-neutral-300" aria-hidden="true" />}
-            <div className="flex items-center gap-0.5" role="group" aria-label={grp.group}>
-              {grp.items.map(({ id, label, keyHint, title, Icon }) => {
-                const active = tool === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    data-testid={`sim3d-2d-tool-${id}`}
-                    aria-pressed={active}
-                    title={title}
-                    onClick={() => sim.setPattern2DTool(id)}
-                    className={`h-6 px-1.5 rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                      active
-                        ? 'bg-[#C2593F] text-white shadow-xs'
-                        : 'bg-white border border-neutral-300 text-neutral-700 hover:bg-neutral-100 hover:text-neutral-950'
-                    }`}
-                  >
-                    <Icon className="w-3 h-3 shrink-0" />
-                    <span>{label}</span>
-                    <span
-                      className={`text-[8.5px] font-mono ${active ? 'text-white/80' : 'text-neutral-400'}`}
-                    >
-                      {keyHint}
-                    </span>
-                  </button>
-                );
-              })}
+        {TOOL_GROUPS.map(grp => {
+          const activeItem = grp.items.find(item => item.id === tool);
+          const displayItem = activeItem ?? grp.items[0];
+          const isSingle = grp.items.length === 1;
+          const isOpen = openMenuId === `grp-${grp.id}`;
+          const DisplayIcon = displayItem.Icon;
+          const alignRight = grp.id === 'lines' || grp.id === 'finish';
+
+          return (
+            <div key={grp.id} className="relative">
+              <button
+                type="button"
+                data-testid={
+                  isSingle ? `sim3d-2d-tool-${displayItem.id}` : `sim3d-2d-group-${grp.id}`
+                }
+                aria-pressed={Boolean(activeItem)}
+                aria-expanded={isSingle ? undefined : isOpen}
+                title={displayItem.title}
+                onClick={() => {
+                  if (isSingle) {
+                    sim.setPattern2DTool(displayItem.id);
+                    setOpenMenuId(null);
+                  } else {
+                    setOpenMenuId(prev => (prev === `grp-${grp.id}` ? null : `grp-${grp.id}`));
+                  }
+                }}
+                className={`h-6.5 px-1.5 rounded-xs border text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                  activeItem
+                    ? 'bg-[#C2593F] text-white border-[#C2593F] shadow-2xs'
+                    : 'bg-white border-neutral-300 text-neutral-700 hover:bg-neutral-100 hover:text-neutral-950'
+                }`}
+              >
+                <DisplayIcon className="w-3 h-3 shrink-0" />
+                <span>{activeItem ? activeItem.label : grp.group}</span>
+                {!isSingle && <ChevronDown className="w-2.5 h-2.5 opacity-70" />}
+              </button>
+
+              {!isSingle && isOpen && (
+                <div
+                  data-testid={`sim3d-2d-group-menu-${grp.id}`}
+                  className={`absolute ${alignRight ? 'right-0' : 'left-0'} top-7.5 min-w-[148px] bg-white border border-neutral-300 rounded-sm shadow-lg p-1 z-40 flex flex-col gap-0.5`}
+                >
+                  {grp.items.map(({ id, label, keyHint, title, Icon }) => {
+                    const active = tool === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        data-testid={`sim3d-2d-tool-${id}`}
+                        aria-pressed={active}
+                        title={title}
+                        onClick={() => {
+                          sim.setPattern2DTool(id);
+                          setOpenMenuId(null);
+                        }}
+                        className={`h-6.5 px-2 rounded-xs text-[10.5px] font-medium flex items-center justify-between gap-2 cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-[#C2593F] text-white'
+                            : 'text-neutral-800 hover:bg-neutral-100'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span>{label}</span>
+                        </span>
+                        <span className={`text-[9px] font-mono ${active ? 'text-white/80' : 'text-neutral-400'}`}>
+                          {keyHint}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          </React.Fragment>
-        ))}
+          );
+        })}
 
-        <div className="ml-auto flex items-center gap-1">
-          <button
-            type="button"
-            data-testid="sim3d-2d-auto-contact-btn"
-            onClick={() => {
-              sim.updatePattern2DDocument(prev => autoApplyContactEdgeFinishes(prev), {
-                immediateSync: true
-              });
-              flashNotice('Applied elastic folding & contact grip to open neck, wrist, waist/hip, ankle & hem edges.');
-            }}
-            title="Auto-Apply Elastic Folding & Contact Grip on Open Neck, Wrist, Waist/Hip, Ankle & Hem Edges"
-            className="h-6 px-1.5 rounded-xs bg-teal-50 border border-teal-300 hover:bg-teal-100 text-teal-900 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
-          >
-            <Layers className="w-3 h-3 shrink-0" />
-            <span>Auto-Bind</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="sim3d-2d-stay-tape-btn"
-            onClick={() => {
-              sim.updatePattern2DDocument(prev => autoApplyStayTapeToStructuralSeams(prev), {
-                immediateSync: true
-              });
-              flashNotice('Applied CLO3D Stay Tape reinforcement to structural shoulder, waist & zipper seams.');
-            }}
-            title="Apply CLO3D Non-Stretch Stay Tape to Structural Seams (Shoulders, Waistband, Zipper)"
-            className="h-6 px-1.5 rounded-xs bg-amber-50 border border-amber-300 hover:bg-amber-100 text-amber-900 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
-          >
-            <Link2 className="w-3 h-3 shrink-0" />
-            <span>Stay Tape</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="sim3d-2d-flip-all-normals-btn"
-            onClick={() => {
-              sim.updatePattern2DDocument(prev => flipAllPattern2DNormals(prev), {
-                immediateSync: true
-              });
-              flashNotice('Flipped 3D surface normals for all pattern pieces.');
-            }}
-            title="Flip 3D Surface Normals of All Pattern Pieces (F)"
-            className="h-6 px-1.5 rounded-xs bg-white border border-neutral-300 hover:bg-neutral-100 text-neutral-700 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
-          >
-            <FlipVertical2 className="w-3 h-3 shrink-0" />
-            <span>Flip Normals</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="sim3d-2d-clear-seams-btn"
-            disabled={doc.sewingLines.length === 0}
-            onClick={() => {
-              sim.updatePattern2DDocument(prev => clearAllPattern2DSewingLines(prev), {
-                immediateSync: true
-              });
-              if (selection.kind === 'sewing') {
-                sim.setPattern2DSelection({ kind: 'none' });
-              }
-              flashNotice('Removed all sewing lines — unsewn panels drop freely under gravity.');
-            }}
-            title="Remove All Sewing Lines (Unsewn Cloth Falls Freely)"
-            className="h-6 px-1.5 rounded-xs bg-white border border-rose-200 hover:bg-rose-50 disabled:opacity-40 disabled:cursor-not-allowed text-rose-700 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
-          >
-            <Trash2 className="w-3 h-3 shrink-0" />
-            <span>Clear Seams</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="sim3d-2d-fit-btn"
-            onClick={handleFitView}
-            title="Fit All 2D Patterns to View"
-            className="h-6 w-6 rounded-xs bg-white border border-neutral-300 hover:bg-neutral-100 text-neutral-600 flex items-center justify-center cursor-pointer"
-          >
-            <Maximize2 className="w-3 h-3" />
-          </button>
-        </div>
-      </div>
-
-      {/* Drafting Precision Controls: Rulers, Units (cm/in), Grid Step, Snap-to-Grid & Guides */}
-      <div
-        data-testid="sim3d-2d-drafting-bar"
-        className="px-2 py-1 bg-[#F5F2EB] border-b border-neutral-300 flex flex-wrap items-center justify-between gap-1.5 text-[9.5px] font-mono shrink-0"
-      >
-        <div className="flex flex-wrap items-center gap-1">
-          <button
-            type="button"
-            data-testid="sim3d-2d-toggle-rulers"
-            aria-pressed={showRulers}
-            onClick={() => setShowRulers(v => !v)}
-            title="Toggle Calibrated Rulers (Click ruler to drop Guide Lines)"
-            className={`h-5 px-1.5 rounded-xs border inline-flex items-center gap-1 cursor-pointer ${
-              showRulers
-                ? 'bg-neutral-900 text-white border-neutral-900'
-                : 'bg-white border-neutral-300 text-neutral-700'
-            }`}
-          >
-            <Ruler className="w-2.5 h-2.5" />
-            <span>Rulers</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="sim3d-2d-toggle-units"
-            onClick={() => setUnitSystem(u => (u === 'cm' ? 'in' : 'cm'))}
-            title="Switch Measurement Units between Centimeters and Inches"
-            className="h-5 px-1.5 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 text-neutral-800 cursor-pointer"
-          >
-            {unitSystem.toUpperCase()}
-          </button>
-
-          <button
-            type="button"
-            data-testid="sim3d-2d-toggle-grid"
-            aria-pressed={showGrid}
-            onClick={() => setShowGrid(v => !v)}
-            title="Toggle 2D Metric Drafting Grid"
-            className={`h-5 px-1.5 rounded-xs border inline-flex items-center gap-1 cursor-pointer ${
-              showGrid
-                ? 'bg-neutral-900 text-white border-neutral-900'
-                : 'bg-white border-neutral-300 text-neutral-700'
-            }`}
-          >
-            <Grid3X3 className="w-2.5 h-2.5" />
-            <span>Grid</span>
-          </button>
-
-          <select
-            aria-label="Drafting grid spacing"
-            data-testid="sim3d-2d-grid-step"
-            value={gridStepChoice}
-            onChange={e =>
-              setGridStepChoice(
-                e.target.value === 'auto' ? 'auto' : (Number(e.target.value) as 1 | 5 | 10)
-              )
-            }
-            className="h-5 px-1 rounded-xs border border-neutral-300 bg-white text-[9.5px] text-neutral-800"
-          >
-            <option value="auto">Auto</option>
-            <option value="1">1 cm</option>
-            <option value="5">5 cm</option>
-            <option value="10">10 cm</option>
-          </select>
-
-          <label className="inline-flex items-center gap-1 ml-1 text-neutral-600">
-            <Magnet className="w-2.5 h-2.5" />
-            <select
-              aria-label="Snap to grid increment"
-              data-testid="sim3d-2d-snap-select"
-              value={snapStepCm}
-              onChange={e => setSnapStepCm(Number(e.target.value) as 0 | 0.5 | 1 | 2)}
-              className="h-5 px-1 rounded-xs border border-neutral-300 bg-white text-[9.5px] text-neutral-800"
-            >
-              <option value="0">Snap: OFF</option>
-              <option value="0.5">Snap 0.5cm</option>
-              <option value="1">Snap 1cm</option>
-              <option value="2">Snap 2cm</option>
-            </select>
-          </label>
-        </div>
-
-        <div className="flex items-center gap-1">
+        {/* Quick Drafting Status & Clear Guides/Measurements */}
+        <div className="ml-auto flex items-center gap-1 text-[9.5px] font-mono text-neutral-500">
           {guides.length > 0 && (
             <button
               type="button"
               data-testid="sim3d-2d-clear-guides"
               onClick={() => setGuides([])}
-              className="h-5 px-1.5 rounded-xs border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 cursor-pointer"
+              className="h-5 px-1.5 rounded-xs border border-sky-300 bg-sky-50 text-sky-900 cursor-pointer whitespace-nowrap"
             >
-              Clear {guides.length} Guide{guides.length === 1 ? '' : 's'}
+              ×{guides.length}G
             </button>
           )}
           {measurements.length > 0 && (
@@ -1833,18 +2296,322 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
               type="button"
               data-testid="sim3d-2d-clear-measures"
               onClick={() => setMeasurements([])}
-              className="h-5 px-1.5 rounded-xs border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 cursor-pointer"
+              className="h-5 px-1.5 rounded-xs border border-amber-300 bg-amber-50 text-amber-900 cursor-pointer whitespace-nowrap"
             >
-              Clear {measurements.length} Tape
+              ×{measurements.length}T
             </button>
           )}
-          {(doc.features?.length ?? 0) > 0 && (
-            <span className="px-1.5 py-0.5 rounded-xs bg-amber-100/80 text-amber-950">
-              {doc.features?.length} trim{(doc.features?.length ?? 0) === 1 ? '' : 's'}
+          <span className="hidden xl:inline">
+            <Grid3X3 className="w-3 h-3 inline mr-0.5 opacity-60" />
+            {gridLines.step}cm
+          </span>
+          {snapStepCm > 0 && (
+            <span className="text-[#C2593F]">
+              <Magnet className="w-2.5 h-2.5 inline" />
+              {snapStepCm}
             </span>
           )}
         </div>
       </div>
+
+      {/* Contextual Active Tool Options Bar (Transform / Forms / Boolean / Fold / Stitch / Trims) */}
+      {(tool === 'transform-move' ||
+        tool === 'transform-scale' ||
+        tool === 'transform-rotate') && (
+        <div
+          data-testid="sim3d-2d-transform-bar"
+          className="px-2.5 py-1 bg-[#F5F2EB] border-b border-neutral-300 flex flex-wrap items-center gap-1.5 text-[10px] font-mono shrink-0"
+        >
+          <span className="font-semibold text-neutral-700">
+            {selectedPiece ? `${selectedPiece.code}:` : 'Select a piece'}
+          </span>
+          {tool === 'transform-move' && selectedPiece && (
+            <>
+              {(
+                [
+                  ['← X', -5, 0],
+                  ['X →', 5, 0],
+                  ['↑ Y', 0, -5],
+                  ['Y ↓', 0, 5]
+                ] as const
+              ).map(([lbl, dx, dy]) => (
+                <button
+                  key={lbl}
+                  type="button"
+                  onClick={() => sim.transformPiece2D(selectedPiece.id, { dxCm: dx, dyCm: dy })}
+                  className="h-5.5 px-1.5 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 cursor-pointer"
+                >
+                  {lbl} 5cm
+                </button>
+              ))}
+              <span className="text-neutral-500 ml-1">or drag piece</span>
+            </>
+          )}
+          {tool === 'transform-scale' && selectedPiece && (
+            <>
+              {(
+                [
+                  ['-10%', 0.9, 0.9],
+                  ['+10%', 1.1, 1.1],
+                  ['W +10%', 1.1, 1],
+                  ['H +10%', 1, 1.1]
+                ] as const
+              ).map(([lbl, sx, sy]) => (
+                <button
+                  key={lbl}
+                  type="button"
+                  data-testid={`sim3d-2d-scale-${lbl.replace(/[^a-z0-9]/gi, '').toLowerCase()}`}
+                  onClick={() => sim.transformPiece2D(selectedPiece.id, { scaleX: sx, scaleY: sy })}
+                  className="h-5.5 px-1.5 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 cursor-pointer"
+                >
+                  {lbl}
+                </button>
+              ))}
+              <span className="text-neutral-500 ml-1">or drag corner handle</span>
+            </>
+          )}
+          {tool === 'transform-rotate' && selectedPiece && (
+            <>
+              {([-45, -15, 15, 45, 90] as const).map(deg => (
+                <button
+                  key={deg}
+                  type="button"
+                  data-testid={`sim3d-2d-rot-${deg}`}
+                  onClick={() => sim.transformPiece2D(selectedPiece.id, { rotateDeg: deg })}
+                  className="h-5.5 px-1.5 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 cursor-pointer"
+                >
+                  {deg > 0 ? `+${deg}°` : `${deg}°`}
+                </button>
+              ))}
+              <span className="text-neutral-500 ml-1">or drag top knob</span>
+            </>
+          )}
+        </div>
+      )}
+
+      {tool === 'create-form' && (
+        <div
+          data-testid="sim3d-2d-forms-bar"
+          className="px-2 py-1 bg-[#F5F2EB] border-b border-neutral-300 flex flex-wrap items-center gap-1 shrink-0"
+        >
+          {PATTERN_2D_FORM_LIST.map(form => {
+            const active = sim.activeFormPreset === form.id;
+            return (
+              <button
+                key={form.id}
+                type="button"
+                data-testid={`sim3d-2d-form-${form.id}`}
+                aria-pressed={active}
+                onClick={() => sim.setActiveFormPreset(form.id)}
+                className={`h-5.5 px-1.5 rounded-xs border text-[9.5px] font-mono cursor-pointer ${
+                  active
+                    ? 'bg-neutral-900 text-white border-neutral-900'
+                    : 'bg-white border-neutral-300 text-neutral-700 hover:bg-neutral-100'
+                }`}
+              >
+                {form.label}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            data-testid="sim3d-2d-form-add-btn"
+            onClick={() => {
+              const id = sim.createFormPiece(sim.activeFormPreset);
+              sim.setPattern2DSelection({ kind: 'face', pieceId: id });
+              flashNotice(`Added ${sim.activeFormPreset} form & synced to 3D.`);
+            }}
+            className="h-5.5 px-2 rounded-xs bg-[#C2593F] hover:bg-[#AA4A33] text-white text-[9.5px] font-semibold cursor-pointer ml-auto"
+          >
+            + Place Form
+          </button>
+        </div>
+      )}
+
+      {tool === 'boolean-ops' && (
+        <div
+          data-testid="sim3d-2d-boolean-bar"
+          className="px-2 py-1 bg-[#F5F2EB] border-b border-neutral-300 flex flex-wrap items-center gap-1.5 text-[10px] font-mono shrink-0"
+        >
+          <select
+            data-testid="sim3d-2d-bool-a"
+            aria-label="Boolean Piece A"
+            value={effectiveBoolPieceA?.id ?? ''}
+            onChange={e => setBooleanPieceAId(e.target.value)}
+            className="h-5.5 px-1 rounded-xs border border-neutral-300 bg-white text-[9.5px]"
+          >
+            {doc.pieces.map(p => (
+              <option key={p.id} value={p.id}>
+                A: {p.code} ({p.name})
+              </option>
+            ))}
+          </select>
+          <select
+            data-testid="sim3d-2d-bool-b"
+            aria-label="Boolean Piece B"
+            value={effectiveBoolPieceB?.id ?? ''}
+            onChange={e => setBooleanPieceBId(e.target.value)}
+            className="h-5.5 px-1 rounded-xs border border-neutral-300 bg-white text-[9.5px]"
+          >
+            {doc.pieces
+              .filter(p => p.id !== effectiveBoolPieceA?.id)
+              .map(p => (
+                <option key={p.id} value={p.id}>
+                  B: {p.code} ({p.name})
+                </option>
+              ))}
+          </select>
+          {(
+            [
+              ['union', 'Union A∪B'],
+              ['subtract', 'Subtract A−B'],
+              ['intersect', 'Intersect A∩B']
+            ] as ReadonlyArray<readonly [BooleanOperationKind, string]>
+          ).map(([opId, label]) => (
+            <button
+              key={opId}
+              type="button"
+              data-testid={`sim3d-2d-bool-run-${opId}`}
+              disabled={!effectiveBoolPieceA || !effectiveBoolPieceB}
+              onClick={() => {
+                if (effectiveBoolPieceA && effectiveBoolPieceB) {
+                  const res = sim.runBooleanOperation(
+                    effectiveBoolPieceA.id,
+                    effectiveBoolPieceB.id,
+                    opId
+                  );
+                  if (res.ok && res.resultPieceId) {
+                    sim.setPattern2DSelection({ kind: 'face', pieceId: res.resultPieceId });
+                  } else if (!res.ok) {
+                    flashNotice(res.reason ?? 'Overlap pieces on the 2D board before running Boolean.');
+                  }
+                }
+              }}
+              className="h-5.5 px-2 rounded-xs bg-[#C2593F] hover:bg-[#AA4A33] disabled:opacity-40 text-white text-[9.5px] font-semibold cursor-pointer"
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {tool === 'internal-fold' && (
+        <div
+          data-testid="sim3d-2d-fold-bar"
+          className="px-2 py-1 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center gap-1.5 text-[9.5px] font-mono shrink-0"
+        >
+          <span className="font-semibold text-amber-900">Fold:</span>
+          <label className="inline-flex items-center gap-1">
+            <span>Angle</span>
+            <input
+              type="range"
+              min={0}
+              max={180}
+              step={5}
+              value={sim.activeInternalFoldAngle}
+              onChange={e => sim.setActiveInternalFoldAngle(Number(e.target.value))}
+              className="w-14 h-1 accent-amber-600 cursor-pointer"
+            />
+            <span className="tabular-nums w-7">{sim.activeInternalFoldAngle}°</span>
+          </label>
+          <label className="inline-flex items-center gap-1">
+            <span>Stiff</span>
+            <input
+              type="range"
+              min={10}
+              max={100}
+              step={5}
+              value={sim.activeInternalFoldStrength}
+              onChange={e => sim.setActiveInternalFoldStrength(Number(e.target.value))}
+              className="w-12 h-1 accent-amber-600 cursor-pointer"
+            />
+            <span className="tabular-nums w-8">{Math.round(sim.activeInternalFoldStrength)}%</span>
+          </label>
+          <button
+            type="button"
+            data-testid="sim3d-2d-fold-quick-add"
+            disabled={!selectedPiece && doc.pieces.length === 0}
+            onClick={() => {
+              const target = selectedPiece ?? doc.pieces[0];
+              if (!target) return;
+              const b = getPieceLocalBoundsCm(target);
+              const cx = (b.minX + b.maxX) * 0.5;
+              const lineId = sim.addInternalLine({
+                pieceId: target.id,
+                kind: 'fold',
+                x1: cx,
+                y1: b.minY + b.height * 0.1,
+                x2: cx,
+                y2: b.maxY - b.height * 0.1,
+                foldAngleDeg: sim.activeInternalFoldAngle,
+                foldStrength: sim.activeInternalFoldStrength,
+                colorHex: '#F59E0B'
+              });
+              sim.setPattern2DSelection({ kind: 'internal-line', lineId });
+            }}
+            className="h-5.5 px-2 rounded-xs bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer ml-auto whitespace-nowrap"
+          >
+            + Center Fold
+          </button>
+        </div>
+      )}
+
+      {tool === 'internal-stitch' && (
+        <div
+          data-testid="sim3d-2d-stitch-bar"
+          className="px-2 py-1 bg-[#F5F2EB] border-b border-neutral-300 flex flex-wrap items-center gap-1 text-[9.5px] font-mono shrink-0"
+        >
+          <span className="font-semibold text-neutral-700 mr-0.5">Stitch:</span>
+          {STITCH_STYLES_2D.map(st => (
+            <button
+              key={st.id}
+              type="button"
+              data-testid={`sim3d-2d-stitch-style-${st.id}`}
+              aria-pressed={sim.activeStitchStyle === st.id}
+              onClick={() => sim.setActiveStitchStyle(st.id)}
+              className={`h-5.5 px-1.5 rounded-xs border cursor-pointer ${
+                sim.activeStitchStyle === st.id
+                  ? 'bg-neutral-900 text-white border-neutral-900'
+                  : 'bg-white border-neutral-300 text-neutral-700'
+              }`}
+            >
+              {st.label}
+            </button>
+          ))}
+          <input
+            type="color"
+            aria-label="Stitch line color"
+            value={sim.activeStitchColorHex}
+            onChange={e => sim.setActiveStitchColorHex(e.target.value)}
+            className="h-5.5 w-6 rounded-xs border border-neutral-300 cursor-pointer"
+          />
+          <button
+            type="button"
+            data-testid="sim3d-2d-stitch-quick-add"
+            disabled={!selectedPiece && doc.pieces.length === 0}
+            onClick={() => {
+              const target = selectedPiece ?? doc.pieces[0];
+              if (!target) return;
+              const b = getPieceLocalBoundsCm(target);
+              const cy = (b.minY + b.maxY) * 0.5;
+              const lineId = sim.addInternalLine({
+                pieceId: target.id,
+                kind: 'stitch',
+                x1: b.minX + b.width * 0.1,
+                y1: cy,
+                x2: b.maxX - b.width * 0.1,
+                y2: cy,
+                stitchStyle: sim.activeStitchStyle,
+                colorHex: sim.activeStitchColorHex
+              });
+              sim.setPattern2DSelection({ kind: 'internal-line', lineId });
+            }}
+            className="h-5.5 px-2 rounded-xs bg-[#C2593F] hover:bg-[#AA4A33] text-white font-semibold cursor-pointer ml-auto"
+          >
+            + Stitch Line
+          </button>
+        </div>
+      )}
 
       {/* Garment Feature Sub-Toolbar when Garment Feature Tool (H) is active */}
       {tool === 'garment-feature' && (
@@ -2622,6 +3389,7 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
               (selection.kind !== 'none' &&
                 selection.kind !== 'sewing' &&
                 selection.kind !== 'feature' &&
+                selection.kind !== 'internal-line' &&
                 selection.pieceId === piece.id);
             if (!showVerts) return null;
             return (
@@ -2977,6 +3745,157 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
               </g>
             );
           })}
+          {/* Internal Fold & Stitch Lines Overlay (Synced to 3D Crease Physics & Topstitch Lines) */}
+          {(doc.internalLines ?? []).map(line => {
+            const piece = doc.pieces.find(p => p.id === line.pieceId);
+            if (!piece) return null;
+            const ax = piece.boardX + line.x1;
+            const ay = piece.boardY + line.y1;
+            const bx = piece.boardX + line.x2;
+            const by = piece.boardY + line.y2;
+            const isSel = selection.kind === 'internal-line' && selection.lineId === line.id;
+            const dx = bx - ax;
+            const dy = by - ay;
+            const len = Math.max(0.5, Math.hypot(dx, dy));
+            const nx = -dy / len;
+            const ny = dx / len;
+            const color = line.colorHex || (line.kind === 'fold' ? '#F59E0B' : '#C2593F');
+            return (
+              <g
+                key={line.id}
+                data-internal-line-id={line.id}
+                data-internal-line-kind={line.kind}
+                onClick={ev => {
+                  ev.stopPropagation();
+                  sim.setPattern2DSelection({ kind: 'internal-line', lineId: line.id });
+                }}
+                className="cursor-pointer"
+              >
+                <line
+                  x1={ax}
+                  y1={ay}
+                  x2={bx}
+                  y2={by}
+                  stroke={isSel ? '#0284C7' : color}
+                  strokeWidth={strokeUnit * (isSel ? 2.6 : 1.7)}
+                  strokeDasharray={
+                    line.kind === 'fold'
+                      ? `${(strokeUnit * 3.8).toFixed(2)} ${(strokeUnit * 2.2).toFixed(2)}`
+                      : line.stitchStyle === 'baste'
+                        ? `${(strokeUnit * 4.5).toFixed(2)} ${(strokeUnit * 3.0).toFixed(2)}`
+                        : `${(strokeUnit * 2.0).toFixed(2)} ${(strokeUnit * 1.4).toFixed(2)}`
+                  }
+                />
+                {line.kind === 'stitch' && line.stitchStyle === 'double-needle' && (
+                  <line
+                    x1={ax + nx * strokeUnit * 2.4}
+                    y1={ay + ny * strokeUnit * 2.4}
+                    x2={bx + nx * strokeUnit * 2.4}
+                    y2={by + ny * strokeUnit * 2.4}
+                    stroke={isSel ? '#0284C7' : color}
+                    strokeWidth={strokeUnit * 1.3}
+                    strokeDasharray={`${(strokeUnit * 2.0).toFixed(2)} ${(strokeUnit * 1.4).toFixed(2)}`}
+                  />
+                )}
+                {line.kind === 'fold' && (
+                  <text
+                    x={(ax + bx) * 0.5}
+                    y={(ay + by) * 0.5 - strokeUnit * 3.2}
+                    textAnchor="middle"
+                    fontSize={Math.max(2.1, strokeUnit * 5.8)}
+                    fontFamily="ui-monospace, monospace"
+                    fontWeight="700"
+                    fill="#B45309"
+                    pointerEvents="none"
+                  >
+                    Fold {line.foldAngleDeg ?? 90}°
+                  </text>
+                )}
+              </g>
+            );
+          })}
+
+          {/* In-Progress Internal Fold / Stitch Line Draft */}
+          {internalLineDraft && (() => {
+            const p = doc.pieces.find(pc => pc.id === internalLineDraft.pieceId);
+            if (!p) return null;
+            return (
+              <line
+                x1={p.boardX + internalLineDraft.x1}
+                y1={p.boardY + internalLineDraft.y1}
+                x2={cursorBoard.x}
+                y2={cursorBoard.y}
+                stroke={tool === 'internal-fold' ? '#F59E0B' : sim.activeStitchColorHex}
+                strokeWidth={strokeUnit * 2}
+                strokeDasharray={`${(strokeUnit * 3).toFixed(2)} ${(strokeUnit * 2).toFixed(2)}`}
+                pointerEvents="none"
+              />
+            );
+          })()}
+
+          {/* Interactive 2D Transform Bounding Box & Scale / Rotate Handles */}
+          {(tool === 'transform-move' ||
+            tool === 'transform-scale' ||
+            tool === 'transform-rotate') &&
+            selectedPiece && (() => {
+              const b = getPieceLocalBoundsCm(selectedPiece);
+              const bx0 = selectedPiece.boardX + b.minX;
+              const by0 = selectedPiece.boardY + b.minY;
+              const bx1 = selectedPiece.boardX + b.maxX;
+              const by1 = selectedPiece.boardY + b.maxY;
+              const cx = (bx0 + bx1) * 0.5;
+              const rotY = by0 - Math.max(4, b.height * 0.14);
+              const hs = strokeUnit * 3.2;
+              return (
+                <g pointerEvents="none" data-testid="sim3d-2d-transform-gizmo">
+                  <rect
+                    x={bx0}
+                    y={by0}
+                    width={b.width}
+                    height={b.height}
+                    fill="none"
+                    stroke="#0284C7"
+                    strokeWidth={strokeUnit * 1.3}
+                    strokeDasharray={`${(strokeUnit * 3).toFixed(2)} ${(strokeUnit * 2).toFixed(2)}`}
+                  />
+                  {/* Rotation Stem & Top Knob */}
+                  <line
+                    x1={cx}
+                    y1={by0}
+                    x2={cx}
+                    y2={rotY}
+                    stroke="#0284C7"
+                    strokeWidth={strokeUnit * 1.2}
+                  />
+                  <circle
+                    cx={cx}
+                    cy={rotY}
+                    r={hs * 1.15}
+                    fill={tool === 'transform-rotate' ? '#C2593F' : '#FFFFFF'}
+                    stroke="#0284C7"
+                    strokeWidth={strokeUnit * 1.1}
+                  />
+                  {/* 4 Corner Scale Handles */}
+                  {[
+                    [bx0, by0],
+                    [bx1, by0],
+                    [bx1, by1],
+                    [bx0, by1]
+                  ].map(([hx, hy], i) => (
+                    <rect
+                      key={`th-${i}`}
+                      x={hx - hs}
+                      y={hy - hs}
+                      width={hs * 2}
+                      height={hs * 2}
+                      fill={tool === 'transform-scale' ? '#C2593F' : '#FFFFFF'}
+                      stroke="#0284C7"
+                      strokeWidth={strokeUnit * 1.1}
+                    />
+                  ))}
+                </g>
+              );
+            })()}
         </svg>
 
         {/* Bottom-Left Metric Board Coordinate Readout */}
@@ -3860,6 +4779,98 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                   />
                 </label>
               </div>
+            </div>
+          );
+        })()}
+
+        {selection.kind === 'internal-line' && selectedInternalLine && (() => {
+          const host = doc.pieces.find(p => p.id === selectedInternalLine.pieceId);
+          return (
+            <div data-testid="sim3d-2d-internal-line-inspector" className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="px-1.5 py-0.5 rounded-xs bg-amber-600 text-white font-mono text-[9.5px] font-semibold uppercase">
+                  {selectedInternalLine.kind} · {host?.code ?? 'PC'}
+                </span>
+                {selectedInternalLine.kind === 'fold' ? (
+                  <>
+                    <label className="inline-flex items-center gap-1 font-mono text-[10px]">
+                      <span>Angle</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={180}
+                        step={5}
+                        value={selectedInternalLine.foldAngleDeg ?? 90}
+                        onChange={e =>
+                          sim.updateInternalLine(selectedInternalLine.id, {
+                            foldAngleDeg: Number(e.target.value)
+                          })
+                        }
+                        className="w-16 h-1 accent-amber-600 cursor-pointer"
+                      />
+                      <span>{selectedInternalLine.foldAngleDeg ?? 90}°</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1 font-mono text-[10px]">
+                      <span>Stiff</span>
+                      <input
+                        type="range"
+                        min={10}
+                        max={100}
+                        step={5}
+                        value={selectedInternalLine.foldStrength ?? 78}
+                        onChange={e =>
+                          sim.updateInternalLine(selectedInternalLine.id, {
+                            foldStrength: Number(e.target.value)
+                          })
+                        }
+                        className="w-14 h-1 accent-amber-600 cursor-pointer"
+                      />
+                      <span>{Math.round(selectedInternalLine.foldStrength ?? 78)}%</span>
+                    </label>
+                  </>
+                ) : (
+                  <>
+                    <select
+                      aria-label="Internal stitch style"
+                      value={selectedInternalLine.stitchStyle ?? 'single'}
+                      onChange={e =>
+                        sim.updateInternalLine(selectedInternalLine.id, {
+                          stitchStyle: e.target.value as Pattern2DStitchStyle
+                        })
+                      }
+                      className="h-6 px-1.5 rounded-xs border border-neutral-300 bg-neutral-50 text-[10px]"
+                    >
+                      {STITCH_STYLES_2D.map(s => (
+                        <option key={s.id} value={s.id}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="color"
+                      aria-label="Internal stitch color"
+                      value={selectedInternalLine.colorHex ?? '#C2593F'}
+                      onChange={e =>
+                        sim.updateInternalLine(selectedInternalLine.id, { colorHex: e.target.value })
+                      }
+                      className="h-6 w-7 rounded-xs border border-neutral-300 cursor-pointer"
+                    />
+                  </>
+                )}
+              </div>
+
+              <button
+                type="button"
+                data-testid="sim3d-2d-internal-line-delete"
+                onClick={() => {
+                  sim.deleteInternalLine(selectedInternalLine.id);
+                  sim.setPattern2DSelection({ kind: 'none' });
+                }}
+                className="h-6 px-2 rounded-xs border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Delete Line</span>
+              </button>
             </div>
           );
         })()}

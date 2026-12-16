@@ -8,6 +8,8 @@ import { AlertTriangle, Ruler, Scissors } from 'lucide-react';
 import { useProjectWorkspace } from '../../state/ProjectWorkspaceContext';
 import { useViewportInteraction } from '../../state/ViewportInteractionContext';
 import type { SimulationStudioTool } from './ports/simulation-ports';
+import { getPieceLocalBoundsCm } from './runtime/pattern-2d-cad-engine';
+import { DEFAULT_TRANSFORM_3D } from './runtime/pattern-2d-booleans';
 import { ThreeRendererAdapter } from './runtime/ThreeRendererAdapter';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
 import { SimulationSceneTree } from './SimulationSceneTree';
@@ -141,6 +143,23 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
 
     const cinchDraggingRef = useRef(false);
 
+    const transformDragRef = useRef<{
+      readonly mode: 'move-3d' | 'scale-3d' | 'rotate-3d';
+      readonly pieceId: string;
+      readonly startClientX: number;
+      readonly startClientY: number;
+      readonly baseOffsetX: number;
+      readonly baseOffsetY: number;
+      readonly baseOffsetZ: number;
+      readonly baseScaleX: number;
+      readonly baseScaleY: number;
+      readonly baseRotXDeg: number;
+      readonly baseRotYDeg: number;
+      readonly baseRotZDeg: number;
+      moved: boolean;
+    } | null>(null);
+    const pending3DBooleanPieceARef = useRef<string | null>(null);
+
     const lastHoverPreviewMsRef = useRef(0);
     const [mountError, setMountError] = useState<string | null>(null);
 
@@ -196,6 +215,10 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
     useEffect(() => {
       adapterRef.current?.setCutPreviewLine(null);
       adapterRef.current?.setBrushPreview(null);
+      pending3DBooleanPieceARef.current = null;
+      sim.setPending3DSewPieceId(null);
+      sim.setPending3DLineStart(null);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [effectiveTool]);
 
     // Full Creative Studio Keyboard Shortcuts
@@ -438,6 +461,52 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
       pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
       if (e.button !== 0) return;
 
+      // 0. 3D TRANSFORM TOOLS (Move / Scale / Rotate Panel in 3D with live gizmo)
+      if (
+        effectiveTool === 'move-3d' ||
+        effectiveTool === 'scale-3d' ||
+        effectiveTool === 'rotate-3d'
+      ) {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        const targetPieceId =
+          (hit && hit.hitType === 'garment-panel' && hit.pieceId) ||
+          sim.selectedPieceId3D ||
+          sim.pattern2DDocument.pieces[0]?.id;
+        if (targetPieceId && hit && hit.hitType === 'garment-panel') {
+          const piece = sim.pattern2DDocument.pieces.find(p => p.id === targetPieceId);
+          if (piece) {
+            sim.setSelectedPieceId3D(piece.id);
+            const t = piece.transform3D ?? DEFAULT_TRANSFORM_3D;
+            sim.beginPatternHistoryBatch(
+              effectiveTool === 'move-3d'
+                ? 'Move Panel 3D'
+                : effectiveTool === 'scale-3d'
+                  ? 'Scale Panel 3D'
+                  : 'Rotate Panel 3D'
+            );
+            e.currentTarget.setPointerCapture(e.pointerId);
+            adapterRef.current?.setOrbitEnabled(false);
+            transformDragRef.current = {
+              mode: effectiveTool,
+              pieceId: piece.id,
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              baseOffsetX: t.offsetX,
+              baseOffsetY: t.offsetY,
+              baseOffsetZ: t.offsetZ,
+              baseScaleX: t.scaleX,
+              baseScaleY: t.scaleY,
+              baseRotXDeg: t.rotXDeg,
+              baseRotYDeg: t.rotYDeg,
+              baseRotZDeg: t.rotZDeg,
+              moved: false
+            };
+            return;
+          }
+        }
+        return;
+      }
+
       // 1. GRAB CLOTH
       if (effectiveTool === 'grab') {
         const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
@@ -595,6 +664,54 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
     };
 
     const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+      // 0. 3D TRANSFORM DRAG (Move / Scale / Rotate)
+      if (transformDragRef.current) {
+        const d = transformDragRef.current;
+        const dxPx = e.clientX - d.startClientX;
+        const dyPx = e.clientY - d.startClientY;
+        if (Math.hypot(dxPx, dyPx) > 3) {
+          d.moved = true;
+        }
+        if (d.mode === 'move-3d') {
+          const stepM = 0.0022;
+          sim.transformPiece3D(
+            d.pieceId,
+            e.shiftKey
+              ? {
+                  offsetX: d.baseOffsetX + dxPx * stepM,
+                  offsetZ: d.baseOffsetZ + dyPx * stepM
+                }
+              : {
+                  offsetX: d.baseOffsetX + dxPx * stepM,
+                  offsetY: d.baseOffsetY - dyPx * stepM
+                },
+            { skipHistory: true, immediateSync: false }
+          );
+        } else if (d.mode === 'scale-3d') {
+          const factorX = Math.max(0.45, Math.min(2.2, d.baseScaleX + dxPx * 0.004));
+          const factorY = e.shiftKey
+            ? factorX
+            : Math.max(0.45, Math.min(2.2, d.baseScaleY - dyPx * 0.004));
+          sim.transformPiece3D(
+            d.pieceId,
+            { scaleX: Number(factorX.toFixed(3)), scaleY: Number(factorY.toFixed(3)) },
+            { skipHistory: true, immediateSync: false }
+          );
+        } else if (d.mode === 'rotate-3d') {
+          sim.transformPiece3D(
+            d.pieceId,
+            e.shiftKey
+              ? { rotZDeg: Math.round(d.baseRotZDeg + dxPx * 0.6) }
+              : {
+                  rotYDeg: Math.round(d.baseRotYDeg + dxPx * 0.6),
+                  rotXDeg: Math.round(d.baseRotXDeg + dyPx * 0.45)
+                },
+            { skipHistory: true, immediateSync: false }
+          );
+        }
+        return;
+      }
+
       // 1. GRAB
       if (grabAnchorRef.current) {
         const projected = adapterRef.current?.projectClientToDragPlane(
@@ -797,6 +914,16 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
         pointerDownPosRef.current = null;
       };
 
+      if (transformDragRef.current) {
+        const drag = transformDragRef.current;
+        transformDragRef.current = null;
+        releaseCaptureAndOrbit();
+        if (drag.moved) {
+          void sim.syncPattern2DTo3D();
+        }
+        return;
+      }
+
       if (grabAnchorRef.current) {
         grabAnchorRef.current = null;
         sim.setGrabHandle(null);
@@ -916,7 +1043,106 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
         return;
       }
 
+      // 3D CAD: Create Parametric Form directly on avatar/garment surface
+      if (effectiveTool === 'create-form-3d') {
+        const [wx, wy, wz] = hit.worldPoint;
+        const azDeg = Math.round((Math.atan2(wx, wz) * 180) / Math.PI);
+        const heightM = Math.max(0.45, Math.min(1.55, wy));
+        const newId = sim.createFormPiece(sim.activeFormPreset, {
+          customAzimuthDeg: azDeg,
+          customHeightM: heightM
+        });
+        sim.setSelectedPieceId3D(newId);
+        return;
+      }
+
+      // 3D CAD: 2-Panel Boolean Operation (Union / Subtract / Intersect)
+      if (effectiveTool === 'boolean-3d' && hit.hitType === 'garment-panel' && hit.pieceId) {
+        sim.setSelectedPieceId3D(hit.pieceId);
+        if (!pending3DBooleanPieceARef.current) {
+          pending3DBooleanPieceARef.current = hit.pieceId;
+          sim.flashStudioNotice(
+            `Boolean Base "${hit.panelName ?? hit.pieceId}" selected — click 2nd panel to ${sim.activeBooleanOp}`
+          );
+        } else if (pending3DBooleanPieceARef.current === hit.pieceId) {
+          pending3DBooleanPieceARef.current = null;
+          sim.flashStudioNotice('Boolean selection cleared');
+        } else {
+          const baseId = pending3DBooleanPieceARef.current;
+          pending3DBooleanPieceARef.current = null;
+          sim.runBooleanOperation(baseId, hit.pieceId, sim.activeBooleanOp);
+        }
+        return;
+      }
+
+      // 3D CAD: 2-Panel Click-to-Sew Seam Line
+      if (effectiveTool === 'sew-3d' && hit.hitType === 'garment-panel' && hit.pieceId) {
+        sim.setSelectedPieceId3D(hit.pieceId);
+        if (!sim.pending3DSewPieceId) {
+          sim.setPending3DSewPieceId(hit.pieceId);
+          sim.flashStudioNotice(
+            `3D Sew: Panel A "${hit.panelName ?? hit.pieceId}" locked — click Panel B to stitch`
+          );
+        } else if (sim.pending3DSewPieceId === hit.pieceId) {
+          sim.setPending3DSewPieceId(null);
+          sim.flashStudioNotice('3D Sew selection cleared');
+        } else {
+          const pieceA = sim.pattern2DDocument.pieces.find(p => p.id === sim.pending3DSewPieceId);
+          const pieceB = sim.pattern2DDocument.pieces.find(p => p.id === hit.pieceId);
+          if (pieceA && pieceB) {
+            const edgeA = Math.min(1, Math.max(0, pieceA.vertices.length - 1));
+            const edgeB = Math.min(3, Math.max(0, pieceB.vertices.length - 1));
+            sim.addSewingBetweenPieces(pieceA.id, edgeA, pieceB.id, edgeB);
+          }
+          sim.setPending3DSewPieceId(null);
+        }
+        return;
+      }
+
+      // 3D CAD: 2-Click Internal Fold / Crease Line OR Internal Stitch Line (mapped via UV -> exact 2D cm)
+      if (
+        (effectiveTool === 'fold-line-3d' || effectiveTool === 'stitch-line-3d') &&
+        hit.hitType === 'garment-panel' &&
+        hit.pieceId &&
+        hit.uv
+      ) {
+        const piece = sim.pattern2DDocument.pieces.find(p => p.id === hit.pieceId);
+        if (piece) {
+          const bounds = getPieceLocalBoundsCm(piece);
+          const localX = bounds.minX + hit.uv[0] * bounds.width;
+          const localY = bounds.minY + (1 - hit.uv[1]) * bounds.height;
+          if (!sim.pending3DLineStart || sim.pending3DLineStart.pieceId !== piece.id) {
+            sim.setPending3DLineStart({
+              pieceId: piece.id,
+              localX,
+              localY,
+              worldPoint: hit.worldPoint
+            });
+            sim.flashStudioNotice(
+              `${effectiveTool === 'fold-line-3d' ? 'Fold' : 'Stitch'} start set on ${piece.code} — click 2nd point on same panel`
+            );
+          } else {
+            sim.addInternalLine({
+              pieceId: piece.id,
+              kind: effectiveTool === 'fold-line-3d' ? 'fold' : 'stitch',
+              x1: sim.pending3DLineStart.localX,
+              y1: sim.pending3DLineStart.localY,
+              x2: localX,
+              y2: localY,
+              foldAngleDeg: sim.activeInternalFoldAngle,
+              foldStrength: sim.activeInternalFoldStrength,
+              stitchStyle: sim.activeStitchStyle,
+              colorHex:
+                effectiveTool === 'fold-line-3d' ? '#F59E0B' : sim.activeStitchColorHex
+            });
+            sim.setPending3DLineStart(null);
+          }
+        }
+        return;
+      }
+
       if (hit.hitType === 'garment-panel' && hit.pieceId) {
+        sim.setSelectedPieceId3D(hit.pieceId);
         selectEntity({
           kind: 'simulation-panel',
           id: `sim-panel:${hit.pieceId}`,
@@ -991,11 +1217,11 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
 
           {!compactSplitMode && <CloStudioToolRail />}
 
-          {/* Floating Live 3D Tape Measure Readout Chips (positioned clear of 2-col rail) */}
+          {/* Floating Live 3D Tape Measure Readout Chips (positioned clear of single-col rail) */}
           {sim.tapeMeasures.length > 0 && (
             <div
               data-testid="sim3d-tape-readouts"
-              className="pointer-events-none absolute top-[88px] left-[84px] z-10 flex flex-col gap-1"
+              className="pointer-events-none absolute top-[60px] left-[56px] z-10 flex flex-col gap-1"
             >
               {sim.tapeMeasures.map((m, idx) => (
                 <div
@@ -1008,6 +1234,17 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
                   </span>
                 </div>
               ))}
+            </div>
+          )}
+
+          {/* Non-blocking Studio Notice Toast (Undo/Redo, Forms, Booleans, 3D Sew/Fold/Stitch feedback) */}
+          {sim.studioNotice && (
+            <div
+              data-testid="sim3d-studio-notice"
+              role="status"
+              className="pointer-events-none absolute top-[52px] left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-xs bg-neutral-900 text-white border border-neutral-700 text-[11px] font-mono shadow-sm whitespace-nowrap"
+            >
+              {sim.studioNotice}
             </div>
           )}
 

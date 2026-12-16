@@ -19,12 +19,19 @@ export type Pattern2DToolId =
   | 'select-face'
   | 'select-edge'
   | 'select-vertex'
+  | 'transform-move'
+  | 'transform-scale'
+  | 'transform-rotate'
   | 'create-polygon'
   | 'create-rect'
+  | 'create-form'
+  | 'boolean-ops'
   | 'add-point'
   | 'segment-sewing'
   | 'free-sewing'
   | 'edit-sewing'
+  | 'internal-fold'
+  | 'internal-stitch'
   | 'edge-finish'
   | 'measure'
   | 'garment-feature';
@@ -409,6 +416,48 @@ export interface Pattern2DPiece {
   readonly customRadiusEaseM?: number;
   /** When true, flips this piece's 3D triangle winding & outward surface normal (CLO3D Flip Normal [F]) */
   readonly flippedNormal?: boolean;
+  /** Optional interactive 3D arrangement transform (Move / Scale / Rotate in 3D Viewport) */
+  readonly transform3D?: Pattern2DTransform3D;
+}
+
+export interface Pattern2DTransform3D {
+  /** World-space translation offset in meters */
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly offsetZ: number;
+  /** Euler rotation around piece center in degrees */
+  readonly rotXDeg: number;
+  readonly rotYDeg: number;
+  readonly rotZDeg: number;
+  /** Local 3D scale multipliers */
+  readonly scaleX: number;
+  readonly scaleY: number;
+}
+
+export type Pattern2DInternalLineKind = 'fold' | 'stitch';
+
+export type Pattern2DStitchStyle = 'single' | 'double-needle' | 'zigzag' | 'piping' | 'baste';
+
+export interface Pattern2DInternalLine {
+  readonly id: string;
+  readonly pieceId: string;
+  readonly kind: Pattern2DInternalLineKind;
+  readonly label: string;
+  /** Local piece coordinates in cm */
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  /** Fold dihedral target angle in degrees (0 = sharp knife fold, 90 = right turn, 180 = flat) */
+  readonly foldAngleDeg: number;
+  /** Fold crease hold stiffness (0..100) */
+  readonly foldStrength: number;
+  /** Stitch style when kind === 'stitch' */
+  readonly stitchStyle: Pattern2DStitchStyle;
+  /** Thread or fold indicator color hex */
+  readonly colorHex: string;
+  /** Stitch length in mm (1.5..8.0) */
+  readonly stitchLengthMm?: number;
 }
 
 export interface Pattern2DSewingRef {
@@ -497,6 +546,8 @@ export interface Pattern2DDocument {
   readonly sewingLines: readonly Pattern2DSewingLine[];
   /** Authored garment hardware & tailoring features (zippers, buttons, snaps, belt loops, darts, notches, topstitch) */
   readonly features?: readonly Pattern2DGarmentFeature[];
+  /** Authored internal fold/crease lines and stitch/topstitch lines (synced across 2D & 3D) */
+  readonly internalLines?: readonly Pattern2DInternalLine[];
 }
 
 export type Pattern2DSelection =
@@ -505,7 +556,8 @@ export type Pattern2DSelection =
   | { readonly kind: 'edge'; readonly pieceId: string; readonly edgeIndex: number }
   | { readonly kind: 'vertex'; readonly pieceId: string; readonly vertexIndex: number }
   | { readonly kind: 'sewing'; readonly sewingId: string }
-  | { readonly kind: 'feature'; readonly featureId: string };
+  | { readonly kind: 'feature'; readonly featureId: string }
+  | { readonly kind: 'internal-line'; readonly lineId: string };
 
 export const CLO_SEWING_PALETTE: readonly string[] = [
   '#0EA5E9', // Cyan

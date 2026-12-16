@@ -29,6 +29,12 @@ import type {
   StampMotifId
 } from './ports/simulation-ports';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
+import {
+  DEFAULT_TRANSFORM_3D,
+  PATTERN_2D_FORM_LIST,
+  type BooleanOperationKind
+} from './runtime/pattern-2d-booleans';
+import { getPieceLocalBoundsCm, type Pattern2DStitchStyle } from './runtime/pattern-2d-cad-engine';
 
 const PAINT_SWATCHES: readonly string[] = [
   '#C2593F',
@@ -80,6 +86,14 @@ const PAINT_MODES: ReadonlyArray<{
 ];
 
 const CREATIVE_BRUSH_TOOLS = new Set<SimulationStudioTool>([
+  'move-3d',
+  'scale-3d',
+  'rotate-3d',
+  'create-form-3d',
+  'boolean-3d',
+  'sew-3d',
+  'fold-line-3d',
+  'stitch-line-3d',
   'grab',
   'push-cloth',
   'smooth-unfold',
@@ -103,6 +117,14 @@ const CREATIVE_BRUSH_TOOLS = new Set<SimulationStudioTool>([
   'steam'
 ]);
 
+const STITCH_LINE_STYLES: ReadonlyArray<{ readonly id: Pattern2DStitchStyle; readonly label: string }> = [
+  { id: 'single', label: 'Single' },
+  { id: 'double-needle', label: 'Double' },
+  { id: 'zigzag', label: 'Zigzag' },
+  { id: 'piping', label: 'Piping' },
+  { id: 'baste', label: 'Baste' }
+];
+
 /**
  * Floating visual-first contextual palette bar for active creative 3D authoring tools.
  * Mounted inside the bottom dock flex stack so it NEVER overlaps the expanded dock.
@@ -111,11 +133,23 @@ const CREATIVE_BRUSH_TOOLS = new Set<SimulationStudioTool>([
 export const CreativeBrushBar: React.FC = React.memo(() => {
   const sim = useSimulationRuntime();
   const stampFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [boolPieceBId, setBoolPieceBId] = React.useState<string>('');
+  const [sewEdgeA, setSewEdgeA] = React.useState<number>(1);
+  const [sewEdgeB, setSewEdgeB] = React.useState<number>(3);
   const tool = sim.studioTool;
 
   if (!CREATIVE_BRUSH_TOOLS.has(tool)) {
     return null;
   }
+
+  const pieces = sim.pattern2DDocument.pieces;
+  const activePiece3D =
+    pieces.find(p => p.id === sim.selectedPieceId3D) ?? pieces[0] ?? null;
+  const secondPiece3D =
+    pieces.find(p => p.id === boolPieceBId && p.id !== activePiece3D?.id) ??
+    pieces.find(p => p.id !== activePiece3D?.id) ??
+    null;
+  const activeT3D = activePiece3D?.transform3D ?? DEFAULT_TRANSFORM_3D;
 
   const isDarkStage = sim.lightingPreset !== 'atelier-daylight';
   const shellCls = isDarkStage
@@ -222,6 +256,462 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
       )}
 
       <div className={`h-4 w-px ${dividerCls}`} aria-hidden="true" />
+
+      {/* 3D MOVE PANEL CONTROLS */}
+      {tool === 'move-3d' && activePiece3D && (
+        <div className="flex items-center gap-2 flex-wrap">
+          <select
+            data-testid="sim3d-transform-piece-select"
+            aria-label="Target 3D Panel"
+            value={activePiece3D.id}
+            onChange={e => sim.setSelectedPieceId3D(e.target.value)}
+            className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono ${tileIdleCls}`}
+          >
+            {pieces.map(p => (
+              <option key={p.id} value={p.id}>
+                {p.code}: {p.name}
+              </option>
+            ))}
+          </select>
+          {(
+            [
+              ['X', 'offsetX', activeT3D.offsetX],
+              ['Y', 'offsetY', activeT3D.offsetY],
+              ['Z', 'offsetZ', activeT3D.offsetZ]
+            ] as const
+          ).map(([axis, key, val]) => (
+            <label key={axis} className="flex items-center gap-1 text-[10px] font-mono">
+              <span className={mutedCls}>{axis}</span>
+              <input
+                type="range"
+                data-testid={`sim3d-move-${axis.toLowerCase()}-slider`}
+                min={-0.35}
+                max={0.35}
+                step={0.01}
+                value={val}
+                onChange={e => sim.transformPiece3D(activePiece3D.id, { [key]: Number(e.target.value) })}
+                className="w-14 h-1 accent-[#C2593F] cursor-pointer"
+              />
+              <span className="tabular-nums w-8">{Math.round(val * 100)}cm</span>
+            </label>
+          ))}
+          <button
+            type="button"
+            data-testid="sim3d-transform-reset-btn"
+            onClick={() => sim.transformPiece3D(activePiece3D.id, { offsetX: 0, offsetY: 0, offsetZ: 0 })}
+            className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono cursor-pointer ${tileIdleCls}`}
+          >
+            Reset
+          </button>
+        </div>
+      )}
+
+      {/* 3D SCALE PANEL CONTROLS */}
+      {tool === 'scale-3d' && activePiece3D && (
+        <div className="flex items-center gap-2 flex-wrap">
+          <select
+            data-testid="sim3d-transform-piece-select"
+            aria-label="Target 3D Panel"
+            value={activePiece3D.id}
+            onChange={e => sim.setSelectedPieceId3D(e.target.value)}
+            className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono ${tileIdleCls}`}
+          >
+            {pieces.map(p => (
+              <option key={p.id} value={p.id}>
+                {p.code}: {p.name}
+              </option>
+            ))}
+          </select>
+          <label className="flex items-center gap-1 text-[10px] font-mono">
+            <span className={mutedCls}>W</span>
+            <input
+              type="range"
+              data-testid="sim3d-scale-x-slider"
+              min={0.5}
+              max={1.8}
+              step={0.05}
+              value={activeT3D.scaleX}
+              onChange={e => sim.transformPiece3D(activePiece3D.id, { scaleX: Number(e.target.value) })}
+              className="w-16 h-1 accent-[#C2593F] cursor-pointer"
+            />
+            <span className="tabular-nums w-8">{Math.round(activeT3D.scaleX * 100)}%</span>
+          </label>
+          <label className="flex items-center gap-1 text-[10px] font-mono">
+            <span className={mutedCls}>H</span>
+            <input
+              type="range"
+              data-testid="sim3d-scale-y-slider"
+              min={0.5}
+              max={1.8}
+              step={0.05}
+              value={activeT3D.scaleY}
+              onChange={e => sim.transformPiece3D(activePiece3D.id, { scaleY: Number(e.target.value) })}
+              className="w-16 h-1 accent-[#C2593F] cursor-pointer"
+            />
+            <span className="tabular-nums w-8">{Math.round(activeT3D.scaleY * 100)}%</span>
+          </label>
+          <button
+            type="button"
+            data-testid="sim3d-transform-reset-btn"
+            onClick={() => sim.transformPiece3D(activePiece3D.id, { scaleX: 1, scaleY: 1 })}
+            className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono cursor-pointer ${tileIdleCls}`}
+          >
+            100%
+          </button>
+        </div>
+      )}
+
+      {/* 3D ROTATE PANEL CONTROLS */}
+      {tool === 'rotate-3d' && activePiece3D && (
+        <div className="flex items-center gap-2 flex-wrap">
+          <select
+            data-testid="sim3d-transform-piece-select"
+            aria-label="Target 3D Panel"
+            value={activePiece3D.id}
+            onChange={e => sim.setSelectedPieceId3D(e.target.value)}
+            className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono ${tileIdleCls}`}
+          >
+            {pieces.map(p => (
+              <option key={p.id} value={p.id}>
+                {p.code}: {p.name}
+              </option>
+            ))}
+          </select>
+          {(
+            [
+              ['RX', 'rotXDeg', activeT3D.rotXDeg],
+              ['RY', 'rotYDeg', activeT3D.rotYDeg],
+              ['RZ', 'rotZDeg', activeT3D.rotZDeg]
+            ] as const
+          ).map(([axis, key, val]) => (
+            <label key={axis} className="flex items-center gap-1 text-[10px] font-mono">
+              <span className={mutedCls}>{axis}</span>
+              <input
+                type="range"
+                data-testid={`sim3d-rotate-${axis.toLowerCase()}-slider`}
+                min={-180}
+                max={180}
+                step={5}
+                value={val}
+                onChange={e => sim.transformPiece3D(activePiece3D.id, { [key]: Number(e.target.value) })}
+                className="w-14 h-1 accent-[#C2593F] cursor-pointer"
+              />
+              <span className="tabular-nums w-8">{Math.round(val)}°</span>
+            </label>
+          ))}
+          <button
+            type="button"
+            data-testid="sim3d-transform-reset-btn"
+            onClick={() => sim.transformPiece3D(activePiece3D.id, { rotXDeg: 0, rotYDeg: 0, rotZDeg: 0 })}
+            className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono cursor-pointer ${tileIdleCls}`}
+          >
+            0°
+          </button>
+        </div>
+      )}
+
+      {/* 3D PARAMETRIC FORMS CREATOR */}
+      {tool === 'create-form-3d' && (
+        <div className="flex items-center gap-1 flex-wrap">
+          {PATTERN_2D_FORM_LIST.map(form => {
+            const active = sim.activeFormPreset === form.id;
+            return (
+              <button
+                key={form.id}
+                type="button"
+                data-testid={`sim3d-form-preset-${form.id}`}
+                aria-pressed={active}
+                onClick={() => sim.setActiveFormPreset(form.id)}
+                className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer whitespace-nowrap ${
+                  active ? 'bg-neutral-900 text-white border-neutral-900' : tileIdleCls
+                }`}
+              >
+                {form.label}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            data-testid="sim3d-form-spawn-btn"
+            onClick={() => {
+              const id = sim.createFormPiece(sim.activeFormPreset);
+              sim.setSelectedPieceId3D(id);
+            }}
+            className="h-6 px-2.5 rounded-xs bg-[#C2593F] hover:bg-[#AA4A33] text-white text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+          >
+            + Add Form
+          </button>
+        </div>
+      )}
+
+      {/* 3D BOOLEAN OPERATIONS (UNION / SUBTRACT / INTERSECT) */}
+      {tool === 'boolean-3d' && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <select
+            data-testid="sim3d-bool-piece-a"
+            aria-label="Boolean Base Panel A"
+            value={activePiece3D?.id ?? ''}
+            onChange={e => sim.setSelectedPieceId3D(e.target.value)}
+            className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono ${tileIdleCls}`}
+          >
+            {pieces.map(p => (
+              <option key={p.id} value={p.id}>
+                A: {p.code} ({p.name})
+              </option>
+            ))}
+          </select>
+          <select
+            data-testid="sim3d-bool-piece-b"
+            aria-label="Boolean Cutter Panel B"
+            value={secondPiece3D?.id ?? ''}
+            onChange={e => setBoolPieceBId(e.target.value)}
+            className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono ${tileIdleCls}`}
+          >
+            {pieces
+              .filter(p => p.id !== activePiece3D?.id)
+              .map(p => (
+                <option key={p.id} value={p.id}>
+                  B: {p.code} ({p.name})
+                </option>
+              ))}
+          </select>
+          {(
+            [
+              ['union', 'Union A∪B'],
+              ['subtract', 'Subtract A−B'],
+              ['intersect', 'Intersect A∩B']
+            ] as ReadonlyArray<readonly [BooleanOperationKind, string]>
+          ).map(([opId, label]) => (
+            <button
+              key={opId}
+              type="button"
+              data-testid={`sim3d-bool-run-${opId}`}
+              disabled={!activePiece3D || !secondPiece3D}
+              onClick={() => {
+                sim.setActiveBooleanOp(opId);
+                if (activePiece3D && secondPiece3D) {
+                  sim.runBooleanOperation(activePiece3D.id, secondPiece3D.id, opId);
+                }
+              }}
+              className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer disabled:opacity-40 whitespace-nowrap ${
+                sim.activeBooleanOp === opId
+                  ? 'bg-[#C2593F] text-white border-[#C2593F]'
+                  : tileIdleCls
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* 3D SEW PANELS CONTROLS */}
+      {tool === 'sew-3d' && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <select
+            data-testid="sim3d-sew-piece-a"
+            aria-label="Sew Panel A"
+            value={activePiece3D?.id ?? ''}
+            onChange={e => sim.setSelectedPieceId3D(e.target.value)}
+            className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono ${tileIdleCls}`}
+          >
+            {pieces.map(p => (
+              <option key={p.id} value={p.id}>
+                A: {p.code}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Panel A Edge"
+            value={sewEdgeA}
+            onChange={e => setSewEdgeA(Number(e.target.value))}
+            className={`h-6 px-1 rounded-xs border text-[10px] font-mono ${tileIdleCls}`}
+          >
+            {(activePiece3D?.vertices ?? []).map((_, idx) => (
+              <option key={idx} value={idx}>
+                E{idx + 1}
+              </option>
+            ))}
+          </select>
+          <span className={`text-[10px] font-mono ${mutedCls}`}>↔</span>
+          <select
+            data-testid="sim3d-sew-piece-b"
+            aria-label="Sew Panel B"
+            value={secondPiece3D?.id ?? ''}
+            onChange={e => setBoolPieceBId(e.target.value)}
+            className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono ${tileIdleCls}`}
+          >
+            {pieces
+              .filter(p => p.id !== activePiece3D?.id)
+              .map(p => (
+                <option key={p.id} value={p.id}>
+                  B: {p.code}
+                </option>
+              ))}
+          </select>
+          <select
+            aria-label="Panel B Edge"
+            value={sewEdgeB}
+            onChange={e => setSewEdgeB(Number(e.target.value))}
+            className={`h-6 px-1 rounded-xs border text-[10px] font-mono ${tileIdleCls}`}
+          >
+            {(secondPiece3D?.vertices ?? []).map((_, idx) => (
+              <option key={idx} value={idx}>
+                E{idx + 1}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            data-testid="sim3d-sew-add-btn"
+            disabled={!activePiece3D || !secondPiece3D}
+            onClick={() => {
+              if (activePiece3D && secondPiece3D) {
+                sim.addSewingBetweenPieces(
+                  activePiece3D.id,
+                  Math.min(sewEdgeA, activePiece3D.vertices.length - 1),
+                  secondPiece3D.id,
+                  Math.min(sewEdgeB, secondPiece3D.vertices.length - 1)
+                );
+              }
+            }}
+            className="h-6 px-2 rounded-xs bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+          >
+            + Sew Seam
+          </button>
+          <span className={`text-[10px] font-mono ${mutedCls}`}>
+            {sim.pending3DSewPieceId ? 'Click 2nd panel in 3D' : 'Or click 2 panels in 3D'}
+          </span>
+        </div>
+      )}
+
+      {/* 3D INTERNAL FOLD / CREASE LINE CONTROLS */}
+      {tool === 'fold-line-3d' && (
+        <div className="flex items-center gap-2 flex-wrap">
+          <label className="flex items-center gap-1 text-[10px] font-mono">
+            <span className={mutedCls}>Angle</span>
+            <input
+              type="range"
+              data-testid="sim3d-foldline-angle-slider"
+              min={0}
+              max={180}
+              step={5}
+              value={sim.activeInternalFoldAngle}
+              onChange={e => sim.setActiveInternalFoldAngle(Number(e.target.value))}
+              className="w-16 h-1 accent-amber-500 cursor-pointer"
+            />
+            <span className="tabular-nums w-8">{sim.activeInternalFoldAngle}°</span>
+          </label>
+          <label className="flex items-center gap-1 text-[10px] font-mono">
+            <span className={mutedCls}>Stiff</span>
+            <input
+              type="range"
+              data-testid="sim3d-foldline-strength-slider"
+              min={10}
+              max={100}
+              step={5}
+              value={sim.activeInternalFoldStrength}
+              onChange={e => sim.setActiveInternalFoldStrength(Number(e.target.value))}
+              className="w-14 h-1 accent-amber-500 cursor-pointer"
+            />
+            <span className="tabular-nums w-8">{Math.round(sim.activeInternalFoldStrength)}%</span>
+          </label>
+          <button
+            type="button"
+            data-testid="sim3d-foldline-quick-add"
+            disabled={!activePiece3D}
+            onClick={() => {
+              if (!activePiece3D) return;
+              const b = getPieceLocalBoundsCm(activePiece3D);
+              const cx = (b.minX + b.maxX) * 0.5;
+              sim.addInternalLine({
+                pieceId: activePiece3D.id,
+                kind: 'fold',
+                x1: cx,
+                y1: b.minY + b.height * 0.12,
+                x2: cx,
+                y2: b.maxY - b.height * 0.12,
+                foldAngleDeg: sim.activeInternalFoldAngle,
+                foldStrength: sim.activeInternalFoldStrength,
+                colorHex: '#F59E0B'
+              });
+            }}
+            className="h-6 px-2 rounded-xs bg-amber-500 hover:bg-amber-600 text-neutral-950 text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+          >
+            + Center Fold
+          </button>
+          <span className={`text-[10px] font-mono ${mutedCls}`}>
+            {sim.pending3DLineStart ? 'Click 2nd point on panel' : 'Click 2 pts on cloth'}
+          </span>
+        </div>
+      )}
+
+      {/* 3D INTERNAL STITCH / TOPSTITCH LINE CONTROLS */}
+      {tool === 'stitch-line-3d' && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="flex items-center gap-0.5">
+            {STITCH_LINE_STYLES.map(st => {
+              const active = sim.activeStitchStyle === st.id;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  data-testid={`sim3d-stitch-style-${st.id}`}
+                  aria-pressed={active}
+                  onClick={() => sim.setActiveStitchStyle(st.id)}
+                  className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono cursor-pointer whitespace-nowrap ${
+                    active ? 'bg-amber-600 text-white border-amber-600' : tileIdleCls
+                  }`}
+                >
+                  {st.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-1">
+            {PAINT_SWATCHES.slice(0, 5).map(hex => (
+              <button
+                key={hex}
+                type="button"
+                title={hex}
+                onClick={() => sim.setActiveStitchColorHex(hex)}
+                className={`w-4 h-4 rounded-full border cursor-pointer ${
+                  sim.activeStitchColorHex.toLowerCase() === hex.toLowerCase()
+                    ? 'ring-2 ring-[#C2593F] ring-offset-1'
+                    : 'border-black/30'
+                }`}
+                style={{ backgroundColor: hex }}
+              />
+            ))}
+          </div>
+          <button
+            type="button"
+            data-testid="sim3d-stitchline-quick-add"
+            disabled={!activePiece3D}
+            onClick={() => {
+              if (!activePiece3D) return;
+              const b = getPieceLocalBoundsCm(activePiece3D);
+              const cy = (b.minY + b.maxY) * 0.5;
+              sim.addInternalLine({
+                pieceId: activePiece3D.id,
+                kind: 'stitch',
+                x1: b.minX + b.width * 0.12,
+                y1: cy,
+                x2: b.maxX - b.width * 0.12,
+                y2: cy,
+                stitchStyle: sim.activeStitchStyle,
+                colorHex: sim.activeStitchColorHex
+              });
+            }}
+            className="h-6 px-2 rounded-xs bg-[#C2593F] hover:bg-[#AA4A33] text-white text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+          >
+            + Stitch Line
+          </button>
+          <span className={`text-[10px] font-mono ${mutedCls}`}>
+            {sim.pending3DLineStart ? 'Click 2nd point on panel' : 'Click 2 pts on cloth'}
+          </span>
+        </div>
+      )}
 
       {/* 3D PULL CLOTH CONTROLS */}
       {tool === 'grab' && (

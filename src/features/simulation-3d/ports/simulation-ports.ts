@@ -30,6 +30,14 @@ export type SimulationCameraPreset =
 
 export type SimulationStudioTool =
   | 'select'
+  | 'move-3d'
+  | 'scale-3d'
+  | 'rotate-3d'
+  | 'create-form-3d'
+  | 'boolean-3d'
+  | 'sew-3d'
+  | 'fold-line-3d'
+  | 'stitch-line-3d'
   | 'grab'
   | 'push-cloth'
   | 'smooth-unfold'
@@ -915,7 +923,16 @@ export interface SimulationFrameOutput {
 
 export interface CompiledFeature3DAnchor {
   readonly id: string;
-  readonly kind: 'zipper' | 'button-row' | 'snap-rivet' | 'belt-loop' | 'dart' | 'notch' | 'topstitch';
+  readonly kind:
+    | 'zipper'
+    | 'button-row'
+    | 'snap-rivet'
+    | 'belt-loop'
+    | 'dart'
+    | 'notch'
+    | 'topstitch'
+    | 'fold-line'
+    | 'stitch-line';
   readonly vertexIndices: readonly number[];
   readonly sizeMm: number;
   readonly openRatio: number;
@@ -1129,6 +1146,10 @@ export interface RendererPort {
   exportPaintTextureDataUrl(): string | null;
   clearPaintLayer(): void;
   setBrushPreview(point: readonly [number, number, number] | null, radiusM?: number, colorHex?: string): void;
+  setTransformGizmo3D?(
+    mode: 'off' | 'move' | 'scale' | 'rotate',
+    anchorWorld: readonly [number, number, number] | null
+  ): void;
   setSelectedPieceId(pieceId: string | null): void;
   setSceneVisibility(flags: SceneVisibilityFlags): void;
   setCameraPreset(preset: SimulationCameraPreset): void;

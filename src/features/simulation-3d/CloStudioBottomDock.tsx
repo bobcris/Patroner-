@@ -475,8 +475,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
     { id: 'garment', label: 'Garment', Icon: Scissors },
     { id: 'fabric', label: 'Fabric', Icon: Layers },
     { id: 'physics', label: 'Physics', Icon: Orbit },
-    { id: 'trims', label: 'Bands & Trims', Icon: Gem },
-    { id: 'fit', label: 'Fit Maps', Icon: Activity },
+    { id: 'trims', label: 'Bands', Icon: Gem },
+    { id: 'fit', label: 'Fit', Icon: Activity },
     { id: 'avatar', label: 'Avatar', Icon: User },
     { id: 'stage', label: 'Stage', Icon: Sun }
   ];
@@ -508,6 +508,40 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
           {/* 0. MODULAR COUTURE GARMENT DESIGN BUILDER + SAVED LOOKS + 3D/UV EXPORT */}
           {activeTab === 'create' && (
             <div className="flex flex-col gap-2">
+              {/* Row 0: Direct 3D CAD Authoring Shortcuts (Forms, Move/Scale/Rotate, Boolean, Sew/Fold/Stitch) */}
+              <div className="flex flex-wrap items-center gap-1 pb-1.5 border-b border-neutral-200/20">
+                <span className={`text-[9.5px] font-mono uppercase tracking-wide mr-1 ${mutedCls}`}>
+                  3D CAD
+                </span>
+                {(
+                  [
+                    ['create-form-3d', '+ Form'],
+                    ['move-3d', 'Move'],
+                    ['scale-3d', 'Scale'],
+                    ['rotate-3d', 'Rotate'],
+                    ['boolean-3d', 'Boolean'],
+                    ['sew-3d', 'Sew'],
+                    ['fold-line-3d', 'Fold Line'],
+                    ['stitch-line-3d', 'Stitch Line']
+                  ] as const
+                ).map(([toolId, label]) => {
+                  const active = sim.studioTool === toolId;
+                  return (
+                    <button
+                      key={toolId}
+                      type="button"
+                      data-testid={`sim3d-create-shortcut-${toolId}`}
+                      onClick={() => sim.setStudioTool(toolId)}
+                      className={`h-6 px-2 rounded-xs border text-[10px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                        active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+
               {/* Row 1: Neckline Cut + Back Cut + Waistline Style */}
               <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex flex-wrap items-center gap-1">
