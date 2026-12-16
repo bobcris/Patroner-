@@ -48,6 +48,7 @@ import {
   type SoftTissueBounceOutput,
   type SoftTissueMorphLandmarks
 } from './soft-tissue-jiggle';
+import { subdivideSkinnedBufferGeometry } from './skinned-mesh-subdivide';
 
 // Module-scope reusable scratch math objects (ZERO GC allocations in update loop)
 const _vecA = new THREE.Vector3();
@@ -553,6 +554,105 @@ export class RiggedAvatarEngine {
     return this.loadFromUrl(blobUrl, label || 'Custom Rig', 1.71, 0, [1, 1], false, null, null);
   }
 
+  private dermalNormalMap: THREE.CanvasTexture | null = null;
+  private dermalRoughnessMap: THREE.CanvasTexture | null = null;
+  private lastBodyTriangleCount = 0;
+
+  private ensureDermalMicroMaps(): {
+    readonly normalMap: THREE.CanvasTexture | null;
+    readonly roughnessMap: THREE.CanvasTexture | null;
+  } {
+    if (this.dermalNormalMap && this.dermalRoughnessMap) {
+      return { normalMap: this.dermalNormalMap, roughnessMap: this.dermalRoughnessMap };
+    }
+    if (typeof document === 'undefined') {
+      return { normalMap: null, roughnessMap: null };
+    }
+    const size = 256;
+    const normCanvas = document.createElement('canvas');
+    normCanvas.width = size;
+    normCanvas.height = size;
+    const nCtx = normCanvas.getContext('2d');
+
+    const roughCanvas = document.createElement('canvas');
+    roughCanvas.width = size;
+    roughCanvas.height = size;
+    const rCtx = roughCanvas.getContext('2d');
+
+    if (nCtx && rCtx) {
+      const nImg = nCtx.createImageData(size, size);
+      const rImg = rCtx.createImageData(size, size);
+      const heightField = new Float32Array(size * size);
+
+      // Deterministic seamless dermal micro-pore + fine collagen grain height field
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const u = (x / size) * Math.PI * 2;
+          const v = (y / size) * Math.PI * 2;
+          const h1 = Math.sin(u * 11 + Math.cos(v * 9) * 1.4) * Math.cos(v * 13 + Math.sin(u * 7));
+          const h2 = Math.sin(u * 27 - v * 23) * 0.45 + Math.cos(u * 37 + v * 31) * 0.35;
+          const seed = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+          const grain = (seed - Math.floor(seed)) - 0.5;
+          // Fine natural skin pores (subtle dimples)
+          const pore = grain < -0.34 ? -0.65 : 0;
+          heightField[y * size + x] = h1 * 0.22 + h2 * 0.18 + grain * 0.28 + pore * 0.35;
+        }
+      }
+
+      for (let y = 0; y < size; y++) {
+        const yUp = (y - 1 + size) % size;
+        const yDn = (y + 1) % size;
+        for (let x = 0; x < size; x++) {
+          const xLt = (x - 1 + size) % size;
+          const xRt = (x + 1) % size;
+          const dX = (heightField[y * size + xRt] - heightField[y * size + xLt]) * 1.65;
+          const dY = (heightField[yDn * size + x] - heightField[yUp * size + x]) * 1.65;
+          const nx = -dX;
+          const ny = -dY;
+          const nz = 1.0;
+          const len = Math.hypot(nx, ny, nz) || 1;
+          const idx = (y * size + x) * 4;
+
+          nImg.data[idx] = Math.round(((nx / len) * 0.5 + 0.5) * 255);
+          nImg.data[idx + 1] = Math.round(((ny / len) * 0.5 + 0.5) * 255);
+          nImg.data[idx + 2] = Math.round(((nz / len) * 0.5 + 0.5) * 255);
+          nImg.data[idx + 3] = 255;
+
+          const rVal = Math.max(
+            105,
+            Math.min(182, Math.round(142 + heightField[y * size + x] * 38))
+          );
+          rImg.data[idx] = rVal;
+          rImg.data[idx + 1] = rVal;
+          rImg.data[idx + 2] = rVal;
+          rImg.data[idx + 3] = 255;
+        }
+      }
+      nCtx.putImageData(nImg, 0, 0);
+      rCtx.putImageData(rImg, 0, 0);
+    }
+
+    const nTex = new THREE.CanvasTexture(normCanvas);
+    nTex.wrapS = THREE.RepeatWrapping;
+    nTex.wrapT = THREE.RepeatWrapping;
+    nTex.repeat.set(14, 14);
+    nTex.needsUpdate = true;
+
+    const rTex = new THREE.CanvasTexture(roughCanvas);
+    rTex.wrapS = THREE.RepeatWrapping;
+    rTex.wrapT = THREE.RepeatWrapping;
+    rTex.repeat.set(14, 14);
+    rTex.needsUpdate = true;
+
+    this.dermalNormalMap = nTex;
+    this.dermalRoughnessMap = rTex;
+    return { normalMap: nTex, roughnessMap: rTex };
+  }
+
+  public getTotalBodyTriangleCount(): number {
+    return this.lastBodyTriangleCount;
+  }
+
   private buildStudioMaterial(
     finishId: AvatarStudioFinishId,
     isJoint: boolean,
@@ -564,19 +664,28 @@ export class RiggedAvatarEngine {
   ): THREE.MeshPhysicalMaterial {
     const spec = AVATAR_STUDIO_FINISHES.find(f => f.id === finishId) ?? AVATAR_STUDIO_FINISHES[0];
     const useTex = Boolean(spec.useSkinTexture && origMaps?.map && !isJoint);
+    const dermal = useTex ? this.ensureDermalMicroMaps() : { normalMap: null, roughnessMap: null };
     return new THREE.MeshPhysicalMaterial({
       color: useTex ? spec.skinTintHex : isJoint ? spec.jointHex : spec.bodyHex,
       map: useTex ? origMaps?.map ?? null : null,
-      normalMap: origMaps?.normalMap ?? null,
-      roughnessMap: useTex ? origMaps?.roughnessMap ?? null : null,
-      roughness: isJoint ? Math.max(0.28, spec.roughness - 0.08) : spec.roughness,
-      metalness: isJoint ? Math.min(0.6, spec.metalness + 0.25) : spec.metalness,
-      clearcoat: spec.clearcoat,
-      clearcoatRoughness: useTex ? 0.56 : 0.42,
-      sheen: spec.sheen,
-      sheenColor: new THREE.Color(useTex ? '#EBC0A8' : '#FFFFFF'),
-      sheenRoughness: 0.72,
-      envMapIntensity: useTex ? 0.54 : 0.88
+      normalMap: origMaps?.normalMap ?? (useTex ? dermal.normalMap : null),
+      normalScale: new THREE.Vector2(
+        origMaps?.normalMap ? 0.65 : 0.28,
+        origMaps?.normalMap ? 0.65 : 0.28
+      ),
+      roughnessMap: useTex ? origMaps?.roughnessMap ?? dermal.roughnessMap : null,
+      roughness: useTex
+        ? Math.max(0.62, spec.roughness)
+        : isJoint
+          ? Math.max(0.28, spec.roughness - 0.08)
+          : spec.roughness,
+      metalness: useTex ? 0.0 : isJoint ? Math.min(0.6, spec.metalness + 0.25) : spec.metalness,
+      clearcoat: useTex ? 0.0 : spec.clearcoat,
+      clearcoatRoughness: useTex ? 0.65 : 0.42,
+      sheen: useTex ? 0.24 : spec.sheen,
+      sheenColor: new THREE.Color(useTex ? '#F2B8A0' : '#FFFFFF'),
+      sheenRoughness: useTex ? 0.72 : 0.72,
+      envMapIntensity: useTex ? 0.44 : 0.88
     });
   }
 
@@ -671,17 +780,35 @@ export class RiggedAvatarEngine {
       hairMesh.frustumCulled = false;
 
       const mats = Array.isArray(hairMesh.material) ? hairMesh.material : [hairMesh.material];
+      const upgradedMats: THREE.Material[] = [];
       for (const m of mats) {
         const std = m as THREE.MeshStandardMaterial;
         if (std && 'color' in std) {
-          if (tintColor) std.color.copy(tintColor);
-          std.roughness = 0.62;
-          std.metalness = 0.04;
-          std.side = THREE.DoubleSide;
-          std.alphaTest = Math.max(std.alphaTest ?? 0, 0.25);
-          std.envMapIntensity = 0.72;
+          const hairPhys = new THREE.MeshPhysicalMaterial({
+            color: tintColor ? tintColor.clone() : std.color.clone(),
+            map: std.map ?? null,
+            normalMap: std.normalMap ?? null,
+            alphaMap: std.alphaMap ?? null,
+            transparent: std.transparent,
+            opacity: std.opacity,
+            alphaTest: Math.max(std.alphaTest ?? 0, 0.25),
+            roughness: 0.48,
+            metalness: 0.04,
+            sheen: 0.42,
+            sheenColor: tintColor ? tintColor.clone().lerp(new THREE.Color('#FFE8D4'), 0.45) : new THREE.Color('#D6C0AE'),
+            sheenRoughness: 0.42,
+            clearcoat: 0.14,
+            clearcoatRoughness: 0.36,
+            side: THREE.DoubleSide,
+            envMapIntensity: 0.85
+          });
+          std.dispose();
+          upgradedMats.push(hairPhys);
+        } else {
+          upgradedMats.push(m);
         }
       }
+      hairMesh.material = Array.isArray(hairMesh.material) ? upgradedMats : upgradedMats[0];
 
       hairParent.add(hairMesh);
       hairMesh.bind(newSkel, targetSkinned.bindMatrix);
@@ -729,9 +856,11 @@ export class RiggedAvatarEngine {
         this.attachHairToBaseSkeleton(model, hairGltf.scene, presetMeta);
       }
 
-      // 1. Collect skeleton bones and configure realistic human PBR skin / preserve eyes, brows, lashes, hair
+      // 1. Collect skeleton bones, upgrade body meshes to 4x high-poly smooth geometry,
+      //    and configure realistic human PBR skin / glossy wet eyes / realistic hair
       const canonicalToBoneName = new Map<string, string>();
       this.canonicalToBoneName = canonicalToBoneName;
+      let bodyTrisTotal = 0;
 
       model.traverse(obj => {
         if ((obj as THREE.Bone).isBone) {
@@ -745,6 +874,22 @@ export class RiggedAvatarEngine {
         if ((obj as THREE.Mesh).isMesh) {
           const mesh = obj as THREE.Mesh;
           const isAccessory = isNonBodyAccessoryMeshName(mesh.name);
+
+          // High-poly 1-level PN-curvature-smoothed subdivision on human body meshes (4x triangles!)
+          // Preserves UVs, skin weights, and all 92 MakeHuman morph targets 1:1.
+          if (!isAccessory && mesh.geometry) {
+            const sub = subdivideSkinnedBufferGeometry(mesh.geometry, {
+              smoothStrength: 0.56,
+              maxSourceTriangles: 26000
+            });
+            if (sub.subdivided) {
+              const oldGeo = mesh.geometry;
+              mesh.geometry = sub.geometry;
+              oldGeo.dispose();
+            }
+            bodyTrisTotal += sub.outputTriangles;
+          }
+
           mesh.castShadow = !/eyelash|cornea|iris|eye/i.test(mesh.name);
           mesh.receiveShadow = true;
           mesh.frustumCulled = false;
@@ -782,15 +927,22 @@ export class RiggedAvatarEngine {
               origRoughnessMap
             });
           } else {
+            const isEyeMesh = /cornea|iris|eye/i.test(mesh.name) && !/eyebrow|eyelash/i.test(mesh.name);
             const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
             for (const mat of mats) {
               if (mat && 'envMapIntensity' in mat) {
-                (mat as THREE.MeshStandardMaterial).envMapIntensity = 0.85;
+                const stdMat = mat as THREE.MeshStandardMaterial;
+                stdMat.envMapIntensity = isEyeMesh ? 1.25 : 0.85;
+                if (isEyeMesh) {
+                  stdMat.roughness = 0.08;
+                  stdMat.metalness = 0.04;
+                }
               }
             }
           }
         }
       });
+      this.lastBodyTriangleCount = bodyTrisTotal;
 
       // 2. Apply facing yaw & auto-normalize height + anatomical silhouette proportions so feet rest flush at y = 0
       const wrapper = new THREE.Group();
@@ -2410,6 +2562,10 @@ export class RiggedAvatarEngine {
 
   public dispose(): void {
     this.clearCurrentAvatar();
+    this.dermalNormalMap?.dispose();
+    this.dermalNormalMap = null;
+    this.dermalRoughnessMap?.dispose();
+    this.dermalRoughnessMap = null;
     this.mixamoBank = null;
   }
 }

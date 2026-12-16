@@ -68,14 +68,13 @@ export const RIGGED_AVATAR_PRESETS: readonly RiggedAvatarPresetMeta[] = [
     hairGlbUrl: '/avatars/hair_male.glb',
     hairColorHex: '#251A15',
     morphWeights: {
-      gender_male: 0.94,
-      muscle_max: 0.34,
-      height_tall: 0.2,
-      corr_gender_male__muscle_max: 0.32
+      gender_male: 0.92,
+      muscle_max: 0.24,
+      corr_gender_male__muscle_max: 0.22
     },
     targetHeightM: 1.81,
     facingYawRad: 0,
-    bodyScaleXZ: [1.02, 1.0],
+    bodyScaleXZ: [1.01, 1.0],
     skeletonFamily: 'human',
     defaultFinish: 'natural-olive',
     accentHex: '#0F766E',
@@ -91,10 +90,9 @@ export const RIGGED_AVATAR_PRESETS: readonly RiggedAvatarPresetMeta[] = [
     hairColorHex: '#181517',
     morphWeights: {
       gender_female: 0.92,
-      height_tall: 0.44,
-      weight_min: 0.28,
-      proportions_ideal: 0.45,
-      corr_gender_female__weight_min: 0.26
+      weight_min: 0.24,
+      proportions_ideal: 0.36,
+      corr_gender_female__weight_min: 0.22
     },
     targetHeightM: 1.77,
     facingYawRad: 0,
@@ -114,16 +112,80 @@ export const RIGGED_AVATAR_PRESETS: readonly RiggedAvatarPresetMeta[] = [
     hairColorHex: '#1C1816',
     morphWeights: {
       gender_male: 0.94,
-      muscle_max: 0.58,
-      height_tall: 0.3,
-      corr_gender_male__muscle_max: 0.54
+      muscle_max: 0.38,
+      corr_gender_male__muscle_max: 0.34
     },
     targetHeightM: 1.83,
     facingYawRad: 0,
-    bodyScaleXZ: [1.04, 1.01],
+    bodyScaleXZ: [1.03, 1.01],
     skeletonFamily: 'human',
     defaultFinish: 'deep-espresso',
     accentHex: '#2563EB',
+    archetype: 'male'
+  },
+  {
+    id: 'curvy-female',
+    label: 'Elena',
+    tag: 'Curvy F',
+    glbUrl: '/avatars/human_base.glb',
+    fallbackCdnUrl: '/avatars/xbot.glb',
+    hairGlbUrl: '/avatars/hair_female.glb',
+    hairColorHex: '#4A2B1D',
+    morphWeights: {
+      gender_female: 0.96,
+      weight_max: 0.28,
+      proportions_ideal: 0.22,
+      corr_gender_female__weight_max: 0.24
+    },
+    targetHeightM: 1.66,
+    facingYawRad: 0,
+    bodyScaleXZ: [1.03, 1.02],
+    skeletonFamily: 'human',
+    defaultFinish: 'natural-olive',
+    accentHex: '#9D174D',
+    archetype: 'female'
+  },
+  {
+    id: 'petite-female',
+    label: 'Maya',
+    tag: 'Petite F',
+    glbUrl: '/avatars/human_base.glb',
+    fallbackCdnUrl: '/avatars/xbot.glb',
+    hairGlbUrl: '/avatars/hair_female.glb',
+    hairColorHex: '#1F1612',
+    morphWeights: {
+      gender_female: 0.94,
+      weight_min: 0.22,
+      proportions_ideal: 0.28,
+      corr_gender_female__weight_min: 0.2
+    },
+    targetHeightM: 1.60,
+    facingYawRad: 0,
+    bodyScaleXZ: [0.95, 0.95],
+    skeletonFamily: 'human',
+    defaultFinish: 'warm-skin',
+    accentHex: '#D97706',
+    archetype: 'female'
+  },
+  {
+    id: 'tall-male',
+    label: 'Marcus',
+    tag: 'Tall M',
+    glbUrl: '/avatars/human_base.glb',
+    fallbackCdnUrl: '/avatars/ybot.glb',
+    hairGlbUrl: '/avatars/hair_male.glb',
+    hairColorHex: '#1A1412',
+    morphWeights: {
+      gender_male: 0.92,
+      muscle_max: 0.28,
+      corr_gender_male__muscle_max: 0.24
+    },
+    targetHeightM: 1.87,
+    facingYawRad: 0,
+    bodyScaleXZ: [1.01, 1.0],
+    skeletonFamily: 'human',
+    defaultFinish: 'warm-skin',
+    accentHex: '#0284C7',
     archetype: 'male'
   },
   {

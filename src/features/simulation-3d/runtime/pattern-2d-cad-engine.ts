@@ -13,7 +13,11 @@
  */
 
 import type { BodyMeasurements } from '../../../types';
-import type { GarmentArchetypeId, GarmentConstructionOverride } from '../ports/simulation-ports';
+import type {
+  EquippedGarmentLayer,
+  GarmentArchetypeId,
+  GarmentConstructionOverride
+} from '../ports/simulation-ports';
 
 export type Pattern2DToolId =
   | 'select-face'
@@ -404,8 +408,10 @@ export interface Pattern2DPiece {
   readonly edgeFinishes?: Readonly<Record<number, Pattern2DEdgeFinish>>;
   /** 3D avatar arrangement zone used by the 2D -> 3D wrapper */
   readonly arrangementZone: Pattern2DArrangementZone;
-  /** Layer index (0 = base garment, 1 = outer jacket/overlay) */
+  /** Layer index (0 = underwear/base, 1 = mid-layer top/bottom, 2+ = outerwear) */
   readonly layerIndex: number;
+  /** Optional multi-garment outfit instance ID so layered garments keep independent colorways & controls */
+  readonly garmentInstanceId?: string;
   /** Top edge indices pinned/anchored to body top landmarks (waist/shoulder) during initial settle */
   readonly anchorEdgeIndices: readonly number[];
   /** Optional custom radial wrap angle in degrees for user-created panels */
@@ -2241,15 +2247,749 @@ export function buildTailored2DPatternDocument(
   measurements: BodyMeasurements,
   construction: GarmentConstructionOverride
 ): Pattern2DDocument {
-  const waistCm = Math.max(58, Math.min(120, measurements.waist || 70));
-  const hipCm = Math.max(78, Math.min(140, measurements.lowHip || 96));
-  const bustCm = Math.max(76, Math.min(130, measurements.bust || 90));
+  const waistCm = Math.max(54, Math.min(130, measurements.waist || 70));
+  const hipCm = Math.max(74, Math.min(152, measurements.lowHip || 96));
+  const bustCm = Math.max(72, Math.min(144, measurements.bust || 90));
+  const heightCm = Math.max(148, Math.min(204, measurements.height || 170));
+  const waistToHipCm = Math.max(15, Math.min(27, measurements.waistToHip || 20));
+  const acrossBackCm = Math.max(32, Math.min(56, measurements.acrossBack || 37));
   const skirtLenCm = Math.max(
     34,
-    Math.min(92, (measurements.skirtLength || 60) + (construction.hemDeltaCm || 0))
+    Math.min(96, (measurements.skirtLength || 60) + (construction.hemDeltaCm || 0))
   );
   const flare = Math.max(0.55, Math.min(1.85, construction.flareScale || 1.0));
   const easeCm = Math.max(-2, Math.min(8, construction.fitEaseCm || 0));
+
+  // 0. UNDERWEAR & BASE LAYER GARMENTS (Layer 0 — Skin-Tight Stretch Foundations That Fit All Avatars!)
+  if (
+    archetype === 'bralette-briefs' ||
+    archetype === 'sports-bra-shorts' ||
+    archetype === 'boxer-briefs' ||
+    archetype === 'bodysuit-base'
+  ) {
+    const isBraletteSet = archetype === 'bralette-briefs';
+    const isSportsSet = archetype === 'sports-bra-shorts';
+    const isBoxers = archetype === 'boxer-briefs';
+    const isBodysuit = archetype === 'bodysuit-base';
+
+    const pieces: Pattern2DPiece[] = [];
+    const sewingLines: Pattern2DSewingLine[] = [];
+
+    // Shared snug contoured lower-body brief / boyshort / boxer-brief builder (zero crossed seams!)
+    const waistQuarter = Math.max(12.5, (waistCm * 0.90 + easeCm * 0.15) * 0.25);
+    const hipQuarter = Math.max(16.5, (hipCm * 0.94 + easeCm * 0.2) * 0.25);
+    const wbHeightCm = isBoxers ? 4.2 : isSportsSet ? 3.8 : 2.8;
+    const crotchDrop = Math.max(19.5, Math.min(25.5, waistToHipCm * 1.12));
+    const legLen = isBoxers
+      ? Math.max(29, crotchDrop + 9.5)
+      : isSportsSet
+        ? Math.max(26, crotchDrop + 6.5)
+        : Math.max(22.5, crotchDrop + 2.8);
+    const hemHalf = isBoxers
+      ? Math.max(11.5, hipQuarter * 0.56)
+      : isSportsSet
+        ? Math.max(11.0, hipQuarter * 0.54)
+        : Math.max(8.8, hipQuarter * 0.44);
+    const frontExt = 3.2;
+    const backExt = 5.0;
+    const baseFill = isBraletteSet
+      ? '#2C2A32'
+      : isSportsSet
+        ? '#334155'
+        : isBoxers
+          ? '#27303F'
+          : '#3B2F2F';
+    const bandFill = isBoxers ? '#1E2430' : baseFill;
+
+    const makeBriefFront = (
+      id: string,
+      name: string,
+      code: string,
+      boardX: number,
+      isAvatarLeft: boolean
+    ): Pattern2DPiece => {
+      const ox = isAvatarLeft ? hipQuarter + frontExt + 3 : 3;
+      const verts = !isAvatarLeft
+        ? makeVerts([
+            [ox, 0],
+            [ox + waistQuarter, 0.7],
+            [ox + hipQuarter, crotchDrop * 0.72],
+            [ox + hipQuarter + frontExt, crotchDrop],
+            [ox + hipQuarter * 0.72 + hemHalf * 0.5, legLen],
+            [ox + hipQuarter * 0.72 - hemHalf * 0.5, legLen],
+            [ox - 0.6, crotchDrop * 0.84]
+          ])
+        : makeVerts([
+            [ox - waistQuarter, 0.7],
+            [ox, 0],
+            [ox + 0.6, crotchDrop * 0.84],
+            [ox - hipQuarter * 0.72 + hemHalf * 0.5, legLen],
+            [ox - hipQuarter * 0.72 - hemHalf * 0.5, legLen],
+            [ox - hipQuarter - frontExt, crotchDrop],
+            [ox - hipQuarter, crotchDrop * 0.72]
+          ]);
+      return {
+        id,
+        name,
+        code,
+        fillHex: baseFill,
+        boardX,
+        boardY: isBodysuit ? 54 : 18,
+        vertices: verts,
+        edgeCurves: !isAvatarLeft
+          ? {
+              2: { cpX: ox + hipQuarter + 0.6, cpY: crotchDrop * 0.94 },
+              4: { cpX: ox + hipQuarter * 0.72, cpY: legLen - (isBraletteSet || isBodysuit ? 1.8 : 0.4) },
+              6: { cpX: ox - 1.0, cpY: crotchDrop * 0.44 }
+            }
+          : {
+              1: { cpX: ox + 1.0, cpY: crotchDrop * 0.44 },
+              3: { cpX: ox - hipQuarter * 0.72, cpY: legLen - (isBraletteSet || isBodysuit ? 1.8 : 0.4) },
+              5: { cpX: ox - hipQuarter - 0.6, cpY: crotchDrop * 0.94 }
+            },
+        arrangementZone: isAvatarLeft ? 'leg-front-left' : 'leg-front-right',
+        layerIndex: 0,
+        anchorEdgeIndices: [0],
+        edgeFinishes: {
+          [isAvatarLeft ? 3 : 4]: {
+            ...EDGE_FINISH_PRESETS['bias-binding'].finish,
+            elasticEnabled: true,
+            elasticRatioPct: 90,
+            elasticStrength: 86,
+            contactGrip: 88
+          }
+        }
+      };
+    };
+
+    const makeBriefBack = (
+      id: string,
+      name: string,
+      code: string,
+      boardX: number,
+      isAvatarLeft: boolean
+    ): Pattern2DPiece => {
+      const ox = isAvatarLeft ? 3 : hipQuarter + backExt + 3;
+      const verts = isAvatarLeft
+        ? makeVerts([
+            [ox, 0.4],
+            [ox + waistQuarter + 0.8, -0.6],
+            [ox + hipQuarter + 0.8, crotchDrop * 0.72],
+            [ox + hipQuarter + backExt, crotchDrop + 0.6],
+            [ox + hipQuarter * 0.72 + (hemHalf + 0.8) * 0.5, legLen],
+            [ox + hipQuarter * 0.72 - (hemHalf + 0.8) * 0.5, legLen],
+            [ox - 0.8, crotchDrop * 0.84]
+          ])
+        : makeVerts([
+            [ox - waistQuarter - 0.8, -0.6],
+            [ox, 0.4],
+            [ox + 0.8, crotchDrop * 0.84],
+            [ox - hipQuarter * 0.72 + (hemHalf + 0.8) * 0.5, legLen],
+            [ox - hipQuarter * 0.72 - (hemHalf + 0.8) * 0.5, legLen],
+            [ox - hipQuarter - backExt, crotchDrop + 0.6],
+            [ox - hipQuarter - 0.8, crotchDrop * 0.72]
+          ]);
+      return {
+        id,
+        name,
+        code,
+        fillHex: baseFill,
+        boardX,
+        boardY: isBodysuit ? 54 : 18,
+        vertices: verts,
+        edgeCurves: isAvatarLeft
+          ? {
+              2: { cpX: ox + hipQuarter + 1.2, cpY: crotchDrop * 0.98 },
+              4: { cpX: ox + hipQuarter * 0.72, cpY: legLen - (isBraletteSet || isBodysuit ? 1.4 : 0.3) },
+              6: { cpX: ox - 1.2, cpY: crotchDrop * 0.44 }
+            }
+          : {
+              1: { cpX: ox + 1.2, cpY: crotchDrop * 0.44 },
+              3: { cpX: ox - hipQuarter * 0.72, cpY: legLen - (isBraletteSet || isBodysuit ? 1.4 : 0.3) },
+              5: { cpX: ox - hipQuarter - 1.2, cpY: crotchDrop * 0.98 }
+            },
+        arrangementZone: isAvatarLeft ? 'leg-back-left' : 'leg-back-right',
+        layerIndex: 0,
+        anchorEdgeIndices: [0],
+        edgeFinishes: {
+          [isAvatarLeft ? 4 : 3]: {
+            ...EDGE_FINISH_PRESETS['bias-binding'].finish,
+            elasticEnabled: true,
+            elasticRatioPct: 90,
+            elasticStrength: 86,
+            contactGrip: 88
+          }
+        }
+      };
+    };
+
+    const uwFR = makeBriefFront('pat-uw-fr', 'Underwear Front Right', 'UW-FR', 6, false);
+    const uwFL = makeBriefFront('pat-uw-fl', 'Underwear Front Left', 'UW-FL', 36, true);
+    const uwBL = makeBriefBack('pat-uw-bl', 'Underwear Back Left', 'UW-BL', 68, true);
+    const uwBR = makeBriefBack('pat-uw-br', 'Underwear Back Right', 'UW-BR', 100, false);
+
+    const wbFrontW = Number((waistQuarter * 2).toFixed(1));
+    const wbBackW = Number(((waistQuarter + 0.8) * 2).toFixed(1));
+    const uwWbFront: Pattern2DPiece = {
+      id: 'pat-uw-wb-f',
+      name: 'Elastic Waistband Front',
+      code: 'UW-WBF',
+      fillHex: bandFill,
+      boardX: 10,
+      boardY: isBodysuit ? 48 : 8,
+      vertices: makeVerts([
+        [0, 0],
+        [wbFrontW, 0],
+        [wbFrontW, wbHeightCm],
+        [0, wbHeightCm]
+      ]),
+      edgeCurves: {
+        0: { cpX: wbFrontW * 0.5, cpY: 0.9 },
+        2: { cpX: wbFrontW * 0.5, cpY: wbHeightCm + 0.9 }
+      },
+      arrangementZone: 'waistband-front',
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        0: {
+          ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+          elasticRatioPct: 82,
+          elasticStrength: 98,
+          contactGrip: 98
+        },
+        2: {
+          ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+          elasticRatioPct: 86,
+          elasticStrength: 94,
+          contactGrip: 94
+        }
+      }
+    };
+    const uwWbBack: Pattern2DPiece = {
+      id: 'pat-uw-wb-b',
+      name: 'Elastic Waistband Back',
+      code: 'UW-WBB',
+      fillHex: bandFill,
+      boardX: 72,
+      boardY: isBodysuit ? 48 : 8,
+      vertices: makeVerts([
+        [0, 0],
+        [wbBackW, 0],
+        [wbBackW, wbHeightCm],
+        [0, wbHeightCm]
+      ]),
+      edgeCurves: {
+        0: { cpX: wbBackW * 0.5, cpY: -0.4 },
+        2: { cpX: wbBackW * 0.5, cpY: wbHeightCm - 0.4 }
+      },
+      arrangementZone: 'waistband-back',
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        0: {
+          ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+          elasticRatioPct: 82,
+          elasticStrength: 98,
+          contactGrip: 98
+        },
+        2: {
+          ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+          elasticRatioPct: 86,
+          elasticStrength: 94,
+          contactGrip: 94
+        }
+      }
+    };
+
+    pieces.push(uwFR, uwFL, uwBL, uwBR, uwWbFront, uwWbBack);
+    sewingLines.push(
+      {
+        id: 'sew-uw-cf-rise',
+        label: 'Front Rise Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: uwFR.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: uwFL.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 98,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-uw-cf-crotch',
+        label: 'Front Gusset Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: uwFR.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: uwFL.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 98,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-uw-cb-rise',
+        label: 'Back Center Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: uwBL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: uwBR.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 98,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-uw-cb-crotch',
+        label: 'Back Seat Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: uwBL.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: uwBR.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 98,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-uw-l-hip',
+        label: 'Left Side Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: uwFL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: uwBL.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 98,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-uw-l-out',
+        label: 'Left Outer Thigh',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: uwFL.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: uwBL.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 96,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-uw-l-in',
+        label: 'Left Gusset Inseam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[2],
+        a: { pieceId: uwFL.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        b: { pieceId: uwBL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 96,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-uw-r-hip',
+        label: 'Right Side Seam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[4],
+        a: { pieceId: uwFR.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        b: { pieceId: uwBR.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 98,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-uw-r-out',
+        label: 'Right Outer Thigh',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[4],
+        a: { pieceId: uwFR.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        b: { pieceId: uwBR.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 96,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-uw-r-in',
+        label: 'Right Gusset Inseam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[5],
+        a: { pieceId: uwFR.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: uwBR.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 96,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-uw-wb-fl',
+        label: 'Waistband Front Left',
+        kind: 'free',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: uwWbFront.id, edgeIndex: 2, tStart: 0, tEnd: 0.5 },
+        b: { pieceId: uwFL.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-uw-wb-fr',
+        label: 'Waistband Front Right',
+        kind: 'free',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: uwWbFront.id, edgeIndex: 2, tStart: 0.5, tEnd: 1 },
+        b: { pieceId: uwFR.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-uw-wb-br',
+        label: 'Waistband Back Right',
+        kind: 'free',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: uwWbBack.id, edgeIndex: 2, tStart: 0, tEnd: 0.5 },
+        b: { pieceId: uwBR.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-uw-wb-bl',
+        label: 'Waistband Back Left',
+        kind: 'free',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: uwWbBack.id, edgeIndex: 2, tStart: 0.5, tEnd: 1 },
+        b: { pieceId: uwBL.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-uw-wb-sl',
+        label: 'Waistband Side Left',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: uwWbFront.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: uwWbBack.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-uw-wb-sr',
+        label: 'Waistband Side Right',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[4],
+        a: { pieceId: uwWbFront.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: uwWbBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      }
+    );
+
+    // Upper piece for Bralette Set, Sports Bra Set, or Seamless Bodysuit
+    if (isBraletteSet) {
+      const bustFrontHalf = Math.max(18, (bustCm * 0.49 + easeCm * 0.2) * 0.5);
+      const underbustHalf = Math.max(15.5, (bustCm * 0.43 + easeCm * 0.15) * 0.5);
+      const backHalf = Math.max(15.5, (bustCm * 0.45 + easeCm * 0.15) * 0.5);
+      const braHeight = 13.5;
+      const cxB = bustFrontHalf + 2;
+
+      const braFront: Pattern2DPiece = {
+        id: 'pat-bra-f',
+        name: 'Bralette Front',
+        code: 'BR-F',
+        fillHex: baseFill,
+        boardX: 136,
+        boardY: 12,
+        vertices: makeVerts([
+          [cxB - bustFrontHalf * 0.92, 1.4],
+          [cxB, 3.2],
+          [cxB + bustFrontHalf * 0.92, 1.4],
+          [cxB + underbustHalf, braHeight],
+          [cxB - underbustHalf, braHeight]
+        ]),
+        edgeCurves: {
+          0: { cpX: cxB - bustFrontHalf * 0.48, cpY: -1.6 },
+          1: { cpX: cxB + bustFrontHalf * 0.48, cpY: -1.6 },
+          3: { cpX: cxB, cpY: braHeight + 0.8 }
+        },
+        arrangementZone: 'corset-front',
+        layerIndex: 0,
+        anchorEdgeIndices: [0, 1],
+        edgeFinishes: {
+          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 90, elasticStrength: 90, contactGrip: 92 },
+          1: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 90, elasticStrength: 90, contactGrip: 92 },
+          3: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 82, elasticStrength: 98, contactGrip: 98 }
+        }
+      };
+      const braBack: Pattern2DPiece = {
+        id: 'pat-bra-b',
+        name: 'Bralette Back Band',
+        code: 'BR-B',
+        fillHex: baseFill,
+        boardX: Number((136 + cxB * 2 + 8).toFixed(1)),
+        boardY: 14,
+        vertices: makeVerts([
+          [2, 2.2],
+          [2 + backHalf * 2, 2.2],
+          [2 + backHalf * 2, braHeight],
+          [2, braHeight]
+        ]),
+        edgeCurves: {
+          0: { cpX: 2 + backHalf, cpY: 3.4 },
+          2: { cpX: 2 + backHalf, cpY: braHeight + 0.4 }
+        },
+        arrangementZone: 'corset-back',
+        layerIndex: 0,
+        anchorEdgeIndices: [0],
+        edgeFinishes: {
+          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 86, elasticStrength: 92, contactGrip: 94 },
+          2: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 82, elasticStrength: 98, contactGrip: 98 }
+        }
+      };
+      pieces.push(braFront, braBack);
+      sewingLines.push(
+        {
+          id: 'sew-bra-side-l',
+          label: 'Bralette Left Band Seam',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[0],
+          a: { pieceId: braFront.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+          b: { pieceId: braBack.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-bra-side-r',
+          label: 'Bralette Right Band Seam',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[2],
+          a: { pieceId: braFront.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+          b: { pieceId: braBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 98,
+          stayTape: true,
+          seamPress: 'flat'
+        }
+      );
+    } else if (isSportsSet || isBodysuit) {
+      const chestHalf = Math.max(17.5, (bustCm * 0.48 + easeCm * 0.2) * 0.5);
+      const waistHalf = Math.max(14.5, (waistCm * 0.46 + easeCm * 0.15) * 0.5);
+      const shoulderHalf = Math.max(15.2, Math.min(22.5, acrossBackCm * 0.44));
+      const neckHalf = Math.max(7.2, Math.min(9.5, shoulderHalf * 0.46));
+      const armholeDrop = Math.max(17.5, Math.min(22.0, (heightCm / 170) * 19.0));
+      const torsoLen = isBodysuit
+        ? Math.max(36, Math.min(46, (measurements.backWaistLength || 40) - 1.0))
+        : Math.max(26, Math.min(33, (measurements.backWaistLength || 40) * 0.72));
+      const cxTop = Math.max(chestHalf, shoulderHalf, waistHalf) + 2;
+
+      const topFront: Pattern2DPiece = {
+        id: isBodysuit ? 'pat-bs-front' : 'pat-sbra-front',
+        name: isBodysuit ? 'Bodysuit Front' : 'Sports Bra Front',
+        code: isBodysuit ? 'BS-F' : 'SB-F',
+        fillHex: baseFill,
+        boardX: isBodysuit ? 10 : 136,
+        boardY: 6,
+        vertices: makeVerts([
+          [cxTop - neckHalf, 0],
+          [cxTop + neckHalf, 0],
+          [cxTop + shoulderHalf * 0.84, 2.4],
+          [cxTop + chestHalf, armholeDrop],
+          [cxTop + waistHalf, torsoLen],
+          [cxTop - waistHalf, torsoLen],
+          [cxTop - chestHalf, armholeDrop],
+          [cxTop - shoulderHalf * 0.84, 2.4]
+        ]),
+        edgeCurves: {
+          0: { cpX: cxTop, cpY: isBodysuit ? 10.5 : 8.5 },
+          2: { cpX: cxTop + shoulderHalf * 0.68, cpY: armholeDrop * 0.74 },
+          6: { cpX: cxTop - shoulderHalf * 0.68, cpY: armholeDrop * 0.74 }
+        },
+        arrangementZone: 'bodice-front',
+        layerIndex: 0,
+        anchorEdgeIndices: [1, 7],
+        edgeFinishes: {
+          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 92, contactGrip: 84 },
+          4: isBodysuit
+            ? { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 92, elasticStrength: 90, contactGrip: 90 }
+            : { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 82, elasticStrength: 98, contactGrip: 98 }
+        }
+      };
+
+      const topBack: Pattern2DPiece = {
+        id: isBodysuit ? 'pat-bs-back' : 'pat-sbra-back',
+        name: isBodysuit ? 'Bodysuit Back' : 'Sports Bra Back',
+        code: isBodysuit ? 'BS-B' : 'SB-B',
+        fillHex: baseFill,
+        boardX: Number(((isBodysuit ? 10 : 136) + cxTop * 2 + 10).toFixed(1)),
+        boardY: 6,
+        vertices: makeVerts([
+          [cxTop - neckHalf, 0],
+          [cxTop + neckHalf, 0],
+          [cxTop + shoulderHalf * 0.84, 2.4],
+          [cxTop + chestHalf * 0.96, armholeDrop],
+          [cxTop + waistHalf, torsoLen],
+          [cxTop - waistHalf, torsoLen],
+          [cxTop - chestHalf * 0.96, armholeDrop],
+          [cxTop - shoulderHalf * 0.84, 2.4]
+        ]),
+        edgeCurves: {
+          0: { cpX: cxTop, cpY: isBodysuit ? 8.2 : 6.0 },
+          2: { cpX: cxTop + shoulderHalf * 0.62, cpY: armholeDrop * 0.72 },
+          6: { cpX: cxTop - shoulderHalf * 0.62, cpY: armholeDrop * 0.72 }
+        },
+        arrangementZone: 'bodice-back',
+        layerIndex: 0,
+        anchorEdgeIndices: [1, 7],
+        edgeFinishes: {
+          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 92, contactGrip: 84 },
+          4: isBodysuit
+            ? { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 92, elasticStrength: 90, contactGrip: 90 }
+            : { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 82, elasticStrength: 98, contactGrip: 98 }
+        }
+      };
+
+      pieces.push(topFront, topBack);
+      sewingLines.push(
+        {
+          id: 'sew-uw-top-sh-l',
+          label: 'Left Shoulder Strap',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[1],
+          a: { pieceId: topFront.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          b: { pieceId: topBack.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 99,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-uw-top-sh-r',
+          label: 'Right Shoulder Strap',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[3],
+          a: { pieceId: topFront.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+          b: { pieceId: topBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 99,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-uw-top-side-l',
+          label: 'Left Torso Side',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[0],
+          a: { pieceId: topFront.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          b: { pieceId: topBack.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 98,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-uw-top-side-r',
+          label: 'Right Torso Side',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[2],
+          a: { pieceId: topFront.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+          b: { pieceId: topBack.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 98,
+          seamPress: 'flat'
+        }
+      );
+
+      // For Seamless Bodysuit: stitch upper torso directly into the waistband top edge for a 1-piece silhouette!
+      if (isBodysuit) {
+        sewingLines.push(
+          {
+            id: 'sew-bs-waist-f',
+            label: 'Bodysuit Front Waist Join',
+            kind: 'segment',
+            colorHex: CLO_SEWING_PALETTE[4],
+            a: { pieceId: topFront.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+            b: { pieceId: uwWbFront.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+            reversed: true,
+            seamType: 'overlock-stretch',
+            foldAngleDeg: 180,
+            strength: 99,
+            stayTape: true,
+            seamPress: 'flat'
+          },
+          {
+            id: 'sew-bs-waist-b',
+            label: 'Bodysuit Back Waist Join',
+            kind: 'segment',
+            colorHex: CLO_SEWING_PALETTE[5],
+            a: { pieceId: topBack.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+            b: { pieceId: uwWbBack.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+            reversed: true,
+            seamType: 'overlock-stretch',
+            foldAngleDeg: 180,
+            strength: 99,
+            stayTape: true,
+            seamPress: 'flat'
+          }
+        );
+      }
+    }
+
+    return {
+      version: 1,
+      archetypeId: archetype,
+      pieces,
+      sewingLines
+    };
+  }
 
   // 1. TAILORED MIDI / PENCIL / KNIFE-PLEAT SKIRT — 4 True Tailored Panels!
   //    (Front Skirt + Back Left Skirt + Back Right Skirt + Contoured Front/Back Waistband)
@@ -3198,8 +3938,9 @@ export function buildTailored2DPatternDocument(
     const hipQuarter = (hipCm + (isJoggers ? 8 : 4) + easeCm) * 0.25;
     const wbHeightCm = 4.6;
     const ankleCuffH = isJoggers ? 6.0 : 0;
-    const crotchDrop = 24.0;
-    const legLen = Math.max(64, 88 - wbHeightCm - ankleCuffH + (construction.hemDeltaCm || 0));
+    const crotchDrop = Math.max(20.5, Math.min(28.0, waistToHipCm * 1.18));
+    const baseOutseamCm = Math.max(74, Math.min(106, heightCm * 0.52));
+    const legLen = Math.max(58, baseOutseamCm - wbHeightCm - ankleCuffH + (construction.hemDeltaCm || 0));
     const hemHalf = isJoggers ? 12.2 : 17.8;
     const kneeY = crotchDrop + (legLen - crotchDrop) * 0.45;
     const frontExt = 4.2;
@@ -5451,4 +6192,335 @@ export function applyFabricSeamProfile(
     recommendation: rec
   };
 }
+
+export type GarmentCategoryId = 'all' | 'underwear' | 'tops' | 'bottoms' | 'dresses' | 'outerwear';
+
+export interface GarmentArchetypeCatalogMeta {
+  readonly id: Exclude<GarmentArchetypeId, 'auto'>;
+  readonly label: string;
+  readonly category: Exclude<GarmentCategoryId, 'all'>;
+  /** Physical outfit layer order: 0 = underwear, 1 = tops/bottoms/dresses, 2 = outerwear */
+  readonly defaultLayerIndex: number;
+  /** Realistic default colorway hex used when wearing multiple layered garments together */
+  readonly defaultColorHex: string;
+  readonly svgPath: string;
+}
+
+export const GARMENT_ARCHETYPE_CATALOG: readonly GarmentArchetypeCatalogMeta[] = [
+  // Layer 0 — Underwear & Base Layers
+  {
+    id: 'bralette-briefs',
+    label: 'Bralette',
+    category: 'underwear',
+    defaultLayerIndex: 0,
+    defaultColorHex: '#2F2C36',
+    svgPath: 'M9 8l3 4l4-2l4 2l3-4v7c-3 1.5-11 1.5-14 0zM10 19h12l-1 4l-5 4l-5-4z'
+  },
+  {
+    id: 'sports-bra-shorts',
+    label: 'Sport Set',
+    category: 'underwear',
+    defaultLayerIndex: 0,
+    defaultColorHex: '#334155',
+    svgPath: 'M11 6h3l2 3l2-3h3l1 9H10zM10 18h12l1 9h-5l-2-4l-2 4H9z'
+  },
+  {
+    id: 'boxer-briefs',
+    label: 'Boxers',
+    category: 'underwear',
+    defaultLayerIndex: 0,
+    defaultColorHex: '#273449',
+    svgPath: 'M9 10h14v3H9zM9 13h14l1 12h-6l-2-5l-2 5H8z'
+  },
+  {
+    id: 'bodysuit-base',
+    label: 'Bodysuit',
+    category: 'underwear',
+    defaultLayerIndex: 0,
+    defaultColorHex: '#3E3235',
+    svgPath: 'M11 6h3l2 4l2-4h3l1 12l-4 7h-4l-4-7z'
+  },
+  // Layer 1 — Tops
+  {
+    id: 'crew-tshirt',
+    label: 'T-Shirt',
+    category: 'tops',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#EFECE6',
+    svgPath: 'M12 6c2 2.5 6 2.5 8 0l6 4-2.5 5-3.5-2v13H12V13l-3.5 2L6 10z'
+  },
+  {
+    id: 'cropped-top',
+    label: 'Crop',
+    category: 'tops',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#E8DDD2',
+    svgPath: 'M11 7c2 3 8 3 10 0l2 6-2 7H11l-2-7z'
+  },
+  {
+    id: 'corset-peplum',
+    label: 'Corset',
+    category: 'tops',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#7A2E3A',
+    svgPath: 'M11 7c2 2 8 2 10 0l-1 8 5 6H7l5-6z'
+  },
+  {
+    id: 'draped-tunic',
+    label: 'Tunic',
+    category: 'tops',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#C7B8A1',
+    svgPath: 'M10 6l11 4-1 7 4 8H8l3-9z'
+  },
+  // Layer 1 — Bottoms
+  {
+    id: 'tailored-pants',
+    label: 'Pants',
+    category: 'bottoms',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#343C4A',
+    svgPath: 'M10 6h12l2 21h-6l-2-13-2 13H8z'
+  },
+  {
+    id: 'joggers',
+    label: 'Sweats',
+    category: 'bottoms',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#4B5563',
+    svgPath: 'M10 6h12l2.5 14-1.5 7h-5l-2-13-2 13H9l-1.5-7zM10 24h4M18 24h4'
+  },
+  {
+    id: 'midi-skirt',
+    label: 'Midi',
+    category: 'bottoms',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#2B425E',
+    svgPath: 'M11 8h10l4 18H7z'
+  },
+  {
+    id: 'pencil-skirt',
+    label: 'Pencil',
+    category: 'bottoms',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#3B363A',
+    svgPath: 'M11 8h10l1 9-1.5 9h-9L10 17z'
+  },
+  {
+    id: 'knife-pleat',
+    label: 'Pleated',
+    category: 'bottoms',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#4A5D4E',
+    svgPath: 'M11 8h10l5 18H6zM13 8l-2 18M16 8v18M19 8l2 18'
+  },
+  // Layer 1 — Dresses
+  {
+    id: 'atelier-dress',
+    label: 'Dress',
+    category: 'dresses',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#8C3B4A',
+    svgPath: 'M12 5h8l2 6-2 4 5 11H7l5-11-2-4z'
+  },
+  {
+    id: 'wrap-gown',
+    label: 'Gown',
+    category: 'dresses',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#3B4D6B',
+    svgPath: 'M12 4h8l1 8 6 15H5l6-15zM13 12l8 11'
+  },
+  {
+    id: 'ballgown',
+    label: 'Ball',
+    category: 'dresses',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#9A6C4C',
+    svgPath: 'M12 6c2 2 6 2 8 0l-1 6c7 4 9 10 9 15H4c0-5 2-11 9-15z'
+  },
+  // Layer 2 — Outerwear
+  {
+    id: 'sweatshirt',
+    label: 'Sweat',
+    category: 'outerwear',
+    defaultLayerIndex: 2,
+    defaultColorHex: '#3E5649',
+    svgPath: 'M12 6c2 2 6 2 8 0l7 5-2 15h-4l-.5-11v11h-9V15L11 26H7L5 11z'
+  },
+  {
+    id: 'tailored-suit',
+    label: 'Suit',
+    category: 'outerwear',
+    defaultLayerIndex: 2,
+    defaultColorHex: '#593A34',
+    svgPath: 'M12 5l4 6 4-6 6 4-2 10h-3l-.5-7v5l1.5 10h-5l-1-9-1 9h-5l1.5-10v-5L11 19H8L6 9z'
+  },
+  {
+    id: 'couture-cape',
+    label: 'Cape',
+    category: 'outerwear',
+    defaultLayerIndex: 2,
+    defaultColorHex: '#6B2D38',
+    svgPath: 'M13 5h6l9 18c-5 2-19 2-24 0z'
+  }
+];
+
+export function getGarmentArchetypeMeta(
+  id: Exclude<GarmentArchetypeId, 'auto'>
+): GarmentArchetypeCatalogMeta {
+  return GARMENT_ARCHETYPE_CATALOG.find(item => item.id === id) ?? GARMENT_ARCHETYPE_CATALOG[4];
+}
+
+export interface MultiGarmentOutfitPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly layers: readonly EquippedGarmentLayer[];
+}
+
+export const MULTI_GARMENT_OUTFIT_PRESETS: readonly MultiGarmentOutfitPreset[] = [
+  {
+    id: 'underwear-tshirt-skirt',
+    label: 'Bralette + Tee + Skirt',
+    layers: [
+      { instanceId: 'g-uw', archetypeId: 'bralette-briefs', label: 'Bralette', layerIndex: 0, colorHex: '#2C2A32' },
+      { instanceId: 'g-top', archetypeId: 'crew-tshirt', label: 'T-Shirt', layerIndex: 1, colorHex: '#F2EFE8' },
+      { instanceId: 'g-bot', archetypeId: 'midi-skirt', label: 'Midi', layerIndex: 2, colorHex: '#2A3F5A' }
+    ]
+  },
+  {
+    id: 'boxers-tee-pants',
+    label: 'Boxers + Tee + Pants',
+    layers: [
+      { instanceId: 'g-uw', archetypeId: 'boxer-briefs', label: 'Boxers', layerIndex: 0, colorHex: '#263245' },
+      { instanceId: 'g-bot', archetypeId: 'tailored-pants', label: 'Pants', layerIndex: 1, colorHex: '#333A46' },
+      { instanceId: 'g-top', archetypeId: 'crew-tshirt', label: 'T-Shirt', layerIndex: 2, colorHex: '#F3F0E9' }
+    ]
+  },
+  {
+    id: 'bodysuit-pleat-cape',
+    label: 'Bodysuit + Skirt + Cape',
+    layers: [
+      { instanceId: 'g-uw', archetypeId: 'bodysuit-base', label: 'Bodysuit', layerIndex: 0, colorHex: '#3A2E33' },
+      { instanceId: 'g-bot', archetypeId: 'knife-pleat', label: 'Pleated', layerIndex: 1, colorHex: '#465A4C' },
+      { instanceId: 'g-out', archetypeId: 'couture-cape', label: 'Cape', layerIndex: 2, colorHex: '#7B303D' }
+    ]
+  },
+  {
+    id: 'sport-set-sweatshirt',
+    label: 'Sport Set + Sweat',
+    layers: [
+      { instanceId: 'g-uw', archetypeId: 'sports-bra-shorts', label: 'Sport Set', layerIndex: 0, colorHex: '#334155' },
+      { instanceId: 'g-out', archetypeId: 'sweatshirt', label: 'Sweat', layerIndex: 1, colorHex: '#D8CFC2' }
+    ]
+  }
+];
+
+/**
+ * Pure multi-garment pattern composer: drafts every equipped garment layer onto the avatar's
+ * live measurements, namespaces all piece/sewing/feature/internal IDs cleanly, offsets 2D
+ * drafting board positions side-by-side so all layers are inspectable & editable simultaneously,
+ * and stamps each piece's physical `layerIndex` (`0 = underwear`, `1 = mid-layer`, `2+ = outerwear`)
+ * and colorway `fillHex` so multiple garments stack and drape cleanly in 3D without clipping!
+ */
+export function composeMultiGarmentPatternDocument(
+  layers: readonly EquippedGarmentLayer[],
+  measurements: BodyMeasurements,
+  construction: GarmentConstructionOverride
+): Pattern2DDocument {
+  if (layers.length === 0) {
+    return buildTailored2DPatternDocument('midi-skirt', measurements, construction);
+  }
+
+  const ordered = [...layers].sort((a, b) => a.layerIndex - b.layerIndex);
+
+  if (ordered.length === 1) {
+    const only = ordered[0];
+    const singleDoc = buildTailored2DPatternDocument(only.archetypeId, measurements, construction);
+    const meta = getGarmentArchetypeMeta(only.archetypeId);
+    return {
+      ...singleDoc,
+      pieces: singleDoc.pieces.map(p => ({
+        ...p,
+        layerIndex: only.layerIndex,
+        garmentInstanceId: only.instanceId,
+        fillHex: only.colorHex ?? p.fillHex ?? meta.defaultColorHex
+      }))
+    };
+  }
+
+  const mergedPieces: Pattern2DPiece[] = [];
+  const mergedSewing: Pattern2DSewingLine[] = [];
+  const mergedFeatures: Pattern2DGarmentFeature[] = [];
+  const mergedInternal: Pattern2DInternalLine[] = [];
+
+  let cursorX = 8;
+  for (let i = 0; i < ordered.length; i++) {
+    const layer = ordered[i];
+    const meta = getGarmentArchetypeMeta(layer.archetypeId);
+    const subDoc = buildTailored2DPatternDocument(layer.archetypeId, measurements, construction);
+    const prefix = `${layer.instanceId}__`;
+    const colorHex = layer.colorHex ?? meta.defaultColorHex;
+
+    // Measure this garment's 2D board X span so each garment sits neatly beside the previous one
+    let minBoardX = Infinity;
+    let maxBoardX = -Infinity;
+    for (const p of subDoc.pieces) {
+      const b = getPieceLocalBoundsCm(p);
+      const pxMin = p.boardX + b.minX;
+      const pxMax = p.boardX + b.maxX;
+      if (pxMin < minBoardX) minBoardX = pxMin;
+      if (pxMax > maxBoardX) maxBoardX = pxMax;
+    }
+    const shiftX = Number.isFinite(minBoardX) ? cursorX - minBoardX : cursorX;
+    const spanW = Number.isFinite(maxBoardX - minBoardX) ? maxBoardX - minBoardX : 90;
+
+    for (const p of subDoc.pieces) {
+      mergedPieces.push({
+        ...p,
+        id: `${prefix}${p.id}`,
+        name: `${layer.label} · ${p.name}`,
+        boardX: Number((p.boardX + shiftX).toFixed(1)),
+        layerIndex: layer.layerIndex,
+        garmentInstanceId: layer.instanceId,
+        fillHex: colorHex
+      });
+    }
+    for (const s of subDoc.sewingLines) {
+      mergedSewing.push({
+        ...s,
+        id: `${prefix}${s.id}`,
+        a: { ...s.a, pieceId: `${prefix}${s.a.pieceId}` },
+        b: { ...s.b, pieceId: `${prefix}${s.b.pieceId}` }
+      });
+    }
+    for (const f of subDoc.features ?? []) {
+      mergedFeatures.push({
+        ...f,
+        id: `${prefix}${f.id}`,
+        pieceId: `${prefix}${f.pieceId}`,
+        sewingId: f.sewingId ? `${prefix}${f.sewingId}` : undefined
+      });
+    }
+    for (const il of subDoc.internalLines ?? []) {
+      mergedInternal.push({
+        ...il,
+        id: `${prefix}${il.id}`,
+        pieceId: `${prefix}${il.pieceId}`
+      });
+    }
+
+    cursorX = Number((cursorX + spanW + 16).toFixed(1));
+  }
+
+  return {
+    version: 1,
+    archetypeId: ordered[ordered.length - 1].archetypeId,
+    pieces: mergedPieces,
+    sewingLines: mergedSewing,
+    features: mergedFeatures.length > 0 ? mergedFeatures : undefined,
+    internalLines: mergedInternal.length > 0 ? mergedInternal : undefined
+  };
+}
+
 

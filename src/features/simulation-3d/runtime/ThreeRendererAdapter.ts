@@ -59,6 +59,7 @@ import {
   type ProceduralTextileTextures
 } from './CoutureMaterialsFactory';
 import { RiggedAvatarEngine } from './RiggedAvatarEngine';
+import { FortniteLobbyStage } from './FortniteLobbyStage';
 import {
   DEFAULT_SIMULATION_SETTINGS,
   computeRollingFps,
@@ -128,8 +129,8 @@ function buildDressFormTorsoGeometry(
   poseId: ExtendedAvatarPoseId,
   walkPhaseRad = 0
 ): BvhGeometry {
-  const rings = 40;
-  const cols = 48;
+  const rings = 64;
+  const cols = 72;
   const yBottom = 0.64;
   const yTop = 1.46;
 
@@ -233,6 +234,24 @@ interface LightingConfig {
 }
 
 const LIGHTING_PRESETS: Readonly<Record<SimulationLightingPreset, LightingConfig>> = {
+  'fortnite-lobby': {
+    bgHex: '#0E2C6C',
+    plinthHex: '#182A4D',
+    gridCenterHex: '#2563EB',
+    gridLineHex: '#1D4ED8',
+    hemiSky: '#D6EBFF',
+    hemiGround: '#152F68',
+    hemiIntensity: 0.74,
+    // Neutral-warm hero key light keeps realistic human skin tones & fabric colors 100% authentic
+    keyColor: '#FFF9F0',
+    keyIntensity: 1.72,
+    keyPos: [2.1, 3.3, 2.6],
+    fillColor: '#A5D4FF',
+    fillIntensity: 0.66,
+    rimColor: '#38BDF8',
+    rimIntensity: 1.24,
+    exposure: 1.08
+  },
   'atelier-daylight': {
     bgHex: '#EAE6DE',
     plinthHex: '#DCD6CA',
@@ -328,6 +347,7 @@ export class ThreeRendererAdapter implements RendererPort {
   private contactShadowMesh: THREE.Mesh | null = null;
   private contactShadowTex: THREE.CanvasTexture | null = null;
   private studioGrid: THREE.GridHelper | null = null;
+  private fortniteLobbyStage: FortniteLobbyStage | null = null;
 
   private avatarGroup: THREE.Group | null = null;
   private avatarTorsoMesh: THREE.Mesh | null = null;
@@ -469,7 +489,7 @@ export class ThreeRendererAdapter implements RendererPort {
   private viewportHeight = 600;
   private panels: readonly GarmentPanelDescriptor[] = [];
   private visualizationMode: SimulationVisualizationMode = 'pbr-fabric';
-  private lightingPreset: SimulationLightingPreset = 'atelier-daylight';
+  private lightingPreset: SimulationLightingPreset = 'fortnite-lobby';
   private turntableEnabled = false;
   private selectedPieceId: string | null = null;
   private visibility: SceneVisibilityFlags = {
@@ -667,6 +687,11 @@ export class ThreeRendererAdapter implements RendererPort {
 
     this.rebuildStudioGrid('#B8B0A0', '#CFC8BA');
 
+    // Fortnite Character Lobby Showcase Stage (toggled cleanly by 'fortnite-lobby' preset)
+    this.fortniteLobbyStage = new FortniteLobbyStage(isSoftwareGl);
+    this.fortniteLobbyStage.setVisible(this.lightingPreset === 'fortnite-lobby');
+    scene.add(this.fortniteLobbyStage.group);
+
     // Default dress form + arrangement points
     const defaultMeas: BodyMeasurements = {
       unit: 'cm',
@@ -695,13 +720,15 @@ export class ThreeRendererAdapter implements RendererPort {
       bumpScale: 0.004,
       side: THREE.FrontSide
     });
-    // CLO3D-style distinct matte cool steel-slate back-face shader so flipped/inside-out normals stand out immediately!
+    // Realistic shaded interior textile lining with polygonOffset to eliminate co-planar Z-fighting
     this.garmentBackfaceMaterial = new THREE.MeshStandardMaterial({
-      color: '#889BB8',
-      emissive: '#1D2B40',
-      emissiveIntensity: 0.32,
-      roughness: 0.9,
-      metalness: 0.04,
+      color: '#9A9690',
+      vertexColors: true,
+      roughness: 0.94,
+      metalness: 0.0,
+      polygonOffset: true,
+      polygonOffsetFactor: 1.5,
+      polygonOffsetUnits: 1.5,
       side: THREE.BackSide
     });
     this.garmentThickMaterial = new THREE.MeshPhysicalMaterial({
@@ -1920,19 +1947,54 @@ export class ThreeRendererAdapter implements RendererPort {
           }
         }
       }
-      if (hasWet || recreated || !this.vertexColorsDryWhite) {
+      // Detect multi-garment layering so each worn garment displays its distinct realistic fabric tint!
+      const panels = this.lastFrame.panels ?? [];
+      let hasMultiGarmentColors = false;
+      if (!this.appearance.colorwayHex && panels.length > 1) {
+        let firstGarmentKey: string | null = null;
+        for (let p = 0; p < panels.length; p++) {
+          const gKey = panels[p].garmentInstanceId ?? `L${panels[p].layerIndex ?? 0}`;
+          if (firstGarmentKey === null) {
+            firstGarmentKey = gKey;
+          } else if (gKey !== firstGarmentKey) {
+            hasMultiGarmentColors = true;
+            break;
+          }
+        }
+      }
+
+      if (hasWet || hasMultiGarmentColors || recreated || !this.vertexColorsDryWhite) {
         const arr = colorAttr.array as Float32Array;
-        if (!hasWet) {
+        if (!hasWet && !hasMultiGarmentColors) {
           arr.fill(1);
           this.vertexColorsDryWhite = true;
         } else {
-          for (let i = 0; i < vCount; i++) {
-            const w = wetMap ? wetMap[i] : 0;
-            const shade = 1 - w * 0.44;
-            const blueTint = 1 - w * 0.36;
-            arr[i * 3] = shade;
-            arr[i * 3 + 1] = shade;
-            arr[i * 3 + 2] = blueTint;
+          arr.fill(1);
+          if (hasMultiGarmentColors) {
+            const pCol = this.tmpColor;
+            for (let p = 0; p < panels.length; p++) {
+              const panel = panels[p];
+              pCol.set(panel.colorHex || '#FFFFFF');
+              const start = Math.max(0, panel.vertexStart);
+              const end = Math.min(vCount, panel.vertexStart + panel.vertexCount);
+              for (let i = start; i < end; i++) {
+                arr[i * 3] = pCol.r;
+                arr[i * 3 + 1] = pCol.g;
+                arr[i * 3 + 2] = pCol.b;
+              }
+            }
+          }
+          if (hasWet && wetMap) {
+            for (let i = 0; i < vCount; i++) {
+              const w = wetMap[i] ?? 0;
+              if (w > 0.001) {
+                const shade = 1 - w * 0.44;
+                const blueTint = 1 - w * 0.36;
+                arr[i * 3] *= shade;
+                arr[i * 3 + 1] *= shade;
+                arr[i * 3 + 2] *= blueTint;
+              }
+            }
           }
           this.vertexColorsDryWhite = false;
         }
@@ -2005,8 +2067,11 @@ export class ThreeRendererAdapter implements RendererPort {
   private applyLightingPreset(preset: SimulationLightingPreset): void {
     const cfg = LIGHTING_PRESETS[preset];
     if (!cfg || !this.scene || !this.renderer) return;
+    const isLobby = preset === 'fortnite-lobby';
     this.scene.background = new THREE.Color(cfg.bgHex);
-    this.scene.fog = new THREE.Fog(cfg.bgHex, 7.5, 18.0);
+    this.scene.fog = isLobby
+      ? new THREE.Fog('#1B4EA6', 9.5, 22.0)
+      : new THREE.Fog(cfg.bgHex, 7.5, 18.0);
     this.renderer.toneMappingExposure = cfg.exposure;
 
     if (this.hemiLight) {
@@ -2028,12 +2093,23 @@ export class ThreeRendererAdapter implements RendererPort {
       this.rimLight.intensity = cfg.rimIntensity;
     }
     if (this.plinthMesh) {
+      this.plinthMesh.visible = !isLobby;
       (this.plinthMesh.material as THREE.MeshStandardMaterial).color.set(cfg.plinthHex);
+    }
+    if (this.fortniteLobbyStage) {
+      this.fortniteLobbyStage.setVisible(isLobby);
+    }
+    if (this.contactShadowMesh) {
+      const cMat = this.contactShadowMesh.material as THREE.MeshBasicMaterial;
+      cMat.opacity = isLobby ? 0.55 : 0.7;
     }
     if (this.garmentWireMaterial) {
       this.garmentWireMaterial.color.set(preset === 'atelier-daylight' ? '#1C1917' : '#E7E5E4');
     }
     this.rebuildStudioGrid(cfg.gridCenterHex, cfg.gridLineHex);
+    if (this.studioGrid) {
+      this.studioGrid.visible = !isLobby && this.visibility.showStudioGrid;
+    }
   }
 
   public setLightingPreset(preset: SimulationLightingPreset): void {
@@ -3426,6 +3502,11 @@ export class ThreeRendererAdapter implements RendererPort {
         }
       }
 
+      if (this.fortniteLobbyStage && this.lightingPreset === 'fortnite-lobby') {
+        const stageDt = Math.min(0.05, Math.max(0.008, rawElapsedMs / 1000));
+        this.fortniteLobbyStage.update(stageDt);
+      }
+
       this.controls?.update();
       this.renderer.render(this.scene, this.camera);
       const nowRender = performance.now();
@@ -3534,6 +3615,8 @@ export class ThreeRendererAdapter implements RendererPort {
     this.collisionCoreCapMat?.dispose();
     this.collisionArmCapMat?.dispose();
     this.riggedAvatar.dispose();
+    this.fortniteLobbyStage?.dispose();
+    this.fortniteLobbyStage = null;
     this.controls?.dispose();
     this.controls = null;
 

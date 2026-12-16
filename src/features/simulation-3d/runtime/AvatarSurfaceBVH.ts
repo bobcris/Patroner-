@@ -955,7 +955,7 @@ export class AvatarSurfaceBVH {
 
     const crotchY = hipY - 0.08;
     const yMin = Math.max(0.14, ankleY + 0.08);
-    const yMax = Math.min(1.62, collarY + 0.03);
+    const yMax = Math.min(1.88, collarY + 0.03);
 
     const radii = new Float32Array(sliceCount * angleCount);
     const centerX = new Float32Array(sliceCount);
