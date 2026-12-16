@@ -59,6 +59,7 @@ import {
   type PaintBrushMode,
   type PaintUvStroke,
   type ParticleDistanceMm,
+  clampParticleDistanceMm,
   type PhysicsEnvironmentConfig,
   type ProposalMeshProvenance,
   type PuffInflateStroke,
@@ -676,7 +677,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const [wind, setWind] = useState<WindVectorConfig>({ ...DEFAULT_WIND_CONFIG });
   const [strengthenActive, setStrengthenActive] = useState(false);
   const [frozenActive, setFrozenActive] = useState(false);
-  const [particleDistanceMm, setParticleDistanceMm] = useState<ParticleDistanceMm>(12);
+  const [particleDistanceMm, setParticleDistanceMmState] = useState<ParticleDistanceMm>(12);
+  const setParticleDistanceMm = useCallback((pd: ParticleDistanceMm) => {
+    setParticleDistanceMmState(clampParticleDistanceMm(pd, 12));
+  }, []);
   const [steamShrinkPct, setSteamShrinkPct] = useState<number>(2);
   const [elasticRatio, setElasticRatio] = useState<number>(0.68);
   const [foldStrength, setFoldStrength] = useState<number>(0.8);

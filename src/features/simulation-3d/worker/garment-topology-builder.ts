@@ -801,10 +801,16 @@ function appendTrousersAssembly(
   const crotchY = profile && Number.isFinite(profile.crotchY) ? profile.crotchY : hipY - 0.09;
   const ankleY = profile ? profile.ankleY : 0.09;
 
-  const pelvisRings = particleDistanceMm === 8 ? 12 : particleDistanceMm === 12 ? 9 : 7;
-  const pelvisCols = particleDistanceMm === 8 ? 40 : particleDistanceMm === 12 ? 32 : 24;
-  const legRings = particleDistanceMm === 8 ? 22 : particleDistanceMm === 12 ? 17 : 13;
-  const legCols = particleDistanceMm === 8 ? 22 : particleDistanceMm === 12 ? 18 : 14;
+  const lerpPd = (v20: number, v12: number, v8: number, v2: number): number => {
+    const pd = Math.max(2, Math.min(20, particleDistanceMm));
+    if (pd >= 12) return Math.round(v12 + ((v20 - v12) * (pd - 12)) / 8);
+    if (pd >= 8) return Math.round(v8 + ((v12 - v8) * (pd - 8)) / 4);
+    return Math.round(v2 + ((v8 - v2) * (pd - 2)) / 6);
+  };
+  const pelvisRings = lerpPd(7, 9, 12, 20);
+  const pelvisCols = lerpPd(24, 32, 40, 64);
+  const legRings = lerpPd(13, 17, 22, 36);
+  const legCols = lerpPd(14, 18, 22, 34);
 
   const pelvisTopY = waistY + (style === 'joggers' ? 0.004 : 0.012);
   // Compute exact crotch bifurcation height right at anatomical crotch so pelvis covers the entire rise
@@ -1035,13 +1041,17 @@ function appendUpperGarmentAssembly(
   const shW = profile ? profile.shoulderHalfWidthM : 0.165;
 
   // Higher torso circumferential & vertical resolution eliminates bust/ribcage triangle-chord poke-through!
-  const torsoRings = particleDistanceMm === 8 ? 28 : particleDistanceMm === 12 ? 22 : 16;
-  const torsoCols = particleDistanceMm === 8 ? 48 : particleDistanceMm === 12 ? 38 : 28;
+  const lerpPd = (v20: number, v12: number, v8: number, v2: number): number => {
+    const pd = Math.max(2, Math.min(20, particleDistanceMm));
+    if (pd >= 12) return Math.round(v12 + ((v20 - v12) * (pd - 12)) / 8);
+    if (pd >= 8) return Math.round(v8 + ((v12 - v8) * (pd - 8)) / 4);
+    return Math.round(v2 + ((v8 - v2) * (pd - 2)) / 6);
+  };
+  const torsoRings = lerpPd(16, 22, 28, 46);
+  const torsoCols = lerpPd(28, 38, 48, 76);
   const isLongSleeve = style !== 'tshirt';
-  const sleeveRings = isLongSleeve
-    ? particleDistanceMm === 8 ? 16 : particleDistanceMm === 12 ? 13 : 10
-    : particleDistanceMm === 8 ? 9 : particleDistanceMm === 12 ? 7 : 5;
-  const sleeveCols = particleDistanceMm === 8 ? 18 : particleDistanceMm === 12 ? 14 : 12;
+  const sleeveRings = isLongSleeve ? lerpPd(10, 13, 16, 26) : lerpPd(5, 7, 9, 15);
+  const sleeveCols = lerpPd(12, 14, 18, 28);
 
   const isBlazer = style === 'suit-blazer';
   const layerOffset = isBlazer ? 0.005 : 0;

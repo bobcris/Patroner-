@@ -2855,21 +2855,25 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                 </div>
               </div>
 
-              {/* Particle Distance */}
+              {/* Particle Distance (2mm – 20mm) */}
               <div className="flex items-center gap-1">
                 {(
                   [
                     [20, '20mm'],
                     [12, '12mm'],
-                    [8, '8mm']
+                    [8, '8mm'],
+                    [5, '5mm'],
+                    [3, '3mm'],
+                    [2, '2mm']
                   ] as ReadonlyArray<readonly [ParticleDistanceMm, string]>
                 ).map(([pd, mm]) => (
                   <button
                     key={pd}
                     type="button"
                     data-testid={`sim3d-pd-${pd}`}
+                    aria-pressed={sim.particleDistanceMm === pd}
                     onClick={() => sim.setParticleDistanceMm(pd)}
-                    className={`h-8 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${
+                    className={`h-8 px-1.5 rounded-xs border text-[9.5px] font-mono tabular-nums cursor-pointer whitespace-nowrap ${
                       sim.particleDistanceMm === pd
                         ? 'bg-[#C2593F] text-white border-[#C2593F]'
                         : tileIdleCls

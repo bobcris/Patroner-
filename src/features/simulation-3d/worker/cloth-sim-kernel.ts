@@ -47,6 +47,7 @@ import {
   type GarmentPanelDescriptor,
   type HemSculptStroke,
   type ParticleDistanceMm,
+  clampParticleDistanceMm,
   type PhysicsEnvironmentConfig,
   type PuffInflateStroke,
   type RuffleGrowStroke,
@@ -287,13 +288,39 @@ function meshGridForParticleDistance(
   isSkirt: boolean,
   pd: ParticleDistanceMm
 ): { readonly rings: number; readonly cols: number } {
-  if (pd === 8) {
-    return { rings: isSkirt ? 42 : 44, cols: 64 };
+  const clamped = clampParticleDistanceMm(pd, 20);
+  if (clamped >= 20) {
+    // 20mm baseline preserves exact NP2-W3 default topology (24x36 / 26x36)
+    return { rings: isSkirt ? 24 : 26, cols: 36 };
   }
-  if (pd === 12) {
+  if (clamped === 12) {
     return { rings: isSkirt ? 32 : 36, cols: 48 };
   }
-  // 20mm baseline preserves exact NP2-W3 default topology (24x36 / 26x36)
+  if (clamped === 8) {
+    return { rings: isSkirt ? 42 : 44, cols: 64 };
+  }
+  // Smooth continuous refinement from 20mm down to ultra-fine 2mm
+  const stops: ReadonlyArray<readonly [number, number, number, number]> = [
+    [2, 76, 80, 114],
+    [3, 64, 68, 96],
+    [5, 52, 56, 78],
+    [8, 42, 44, 64],
+    [12, 32, 36, 48],
+    [20, 24, 26, 36]
+  ];
+  for (let i = 0; i < stops.length - 1; i++) {
+    const [p0, sr0, dr0, c0] = stops[i];
+    const [p1, sr1, dr1, c1] = stops[i + 1];
+    if (clamped >= p0 && clamped <= p1) {
+      const t = (clamped - p0) / Math.max(1e-6, p1 - p0);
+      const r0 = isSkirt ? sr0 : dr0;
+      const r1 = isSkirt ? sr1 : dr1;
+      return {
+        rings: Math.round(r0 + (r1 - r0) * t),
+        cols: Math.round(c0 + (c1 - c0) * t)
+      };
+    }
+  }
   return { rings: isSkirt ? 24 : 26, cols: 36 };
 }
 
@@ -607,12 +634,12 @@ export class ClothSimKernel {
     this.wind = config.wind ? { ...config.wind } : { ...DEFAULT_WIND_CONFIG };
     this.strengthenActive = Boolean(config.strengthenActive);
     this.frozenActive = Boolean(config.frozenActive);
-    this.particleDistanceMm = config.particleDistanceMm ?? 20;
+    this.particleDistanceMm = clampParticleDistanceMm(config.particleDistanceMm ?? 20, 20);
     this.solverParams = config.solverParams
       ? clampClothSolverParams(config.solverParams)
       : clampClothSolverParams({
           substeps: config.substeps || 8,
-          constraintIterations: this.particleDistanceMm <= 12 ? 3 : 2,
+          constraintIterations: this.particleDistanceMm <= 5 ? 4 : this.particleDistanceMm <= 12 ? 3 : 2,
           gravityY:
             config.physicsEnv && config.physicsEnv.gravityPreset !== 'earth'
               ? gravityPresetToGravityY(config.physicsEnv.gravityPreset)

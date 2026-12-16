@@ -95,7 +95,10 @@ const PARTICLE_DISTANCE_OPTIONS: ReadonlyArray<{
 }> = [
   { value: 20, label: '20 mm', sub: 'Fast' },
   { value: 12, label: '12 mm', sub: 'Balanced' },
-  { value: 8, label: '8 mm', sub: 'Couture' }
+  { value: 8, label: '8 mm', sub: 'Couture' },
+  { value: 5, label: '5 mm', sub: 'Fine' },
+  { value: 3, label: '3 mm', sub: 'Micro' },
+  { value: 2, label: '2 mm', sub: 'Ultra' }
 ];
 
 const GRAVITY_QUICK_BUTTONS: ReadonlyArray<{ readonly label: string; readonly value: number }> = [
@@ -519,8 +522,8 @@ export const SimulationSettingsModal: React.FC = React.memo(() => {
           {/* TAB 2: CLOTH SOLVER */}
           {settingsActiveTab === 'solver' && (
             <div data-testid="sim3d-settings-panel-solver" className="space-y-4">
-              {/* Particle Distance */}
-              <div className="space-y-1.5">
+              {/* Particle Distance (2mm – 20mm) */}
+              <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-[11.5px] font-medium text-neutral-800">
                     Mesh Particle Distance
@@ -529,7 +532,18 @@ export const SimulationSettingsModal: React.FC = React.memo(() => {
                     {sim.particleDistanceMm} mm ({sim.metrics.triangleCount.toLocaleString()} tris)
                   </span>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="range"
+                  aria-label="Mesh Particle Distance (mm)"
+                  data-testid="sim3d-settings-pd-slider"
+                  min={2}
+                  max={20}
+                  step={1}
+                  value={sim.particleDistanceMm}
+                  onChange={e => sim.setParticleDistanceMm(Number(e.target.value))}
+                  className="w-full h-1.5 accent-[#C2593F] cursor-pointer"
+                />
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
                   {PARTICLE_DISTANCE_OPTIONS.map(opt => {
                     const active = sim.particleDistanceMm === opt.value;
                     return (
@@ -539,17 +553,17 @@ export const SimulationSettingsModal: React.FC = React.memo(() => {
                         data-testid={`sim3d-settings-pd-${opt.value}`}
                         aria-pressed={active}
                         onClick={() => sim.setParticleDistanceMm(opt.value)}
-                        className={`py-2 px-2.5 rounded-xs border text-left cursor-pointer transition-colors ${
+                        className={`py-1.5 px-2 rounded-xs border text-left cursor-pointer transition-colors ${
                           active
                             ? 'bg-neutral-900 text-white border-neutral-900'
                             : 'bg-neutral-50 text-neutral-800 border-neutral-200 hover:bg-white'
                         }`}
                       >
-                        <div className="font-mono text-[12px] font-semibold tabular-nums">
+                        <div className="font-mono text-[11.5px] font-semibold tabular-nums whitespace-nowrap">
                           {opt.label}
                         </div>
                         <div
-                          className={`text-[10px] ${active ? 'text-neutral-300' : 'text-neutral-500'}`}
+                          className={`text-[9.5px] ${active ? 'text-neutral-300' : 'text-neutral-500'}`}
                         >
                           {opt.sub}
                         </div>

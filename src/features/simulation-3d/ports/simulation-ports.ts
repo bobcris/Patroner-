@@ -385,7 +385,17 @@ export interface RiggedAvatarRuntimeStatus {
   readonly error: string | null;
 }
 
-export type ParticleDistanceMm = 20 | 12 | 8;
+export type ParticleDistanceMm = number;
+
+export const PARTICLE_DISTANCE_MIN_MM = 2;
+export const PARTICLE_DISTANCE_MAX_MM = 20;
+export const PARTICLE_DISTANCE_PRESETS: readonly ParticleDistanceMm[] = [20, 12, 8, 5, 3, 2];
+
+export function clampParticleDistanceMm(value: number | undefined, fallback = 12): ParticleDistanceMm {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  const clamped = Math.max(PARTICLE_DISTANCE_MIN_MM, Math.min(PARTICLE_DISTANCE_MAX_MM, value));
+  return Math.round(clamped * 2) / 2;
+}
 
 export type ExtendedAvatarPoseId =
   | AvatarPoseId

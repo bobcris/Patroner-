@@ -221,20 +221,35 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
               </div>
             </div>
 
-            {/* Mesh Particle Distance */}
-            <div className="space-y-1">
+            {/* Mesh Particle Distance (2mm – 20mm) */}
+            <div className="space-y-1.5">
               <div className="flex items-center justify-between text-[10px] text-neutral-500">
                 <span>Particle Distance</span>
                 <span className="font-mono tabular-nums text-neutral-800">
                   {sim.particleDistanceMm} mm
+                  {sim.particleDistanceMm <= 4 ? ' · Ultra' : ''}
                 </span>
               </div>
-              <div className="grid grid-cols-3 gap-1">
+              <input
+                type="range"
+                aria-label="Particle Distance (mm)"
+                data-testid="sim3d-inspector-pd-slider"
+                min={2}
+                max={20}
+                step={1}
+                value={sim.particleDistanceMm}
+                onChange={e => sim.setParticleDistanceMm(Number(e.target.value))}
+                className="w-full h-1.5 accent-[#C2593F] cursor-pointer"
+              />
+              <div className="grid grid-cols-6 gap-1">
                 {(
                   [
-                    [20, '20mm'],
-                    [12, '12mm'],
-                    [8, '8mm']
+                    [20, '20'],
+                    [12, '12'],
+                    [8, '8'],
+                    [5, '5'],
+                    [3, '3'],
+                    [2, '2']
                   ] as ReadonlyArray<readonly [ParticleDistanceMm, string]>
                 ).map(([pd, label]) => (
                   <button
@@ -242,8 +257,9 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                     type="button"
                     data-testid={`sim3d-inspector-pd-${pd}`}
                     aria-pressed={sim.particleDistanceMm === pd}
+                    title={`Set Particle Distance to ${pd}mm`}
                     onClick={() => sim.setParticleDistanceMm(pd)}
-                    className={`h-6 rounded-xs border text-[10px] font-mono cursor-pointer transition-colors ${
+                    className={`h-6 rounded-xs border text-[9.5px] font-mono tabular-nums cursor-pointer transition-colors ${
                       sim.particleDistanceMm === pd
                         ? 'bg-neutral-900 text-white border-neutral-900'
                         : 'bg-neutral-50 border-neutral-200 text-neutral-700 hover:bg-neutral-100'

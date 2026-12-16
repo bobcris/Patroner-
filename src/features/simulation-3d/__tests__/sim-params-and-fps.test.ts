@@ -14,7 +14,15 @@ import {
   gravityPresetToGravityY
 } from '../runtime/sim-params-math';
 import { ClothSimKernel } from '../worker/cloth-sim-kernel';
-import type { SimulationConfig } from '../ports/simulation-ports';
+import {
+  clampParticleDistanceMm,
+  DEFAULT_GARMENT_CONSTRUCTION,
+  PARTICLE_DISTANCE_MIN_MM,
+  PARTICLE_DISTANCE_MAX_MM,
+  type SimulationConfig
+} from '../ports/simulation-ports';
+import { buildTailored2DPatternDocument } from '../runtime/pattern-2d-cad-engine';
+import { compilePattern2DDocumentTo3DMesh } from '../worker/pattern-2d-mesh-builder';
 
 function buildTestConfig(): SimulationConfig {
   return {
@@ -154,3 +162,51 @@ test('ClothSimKernel responds live to setSolverParams (gravity, substeps, iterat
     `Positive gravity (+4.5) should lift garment above heavy gravity (-18.0): up=${avgYUp.toFixed(4)}, heavy=${avgYHeavy.toFixed(4)}`
   );
 });
+
+test('Particle distance supports continuous 2mm–20mm range with monotonic 2D->3D mesh refinement', () => {
+  assert.equal(PARTICLE_DISTANCE_MIN_MM, 2);
+  assert.equal(PARTICLE_DISTANCE_MAX_MM, 20);
+  assert.equal(clampParticleDistanceMm(0.5), 2);
+  assert.equal(clampParticleDistanceMm(2), 2);
+  assert.equal(clampParticleDistanceMm(4.5), 4.5);
+  assert.equal(clampParticleDistanceMm(35), 20);
+  assert.equal(clampParticleDistanceMm(Number.NaN, 12), 12);
+
+  const cfg = buildTestConfig();
+  const doc = buildTailored2DPatternDocument('midi-skirt', cfg.measurements, DEFAULT_GARMENT_CONSTRUCTION);
+  const pds = [20, 12, 8, 5, 3, 2] as const;
+  let prevVerts = 0;
+  let prevTris = 0;
+
+  for (const pd of pds) {
+    const t0 = performance.now();
+    const compiled = compilePattern2DDocumentTo3DMesh(doc, null, cfg.measurements, pd, false);
+    const elapsedMs = performance.now() - t0;
+    const vCount = compiled.positions.length / 3;
+    const tCount = compiled.indices.length / 3;
+
+    assert.ok(vCount > prevVerts, `Expected ${pd}mm verts (${vCount}) > previous (${prevVerts})`);
+    assert.ok(tCount > prevTris, `Expected ${pd}mm tris (${tCount}) > previous (${prevTris})`);
+    assert.ok(elapsedMs < 3500, `Expected ${pd}mm compile under 3.5s, got ${elapsedMs.toFixed(1)}ms`);
+
+    // Verify finite coordinates and valid triangle indices
+    for (let i = 0; i < compiled.positions.length; i += 29) {
+      assert.ok(Number.isFinite(compiled.positions[i]), `Non-finite vertex coord at ${pd}mm`);
+    }
+    for (let i = 0; i < compiled.indices.length; i += 31) {
+      assert.ok(compiled.indices[i] < vCount, `Out-of-bounds index at ${pd}mm`);
+    }
+
+    prevVerts = vCount;
+    prevTris = tCount;
+  }
+
+  // 2mm ultra-fine must have dramatically higher density than 8mm couture
+  const mesh8 = compilePattern2DDocumentTo3DMesh(doc, null, cfg.measurements, 8, false);
+  const mesh2 = compilePattern2DDocumentTo3DMesh(doc, null, cfg.measurements, 2, false);
+  assert.ok(
+    mesh2.indices.length > mesh8.indices.length * 2.5,
+    `Expected 2mm triangles (${mesh2.indices.length / 3}) > 2.5x 8mm (${mesh8.indices.length / 3})`
+  );
+});
+
