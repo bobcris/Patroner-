@@ -11,6 +11,7 @@
  */
 
 import { ClothSimKernel } from './cloth-sim-kernel';
+import type { BodyMeasurements } from '../../../types';
 import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types';
 import type {
   AvatarBodyProfile,
@@ -89,6 +90,11 @@ export type ClothWorkerRequest =
   | { type: 'SET_WIND'; wind: WindVectorConfig }
   | { type: 'SET_SKELETON_COLLIDERS'; frame: SkeletonColliderFrame | null }
   | { type: 'SET_AVATAR_BODY_PROFILE'; requestId: number; profile: AvatarBodyProfile | null }
+  | {
+      type: 'UPDATE_AVATAR_COLLIDER_PROFILE';
+      profile: AvatarBodyProfile | null;
+      measurements?: BodyMeasurements;
+    }
   | {
       type: 'SET_PATTERN_2D_DOCUMENT';
       requestId: number;
@@ -299,6 +305,10 @@ self.onmessage = (event: MessageEvent<ClothWorkerRequest>) => {
     }
     case 'SET_AVATAR_BODY_PROFILE': {
       postFrame(msg.requestId, kernel.setAvatarBodyProfile(msg.profile));
+      break;
+    }
+    case 'UPDATE_AVATAR_COLLIDER_PROFILE': {
+      kernel.updateAvatarColliderProfile(msg.profile, msg.measurements);
       break;
     }
     case 'SET_PATTERN_2D_DOCUMENT': {

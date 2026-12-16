@@ -327,6 +327,8 @@ export interface SimulationRuntimeContextValue {
   readonly uploadCustomStampFile: (file: File) => void;
   readonly updateAvatarMorph: (patch: Partial<AvatarMorphOverride>) => void;
   readonly resetAvatarMorph: () => void;
+  readonly redraftPatternToAvatarMeasurements: () => void;
+  readonly triggerAvatarBounceTest: () => void;
   readonly setPoseId: (poseId: ExtendedAvatarPoseId) => void;
   readonly setRiggedAvatarPreset: (presetId: RiggedAvatarPresetId) => void;
   readonly setAvatarStudioFinish: (finish: AvatarStudioFinishId) => void;
@@ -721,53 +723,65 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const selectedFabricRef = useRef<EnhancedFabricProperty>(selectedFabric);
   selectedFabricRef.current = selectedFabric;
 
-  const effectiveMeasurements = useMemo(
-    () => ({
-      ...measurements,
-      height: Math.max(145, Math.min(205, (measurements.height || 168) + (avatarMorph.heightDeltaCm ?? 0))),
+  const computeEffectiveMeasurements = useCallback(
+    (base: BodyMeasurements, morph: AvatarMorphOverride): BodyMeasurements => ({
+      ...base,
+      height: Math.max(145, Math.min(205, (base.height || 168) + (morph.heightDeltaCm ?? 0))),
       neckCircumference: Math.max(
         30,
-        (measurements.neckCircumference || 36) + (avatarMorph.neckDeltaCm ?? 0)
+        (base.neckCircumference || 36) + (morph.neckDeltaCm ?? 0)
       ),
-      acrossBack: Math.max(30, (measurements.acrossBack || 37) + (avatarMorph.shoulderDeltaCm ?? 0)),
+      acrossBack: Math.max(30, (base.acrossBack || 37) + (morph.shoulderDeltaCm ?? 0)),
       shoulderLength: Math.max(
         9.5,
-        (measurements.shoulderLength || 12.5) + (avatarMorph.shoulderDeltaCm ?? 0) * 0.35
+        (base.shoulderLength || 12.5) + (morph.shoulderDeltaCm ?? 0) * 0.35
       ),
-      bust: Math.max(76, (measurements.bust || 90) + avatarMorph.bustDeltaCm + (avatarMorph.cupDelta ?? 0) * 5.5),
-      waist: Math.max(56, (measurements.waist || 72) + avatarMorph.waistDeltaCm),
+      bust: Math.max(76, (base.bust || 90) + morph.bustDeltaCm + (morph.cupDelta ?? 0) * 5.5),
+      waist: Math.max(56, (base.waist || 72) + morph.waistDeltaCm),
       highHip: Math.max(
         76,
-        (measurements.highHip || 86) + (avatarMorph.highHipDeltaCm ?? 0) + avatarMorph.hipDeltaCm * 0.35
+        (base.highHip || 86) + (morph.highHipDeltaCm ?? 0) + morph.hipDeltaCm * 0.35
       ),
-      lowHip: Math.max(82, (measurements.lowHip || 98) + avatarMorph.hipDeltaCm),
+      lowHip: Math.max(82, (base.lowHip || 98) + morph.hipDeltaCm),
       backWaistLength: Math.max(
         34,
-        (measurements.backWaistLength || 41) + (avatarMorph.torsoLengthDeltaCm ?? 0)
+        (base.backWaistLength || 41) + (morph.torsoLengthDeltaCm ?? 0)
       ),
       frontWaistLength: Math.max(
         35,
-        (measurements.frontWaistLength || 42.5) + (avatarMorph.torsoLengthDeltaCm ?? 0)
+        (base.frontWaistLength || 42.5) + (morph.torsoLengthDeltaCm ?? 0)
       ),
       sleeveLength: Math.max(
         48,
-        (measurements.sleeveLength || 59) + (avatarMorph.armLengthDeltaCm ?? 0)
+        (base.sleeveLength || 59) + (morph.armLengthDeltaCm ?? 0)
       ),
       bicepsCircumference: Math.max(
         22,
-        (measurements.bicepsCircumference || 29) + (avatarMorph.bicepDeltaCm ?? 0)
+        (base.bicepsCircumference || 29) + (morph.bicepDeltaCm ?? 0)
       ),
       wristCircumference: Math.max(
         13,
-        (measurements.wristCircumference || 16.5) + (avatarMorph.wristDeltaCm ?? 0)
+        (base.wristCircumference || 16.5) + (morph.wristDeltaCm ?? 0)
       ),
       skirtLength: Math.max(
         38,
-        (measurements.skirtLength || 64) + (avatarMorph.inseamDeltaCm ?? 0) * 0.45
+        (base.skirtLength || 64) + (morph.inseamDeltaCm ?? 0) * 0.45
       )
     }),
-    [measurements, avatarMorph]
+    []
   );
+
+  const effectiveMeasurements = useMemo(
+    () => computeEffectiveMeasurements(measurements, avatarMorph),
+    [computeEffectiveMeasurements, measurements, avatarMorph]
+  );
+  const effectiveMeasurementsRef = useRef<BodyMeasurements>(effectiveMeasurements);
+  effectiveMeasurementsRef.current = effectiveMeasurements;
+  const avatarStyleRef = useRef<AvatarDisplayStyle>(avatarStyle);
+  avatarStyleRef.current = avatarStyle;
+  const arrangedExplodedRef = useRef<boolean>(arrangedExploded);
+  arrangedExplodedRef.current = arrangedExploded;
+  const morphSettleSeqRef = useRef<number>(0);
 
   const appearance = useMemo<GarmentAppearanceOptions>(
     () => ({
@@ -793,6 +807,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   appearanceRef.current = appearance;
 
   const currentSpecRev = currentSpec.specificationRevisionId ?? `v${currentSpec.version}`;
+  // Base measurements signature (from Pattern Atelier spec): triggers 2D pattern auto-redrafting.
+  // Avatar body morph sliders intentionally DO NOT change baseMeasSig so the 2D fashion pattern
+  // preserves its exact cm dimensions and genuinely fits tighter or looser over the morphed body!
+  const baseMeasSig = `${measurements.height}-${measurements.neckCircumference}-${measurements.acrossBack}-${measurements.bust}-${measurements.waist}-${measurements.highHip}-${measurements.lowHip}-${measurements.backWaistLength}-${measurements.sleeveLength}-${measurements.bicepsCircumference}-${measurements.skirtLength}`;
   const currentMeasSig = `${effectiveMeasurements.height}-${effectiveMeasurements.neckCircumference}-${effectiveMeasurements.acrossBack}-${effectiveMeasurements.bust}-${effectiveMeasurements.waist}-${effectiveMeasurements.highHip}-${effectiveMeasurements.lowHip}-${effectiveMeasurements.backWaistLength}-${effectiveMeasurements.sleeveLength}-${effectiveMeasurements.bicepsCircumference}-${effectiveMeasurements.skirtLength}`;
   const modSig = construction.modularDesign?.enabled
     ? `mod:${construction.modularDesign.neckline}:${construction.modularDesign.backCut}:${construction.modularDesign.waistline}:${construction.modularDesign.skirtCut}:${construction.modularDesign.hemline}:${construction.modularDesign.sideSlitRatio}`
@@ -837,16 +855,16 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   pattern2DCustomEditedRef.current = pattern2DCustomEdited;
   const pattern2DSyncTimerRef = useRef<number | null>(null);
   const lastPatternAutoSeedKeyRef = useRef<string>(
-    `${resolvedPatternArchetype}|${currentMeasSig}|${constructionGeoSig}`
+    `${resolvedPatternArchetype}|${baseMeasSig}|${constructionGeoSig}`
   );
 
   useEffect(() => {
-    const seedKey = `${resolvedPatternArchetype}|${currentMeasSig}|${constructionGeoSig}`;
+    const seedKey = `${resolvedPatternArchetype}|${baseMeasSig}|${constructionGeoSig}`;
     if (seedKey === lastPatternAutoSeedKeyRef.current) return;
     lastPatternAutoSeedKeyRef.current = seedKey;
     const freshDoc = buildTailored2DPatternDocument(
       resolvedPatternArchetype,
-      effectiveMeasurements,
+      effectiveMeasurementsRef.current,
       construction
     );
     pattern2DDocumentRef.current = freshDoc;
@@ -856,9 +874,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     setPattern2DSelection({ kind: 'none' });
   }, [
     resolvedPatternArchetype,
-    currentMeasSig,
+    baseMeasSig,
     constructionGeoSig,
-    effectiveMeasurements,
     construction
   ]);
 
@@ -939,7 +956,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       revisionId: revId,
       garmentCategory: currentSpec.garmentCategory,
       silhouette: currentSpec.silhouette,
-      measurements: effectiveMeasurements,
+      measurements: effectiveMeasurementsRef.current,
       poseId,
       fabric: selectedFabric,
       pieces: workspaceBundle.pieces,
@@ -1014,14 +1031,14 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     }
 
     if (renderer) {
-      renderer.updateAvatarMeasurements(effectiveMeasurements, poseId, avatarStyle, 0);
+      renderer.updateAvatarMeasurements(effectiveMeasurementsRef.current, poseId, avatarStyle, 0);
       renderer.updateGarmentMesh(readyFrame, selectedFabric, appearanceRef.current);
       renderer.setPins(pins);
       renderer.setTacks(tacks, readyFrame.positions);
       renderer.setTrims(trims, readyFrame.positions, readyFrame.normals);
       renderer.setTapeMeasures(tapeMeasures, readyFrame.positions);
       renderer.setChalkStrokes(chalkStrokes, readyFrame.positions);
-      renderer.setCinchBelts(cinchBelts, effectiveMeasurements);
+      renderer.setCinchBelts(cinchBelts, effectiveMeasurementsRef.current);
       renderer.setWindVisual(wind);
     }
 
@@ -1033,7 +1050,6 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   }, [
     currentSpec.garmentCategory,
     currentSpec.silhouette,
-    effectiveMeasurements,
     poseId,
     selectedFabric,
     workspaceBundle.pieces,
@@ -1060,7 +1076,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   }, [
     currentSpec.garmentCategory,
     currentSpec.silhouette,
-    currentMeasSig,
+    baseMeasSig,
     constructionGeoSig,
     poseId,
     meshSource,
@@ -2078,18 +2094,114 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     });
   }, [selectedFabric]);
 
-  const updateAvatarMorph = useCallback((patch: Partial<AvatarMorphOverride>) => {
-    setAvatarMorph(prev => {
-      const next = { ...prev, ...patch };
-      rendererRef.current?.setAvatarMorphOverride(next);
-      return next;
-    });
-  }, []);
+  const syncMorphedAvatarColliderLive = useCallback(
+    (nextMorph: AvatarMorphOverride) => {
+      const nextEff = computeEffectiveMeasurements(measurements, nextMorph);
+      effectiveMeasurementsRef.current = nextEff;
+      const renderer = rendererRef.current;
+      const solver = solverRef.current;
+      if (renderer) {
+        renderer.setAvatarMorphOverride(nextMorph);
+        renderer.updateAvatarMeasurements(nextEff, poseIdRef.current, avatarStyleRef.current, 0);
+        renderer.setCinchBelts(cinchBelts, nextEff);
+      }
+      if (!solver) return;
+
+      const freshProfile = renderer ? renderer.getAvatarBodyProfile() : null;
+      // Non-destructively update collider shell & body dimensions in-place while preserving
+      // the user's exact 2D fashion pattern cm dimensions so tight/loose fit obeys real physics!
+      solver.updateAvatarColliderProfile(freshProfile, nextEff);
+
+      const isRigged = riggedAvatarPresetRef.current !== 'dress-form';
+      if (renderer && isRigged && !arrangedExplodedRef.current) {
+        const skelFrame = renderer.getSkeletonColliderFrame(
+          null,
+          null,
+          true
+        );
+        if (skelFrame) {
+          solver.setSkeletonColliders(skelFrame);
+        }
+      }
+
+      if (!arrangedExplodedRef.current) {
+        const mySeq = ++morphSettleSeqRef.current;
+        void solver.runAutoFitSettle(10).then(settled => {
+          if (!settled || mySeq !== morphSettleSeqRef.current) return;
+          const activeRenderer = rendererRef.current;
+          if (activeRenderer && isRigged) {
+            const nProj = activeRenderer.projectClothOutsideAvatarSurface(
+              settled.positions,
+              collisionClearanceMRef.current,
+              activeIndicesRef.current,
+              activeOutwardDirsRef.current
+            );
+            lastCorrectedPositionsRef.current =
+              nProj > 0 ? new Float32Array(settled.positions) : null;
+          }
+          latestPositionsRef.current = settled.positions;
+          const prevFrame = latestFrameRef.current;
+          const mergedFrame: SimulationFrameOutput = prevFrame
+            ? {
+                ...prevFrame,
+                ...settled,
+                indices: prevFrame.indices,
+                uvs: prevFrame.uvs,
+                seamEdges: prevFrame.seamEdges,
+                sewingThreadEdges: prevFrame.sewingThreadEdges,
+                panels: prevFrame.panels,
+                outwardDirs: prevFrame.outwardDirs
+              }
+            : settled;
+          latestFrameRef.current = mergedFrame;
+          setLatestFrame(mergedFrame);
+          setMetrics(mergedFrame.metrics);
+          activeRenderer?.updateGarmentMesh(
+            mergedFrame,
+            selectedFabricRef.current,
+            appearanceRef.current
+          );
+        });
+      }
+    },
+    [cinchBelts, computeEffectiveMeasurements, measurements, setLatestFrame]
+  );
+
+  const updateAvatarMorph = useCallback(
+    (patch: Partial<AvatarMorphOverride>) => {
+      setAvatarMorph(prev => {
+        const next = { ...prev, ...patch };
+        syncMorphedAvatarColliderLive(next);
+        return next;
+      });
+    },
+    [syncMorphedAvatarColliderLive]
+  );
 
   const resetAvatarMorph = useCallback(() => {
     const fresh = { ...DEFAULT_AVATAR_MORPH_OVERRIDE };
     setAvatarMorph(fresh);
-    rendererRef.current?.setAvatarMorphOverride(fresh);
+    syncMorphedAvatarColliderLive(fresh);
+  }, [syncMorphedAvatarColliderLive]);
+
+  const redraftPatternToAvatarMeasurements = useCallback(() => {
+    const freshDoc = buildTailored2DPatternDocument(
+      resolvedPatternArchetype,
+      effectiveMeasurementsRef.current,
+      construction
+    );
+    pattern2DDocumentRef.current = freshDoc;
+    pattern2DCustomEditedRef.current = false;
+    setPattern2DDocumentState(freshDoc);
+    setPattern2DCustomEdited(false);
+    setPattern2DSelection({ kind: 'none' });
+    const profile = rendererRef.current?.getAvatarBodyProfile() ?? null;
+    solverRef.current?.updateAvatarColliderProfile(profile, effectiveMeasurementsRef.current);
+    void applyPattern2DDocumentToSolver(freshDoc, false);
+  }, [resolvedPatternArchetype, construction, applyPattern2DDocumentToSolver]);
+
+  const triggerAvatarBounceTest = useCallback(() => {
+    rendererRef.current?.triggerAvatarBounceTest();
   }, []);
 
   const setPoseId = useCallback(
@@ -2599,6 +2711,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setPhysicsEnv(prev => {
         const next = { ...prev, ...patch };
         solverRef.current?.setPhysicsEnvironment(next);
+        if (patch.avatarSoftTissueBounce !== undefined) {
+          rendererRef.current?.setAvatarSoftTissueBounce(patch.avatarSoftTissueBounce);
+        }
         return next;
       });
       if (patch.gravityPreset !== undefined) {
@@ -2609,7 +2724,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           return next;
         });
       }
-      if (!isRunningRef.current) setIsRunning(true);
+      if (patch.avatarSoftTissueBounce === undefined && !isRunningRef.current) setIsRunning(true);
     },
     [setIsRunning]
   );
@@ -2705,6 +2820,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     solverRef.current?.setSolverParams(def.params);
     setPhysicsEnv({ ...DEFAULT_PHYSICS_ENVIRONMENT });
     solverRef.current?.setPhysicsEnvironment({ ...DEFAULT_PHYSICS_ENVIRONMENT });
+    rendererRef.current?.setAvatarSoftTissueBounce(
+      DEFAULT_PHYSICS_ENVIRONMENT.avatarSoftTissueBounce ?? 0.85
+    );
     setParticleDistanceMm(def.particleDistanceMm);
     updateConstruction({ selfCollision: def.selfCollision, internalPressureKpa: 0 });
     resetPhysicsOverride();
@@ -3172,6 +3290,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         renderer.setAvatarMotionSpeed(avatarMotionSpeed);
         renderer.setAvatarMotionPlaying(avatarMotionPlaying);
         renderer.setAvatarJointOverrides(avatarJoints);
+        renderer.setAvatarSoftTissueBounce(physicsEnv.avatarSoftTissueBounce ?? 0.85);
         if (riggedAvatarPreset !== 'custom-glb') {
           void renderer.setRiggedAvatarPreset(riggedAvatarPreset).then(status => {
             setRiggedAvatarStatus(status);
@@ -3188,7 +3307,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       renderer.setSimLockstepActive(
         isRunningRef.current && simulationSettingsRef.current.lockstepAvatarSync
       );
-      renderer.updateAvatarMeasurements(effectiveMeasurements, poseId, avatarStyle);
+      renderer.updateAvatarMeasurements(effectiveMeasurementsRef.current, poseId, avatarStyle);
       renderer.setSceneVisibility(sceneVisibility);
       renderer.setVisualizationMode(visualizationMode);
       renderer.setLightingPreset(lightingPreset);
@@ -3200,7 +3319,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       renderer.setTrims(trims, curFrame?.positions, curFrame?.normals);
       renderer.setTapeMeasures(tapeMeasures, curFrame?.positions);
       renderer.setChalkStrokes(chalkStrokes, curFrame?.positions);
-      renderer.setCinchBelts(cinchBelts, effectiveMeasurements);
+      renderer.setCinchBelts(cinchBelts, effectiveMeasurementsRef.current);
       if (curFrame) {
         renderer.updateGarmentMesh(curFrame, selectedFabric, appearanceRef.current);
       } else {
@@ -3208,7 +3327,6 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       }
     },
     [
-      effectiveMeasurements,
       poseId,
       avatarStyle,
       sceneVisibility,
@@ -3230,7 +3348,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       avatarMotionPlaying,
       avatarMotionSpeed,
       showSkeleton,
-      avatarJoints
+      avatarJoints,
+      physicsEnv.avatarSoftTissueBounce
     ]
   );
 
@@ -3391,6 +3510,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       uploadCustomStampFile,
       updateAvatarMorph,
       resetAvatarMorph,
+      redraftPatternToAvatarMeasurements,
+      triggerAvatarBounceTest,
       setPoseId,
       setRiggedAvatarPreset,
       setAvatarStudioFinish,
@@ -3617,6 +3738,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       uploadCustomStampFile,
       updateAvatarMorph,
       resetAvatarMorph,
+      redraftPatternToAvatarMeasurements,
+      triggerAvatarBounceTest,
       setPoseId,
       setRiggedAvatarPreset,
       setAvatarStudioFinish,

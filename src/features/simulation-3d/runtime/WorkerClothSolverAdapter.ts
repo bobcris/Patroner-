@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { BodyMeasurements } from '../../../types';
 import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types';
 import type {
   AvatarBodyProfile,
@@ -366,6 +367,16 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
     return this.requestFrame(
       requestId => ({ type: 'SET_AVATAR_BODY_PROFILE', requestId, profile }),
       k => k.setAvatarBodyProfile(profile)
+    );
+  }
+
+  public updateAvatarColliderProfile(
+    profile: AvatarBodyProfile | null,
+    measurements?: BodyMeasurements
+  ): void {
+    this.postOneWay(
+      { type: 'UPDATE_AVATAR_COLLIDER_PROFILE', profile, measurements },
+      k => k.updateAvatarColliderProfile(profile, measurements)
     );
   }
 

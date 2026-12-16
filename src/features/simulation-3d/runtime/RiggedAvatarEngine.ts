@@ -41,6 +41,13 @@ import {
   isNonBodyAccessoryMeshName,
   type CalibratedCapsuleSpec
 } from './AvatarSurfaceBVH';
+import {
+  SoftTissueJiggleEngine,
+  applySoftTissueBounceToMesh,
+  installProceduralSoftTissueMorphTargets,
+  type SoftTissueBounceOutput,
+  type SoftTissueMorphLandmarks
+} from './soft-tissue-jiggle';
 
 // Module-scope reusable scratch math objects (ZERO GC allocations in update loop)
 const _vecA = new THREE.Vector3();
@@ -64,6 +71,10 @@ const _box3 = new THREE.Box3();
 const _boxCenter = new THREE.Vector3();
 const _localOffVec = new THREE.Vector3();
 const _boneWorldQuat = new THREE.Quaternion();
+const _invMeshWorld = new THREE.Matrix4();
+const _localLandmark = new THREE.Vector3();
+const _leftFootWorld = new THREE.Vector3();
+const _rightFootWorld = new THREE.Vector3();
 
 interface RestBoneAnchor {
   readonly bone: THREE.Bone;
@@ -255,6 +266,12 @@ export class RiggedAvatarEngine {
   private basePresetMorphWeights: Readonly<Record<string, number>> | undefined = undefined;
   private baseWrapperScale = new THREE.Vector3(1, 1, 1);
   private baseBoneScales = new Map<string, THREE.Vector3>();
+  private softTissueEngine = new SoftTissueJiggleEngine();
+  private softTissueMeshes: THREE.SkinnedMesh[] = [];
+  private softTissueBounceIntensity = 0.85;
+  private softTissueActiveTimerSec = 0;
+  private prevFootSpreadY = 0;
+  private hasPrevFootSpread = false;
   private loadSeq = 0;
   private lastError: string | null = null;
 
@@ -272,6 +289,17 @@ export class RiggedAvatarEngine {
 
   public getCollisionSurfaceGeometry(): THREE.BufferGeometry | null {
     if (!this.surfaceBvh || !this.currentRoot || this.presetId === 'dress-form') return null;
+    if (this.surfaceDirty) {
+      this.currentRoot.updateMatrixWorld(true);
+      const hipsBone = this.boneByCanonical.get('Hips');
+      let pelvisCenter: readonly [number, number, number] | undefined;
+      if (hipsBone) {
+        hipsBone.getWorldPosition(_hipsWorld);
+        pelvisCenter = [_hipsWorld.x, _hipsWorld.y, _hipsWorld.z];
+      }
+      this.surfaceBvh.updateAnimatedSurface(pelvisCenter);
+      this.surfaceDirty = false;
+    }
     return this.surfaceBvh.getFullCollisionGeometry();
   }
 
@@ -438,6 +466,9 @@ export class RiggedAvatarEngine {
     this.baseBoneScales.clear();
     this.basePresetMorphWeights = undefined;
     this.studioBodyMeshes = [];
+    this.softTissueMeshes = [];
+    this.softTissueEngine.reset();
+    this.hasPrevFootSpread = false;
     this.currentModel = null;
     this.hasRestHips = false;
 
@@ -999,6 +1030,10 @@ export class RiggedAvatarEngine {
       this.restRightArmAnchor = captureAnchor(this.boneByCanonical.get('RightArm'));
       this.restRightForeArmAnchor = captureAnchor(this.boneByCanonical.get('RightForeArm'));
 
+      // 7b. Install procedural soft-tissue morph targets (hips + lower hips/glutes + fallback bust)
+      //     BEFORE creating AvatarSurfaceBVH so GPU visual mesh & CPU BVH collider share them 1:1!
+      this.installSoftTissueMorphsOnBodyMeshes(wrapper);
+
       try {
         // Temporarily lift arms outward (+54 deg) during the 4ms anatomical body scan so hanging
         // hands/forearms beside the waist and hips NEVER contaminate the garment contour profile.
@@ -1383,6 +1418,100 @@ export class RiggedAvatarEngine {
     }
     this.surfaceDirty = true;
     this.surfaceBvh?.resetVelocityHistory();
+    this.softTissueEngine.resetVelocityHistoryOnly();
+    this.hasPrevFootSpread = false;
+  }
+
+  private installSoftTissueMorphsOnBodyMeshes(wrapper: THREE.Object3D): void {
+    this.softTissueMeshes = [];
+    wrapper.updateMatrixWorld(true);
+
+    const readBoneWorld = (key: string, fallbackY: number): THREE.Vector3 => {
+      const b = this.boneByCanonical.get(key);
+      const out = new THREE.Vector3(0, fallbackY, 0);
+      if (b) b.getWorldPosition(out);
+      return out;
+    };
+
+    const hipsW = readBoneWorld('Hips', 0.94);
+    const spine1W = readBoneWorld('Spine1', 1.12);
+    const spine2W = readBoneWorld('Spine2', 1.28);
+    const neckW = readBoneWorld('Neck', 1.44);
+    const lHipW = readBoneWorld('LeftUpLeg', 0.89);
+    const rHipW = readBoneWorld('RightUpLeg', 0.89);
+    const lKneeW = readBoneWorld('LeftLeg', 0.48);
+    const rKneeW = readBoneWorld('RightLeg', 0.48);
+    const hipJointW = lHipW.clone().add(rHipW).multiplyScalar(0.5);
+    const kneeW = lKneeW.clone().add(rKneeW).multiplyScalar(0.5);
+
+    wrapper.traverseVisible(obj => {
+      const sm = obj as THREE.SkinnedMesh;
+      if (!sm.isSkinnedMesh || !sm.geometry?.attributes?.position) return;
+      if (isNonBodyAccessoryMeshName(sm.name)) return;
+      if (/hair/i.test(sm.name)) return;
+
+      sm.geometry.computeBoundingBox();
+      const bb = sm.geometry.boundingBox;
+      if (!bb) return;
+
+      _invMeshWorld.copy(sm.matrixWorld).invert();
+      const toLocalY = (w: THREE.Vector3) => _localLandmark.copy(w).applyMatrix4(_invMeshWorld).y;
+      const localHips = _localLandmark.copy(hipsW).applyMatrix4(_invMeshWorld).clone();
+      const localSpine1Y = toLocalY(spine1W);
+      const localSpine2Y = toLocalY(spine2W);
+      const localNeckY = toLocalY(neckW);
+      const localHipJointY = toLocalY(hipJointW);
+      const localKneeY = toLocalY(kneeW);
+
+      const torsoSpan = Math.max(0.32, localNeckY - localHips.y);
+      const waistY = Math.max(localHips.y * 0.45 + localSpine1Y * 0.55, localHips.y + torsoSpan * 0.31);
+      const bustY = Math.min(localNeckY - 0.12, Math.max(localSpine2Y, localHips.y + torsoSpan * 0.68));
+      // Anterior direction is whichever Z side extends further from pelvis center (feet/toes & chest project forward)
+      const frontSign: 1 | -1 =
+        Math.abs(bb.max.z - localHips.z) >= Math.abs(bb.min.z - localHips.z) ? 1 : -1;
+
+      const landmarks: SoftTissueMorphLandmarks = {
+        minY: bb.min.y,
+        maxY: bb.max.y,
+        minZ: bb.min.z,
+        maxZ: bb.max.z,
+        hipsY: localHips.y,
+        waistY,
+        hipJointY: localHipJointY,
+        kneeY: localKneeY,
+        bustY,
+        collarY: localNeckY,
+        centerX: (bb.min.x + bb.max.x) * 0.5,
+        centerZ: localHips.z,
+        frontSign
+      };
+
+      installProceduralSoftTissueMorphTargets(sm, landmarks);
+      this.softTissueMeshes.push(sm);
+    });
+  }
+
+  public setSoftTissueBounceIntensity(intensity: number): void {
+    this.softTissueBounceIntensity = Math.max(0, Math.min(1.5, intensity));
+  }
+
+  public getSoftTissueMetrics(): SoftTissueBounceOutput {
+    return this.softTissueEngine.getLastOutput();
+  }
+
+  public hasActiveSoftTissueBounce(): boolean {
+    if (this.softTissueActiveTimerSec > 0.001) return true;
+    const m = this.softTissueEngine.getLastOutput();
+    return m.bustMagnitudeMm + m.hipsMagnitudeMm + m.lowerHipsMagnitudeMm > 0.12;
+  }
+
+  public triggerSoftTissueBounceImpulse(strength = 1.0): void {
+    const s = Math.max(0.2, Math.min(2.0, strength)) * Math.max(0.35, this.softTissueBounceIntensity);
+    this.softTissueEngine.injectImpulse('bust', 0.4 * s, -5.8 * s, 2.2 * s);
+    this.softTissueEngine.injectImpulse('hips', 2.4 * s, -4.2 * s, 0.8 * s);
+    this.softTissueEngine.injectImpulse('lowerHips', 2.8 * s, -5.4 * s, -2.6 * s);
+    this.softTissueActiveTimerSec = 1.45;
+    this.surfaceDirty = true;
   }
 
   public setMotionClip(clipId: AvatarMotionClipId): void {
@@ -1454,8 +1583,52 @@ export class RiggedAvatarEngine {
   }
 
   public setBodyMorphOverride(morph: AvatarMorphOverride): void {
+    const prev = this.bodyMorph;
     this.bodyMorph = { ...DEFAULT_AVATAR_MORPH_OVERRIDE, ...morph };
     if (!this.currentRoot || !this.currentModel || this.presetId === 'dress-form') return;
+
+    // Tactile soft-tissue recoil when dragging bust / hip / lower-hip measurement sliders
+    if (this.softTissueBounceIntensity > 0.05) {
+      const dBust =
+        (this.bodyMorph.bustDeltaCm - prev.bustDeltaCm) +
+        ((this.bodyMorph.cupDelta ?? 0) - (prev.cupDelta ?? 0)) * 5;
+      const dHighHip = (this.bodyMorph.highHipDeltaCm ?? 0) - (prev.highHipDeltaCm ?? 0);
+      const dLowHip =
+        (this.bodyMorph.hipDeltaCm - prev.hipDeltaCm) +
+        ((this.bodyMorph.thighDeltaCm ?? 0) - (prev.thighDeltaCm ?? 0)) * 0.4;
+      let recoiled = false;
+      if (Math.abs(dBust) > 0.25) {
+        this.softTissueEngine.injectImpulse(
+          'bust',
+          0,
+          -Math.sign(dBust) * Math.min(3.5, Math.abs(dBust) * 0.45),
+          Math.sign(dBust) * 1.4
+        );
+        recoiled = true;
+      }
+      if (Math.abs(dHighHip) > 0.25) {
+        this.softTissueEngine.injectImpulse(
+          'hips',
+          Math.sign(dHighHip) * 1.4,
+          -Math.sign(dHighHip) * 1.8,
+          0
+        );
+        recoiled = true;
+      }
+      if (Math.abs(dLowHip) > 0.25) {
+        this.softTissueEngine.injectImpulse(
+          'lowerHips',
+          Math.sign(dLowHip) * 1.6,
+          -Math.sign(dLowHip) * 2.4,
+          -Math.sign(dLowHip) * 1.5
+        );
+        recoiled = true;
+      }
+      if (recoiled) {
+        this.softTissueActiveTimerSec = Math.max(this.softTissueActiveTimerSec, 1.1);
+      }
+    }
+
     this.applyBodyMorphOverride(true);
   }
 
@@ -1495,8 +1668,12 @@ export class RiggedAvatarEngine {
       merged['breast_firm_max'] = clamp((merged['breast_firm_max'] ?? 0) + cupMorph * 0.35, 0, 1);
     }
 
-    // Apply merged weights to base model + attached hair meshes
+    // Apply merged static weights to base model + attached hair meshes, then restore live dynamic bounce weights
     this.applyMorphWeightsToObject(this.currentModel, merged);
+    const liveBounce = this.softTissueEngine.getLastOutput();
+    for (let i = 0; i < this.softTissueMeshes.length; i++) {
+      applySoftTissueBounceToMesh(this.softTissueMeshes[i], liveBounce);
+    }
 
     // 2. Apply overall height scaling smoothly on wrapper Y (keeping proportional head/frame)
     const heightScale = clamp(1 + (m.heightDeltaCm ?? 0) / 170, 0.84, 1.18);
@@ -1594,39 +1771,155 @@ export class RiggedAvatarEngine {
     this.surfaceDirty = true;
 
     if (rescanSurface && this.surfaceBvh) {
+      // Force live BVH morph re-bake so visual SkinnedMesh & BVH collision mesh match 1:1!
+      this.surfaceBvh.invalidateMorphCache();
+
+      // Re-capture rest bone anchors at the newly scaled body height so height/inseam morphs
+      // never introduce spurious vertical offsets in `hipsDelta`.
+      const hipsBone = this.boneByCanonical.get('Hips');
+      const chestBone = this.boneByCanonical.get('Spine2') ?? this.boneByCanonical.get('Spine1');
+      if (hipsBone) {
+        hipsBone.getWorldPosition(this.restHipsWorld);
+        this.hasRestHips = true;
+      }
+      const captureAnchor = (bone: THREE.Bone | undefined): RestBoneAnchor | null => {
+        if (!bone) return null;
+        const restPos = new THREE.Vector3();
+        const restQuat = new THREE.Quaternion();
+        bone.getWorldPosition(restPos);
+        bone.getWorldQuaternion(restQuat);
+        return { bone, restPos, restQuat: restQuat.normalize() };
+      };
+      this.restWaistAnchor = captureAnchor(hipsBone ?? this.boneByCanonical.get('Spine'));
+      this.restBustAnchor = captureAnchor(chestBone ?? hipsBone);
+      this.restCollarAnchor = captureAnchor(this.boneByCanonical.get('Neck') ?? chestBone ?? hipsBone);
+      this.restLeftThighAnchor = captureAnchor(this.boneByCanonical.get('LeftUpLeg'));
+      this.restLeftShinAnchor = captureAnchor(this.boneByCanonical.get('LeftLeg'));
+      this.restRightThighAnchor = captureAnchor(this.boneByCanonical.get('RightUpLeg'));
+      this.restRightShinAnchor = captureAnchor(this.boneByCanonical.get('RightLeg'));
+      this.restLeftArmAnchor = captureAnchor(this.boneByCanonical.get('LeftArm'));
+      this.restLeftForeArmAnchor = captureAnchor(this.boneByCanonical.get('LeftForeArm'));
+      this.restRightArmAnchor = captureAnchor(this.boneByCanonical.get('RightArm'));
+      this.restRightForeArmAnchor = captureAnchor(this.boneByCanonical.get('RightForeArm'));
+
+      // Temporarily lift arms (+54 deg) during anatomical profile & capsule calibration so hanging arms
+      // never contaminate the rescanned waist/hip contour profile, then immediately restore pose!
+      const armBones = ['LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm']
+        .map(name => this.boneByCanonical.get(name))
+        .filter((b): b is THREE.Bone => Boolean(b));
+      const savedArmQuats = armBones.map(b => b.quaternion.clone());
+      const deg = Math.PI / 180;
+      const leftArm = this.boneByCanonical.get('LeftArm');
+      const rightArm = this.boneByCanonical.get('RightArm');
+      if (leftArm) this.applyWorldSpaceJointOffset(leftArm, 0, 0, 54 * deg);
+      if (rightArm) this.applyWorldSpaceJointOffset(rightArm, 0, 0, -54 * deg);
+      this.currentRoot.updateMatrixWorld(true);
+      this.surfaceBvh.updateAnimatedSurface(
+        this.hasRestHips
+          ? [this.restHipsWorld.x, this.restHipsWorld.y, this.restHipsWorld.z]
+          : undefined
+      );
+
+      let scannedProfile: AvatarBodyProfile | null = null;
+      try {
+        scannedProfile = this.surfaceBvh.scanBodyProfile(
+          `${this.presetId}:${this.loadedModelName}:morphed`,
+          this.boneByCanonical
+        );
+        this.calibratedCapsules = this.surfaceBvh.calibrateAnatomicalCapsules(this.boneByCanonical);
+      } catch {
+        // Keep previous profile if scan fails on edge geometry
+      }
+
+      // Restore exact animated/current pose and update live BVH surface in the restored pose!
+      for (let i = 0; i < armBones.length; i++) {
+        armBones[i].quaternion.copy(savedArmQuats[i]);
+      }
+      this.currentRoot.updateMatrixWorld(true);
       this.surfaceBvh.updateAnimatedSurface(
         this.hasRestHips
           ? [this.restHipsWorld.x, this.restHipsWorld.y, this.restHipsWorld.z]
           : undefined
       );
       this.surfaceBvh.resetVelocityHistory();
+      this.softTissueEngine.resetVelocityHistoryOnly();
       this.surfaceDirty = false;
-      try {
-        const scannedProfile = this.surfaceBvh.scanBodyProfile(
-          `${this.presetId}:${this.loadedModelName}:morphed`,
-          this.boneByCanonical
-        );
-        this.calibratedCapsules = this.surfaceBvh.calibrateAnatomicalCapsules(this.boneByCanonical);
-        const measuredArms = this.measureMorphedArmSegments(this.currentRoot);
-        if (measuredArms.size > 0) {
-          this.calibratedCapsules = this.calibratedCapsules.map(spec => {
-            const ma = measuredArms.get(`${spec.boneA}->${spec.boneB}`);
-            if (!ma) return spec;
-            return {
-              ...spec,
-              radiusA: ma.radiusA,
-              radiusB: ma.radiusB,
-              localOffsetA: ma.localOffsetA,
-              localOffsetB: ma.localOffsetB
-            };
-          });
+      this.hasPrevPelvis = false;
+
+      if (scannedProfile) {
+        try {
+          const measuredArms = this.measureMorphedArmSegments(this.currentRoot);
+          if (measuredArms.size > 0) {
+            this.calibratedCapsules = this.calibratedCapsules.map(spec => {
+              const ma = measuredArms.get(`${spec.boneA}->${spec.boneB}`);
+              if (!ma) return spec;
+              return {
+                ...spec,
+                radiusA: ma.radiusA,
+                radiusB: ma.radiusB,
+                localOffsetA: ma.localOffsetA,
+                localOffsetB: ma.localOffsetB
+              };
+            });
+          }
+          const findCapRadii = (bA: string, bB: string, fbA: number, fbB: number): readonly [number, number] => {
+            const hit = this.calibratedCapsules.find(c => c.boneA === bA && c.boneB === bB);
+            return hit ? [hit.radiusA, hit.radiusB] : [fbA, fbB];
+          };
+          const buildSeg = (
+            bA: string,
+            bB: string,
+            fbPtA: readonly [number, number, number],
+            fbPtB: readonly [number, number, number],
+            fbRadA: number,
+            fbRadB: number
+          ) => {
+            const measured = measuredArms.get(`${bA}->${bB}`);
+            if (measured) {
+              return {
+                a: measured.visualA,
+                b: measured.visualB,
+                radiusA: measured.radiusA,
+                radiusB: measured.radiusB
+              };
+            }
+            const boneA = this.boneByCanonical.get(bA);
+            const boneB = this.boneByCanonical.get(bB);
+            const [radiusA, radiusB] = findCapRadii(bA, bB, fbRadA, fbRadB);
+            if (boneA && boneB) {
+              boneA.getWorldPosition(_vecA);
+              boneB.getWorldPosition(_vecB);
+              if (Number.isFinite(_vecA.x) && Number.isFinite(_vecB.x) && _vecA.distanceToSquared(_vecB) > 0.002) {
+                return {
+                  a: [_vecA.x, _vecA.y, _vecA.z] as const,
+                  b: [_vecB.x, _vecB.y, _vecB.z] as const,
+                  radiusA,
+                  radiusB
+                };
+              }
+            }
+            return { a: fbPtA, b: fbPtB, radiusA, radiusB };
+          };
+          const shW = scannedProfile.shoulderHalfWidthM;
+          this.bodyProfile = {
+            ...scannedProfile,
+            limbSegments: {
+              leftThigh: buildSeg('LeftUpLeg', 'LeftLeg', [0.09, scannedProfile.hipY, 0], [0.09, scannedProfile.kneeY, 0], 0.082, 0.068),
+              leftShin: buildSeg('LeftLeg', 'LeftFoot', [0.09, scannedProfile.kneeY, 0], [0.09, scannedProfile.ankleY, 0], 0.066, 0.046),
+              rightThigh: buildSeg('RightUpLeg', 'RightLeg', [-0.09, scannedProfile.hipY, 0], [-0.09, scannedProfile.kneeY, 0], 0.082, 0.068),
+              rightShin: buildSeg('RightLeg', 'RightFoot', [-0.09, scannedProfile.kneeY, 0], [-0.09, scannedProfile.ankleY, 0], 0.066, 0.046),
+              leftArm: buildSeg('LeftArm', 'LeftForeArm', [shW, scannedProfile.collarY - 0.03, 0], [shW + 0.08, scannedProfile.waistY + 0.08, 0], 0.048, 0.042),
+              leftForeArm: buildSeg('LeftForeArm', 'LeftHand', [shW + 0.08, scannedProfile.waistY + 0.08, 0], [shW + 0.12, scannedProfile.hipY - 0.03, 0.03], 0.041, 0.030),
+              rightArm: buildSeg('RightArm', 'RightForeArm', [-shW, scannedProfile.collarY - 0.03, 0], [-(shW + 0.08), scannedProfile.waistY + 0.08, 0], 0.048, 0.042),
+              rightForeArm: buildSeg('RightForeArm', 'RightHand', [-(shW + 0.08), scannedProfile.waistY + 0.08, 0], [-(shW + 0.12), scannedProfile.hipY - 0.03, 0.03], 0.041, 0.030)
+            }
+          };
+        } catch {
+          this.bodyProfile = {
+            ...scannedProfile,
+            limbSegments: this.bodyProfile?.limbSegments
+          };
         }
-        this.bodyProfile = {
-          ...scannedProfile,
-          limbSegments: this.bodyProfile?.limbSegments
-        };
-      } catch {
-        // Keep previous bodyProfile if rescan fails on edge geometry
       }
     }
   }
@@ -1657,6 +1950,77 @@ export class RiggedAvatarEngine {
     }
 
     this.applyJointOverrides();
+
+    // Step 3-zone soft-tissue bounce physics (Bust, Hips, Lower Hips) & sync GPU + BVH morph targets 1:1
+    if (dtSec > 0 && this.softTissueMeshes.length > 0) {
+      if (this.softTissueActiveTimerSec > 0) {
+        this.softTissueActiveTimerSec = Math.max(0, this.softTissueActiveTimerSec - clampedDt);
+      }
+      this.currentRoot.updateMatrixWorld(true);
+      const hipsBone = this.boneByCanonical.get('Hips');
+      const chestBone = this.boneByCanonical.get('Spine2') ?? this.boneByCanonical.get('Spine1') ?? hipsBone;
+      const lFoot = this.boneByCanonical.get('LeftFoot') ?? this.boneByCanonical.get('LeftLeg');
+      const rFoot = this.boneByCanonical.get('RightFoot') ?? this.boneByCanonical.get('RightLeg');
+
+      if (hipsBone && chestBone) {
+        hipsBone.getWorldPosition(_hipsWorld);
+        hipsBone.getWorldQuaternion(_hipsQuat).normalize();
+        chestBone.getWorldPosition(_chestWorld);
+        chestBone.getWorldQuaternion(_chestQuat).normalize();
+
+        // Capture gait heel-strike / stride impulse from alternating foot lift & drop
+        let strideImpulse = 0;
+        if (lFoot && rFoot) {
+          lFoot.getWorldPosition(_leftFootWorld);
+          rFoot.getWorldPosition(_rightFootWorld);
+          const spreadY = Math.abs(_leftFootWorld.y - _rightFootWorld.y);
+          if (this.hasPrevFootSpread) {
+            const dSpread = (spreadY - this.prevFootSpreadY) / clampedDt;
+            // Heel strike occurs when raised foot drops rapidly back to floor (dSpread < 0)
+            strideImpulse = Math.max(-14, Math.min(14, dSpread * 4.8));
+          }
+          this.prevFootSpreadY = spreadY;
+          this.hasPrevFootSpread = true;
+        }
+
+        const m = this.bodyMorph;
+        const bustFullness = Math.max(
+          0.55,
+          Math.min(1.55, 1 + (m.cupDelta ?? 0) * 0.35 + (m.bustDeltaCm ?? 0) * 0.016 + (m.weightDelta ?? 0) * 0.22)
+        );
+        const hipsFullness = Math.max(
+          0.55,
+          Math.min(1.55, 1 + (m.highHipDeltaCm ?? 0) * 0.018 + (m.hipDeltaCm ?? 0) * 0.014 + (m.weightDelta ?? 0) * 0.25)
+        );
+        const lowerHipsFullness = Math.max(
+          0.55,
+          Math.min(1.6, 1 + (m.hipDeltaCm ?? 0) * 0.022 + (m.thighDeltaCm ?? 0) * 0.018 + (m.weightDelta ?? 0) * 0.28)
+        );
+
+        const bounceOut = this.softTissueEngine.step({
+          dtSec: clampedDt,
+          chestPos: [_chestWorld.x, _chestWorld.y, _chestWorld.z],
+          chestQuat: [_chestQuat.x, _chestQuat.y, _chestQuat.z, _chestQuat.w],
+          hipsPos: [_hipsWorld.x, _hipsWorld.y, _hipsWorld.z],
+          hipsQuat: [_hipsQuat.x, _hipsQuat.y, _hipsQuat.z, _hipsQuat.w],
+          stridePhaseImpulse: strideImpulse,
+          bounceIntensity: this.softTissueBounceIntensity,
+          bustFullness,
+          hipsFullness,
+          lowerHipsFullness
+        });
+
+        let anyMorphChanged = false;
+        for (let i = 0; i < this.softTissueMeshes.length; i++) {
+          if (applySoftTissueBounceToMesh(this.softTissueMeshes[i], bounceOut)) {
+            anyMorphChanged = true;
+          }
+        }
+        if (anyMorphChanged) {
+          this.surfaceDirty = true;
+        }
+      }
+    }
 
     if (this.activeAction) {
       const dur = this.activeAction.getClip().duration;
@@ -1996,14 +2360,15 @@ export class RiggedAvatarEngine {
     this.prevHipsYaw = hipsYaw;
     this.hasPrevPelvis = true;
 
-    // Refit animated three-mesh-bvh surface & extract per-vertex contact planes unless stride-skipped
+    // Always keep the animated three-mesh-bvh surface 1:1 with the live skeleton, morphs, and bounce
+    // (<0.6ms fast direct LBS + refit) even on stride-skipped contact frames or while cloth sim is paused!
     let surfaceContacts: Float32Array | undefined;
-    if (this.surfaceBvh && !skipSurfaceContacts) {
+    if (this.surfaceBvh) {
       if (this.surfaceDirty) {
         this.surfaceBvh.updateAnimatedSurface(pelvisCenter);
         this.surfaceDirty = false;
       }
-      if (clothPositions && clothPositions.length > 0) {
+      if (!skipSurfaceContacts && clothPositions && clothPositions.length > 0) {
         surfaceContacts = this.surfaceBvh.extractClothSurfaceContacts(
           clothPositions,
           0.095,

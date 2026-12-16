@@ -2360,15 +2360,27 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       ))}
                     </div>
 
-                    <button
-                      type="button"
-                      data-testid="sim3d-reset-all-measurements"
-                      onClick={sim.resetAvatarMorph}
-                      className={`h-6 px-2 rounded-xs border text-[9.5px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      <span>Reset All</span>
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="sim3d-redraft-pattern-to-body"
+                        title="Re-grade 2D fashion pattern pieces to match the current avatar body measurements"
+                        onClick={sim.redraftPatternToAvatarMeasurements}
+                        className="h-6 px-2 rounded-xs border border-[#C2593F]/60 bg-[#C2593F]/10 text-[#C2593F] hover:bg-[#C2593F] hover:text-white text-[9.5px] font-mono inline-flex items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <span>Re-draft Pattern</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="sim3d-reset-all-measurements"
+                        onClick={sim.resetAvatarMorph}
+                        className={`h-6 px-2 rounded-xs border text-[9.5px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>Reset All</span>
+                      </button>
+                    </div>
                   </div>
 
                   {/* 5-Zone Granular Per-Body-Part Measurement Grid */}
@@ -2544,21 +2556,33 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       <span className={`text-[9.5px] font-mono uppercase tracking-wide font-semibold ${mutedCls}`}>
                         Avatar Surface &amp; Skin Physics
                       </span>
-                      <button
-                        type="button"
-                        data-testid="sim3d-reset-avatar-physics"
-                        onClick={() => {
-                          sim.updatePhysicsEnv({
-                            avatarSkinFrictionScale: 1.0,
-                            avatarSoftTissueMm: 0,
-                            avatarBodyDampingScale: 1.0
-                          });
-                          sim.updatePhysicsOverride({ collisionThicknessMm: 4.5 });
-                        }}
-                        className={`h-5 px-1.5 rounded-xs border text-[9px] font-mono cursor-pointer ${tileIdleCls}`}
-                      >
-                        Reset
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="sim3d-avatar-test-bounce"
+                          title="Pulse bust, hips, and lower hips soft-tissue bounce physics"
+                          onClick={sim.triggerAvatarBounceTest}
+                          className="h-5 px-2 rounded-xs border border-[#C2593F]/60 bg-[#C2593F]/10 text-[#C2593F] hover:bg-[#C2593F] hover:text-white text-[9px] font-mono cursor-pointer transition-colors"
+                        >
+                          Test Bounce
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="sim3d-reset-avatar-physics"
+                          onClick={() => {
+                            sim.updatePhysicsEnv({
+                              avatarSkinFrictionScale: 1.0,
+                              avatarSoftTissueMm: 0,
+                              avatarBodyDampingScale: 1.0,
+                              avatarSoftTissueBounce: 0.85
+                            });
+                            sim.updatePhysicsOverride({ collisionThicknessMm: 4.5 });
+                          }}
+                          className={`h-5 px-1.5 rounded-xs border text-[9px] font-mono cursor-pointer ${tileIdleCls}`}
+                        >
+                          Reset
+                        </button>
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2.5">
@@ -2641,6 +2665,27 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                           value={sim.physicsEnv.avatarBodyDampingScale ?? 1.0}
                           onChange={e =>
                             sim.updatePhysicsEnv({ avatarBodyDampingScale: Number(e.target.value) })
+                          }
+                          className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                        />
+                      </label>
+
+                      <label className="flex flex-col gap-0.5 col-span-2">
+                        <div className="flex items-center justify-between text-[9.5px] font-mono">
+                          <span>Soft-Tissue Bounce (Bust, Hips &amp; Lower Hips)</span>
+                          <span className="tabular-nums font-semibold">
+                            {Math.round((sim.physicsEnv.avatarSoftTissueBounce ?? 0.85) * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="sim3d-avatar-soft-tissue-bounce"
+                          min={0}
+                          max={1.5}
+                          step={0.05}
+                          value={sim.physicsEnv.avatarSoftTissueBounce ?? 0.85}
+                          onChange={e =>
+                            sim.updatePhysicsEnv({ avatarSoftTissueBounce: Number(e.target.value) })
                           }
                           className="w-full h-1 accent-[#C2593F] cursor-pointer"
                         />

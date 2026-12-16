@@ -536,6 +536,8 @@ export interface PhysicsEnvironmentConfig {
   readonly avatarSoftTissueMm?: number;
   /** Avatar body contact damping multiplier (0.5..2.0, default 1.0) */
   readonly avatarBodyDampingScale?: number;
+  /** Live soft-tissue bounce intensity for bust, hips, and lower hips (0..1.5, default 0.85) */
+  readonly avatarSoftTissueBounce?: number;
 }
 
 export type ClothSolverQualityPreset = 'turbo' | 'fast' | 'balanced' | 'couture';
@@ -750,7 +752,8 @@ export const DEFAULT_PHYSICS_ENVIRONMENT: PhysicsEnvironmentConfig = {
   rainWetness: 0,
   avatarSkinFrictionScale: 1.0,
   avatarSoftTissueMm: 0,
-  avatarBodyDampingScale: 1.0
+  avatarBodyDampingScale: 1.0,
+  avatarSoftTissueBounce: 0.85
 };
 
 export const DEFAULT_WIND_CONFIG: WindVectorConfig = {
@@ -970,6 +973,10 @@ export interface ClothSolverPort {
   setWind(wind: WindVectorConfig): void;
   setSkeletonColliders(frame: SkeletonColliderFrame | null): void;
   setAvatarBodyProfile(profile: AvatarBodyProfile | null): Promise<SimulationFrameOutput | null>;
+  updateAvatarColliderProfile(
+    profile: AvatarBodyProfile | null,
+    measurements?: BodyMeasurements
+  ): void;
   setPattern2DDocument(
     doc: Pattern2DDocument | null,
     arrangedExploded?: boolean
@@ -1068,6 +1075,13 @@ export interface RendererPort {
   setAvatarStudioFinish(finish: AvatarStudioFinishId): void;
   setAvatarJointOverrides(joints: AvatarRigJointOverrides): void;
   setAvatarMorphOverride(morph: AvatarMorphOverride): void;
+  setAvatarSoftTissueBounce(intensity: number): void;
+  triggerAvatarBounceTest(): void;
+  getAvatarSoftTissueMetrics(): {
+    readonly bustMagnitudeMm: number;
+    readonly hipsMagnitudeMm: number;
+    readonly lowerHipsMagnitudeMm: number;
+  };
   setAvatarMotionTimeCallback(cb: ((normTime: number) => void) | null): void;
   /** Locks avatar animation advancement to the cloth simulation step to eliminate animation-vs-cloth lag. */
   setSimLockstepActive(active: boolean): void;

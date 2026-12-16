@@ -752,6 +752,91 @@ export class ClothSimKernel {
     return this.buildFrameOutput(true, 0);
   }
 
+  /**
+   * Non-destructively updates the avatar's body collider profile & measurements WITHOUT
+   * re-drafting the 2D garment pattern — so when the user changes avatar measurements
+   * (e.g. XL bust/hips or XS waist), the existing pattern stays true to its drafted cm
+   * dimensions and physically stretches tighter or drapes looser on the morphed body.
+   */
+  public updateAvatarColliderProfile(
+    profile: AvatarBodyProfile | null,
+    measurements?: SimulationConfig['measurements']
+  ): void {
+    const prevProfile = this.avatarBodyProfile;
+    if (profile !== undefined) {
+      this.avatarBodyProfile = profile;
+    }
+    if (measurements && this.config) {
+      this.config = {
+        ...this.config,
+        measurements
+      };
+    }
+    this.prevFrameCapsules = null;
+
+    // Rigidly keep the existing garment seated at the morphed body's anatomical height
+    // (waist / shoulder landmark) and pre-project any vertices caught inside an expanded body
+    // surface — WITHOUT altering any edge/seam rest lengths so the 2D pattern keeps its true cm size!
+    const nVerts = Math.floor(this.positions.length / 3);
+    if (profile && nVerts > 0 && !this.arrangedExploded) {
+      let maxY = -Infinity;
+      for (let i = 0; i < nVerts; i++) {
+        const y = this.positions[i * 3 + 1];
+        if (y > maxY) maxY = y;
+      }
+
+      if (prevProfile) {
+        const isUpperGarment = maxY > prevProfile.bustY + 0.05;
+        const deltaY = isUpperGarment
+          ? (profile.collarY - prevProfile.collarY) * 0.65 + (profile.waistY - prevProfile.waistY) * 0.35
+          : profile.waistY - prevProfile.waistY;
+        if (Math.abs(deltaY) > 1e-4 && Math.abs(deltaY) < 0.35) {
+          for (let i = 0; i < nVerts; i++) {
+            const i3 = i * 3;
+            this.positions[i3 + 1] = Math.max(0.03, this.positions[i3 + 1] + deltaY);
+            if (i3 + 1 < this.restPositions.length) {
+              this.restPositions[i3 + 1] = Math.max(0.03, this.restPositions[i3 + 1] + deltaY);
+            }
+          }
+        }
+      }
+
+      // Gently project any cloth vertex now inside the expanded body profile outward to clean clearance
+      // so waistbands & seams never get trapped beneath a newly expanded XL abdomen or hip contour.
+      const clearanceM = 0.012;
+      const yLo = Math.max(0.12, profile.yMin - 0.02);
+      const yHi = profile.yMax + 0.02;
+      for (let i = 0; i < nVerts; i++) {
+        const i3 = i * 3;
+        const x = this.positions[i3];
+        const y = this.positions[i3 + 1];
+        const z = this.positions[i3 + 2];
+        if (y < yLo || y > yHi) continue;
+        const approxTheta = Math.atan2(x, z);
+        const approxSample = sampleAvatarBodyProfile(profile, y, approxTheta);
+        const dx = x - approxSample.cx;
+        const dz = z - approxSample.cz;
+        const r = Math.hypot(dx, dz);
+        const exactTheta = r > 1e-5 ? Math.atan2(dx, dz) : approxTheta;
+        const sample = sampleAvatarBodyProfile(profile, y, exactTheta);
+        const minR = sample.radius + clearanceM;
+        if (r < minR) {
+          const ux = r > 1e-5 ? dx / r : Math.sin(exactTheta);
+          const uz = r > 1e-5 ? dz / r : Math.cos(exactTheta);
+          this.positions[i3] = sample.cx + ux * minR;
+          this.positions[i3 + 2] = sample.cz + uz * minR;
+        }
+      }
+
+      // Reset velocity history so sudden preset jumps (M -> XL -> XS) settle smoothly without recoil
+      if (this.prevPositions.length === this.positions.length) {
+        this.prevPositions.set(this.positions);
+      }
+      this.recomputeNormals();
+      this.computeFitFieldMaps();
+    }
+  }
+
   public setPattern2DDocument(
     doc: Pattern2DDocument | null,
     arrangedExploded?: boolean
@@ -2383,13 +2468,13 @@ export class ClothSimKernel {
       const sp = this.springs[i];
       const localStiff = sp.stiffnessScale ?? 1.0;
       if (sp.kind === 'warp') {
-        sp.compliance = Math.max(0.0000035, 0.0000060 / (warpPow * strengthenMult * localStiff));
+        sp.compliance = Math.max(0.0000024, 0.0000046 / (warpPow * strengthenMult * localStiff));
         sp.restLength = sp.baseRestLength * shrinkFactor;
       } else if (sp.kind === 'weft') {
-        sp.compliance = Math.max(0.0000045, 0.0000080 / (weftPow * strengthenMult * localStiff));
+        sp.compliance = Math.max(0.0000032, 0.0000062 / (weftPow * strengthenMult * localStiff));
         sp.restLength = sp.baseRestLength * shrinkFactor;
       } else if (sp.kind === 'seam') {
-        sp.compliance = Math.max(0.0000025, 0.0000045 / (Math.max(0.55, warpPow) * strengthenMult * localStiff));
+        sp.compliance = Math.max(0.0000018, 0.0000034 / (Math.max(0.55, warpPow) * strengthenMult * localStiff));
         sp.restLength = sp.baseRestLength * shrinkFactor * Math.max(0.70, Math.min(1.22, ov.seamTension));
       } else if (sp.kind === 'shear') {
         sp.compliance = Math.max(0.00008, 0.00026 / (shearPow * strengthenMult * localStiff));
@@ -6019,7 +6104,8 @@ export class ClothSimKernel {
       const effectiveGsm = this.fabric
         ? Math.max(25, this.fabric.gsm * Math.max(0.25, this.physicsOverride.weightScale))
         : 220;
-      const invMassScale = 1 / Math.max(0.25, Math.min(3.2, effectiveGsm / 220));
+      const massScale = Math.max(0.55, Math.min(1.85, Math.pow(effectiveGsm / 220, 0.55)));
+      const invMassScale = 1 / massScale;
       for (let i = 0; i < this.baseInvMass.length; i++) {
         this.invMass[i] = this.baseInvMass[i] > 0 ? this.baseInvMass[i] * invMassScale : 0;
       }
@@ -6263,7 +6349,7 @@ export class ClothSimKernel {
       // Laplace's law: hoop skin contact pressure combines elastic wrap strain and membrane tension T = CauchyStress * thickness
       const membraneTension = this.stressMap[i] * (thicknessM * 1000);
       this.pressureMap[i] =
-        contactFactor * (0.45 * (0.85 + 0.15 * fabricMassFactor) + this.strainMap[i] * 0.25 + membraneTension * 0.075);
+        contactFactor * (0.45 * (0.85 + 0.15 * fabricMassFactor) + this.strainMap[i] * 0.27 + membraneTension * 0.068);
     }
   }
 

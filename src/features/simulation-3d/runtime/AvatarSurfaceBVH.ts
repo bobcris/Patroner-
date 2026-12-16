@@ -151,15 +151,32 @@ const _sampleCenter = new THREE.Vector3();
 const _parityRay = new THREE.Ray();
 const _midPt = new THREE.Vector3();
 const _postMat = new THREE.Matrix4();
-const _tmpBindVec = new THREE.Vector3();
+
+interface SparseDynamicMorphTarget {
+  readonly morphIndex: number;
+  readonly activeCount: number;
+  /** Indices into the batch [0..batch.count-1] where this dynamic morph has non-zero delta */
+  readonly batchVertIndices: Int32Array;
+  /** Local-space (dx, dy, dz) deltas matching batchVertIndices (always relative) */
+  readonly deltas: Float32Array;
+}
 
 interface CompactSkinnedBodyBatch {
   readonly mesh: THREE.SkinnedMesh;
   readonly count: number;
   readonly dstOffsets: Int32Array;
+  readonly srcVertexIndices: Int32Array;
+  readonly rawLocalPositions: Float32Array;
+  readonly staticMorphedLocal: Float32Array;
   readonly bindPositions: Float32Array;
   readonly skinIndices: Uint16Array;
   readonly skinWeights: Float32Array;
+  readonly morphRelative: boolean;
+  readonly staticMorphIndices: Int32Array;
+  readonly dynamicMorphTargets: readonly SparseDynamicMorphTarget[];
+  readonly lastStaticInfluences: Float32Array;
+  readonly lastDynamicInfluences: Float32Array;
+  morphsDirty: boolean;
 }
 
 export class AvatarSurfaceBVH {
@@ -400,20 +417,20 @@ export class AvatarSurfaceBVH {
         const skinWAttr = mesh.geometry?.attributes?.skinWeight as THREE.BufferAttribute | undefined;
         if (skinned.isSkinnedMesh && skinned.skeleton && mPos && skinIdxAttr && skinWAttr) {
           const dstOffsets = new Int32Array(activeCount);
+          const srcVertexIndices = new Int32Array(activeCount);
+          const rawLocalPositions = new Float32Array(activeCount * 3);
+          const staticMorphedLocal = new Float32Array(activeCount * 3);
           const bindPositions = new Float32Array(activeCount * 3);
           const skinIndices = new Uint16Array(activeCount * 4);
           const skinWeights = new Float32Array(activeCount * 4);
           const morphPositions = mesh.geometry.morphAttributes?.position as THREE.BufferAttribute[] | undefined;
-          const morphInfluences = mesh.morphTargetInfluences;
           const morphRelative = Boolean(mesh.geometry.morphTargetsRelative);
-          const activeMorphs: Array<{ readonly attr: THREE.BufferAttribute; readonly influence: number }> = [];
-          if (morphPositions && morphInfluences) {
-            for (let m = 0; m < morphPositions.length; m++) {
-              const inf = morphInfluences[m] ?? 0;
-              if (Math.abs(inf) > 1e-5) {
-                activeMorphs.push({ attr: morphPositions[m], influence: inf });
-              }
-            }
+
+          // Classify morph targets into static body-shape morphs vs sparse dynamic soft-tissue bounce morphs (`dyn_*`)
+          const dict = mesh.morphTargetDictionary ?? {};
+          const idxToName = new Map<number, string>();
+          for (const [mName, mIdx] of Object.entries(dict)) {
+            idxToName.set(mIdx, mName);
           }
 
           let outK = 0;
@@ -424,28 +441,13 @@ export class AvatarSurfaceBVH {
             const baseLx = mPos.getX(v);
             const baseLy = mPos.getY(v);
             const baseLz = mPos.getZ(v);
-            let lx = baseLx;
-            let ly = baseLy;
-            let lz = baseLz;
-            for (let m = 0; m < activeMorphs.length; m++) {
-              const { attr, influence } = activeMorphs[m];
-              if (morphRelative) {
-                lx += attr.getX(v) * influence;
-                ly += attr.getY(v) * influence;
-                lz += attr.getZ(v) * influence;
-              } else {
-                lx += (attr.getX(v) - baseLx) * influence;
-                ly += (attr.getY(v) - baseLy) * influence;
-                lz += (attr.getZ(v) - baseLz) * influence;
-              }
-            }
 
-            _tmpBindVec.set(lx, ly, lz).applyMatrix4(skinned.bindMatrix);
             dstOffsets[outK] = globalV * 3;
+            srcVertexIndices[outK] = v;
             const o3 = outK * 3;
-            bindPositions[o3] = _tmpBindVec.x;
-            bindPositions[o3 + 1] = _tmpBindVec.y;
-            bindPositions[o3 + 2] = _tmpBindVec.z;
+            rawLocalPositions[o3] = baseLx;
+            rawLocalPositions[o3 + 1] = baseLy;
+            rawLocalPositions[o3 + 2] = baseLz;
 
             const o4 = outK * 4;
             skinIndices[o4] = Math.max(0, Math.round(skinIdxAttr.getX(v)));
@@ -459,14 +461,64 @@ export class AvatarSurfaceBVH {
             outK++;
           }
 
-          batches.push({
+          const staticMorphIdxList: number[] = [];
+          const dynamicMorphTargets: SparseDynamicMorphTarget[] = [];
+
+          if (morphPositions && morphPositions.length > 0) {
+            for (let m = 0; m < morphPositions.length; m++) {
+              const mName = idxToName.get(m) ?? morphPositions[m].name ?? '';
+              if (mName.startsWith('dyn_')) {
+                const attr = morphPositions[m];
+                const activeIdx: number[] = [];
+                const activeDeltas: number[] = [];
+                for (let k = 0; k < outK; k++) {
+                  const v = srcVertexIndices[k];
+                  const k3 = k * 3;
+                  const dx = morphRelative ? attr.getX(v) : attr.getX(v) - rawLocalPositions[k3];
+                  const dy = morphRelative ? attr.getY(v) : attr.getY(v) - rawLocalPositions[k3 + 1];
+                  const dz = morphRelative ? attr.getZ(v) : attr.getZ(v) - rawLocalPositions[k3 + 2];
+                  if (Math.abs(dx) > 1e-6 || Math.abs(dy) > 1e-6 || Math.abs(dz) > 1e-6) {
+                    activeIdx.push(k);
+                    activeDeltas.push(dx, dy, dz);
+                  }
+                }
+                dynamicMorphTargets.push({
+                  morphIndex: m,
+                  activeCount: activeIdx.length,
+                  batchVertIndices: new Int32Array(activeIdx),
+                  deltas: new Float32Array(activeDeltas)
+                });
+              } else {
+                staticMorphIdxList.push(m);
+              }
+            }
+          }
+
+          const staticMorphIndices = new Int32Array(staticMorphIdxList);
+          const lastStaticInfluences = new Float32Array(staticMorphIndices.length);
+          lastStaticInfluences.fill(Number.NaN);
+          const lastDynamicInfluences = new Float32Array(dynamicMorphTargets.length);
+          lastDynamicInfluences.fill(Number.NaN);
+
+          const batch: CompactSkinnedBodyBatch = {
             mesh: skinned,
             count: outK,
             dstOffsets,
+            srcVertexIndices,
+            rawLocalPositions,
+            staticMorphedLocal,
             bindPositions,
             skinIndices,
-            skinWeights
-          });
+            skinWeights,
+            morphRelative,
+            staticMorphIndices,
+            dynamicMorphTargets,
+            lastStaticInfluences,
+            lastDynamicInfluences,
+            morphsDirty: true
+          };
+          this.syncBatchMorphTargets(batch);
+          batches.push(batch);
         } else {
           allActiveMeshesSkinned = false;
         }
@@ -514,8 +566,132 @@ export class AvatarSurfaceBVH {
   }
 
   /**
-   * Re-bakes world-space skinned body vertices in-place (torso & legs only via zero-alloc LBS)
-   * and refits the Body-Only `MeshBVH` tree in <1ms without rebuilding tree topology.
+   * Forces morph targets to be re-baked on the next `updateAnimatedSurface()` call.
+   */
+  public invalidateMorphCache(): void {
+    for (let b = 0; b < this.skinnedBatches.length; b++) {
+      this.skinnedBatches[b].morphsDirty = true;
+    }
+  }
+
+  /**
+   * Synchronizes a compact skinned batch's `bindPositions` with the live `mesh.morphTargetInfluences`
+   * (both static body-measurement morphs and sparse dynamic soft-tissue bounce morphs).
+   * Guarantees mathematically exact 1:1 visual-to-collision surface parity after any measurement edit or bounce frame.
+   */
+  private syncBatchMorphTargets(batch: CompactSkinnedBodyBatch): void {
+    const morphPositions = batch.mesh.geometry.morphAttributes?.position as
+      | THREE.BufferAttribute[]
+      | undefined;
+    const influences = batch.mesh.morphTargetInfluences;
+
+    let staticChanged = batch.morphsDirty;
+    const sCount = batch.staticMorphIndices.length;
+    if (morphPositions && influences) {
+      for (let i = 0; i < sCount; i++) {
+        const mIdx = batch.staticMorphIndices[i];
+        const inf = influences[mIdx] ?? 0;
+        if (Math.abs(inf - batch.lastStaticInfluences[i]) > 1e-5 || Number.isNaN(batch.lastStaticInfluences[i])) {
+          staticChanged = true;
+          break;
+        }
+      }
+    }
+
+    let dynChanged = staticChanged;
+    const dCount = batch.dynamicMorphTargets.length;
+    if (!dynChanged && morphPositions && influences) {
+      for (let i = 0; i < dCount; i++) {
+        const mIdx = batch.dynamicMorphTargets[i].morphIndex;
+        const inf = influences[mIdx] ?? 0;
+        if (Math.abs(inf - batch.lastDynamicInfluences[i]) > 1e-5 || Number.isNaN(batch.lastDynamicInfluences[i])) {
+          dynChanged = true;
+          break;
+        }
+      }
+    }
+
+    if (!staticChanged && !dynChanged) return;
+
+    const { count, rawLocalPositions, staticMorphedLocal, bindPositions, srcVertexIndices, morphRelative } = batch;
+
+    if (staticChanged) {
+      staticMorphedLocal.set(rawLocalPositions);
+      if (morphPositions && influences && sCount > 0) {
+        for (let i = 0; i < sCount; i++) {
+          const mIdx = batch.staticMorphIndices[i];
+          const inf = influences[mIdx] ?? 0;
+          batch.lastStaticInfluences[i] = inf;
+          if (Math.abs(inf) <= 1e-5) continue;
+          const attr = morphPositions[mIdx];
+          if (!attr) continue;
+          if (morphRelative) {
+            for (let k = 0; k < count; k++) {
+              const v = srcVertexIndices[k];
+              const k3 = k * 3;
+              staticMorphedLocal[k3] += attr.getX(v) * inf;
+              staticMorphedLocal[k3 + 1] += attr.getY(v) * inf;
+              staticMorphedLocal[k3 + 2] += attr.getZ(v) * inf;
+            }
+          } else {
+            for (let k = 0; k < count; k++) {
+              const v = srcVertexIndices[k];
+              const k3 = k * 3;
+              staticMorphedLocal[k3] += (attr.getX(v) - rawLocalPositions[k3]) * inf;
+              staticMorphedLocal[k3 + 1] += (attr.getY(v) - rawLocalPositions[k3 + 1]) * inf;
+              staticMorphedLocal[k3 + 2] += (attr.getZ(v) - rawLocalPositions[k3 + 2]) * inf;
+            }
+          }
+        }
+      }
+    }
+
+    // Apply sparse dynamic soft-tissue bounce morphs (`dyn_breast_*`, `dyn_hips_*`, `dyn_lower_hips_*`)
+    // directly on top of staticMorphedLocal, then transform into bind space via `mesh.bindMatrix`.
+    const bm = batch.mesh.bindMatrix.elements;
+    const bm0 = bm[0], bm1 = bm[1], bm2 = bm[2];
+    const bm4 = bm[4], bm5 = bm[5], bm6 = bm[6];
+    const bm8 = bm[8], bm9 = bm[9], bm10 = bm[10];
+    const bm12 = bm[12], bm13 = bm[13], bm14 = bm[14];
+
+    for (let k = 0; k < count; k++) {
+      const k3 = k * 3;
+      const lx = staticMorphedLocal[k3];
+      const ly = staticMorphedLocal[k3 + 1];
+      const lz = staticMorphedLocal[k3 + 2];
+      bindPositions[k3] = bm0 * lx + bm4 * ly + bm8 * lz + bm12;
+      bindPositions[k3 + 1] = bm1 * lx + bm5 * ly + bm9 * lz + bm13;
+      bindPositions[k3 + 2] = bm2 * lx + bm6 * ly + bm10 * lz + bm14;
+    }
+
+    if (morphPositions && influences && dCount > 0) {
+      for (let d = 0; d < dCount; d++) {
+        const entry = batch.dynamicMorphTargets[d];
+        const inf = influences[entry.morphIndex] ?? 0;
+        batch.lastDynamicInfluences[d] = inf;
+        if (Math.abs(inf) <= 1e-5 || entry.activeCount === 0) continue;
+        const bIdx = entry.batchVertIndices;
+        const deltas = entry.deltas;
+        for (let j = 0; j < entry.activeCount; j++) {
+          const j3 = j * 3;
+          const dx = deltas[j3] * inf;
+          const dy = deltas[j3 + 1] * inf;
+          const dz = deltas[j3 + 2] * inf;
+          const k3 = bIdx[j] * 3;
+          // Linear bindMatrix transform of the delta (no translation term)
+          bindPositions[k3] += bm0 * dx + bm4 * dy + bm8 * dz;
+          bindPositions[k3 + 1] += bm1 * dx + bm5 * dy + bm9 * dz;
+          bindPositions[k3 + 2] += bm2 * dx + bm6 * dy + bm10 * dz;
+        }
+      }
+    }
+
+    batch.morphsDirty = false;
+  }
+
+  /**
+   * Re-bakes world-space skinned body vertices in-place (with live morph targets + soft-tissue bounce + zero-alloc LBS)
+   * and refits the Body-Only & Arm `MeshBVH` trees in <1ms without rebuilding tree topology.
    */
   public updateAnimatedSurface(
     pelvisCenter?: readonly [number, number, number]
@@ -530,6 +706,7 @@ export class AvatarSurfaceBVH {
     if (this.canUseFastDirectSkinning) {
       for (let b = 0; b < this.skinnedBatches.length; b++) {
         const batch = this.skinnedBatches[b];
+        this.syncBatchMorphTargets(batch);
         const skel = batch.mesh.skeleton;
         skel.update();
         const boneMats = skel.boneMatrices;

@@ -2798,6 +2798,9 @@ export class ThreeRendererAdapter implements RendererPort {
 
   public setAvatarMotionClip(clipId: AvatarMotionClipId): void {
     this.riggedAvatar.setMotionClip(clipId);
+    if (this.visibility.showCollisionMesh) {
+      this.syncCollisionMeshOverlay();
+    }
     this.lastAvatarTickMs = performance.now();
     this.requestRender();
   }
@@ -2821,6 +2824,9 @@ export class ThreeRendererAdapter implements RendererPort {
 
   public scrubAvatarMotion(normalizedTime: number): void {
     this.riggedAvatar.scrubNormalizedTime(normalizedTime);
+    if (this.visibility.showCollisionMesh) {
+      this.syncCollisionMeshOverlay();
+    }
     this.requestRender();
   }
 
@@ -2836,6 +2842,9 @@ export class ThreeRendererAdapter implements RendererPort {
 
   public setAvatarJointOverrides(joints: AvatarRigJointOverrides): void {
     this.riggedAvatar.setJointOverrides(joints);
+    if (this.visibility.showCollisionMesh) {
+      this.syncCollisionMeshOverlay();
+    }
     this.requestRender();
   }
 
@@ -2844,7 +2853,40 @@ export class ThreeRendererAdapter implements RendererPort {
     if (this.visibility.showCollisionMesh) {
       this.syncCollisionMeshOverlay();
     }
+    this.lastAvatarTickMs = performance.now();
     this.requestRender();
+  }
+
+  public setAvatarSoftTissueBounce(intensity: number): void {
+    this.riggedAvatar.setSoftTissueBounceIntensity(intensity);
+    this.requestRender();
+  }
+
+  public triggerAvatarBounceTest(): void {
+    this.riggedAvatar.triggerSoftTissueBounceImpulse(1.15);
+    this.lastAvatarTickMs = performance.now();
+    this.requestRender();
+  }
+
+  public getAvatarSoftTissueMetrics(): {
+    readonly bustMagnitudeMm: number;
+    readonly hipsMagnitudeMm: number;
+    readonly lowerHipsMagnitudeMm: number;
+  } {
+    const m = this.riggedAvatar.getSoftTissueMetrics();
+    return {
+      bustMagnitudeMm: m.bustMagnitudeMm,
+      hipsMagnitudeMm: m.hipsMagnitudeMm,
+      lowerHipsMagnitudeMm: m.lowerHipsMagnitudeMm
+    };
+  }
+
+  private syncBounceTelemetryAttributes(): void {
+    if (!this.container) return;
+    const m = this.riggedAvatar.getSoftTissueMetrics();
+    this.container.setAttribute('data-bust-bounce-mm', m.bustMagnitudeMm.toFixed(2));
+    this.container.setAttribute('data-hips-bounce-mm', m.hipsMagnitudeMm.toFixed(2));
+    this.container.setAttribute('data-lower-hips-bounce-mm', m.lowerHipsMagnitudeMm.toFixed(2));
   }
 
   public setAvatarMotionTimeCallback(cb: ((normalizedTime: number) => void) | null): void {
@@ -2870,7 +2912,9 @@ export class ThreeRendererAdapter implements RendererPort {
     if (this.disposed || !this.riggedAvatar.isActiveRiggedAvatar()) return 0;
     const now = performance.now();
     this.lastAvatarTickMs = now;
-    const normT = this.riggedAvatar.update(this.avatarMotionPlaying ? dtSec : 0);
+    const hasBounce = this.riggedAvatar.hasActiveSoftTissueBounce();
+    const normT = this.riggedAvatar.update(this.avatarMotionPlaying || hasBounce ? dtSec : 0);
+    this.syncBounceTelemetryAttributes();
     if (this.avatarMotionTimeCb && now - this.lastAvatarTimeReportMs >= 160) {
       this.lastAvatarTimeReportMs = now;
       this.avatarMotionTimeCb(normT);
@@ -3220,11 +3264,19 @@ export class ThreeRendererAdapter implements RendererPort {
         rawElapsedMs
       });
 
-      if (lockstep.rendererAdvancesAvatar) {
+      const hasBounceLoop = riggedActive && this.riggedAvatar.hasActiveSoftTissueBounce();
+      if (lockstep.rendererAdvancesAvatar || (!this.simLockstepActive && hasBounceLoop)) {
         this.lastAvatarTickMs = nowTick;
+        const stepDt = Math.min(0.05, Math.max(0.008, rawElapsedMs / 1000));
         const normT = this.riggedAvatar.update(
-          this.avatarMotionPlaying ? Math.min(0.05, Math.max(0.008, rawElapsedMs / 1000)) : 0
+          this.avatarMotionPlaying || hasBounceLoop ? stepDt : 0
         );
+        this.syncBounceTelemetryAttributes();
+        if (this.visibility.showCollisionMesh) {
+          // Keep the 1:1 BVH collision surface wireframe glued to live motion & bounce even while cloth sim is paused
+          this.riggedAvatar.extractSkeletonColliders(null, null, true);
+          this.syncCollisionMeshOverlay();
+        }
         if (this.avatarMotionTimeCb && nowTick - this.lastAvatarTimeReportMs >= 160) {
           this.lastAvatarTimeReportMs = nowTick;
           this.avatarMotionTimeCb(normT);
@@ -3262,7 +3314,10 @@ export class ThreeRendererAdapter implements RendererPort {
         }
       }
 
-      const needsContinuousRender = this.turntableEnabled || lockstep.rendererNeedsAvatarLoop;
+      const needsContinuousRender =
+        this.turntableEnabled ||
+        lockstep.rendererNeedsAvatarLoop ||
+        (!this.simLockstepActive && riggedActive && this.riggedAvatar.hasActiveSoftTissueBounce());
       if (needsContinuousRender && !this.disposed) {
         if (this.capabilities.isSoftwareGl) {
           if (this.avatarAnimTimer !== null) {
