@@ -806,29 +806,48 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                   <span className={`text-[9.5px] font-mono uppercase ${mutedCls}`}>
                     Wearing:
                   </span>
-                  {sim.equippedGarments.map(layer => (
+                  {sim.equippedGarments.length === 0 ? (
                     <span
-                      key={layer.instanceId}
-                      data-testid={`sim3d-worn-layer-${layer.archetypeId}`}
-                      className={`h-6 pl-1.5 pr-1 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 ${
-                        layer.layerIndex === 0
-                          ? 'bg-sky-600/20 border-sky-400/40 text-sky-300'
-                          : 'bg-[#C2593F]/20 border-[#C2593F]/50 text-[#F2A995]'
-                      }`}
+                      data-testid="sim3d-bare-avatar-badge"
+                      className={`h-6 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center ${tileIdleCls}`}
                     >
-                      <span>L{layer.layerIndex} {layer.label}</span>
-                      {sim.equippedGarments.length > 1 && (
+                      Bare Avatar (0 layers)
+                    </span>
+                  ) : (
+                    sim.equippedGarments.map(layer => (
+                      <span
+                        key={layer.instanceId}
+                        data-testid={`sim3d-worn-layer-${layer.archetypeId}`}
+                        className={`h-6 pl-1.5 pr-1 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 ${
+                          layer.layerIndex === 0
+                            ? 'bg-sky-600/20 border-sky-400/40 text-sky-300'
+                            : 'bg-[#C2593F]/20 border-[#C2593F]/50 text-[#F2A995]'
+                        }`}
+                      >
+                        <span>L{layer.layerIndex} {layer.label}</span>
                         <button
                           type="button"
                           aria-label={`Remove ${layer.label}`}
+                          data-testid={`sim3d-remove-layer-${layer.archetypeId}`}
                           onClick={() => sim.removeGarmentLayer(layer.instanceId)}
                           className="w-4 h-4 rounded-xs hover:bg-black/20 inline-flex items-center justify-center cursor-pointer"
                         >
                           ×
                         </button>
-                      )}
-                    </span>
-                  ))}
+                      </span>
+                    ))
+                  )}
+                  {sim.equippedGarments.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="sim3d-clear-all-garments-btn"
+                      title="Remove all garment layers down to the bare avatar"
+                      onClick={sim.clearAllGarments}
+                      className="h-6 px-2 rounded-xs border border-rose-500/40 bg-rose-500/10 hover:bg-rose-600 hover:text-white text-rose-400 text-[10px] font-mono cursor-pointer transition-colors whitespace-nowrap"
+                    >
+                      Clear All
+                    </button>
+                  )}
                   <button
                     type="button"
                     data-testid="sim3d-stack-mode-btn"
@@ -904,8 +923,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     <input
                       type="range"
                       data-testid="sim3d-fit-ease-slider"
-                      min={-2.5}
-                      max={8.0}
+                      min={-8.0}
+                      max={20.0}
                       step={0.5}
                       value={sim.construction.fitEaseCm ?? 0}
                       onChange={e => sim.updateConstruction({ fitEaseCm: Number(e.target.value) })}
@@ -925,8 +944,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     </div>
                     <input
                       type="range"
-                      min={-16}
-                      max={22}
+                      min={-30}
+                      max={45}
                       step={2}
                       value={sim.construction.hemDeltaCm}
                       onChange={e => sim.updateConstruction({ hemDeltaCm: Number(e.target.value) })}
@@ -941,8 +960,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     </div>
                     <input
                       type="range"
-                      min={0.5}
-                      max={1.9}
+                      min={0.2}
+                      max={3.5}
                       step={0.1}
                       value={sim.construction.flareScale}
                       onChange={e => sim.updateConstruction({ flareScale: Number(e.target.value) })}
@@ -958,7 +977,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     <input
                       type="range"
                       min={0}
-                      max={2.0}
+                      max={4.0}
                       step={0.1}
                       value={sim.construction.pleatDepth}
                       onChange={e => sim.updateConstruction({ pleatDepth: Number(e.target.value) })}
@@ -973,14 +992,14 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     </div>
                     <input
                       type="range"
-                      min={0}
-                      max={2.2}
-                      step={0.1}
+                      min={-5}
+                      max={25}
+                      step={0.2}
                       value={sim.construction.internalPressureKpa}
                       onChange={e => {
                         const val = Number(e.target.value);
                         sim.updateConstruction({ internalPressureKpa: val });
-                        if (val > 0 && !sim.isRunning) sim.setIsRunning(true);
+                        if (val !== 0 && !sim.isRunning) sim.setIsRunning(true);
                       }}
                       className="w-full h-1 accent-[#C2593F] cursor-pointer"
                     />
@@ -1256,21 +1275,21 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                 >
                   {(
                     [
-                      ['Weight', 'weightScale', 0.45, 2.0, 0.05, sim.physicsOverride.weightScale, `${Math.round(sim.selectedFabric.gsm * sim.physicsOverride.weightScale)}g`],
-                      ['Warp Str', 'warpStretch', 0.3, 2.4, 0.05, sim.physicsOverride.warpStretch, `${Math.round(sim.physicsOverride.warpStretch * 100)}%`],
-                      ['Weft Str', 'weftStretch', 0.3, 2.4, 0.05, sim.physicsOverride.weftStretch, `${Math.round(sim.physicsOverride.weftStretch * 100)}%`],
-                      ['Shear', 'shearStiffness', 0.35, 2.3, 0.05, sim.physicsOverride.shearStiffness, `${Math.round(sim.physicsOverride.shearStiffness * 100)}%`],
-                      ['Elasticity', 'elasticRecoveryScale', 0.35, 1.5, 0.05, sim.physicsOverride.elasticRecoveryScale ?? 1.0, `${Math.round((sim.physicsOverride.elasticRecoveryScale ?? 1.0) * 100)}%`],
-                      ['Bend Warp', 'bendWarpScale', 0.25, 2.5, 0.05, sim.physicsOverride.bendWarpScale ?? 1.0, `${Math.round((sim.physicsOverride.bendWarpScale ?? 1.0) * 100)}%`],
-                      ['Bend Weft', 'bendWeftScale', 0.25, 2.5, 0.05, sim.physicsOverride.bendWeftScale ?? 1.0, `${Math.round((sim.physicsOverride.bendWeftScale ?? 1.0) * 100)}%`],
-                      ['Buckling', 'bucklingRatio', 0.08, 0.92, 0.02, sim.physicsOverride.bucklingRatio ?? 0.48, `${Math.round((sim.physicsOverride.bucklingRatio ?? 0.48) * 100)}%`],
-                      ['Crease Hold', 'bucklingStiffness', 0.08, 0.92, 0.02, sim.physicsOverride.bucklingStiffness ?? 0.48, `${Math.round((sim.physicsOverride.bucklingStiffness ?? 0.48) * 100)}%`],
-                      ['Shrinkage', 'shrinkagePct', -12, 12, 1, sim.physicsOverride.shrinkagePct ?? 0, `${(sim.physicsOverride.shrinkagePct ?? 0) > 0 ? '+' : ''}${sim.physicsOverride.shrinkagePct ?? 0}%`],
-                      ['Damping', 'damping', 0.55, 1.65, 0.05, sim.physicsOverride.damping, `${Math.round(sim.physicsOverride.damping * 100)}%`],
-                      ['Friction', 'friction', 0.1, 0.95, 0.02, sim.physicsOverride.friction, `${Math.round(sim.physicsOverride.friction * 100)}%`],
-                      ['Thickness', 'thicknessMm', 0.15, 4.0, 0.05, sim.physicsOverride.thicknessMm ?? sim.selectedFabric.thicknessMm, `${(sim.physicsOverride.thicknessMm ?? sim.selectedFabric.thicknessMm).toFixed(2)}mm`],
-                      ['Seam Str', 'globalSeamStrength', 0.1, 1.25, 0.05, sim.physicsOverride.globalSeamStrength ?? 1.0, `${Math.round((sim.physicsOverride.globalSeamStrength ?? 1.0) * 100)}%`],
-                      ['Coll Offset', 'collisionThicknessMm', 1.5, 14.0, 0.5, sim.physicsOverride.collisionThicknessMm ?? 2.5, `${(sim.physicsOverride.collisionThicknessMm ?? 2.5).toFixed(1)}mm`]
+                      ['Weight', 'weightScale', 0.1, 6.0, 0.05, sim.physicsOverride.weightScale, `${Math.round(sim.selectedFabric.gsm * sim.physicsOverride.weightScale)}g`],
+                      ['Warp Str', 'warpStretch', 0.05, 5.0, 0.05, sim.physicsOverride.warpStretch, `${Math.round(sim.physicsOverride.warpStretch * 100)}%`],
+                      ['Weft Str', 'weftStretch', 0.05, 5.0, 0.05, sim.physicsOverride.weftStretch, `${Math.round(sim.physicsOverride.weftStretch * 100)}%`],
+                      ['Shear', 'shearStiffness', 0.05, 5.0, 0.05, sim.physicsOverride.shearStiffness, `${Math.round(sim.physicsOverride.shearStiffness * 100)}%`],
+                      ['Elasticity', 'elasticRecoveryScale', 0.1, 3.0, 0.05, sim.physicsOverride.elasticRecoveryScale ?? 1.0, `${Math.round((sim.physicsOverride.elasticRecoveryScale ?? 1.0) * 100)}%`],
+                      ['Bend Warp', 'bendWarpScale', 0.05, 5.0, 0.05, sim.physicsOverride.bendWarpScale ?? 1.0, `${Math.round((sim.physicsOverride.bendWarpScale ?? 1.0) * 100)}%`],
+                      ['Bend Weft', 'bendWeftScale', 0.05, 5.0, 0.05, sim.physicsOverride.bendWeftScale ?? 1.0, `${Math.round((sim.physicsOverride.bendWeftScale ?? 1.0) * 100)}%`],
+                      ['Buckling', 'bucklingRatio', 0.02, 0.98, 0.02, sim.physicsOverride.bucklingRatio ?? 0.48, `${Math.round((sim.physicsOverride.bucklingRatio ?? 0.48) * 100)}%`],
+                      ['Crease Hold', 'bucklingStiffness', 0.02, 0.98, 0.02, sim.physicsOverride.bucklingStiffness ?? 0.48, `${Math.round((sim.physicsOverride.bucklingStiffness ?? 0.48) * 100)}%`],
+                      ['Shrinkage', 'shrinkagePct', -30, 30, 1, sim.physicsOverride.shrinkagePct ?? 0, `${(sim.physicsOverride.shrinkagePct ?? 0) > 0 ? '+' : ''}${sim.physicsOverride.shrinkagePct ?? 0}%`],
+                      ['Damping', 'damping', 0.0, 3.0, 0.05, sim.physicsOverride.damping, `${Math.round(sim.physicsOverride.damping * 100)}%`],
+                      ['Friction', 'friction', 0.0, 2.0, 0.02, sim.physicsOverride.friction, `${Math.round(sim.physicsOverride.friction * 100)}%`],
+                      ['Thickness', 'thicknessMm', 0.1, 12.0, 0.1, sim.physicsOverride.thicknessMm ?? sim.selectedFabric.thicknessMm, `${(sim.physicsOverride.thicknessMm ?? sim.selectedFabric.thicknessMm).toFixed(2)}mm`],
+                      ['Seam Str', 'globalSeamStrength', 0.05, 3.0, 0.05, sim.physicsOverride.globalSeamStrength ?? 1.0, `${Math.round((sim.physicsOverride.globalSeamStrength ?? 1.0) * 100)}%`],
+                      ['Coll Offset', 'collisionThicknessMm', 0.5, 25.0, 0.5, sim.physicsOverride.collisionThicknessMm ?? 2.5, `${(sim.physicsOverride.collisionThicknessMm ?? 2.5).toFixed(1)}mm`]
                     ] as const
                   ).map(([label, key, min, max, step, val, readout]) => (
                     <label key={key} className="flex flex-col gap-0.5">
@@ -1351,7 +1370,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                         type="range"
                         data-testid="sim3d-twirl-speed-slider"
                         min={0}
-                        max={8}
+                        max={20}
                         step={0.5}
                         value={sim.physicsEnv.angularVelocityRadSec}
                         onChange={e =>
@@ -1395,14 +1414,14 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     </div>
                     <input
                       type="range"
-                      min={0}
-                      max={2.4}
-                      step={0.1}
+                      min={-5}
+                      max={25}
+                      step={0.2}
                       value={sim.construction.internalPressureKpa}
                       onChange={e => {
                         const val = Number(e.target.value);
                         sim.updateConstruction({ internalPressureKpa: val });
-                        if (val > 0 && !sim.isRunning) sim.setIsRunning(true);
+                        if (val !== 0 && !sim.isRunning) sim.setIsRunning(true);
                       }}
                       className="w-full h-1 accent-[#C2593F] cursor-pointer"
                     />
@@ -1484,8 +1503,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     <input
                       type="range"
                       data-testid="sim3d-dock-substeps"
-                      min={2}
-                      max={12}
+                      min={1}
+                      max={16}
                       step={1}
                       value={sim.solverParams.substeps}
                       onChange={e => sim.updateSolverParams({ substeps: Number(e.target.value) })}
@@ -1502,7 +1521,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       type="range"
                       data-testid="sim3d-dock-iterations"
                       min={1}
-                      max={8}
+                      max={12}
                       step={1}
                       value={sim.solverParams.constraintIterations}
                       onChange={e =>
@@ -1520,8 +1539,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     <input
                       type="range"
                       data-testid="sim3d-dock-timescale"
-                      min={0.25}
-                      max={1.5}
+                      min={0.1}
+                      max={2.5}
                       step={0.05}
                       value={sim.solverParams.timeScale}
                       onChange={e => sim.updateSolverParams({ timeScale: Number(e.target.value) })}
@@ -1537,8 +1556,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     <input
                       type="range"
                       data-testid="sim3d-dock-gravity"
-                      min={-20}
-                      max={5}
+                      min={-30}
+                      max={15}
                       step={0.1}
                       value={sim.solverParams.gravityY}
                       onChange={e => sim.updateSolverParams({ gravityY: Number(e.target.value) })}
@@ -1557,7 +1576,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       type="range"
                       data-testid="sim3d-dock-airdrag"
                       min={0}
-                      max={3}
+                      max={4}
                       step={0.05}
                       value={sim.solverParams.airDrag}
                       onChange={e => sim.updateSolverParams({ airDrag: Number(e.target.value) })}
@@ -1575,8 +1594,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     <input
                       type="range"
                       data-testid="sim3d-dock-collision-off"
-                      min={1.5}
-                      max={14}
+                      min={0.5}
+                      max={25}
                       step={0.5}
                       value={sim.physicsOverride.collisionThicknessMm ?? 2.5}
                       onChange={e =>
@@ -2677,7 +2696,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                         <button
                           type="button"
                           data-testid="sim3d-avatar-test-bounce"
-                          title="Pulse bust, hips, and lower hips soft-tissue bounce physics"
+                          title="Pulse bust, hips, lower hips, legs, and arms soft-tissue bounce physics"
                           onClick={sim.triggerAvatarBounceTest}
                           className="h-5 px-2 rounded-xs border border-[#C2593F]/60 bg-[#C2593F]/10 text-[#C2593F] hover:bg-[#C2593F] hover:text-white text-[9px] font-mono cursor-pointer transition-colors"
                         >
@@ -2713,8 +2732,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                         <input
                           type="range"
                           data-testid="sim3d-avatar-skin-friction"
-                          min={0.25}
-                          max={2.2}
+                          min={0.0}
+                          max={3.5}
                           step={0.05}
                           value={sim.physicsEnv.avatarSkinFrictionScale ?? 1.0}
                           onChange={e =>
@@ -2735,7 +2754,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                           type="range"
                           data-testid="sim3d-avatar-soft-tissue"
                           min={0}
-                          max={14}
+                          max={30}
                           step={0.5}
                           value={sim.physicsEnv.avatarSoftTissueMm ?? 0}
                           onChange={e =>
@@ -2755,8 +2774,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                         <input
                           type="range"
                           data-testid="sim3d-avatar-collision-offset"
-                          min={2.5}
-                          max={18}
+                          min={0.5}
+                          max={25}
                           step={0.5}
                           value={sim.physicsOverride.collisionThicknessMm ?? 6}
                           onChange={e =>
@@ -2776,8 +2795,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                         <input
                           type="range"
                           data-testid="sim3d-avatar-body-damping"
-                          min={0.5}
-                          max={2.0}
+                          min={0.1}
+                          max={3.0}
                           step={0.05}
                           value={sim.physicsEnv.avatarBodyDampingScale ?? 1.0}
                           onChange={e =>
@@ -2789,7 +2808,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
 
                       <label className="flex flex-col gap-0.5 col-span-2">
                         <div className="flex items-center justify-between text-[9.5px] font-mono">
-                          <span>Soft-Tissue Bounce (Bust, Hips &amp; Lower Hips)</span>
+                          <span>Soft-Tissue Bounce (Bust, Hips, Legs &amp; Arms)</span>
                           <span className="tabular-nums font-semibold">
                             {Math.round((sim.physicsEnv.avatarSoftTissueBounce ?? 0.85) * 100)}%
                           </span>
@@ -2798,7 +2817,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                           type="range"
                           data-testid="sim3d-avatar-soft-tissue-bounce"
                           min={0}
-                          max={1.5}
+                          max={3.0}
                           step={0.05}
                           value={sim.physicsEnv.avatarSoftTissueBounce ?? 0.85}
                           onChange={e =>

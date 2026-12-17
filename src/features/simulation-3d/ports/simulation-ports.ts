@@ -1155,7 +1155,8 @@ export interface RendererPort {
     indices?: Uint32Array | null,
     outwardDirs?: Float32Array | null,
     fastMode?: boolean,
-    lockedSeamPairs?: Uint32Array | null
+    lockedSeamPairs?: Uint32Array | null,
+    panels?: readonly GarmentPanelDescriptor[] | null
   ): number;
   applyRenderSettings(settings: SimulationSettingsConfig): void;
   setVisualizationMode(mode: SimulationVisualizationMode): void;

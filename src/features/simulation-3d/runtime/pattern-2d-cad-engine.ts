@@ -2729,10 +2729,10 @@ export function buildTailored2DPatternDocument(
 
     // Upper piece for Bralette Set, Sports Bra Set, or Seamless Bodysuit
     if (isBraletteSet) {
-      const bustFrontHalf = Math.max(18.5, (bustCm * 0.50 + easeCm * 0.2) * 0.5);
-      const underbustHalf = Math.max(15.5, (bustCm * 0.43 + easeCm * 0.15) * 0.5);
-      const backHalf = Math.max(15.5, (bustCm * 0.45 + easeCm * 0.15) * 0.5);
-      const braHeight = 15.6;
+      const bustFrontHalf = Math.max(20.8, (bustCm * 0.55 + easeCm * 0.25) * 0.5);
+      const underbustHalf = Math.max(18.6, (bustCm * 0.49 + easeCm * 0.2) * 0.5);
+      const backHalf = Math.max(16.8, (bustCm * 0.47 + easeCm * 0.18) * 0.5);
+      const braHeight = 17.6;
       const cxB = bustFrontHalf + 2;
 
       const braFront: Pattern2DPiece = {
@@ -2743,24 +2743,24 @@ export function buildTailored2DPatternDocument(
         boardX: 136,
         boardY: 12,
         vertices: makeVerts([
-          [cxB - bustFrontHalf * 0.92, 1.2],
-          [cxB, 2.3],
-          [cxB + bustFrontHalf * 0.92, 1.2],
+          [cxB - bustFrontHalf * 0.96, 1.0],
+          [cxB, 2.2],
+          [cxB + bustFrontHalf * 0.96, 1.0],
           [cxB + underbustHalf, braHeight],
           [cxB - underbustHalf, braHeight]
         ]),
         edgeCurves: {
           0: { cpX: cxB - bustFrontHalf * 0.48, cpY: -0.6 },
           1: { cpX: cxB + bustFrontHalf * 0.48, cpY: -0.6 },
-          3: { cpX: cxB, cpY: braHeight + 0.6 }
+          3: { cpX: cxB, cpY: braHeight + 0.7 }
         },
         arrangementZone: 'corset-front',
         layerIndex: 0,
         anchorEdgeIndices: [0, 1],
         edgeFinishes: {
-          0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 84, elasticStrength: 96, contactGrip: 96 },
-          1: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 84, elasticStrength: 96, contactGrip: 96 },
-          3: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 82, elasticStrength: 98, contactGrip: 98 }
+          0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 90, elasticStrength: 94, contactGrip: 94 },
+          1: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 90, elasticStrength: 94, contactGrip: 94 },
+          3: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 88, elasticStrength: 96, contactGrip: 96 }
         }
       };
       const braBack: Pattern2DPiece = {
@@ -2784,8 +2784,8 @@ export function buildTailored2DPatternDocument(
         layerIndex: 0,
         anchorEdgeIndices: [0],
         edgeFinishes: {
-          0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 84, elasticStrength: 96, contactGrip: 96 },
-          2: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 82, elasticStrength: 98, contactGrip: 98 }
+          0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 90, elasticStrength: 94, contactGrip: 94 },
+          2: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 88, elasticStrength: 96, contactGrip: 96 }
         }
       };
       pieces.push(braFront, braBack);

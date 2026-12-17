@@ -446,3 +446,196 @@ test('Updating avatar collider measurements in-place stretches fixed 2D pattern 
     `Expected fixed Size M pattern to show higher strain/pressure on XL collider (base strain=${baseStrain.toFixed(2)}%, pressure=${basePressure.toFixed(2)}kPa; XL strain=${xlFrame.metrics.maxStrainPct.toFixed(2)}%, pressure=${xlFrame.metrics.avgPressureKpa.toFixed(2)}kPa)`
   );
 });
+
+test('5-zone soft-tissue bounce includes lower-power legs & arms and installs smooth high-poly normal deltas', () => {
+  const { mesh } = createSyntheticRiggedTorso();
+  const dict = mesh.morphTargetDictionary ?? {};
+  const normalMorphs = mesh.geometry.morphAttributes.normal ?? [];
+
+  // Verify legs & arms procedural morphs exist and carry non-zero smooth normal deltas
+  assert.ok(dict['dyn_hips_y'] !== undefined, 'Expected hips bounce morph');
+  assert.ok(dict['dyn_lower_hips_y'] !== undefined, 'Expected lower hips bounce morph');
+  assert.ok(dict['dyn_legs_y'] !== undefined, 'Expected legs bounce morph');
+  assert.ok(dict['dyn_arms_y'] !== undefined, 'Expected arms bounce morph');
+  assert.ok(normalMorphs.length === (mesh.geometry.morphAttributes.position?.length ?? 0));
+
+  const bustMorphIdx = dict['dyn_breast_down'] ?? dict['dyn_breast_y'];
+  assert.ok(bustMorphIdx !== undefined, 'Expected bust bounce morph');
+  {
+    const nAttr = normalMorphs[bustMorphIdx];
+    let normEnergy = 0;
+    for (let i = 0; i < nAttr.count; i++) {
+      normEnergy += Math.hypot(nAttr.getX(i), nAttr.getY(i), nAttr.getZ(i));
+    }
+    assert.ok(normEnergy > 0.05, `Expected non-zero smooth normal morph delta on bust morph, got ${normEnergy}`);
+  }
+
+  // Verify legs & arms oscillate under impulse with lower amplitude than bust/hips/lowerHips
+  const engine = new SoftTissueJiggleEngine();
+  engine.injectImpulse('bust', 0.4, -6.0, 2.2);
+  engine.injectImpulse('hips', 2.4, -4.5, 0.8);
+  engine.injectImpulse('lowerHips', 2.8, -5.5, -2.5);
+  engine.injectImpulse('legs', 1.2, -3.2, -0.8);
+  engine.injectImpulse('arms', 1.0, -2.8, -0.6);
+
+  let peakBust = 0;
+  let peakLegs = 0;
+  let peakArms = 0;
+  for (let i = 0; i < 60; i++) {
+    const out = engine.step({
+      dtSec: 1 / 60,
+      chestPos: [0, 1.24, 0],
+      chestQuat: [0, 0, 0, 1],
+      hipsPos: [0, 0.92, 0],
+      hipsQuat: [0, 0, 0, 1],
+      bounceIntensity: 1.0
+    });
+    peakBust = Math.max(peakBust, out.bustMagnitudeMm);
+    peakLegs = Math.max(peakLegs, out.legsMagnitudeMm);
+    peakArms = Math.max(peakArms, out.armsMagnitudeMm);
+  }
+  assert.ok(peakLegs > 0.5 && peakArms > 0.35, `Expected measurable legs (${peakLegs.toFixed(2)}mm) and arms (${peakArms.toFixed(2)}mm) bounce`);
+  assert.ok(
+    peakLegs < peakBust && peakArms < peakLegs,
+    `Expected legs (${peakLegs.toFixed(2)}mm) and arms (${peakArms.toFixed(2)}mm) to have gentler lower-power amplitude than bust (${peakBust.toFixed(2)}mm)`
+  );
+});
+
+test('Fabrics produce dramatically distinct drape physics and real Coulomb friction contrast', () => {
+  const chiffon =
+    EXTENDED_SIMULATION_FABRICS.find(f => f.id === 'silk-chiffon') ?? EXTENDED_SIMULATION_FABRICS[0];
+  const leather =
+    EXTENDED_SIMULATION_FABRICS.find(f => f.id === 'lambskin-leather') ?? EXTENDED_SIMULATION_FABRICS[0];
+
+  const patternDoc = buildTailored2DPatternDocument('midi-skirt', BASE_MEASUREMENTS, {
+    archetype: 'midi-skirt',
+    hemDeltaCm: 0,
+    flareScale: 1.2,
+    pleatDepth: 1.0,
+    internalPressureKpa: 0,
+    selfCollision: false
+  });
+  const profile = createSyntheticBodyProfile(1.0);
+
+  const runFabric = (fabric: typeof chiffon, friction: number, thicknessMm: number) => {
+    const kernel = new ClothSimKernel();
+    kernel.initialize(
+      {
+        revisionId: 1,
+        garmentCategory: 'skirt',
+        silhouette: 'midi',
+        measurements: BASE_MEASUREMENTS,
+        poseId: 'CANONICAL_A_POSE',
+        fabric,
+        pieces: [],
+        gravityY: -9.81,
+        substeps: 6,
+        meshSource: 'baseline',
+        particleDistanceMm: 20,
+        construction: {
+          archetype: 'midi-skirt',
+          hemDeltaCm: 0,
+          flareScale: 1.2,
+          pleatDepth: 1.0,
+          internalPressureKpa: 0,
+          selfCollision: false
+        },
+        pattern2DDocument: patternDoc,
+        physicsOverride: {
+          weightScale: 1.0,
+          warpStretch: 1.0,
+          weftStretch: 1.0,
+          bendingStiffness: 1.0,
+          shearStiffness: 1.0,
+          damping: 1.0,
+          friction,
+          seamTension: 1.0,
+          thicknessMm,
+          collisionThicknessMm: 3.0,
+          colorwayHex: null,
+          printFinish: 'solid',
+          topstitchHex: '#FFFFFF'
+        }
+      },
+      []
+    );
+    let frame = kernel.setAvatarBodyProfile(profile)!;
+    // Apply a steady breeze + gravity so soft sheer fabric billows far more than thick stiff leather
+    kernel.setWind({ enabled: true, speedMps: 4.5, azimuthDeg: 90, turbulence: 0.15 });
+    for (let i = 0; i < 36; i++) {
+      frame = kernel.step(1, 1 / 60) ?? frame;
+    }
+    return frame;
+  };
+
+  const fChiffon = runFabric(chiffon, 0.3, 0.18);
+  const fLeather = runFabric(leather, 0.7, 6.5);
+
+  let rmsDiff = 0;
+  const n = Math.min(fChiffon.positions.length, fLeather.positions.length) / 3;
+  for (let i = 0; i < n; i++) {
+    const dx = fChiffon.positions[i * 3] - fLeather.positions[i * 3];
+    const dy = fChiffon.positions[i * 3 + 1] - fLeather.positions[i * 3 + 1];
+    const dz = fChiffon.positions[i * 3 + 2] - fLeather.positions[i * 3 + 2];
+    rmsDiff += dx * dx + dy * dy + dz * dz;
+  }
+  rmsDiff = Math.sqrt(rmsDiff / Math.max(1, n));
+  assert.ok(
+    rmsDiff > 0.015,
+    `Expected Silk Chiffon (0.18mm) and thick Leather (6.5mm) to drape radically differently (RMS=${(rmsDiff * 1000).toFixed(1)}mm)`
+  );
+
+  // Verify Coulomb skin friction: 0% vs 200% produces measurable slip difference
+  const fSlip = runFabric(chiffon, 0.0, 0.2);
+  const fGrip = runFabric(chiffon, 2.0, 0.2);
+  let fricDiff = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = fSlip.positions[i * 3] - fGrip.positions[i * 3];
+    const dy = fSlip.positions[i * 3 + 1] - fGrip.positions[i * 3 + 1];
+    const dz = fSlip.positions[i * 3 + 2] - fGrip.positions[i * 3 + 2];
+    fricDiff += dx * dx + dy * dy + dz * dz;
+  }
+  fricDiff = Math.sqrt(fricDiff / Math.max(1, n));
+  assert.ok(
+    fricDiff > 0.002,
+    `Expected 0% vs 200% skin friction to produce distinct sliding vs grip (RMS=${(fricDiff * 1000).toFixed(2)}mm)`
+  );
+});
+
+test('Bare avatar (0 garments / empty Pattern2DDocument) builds 0 vertices and steps cleanly', () => {
+  const kernel = new ClothSimKernel();
+  const emptyDoc = {
+    version: 1,
+    archetypeId: 'crew-tshirt' as const,
+    pieces: [],
+    sewingLines: [],
+    features: [],
+    internalLines: []
+  };
+  const initFrame = kernel.initialize(
+    {
+      revisionId: 1,
+      garmentCategory: 'bodice',
+      silhouette: 'fitted',
+      measurements: BASE_MEASUREMENTS,
+      poseId: 'CANONICAL_A_POSE',
+      fabric: EXTENDED_SIMULATION_FABRICS[0],
+      pieces: [],
+      gravityY: -9.81,
+      substeps: 4,
+      meshSource: 'baseline',
+      particleDistanceMm: 16,
+      pattern2DDocument: emptyDoc
+    },
+    []
+  );
+  assert.equal(initFrame.positions.length, 0);
+  assert.equal(initFrame.metrics.vertexCount, 0);
+  assert.equal(initFrame.metrics.triangleCount, 0);
+
+  const stepped = kernel.step(1, 1 / 60);
+  assert.ok(stepped);
+  assert.equal(stepped.positions.length, 0);
+  assert.equal(stepped.metrics.triangleCount, 0);
+});
+

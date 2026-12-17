@@ -283,8 +283,8 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   type="range"
                   aria-label="Cloth solver substeps"
                   data-testid="sim3d-param-substeps"
-                  min={2}
-                  max={12}
+                  min={1}
+                  max={16}
                   step={1}
                   value={sim.solverParams.substeps}
                   onChange={e => sim.updateSolverParams({ substeps: Number(e.target.value) })}
@@ -304,7 +304,7 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   aria-label="Cloth constraint iterations"
                   data-testid="sim3d-param-iterations"
                   min={1}
-                  max={8}
+                  max={12}
                   step={1}
                   value={sim.solverParams.constraintIterations}
                   onChange={e =>
@@ -325,8 +325,8 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   type="range"
                   aria-label="Simulation time scale"
                   data-testid="sim3d-param-timescale"
-                  min={0.25}
-                  max={1.5}
+                  min={0.1}
+                  max={2.5}
                   step={0.05}
                   value={sim.solverParams.timeScale}
                   onChange={e => sim.updateSolverParams({ timeScale: Number(e.target.value) })}
@@ -345,8 +345,8 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   type="range"
                   aria-label="Gravity acceleration"
                   data-testid="sim3d-param-gravity"
-                  min={-20}
-                  max={5}
+                  min={-30}
+                  max={15}
                   step={0.1}
                   value={sim.solverParams.gravityY}
                   onChange={e => sim.updateSolverParams({ gravityY: Number(e.target.value) })}
@@ -366,7 +366,7 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   aria-label="Aerodynamic air drag"
                   data-testid="sim3d-param-airdrag"
                   min={0}
-                  max={3}
+                  max={4}
                   step={0.05}
                   value={sim.solverParams.airDrag}
                   onChange={e => sim.updateSolverParams({ airDrag: Number(e.target.value) })}
@@ -409,8 +409,8 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   type="range"
                   aria-label="Avatar collision offset"
                   data-testid="sim3d-param-collision-offset"
-                  min={1.5}
-                  max={16.0}
+                  min={0.5}
+                  max={25.0}
                   step={0.5}
                   value={sim.physicsOverride.collisionThicknessMm ?? 2.5}
                   onChange={e =>
@@ -432,8 +432,8 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                     type="range"
                     aria-label="Self collision clearance distance"
                     data-testid="sim3d-param-selfcoll-dist"
-                    min={4.0}
-                    max={24.0}
+                    min={2.0}
+                    max={35.0}
                     step={0.5}
                     value={sim.solverParams.selfCollisionOffsetMm}
                     onChange={e =>
@@ -455,8 +455,8 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   type="range"
                   aria-label="Skin contact friction"
                   data-testid="sim3d-param-friction"
-                  min={0.1}
-                  max={0.9}
+                  min={0.0}
+                  max={2.0}
                   step={0.02}
                   value={sim.physicsOverride.friction}
                   onChange={e => sim.updatePhysicsOverride({ friction: Number(e.target.value) })}
@@ -475,8 +475,8 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   type="range"
                   aria-label="Cloth internal damping"
                   data-testid="sim3d-param-damping"
-                  min={0.55}
-                  max={1.65}
+                  min={0.0}
+                  max={3.0}
                   step={0.05}
                   value={sim.physicsOverride.damping}
                   onChange={e => sim.updatePhysicsOverride({ damping: Number(e.target.value) })}
@@ -501,8 +501,8 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   type="range"
                   aria-label="Cloth stretch stiffness"
                   data-testid="sim3d-param-stretch"
-                  min={0.5}
-                  max={2.0}
+                  min={0.05}
+                  max={5.0}
                   step={0.05}
                   value={sim.solverParams.stretchStiffness}
                   onChange={e =>
@@ -523,8 +523,8 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   type="range"
                   aria-label="Cloth bending stiffness"
                   data-testid="sim3d-param-bending"
-                  min={0.3}
-                  max={2.5}
+                  min={0.05}
+                  max={5.0}
                   step={0.05}
                   value={sim.physicsOverride.bendingStiffness}
                   onChange={e =>
@@ -545,8 +545,8 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   type="range"
                   aria-label="Cloth shear stiffness"
                   data-testid="sim3d-param-shear"
-                  min={0.4}
-                  max={2.2}
+                  min={0.05}
+                  max={5.0}
                   step={0.05}
                   value={sim.physicsOverride.shearStiffness}
                   onChange={e =>
@@ -567,8 +567,8 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   type="range"
                   aria-label="Fabric mass density"
                   data-testid="sim3d-param-weight"
-                  min={0.5}
-                  max={1.8}
+                  min={0.1}
+                  max={6.0}
                   step={0.05}
                   value={sim.physicsOverride.weightScale}
                   onChange={e =>
@@ -591,8 +591,8 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                     type="range"
                     aria-label="Warp bending stiffness"
                     data-testid="sim3d-param-bend-warp"
-                    min={0.25}
-                    max={2.5}
+                    min={0.05}
+                    max={5.0}
                     step={0.05}
                     value={sim.physicsOverride.bendWarpScale ?? 1.0}
                     onChange={e =>
@@ -604,8 +604,8 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                     type="range"
                     aria-label="Weft bending stiffness"
                     data-testid="sim3d-param-bend-weft"
-                    min={0.25}
-                    max={2.5}
+                    min={0.05}
+                    max={5.0}
                     step={0.05}
                     value={sim.physicsOverride.bendWeftScale ?? 1.0}
                     onChange={e =>
@@ -627,8 +627,8 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   type="range"
                   aria-label="Fabric elastic recovery"
                   data-testid="sim3d-param-elastic-recovery"
-                  min={0.35}
-                  max={1.5}
+                  min={0.1}
+                  max={3.0}
                   step={0.05}
                   value={sim.physicsOverride.elasticRecoveryScale ?? 1.0}
                   onChange={e =>
@@ -650,8 +650,8 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   type="range"
                   aria-label="Fabric shrinkage percentage"
                   data-testid="sim3d-param-shrinkage"
-                  min={-12}
-                  max={12}
+                  min={-30}
+                  max={30}
                   step={1}
                   value={sim.physicsOverride.shrinkagePct ?? 0}
                   onChange={e =>
@@ -672,8 +672,8 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   type="range"
                   aria-label="Global sewing seam strength"
                   data-testid="sim3d-param-global-seam-strength"
-                  min={0.1}
-                  max={1.25}
+                  min={0.05}
+                  max={3.0}
                   step={0.05}
                   value={sim.physicsOverride.globalSeamStrength ?? 1.0}
                   onChange={e =>

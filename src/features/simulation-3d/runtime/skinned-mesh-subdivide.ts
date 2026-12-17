@@ -309,9 +309,25 @@ export function subdivideSkinnedBufferGeometry(
     outGeo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(outSkinW, 4));
   }
 
-  // Subdivide every morph target attribute (position, normal) cleanly 1:1
+  // Remap index buffer & material groups (each source triangle becomes 4 child triangles)
+  outGeo.setIndex(new THREE.BufferAttribute(newIndices, 1));
+  if (source.groups.length > 0) {
+    for (const g of source.groups) {
+      outGeo.addGroup(g.start * 4, g.count * 4, g.materialIndex);
+    }
+  }
+
+  // Recompute smooth high-poly vertex normals so curved anatomical lighting is silky smooth
+  outGeo.computeVertexNormals();
+  const baseNormAttr = outGeo.getAttribute('normal') as THREE.BufferAttribute | undefined;
+
+  // Subdivide every morph target attribute (position, normal, color) cleanly 1:1 with
+  // 1-pass Laplacian relaxation on newly inserted midpoints so bouncing & anatomical morphs
+  // stay silky high-poly instead of flat-faceted!
   outGeo.morphTargetsRelative = source.morphTargetsRelative;
   const morphKeys: readonly ('position' | 'normal' | 'color')[] = ['position', 'normal', 'color'];
+  const smoothPosDeltas: THREE.BufferAttribute[] = [];
+
   for (const attrName of morphKeys) {
     const srcTargets = source.morphAttributes[attrName];
     if (!srcTargets || srcTargets.length === 0) continue;
@@ -333,23 +349,138 @@ export function subdivideSkinnedBufferGeometry(
           arr[m * itemSize + k] = (arr[u * itemSize + k] + arr[v * itemSize + k]) * 0.5;
         }
       }
+
+      // Smooth morph position deltas across the 4x child triangles so curved regions
+      // (especially native dyn_breast_* and bust/hip morphs) stay C1 smooth at high-poly density!
+      if (attrName === 'position' && itemSize === 3) {
+        let hasNonZero = false;
+        for (let i = 0; i < origVertCount * 3; i++) {
+          if (Math.abs(arr[i]) > 1e-6) {
+            hasNonZero = true;
+            break;
+          }
+        }
+        if (hasNonZero) {
+          const sum = new Float32Array(totalVertCount * 3);
+          const cnt = new Uint16Array(totalVertCount);
+          const triLen = newIndices.length;
+          for (let ti = 0; ti < triLen; ti += 3) {
+            const a = newIndices[ti];
+            const b = newIndices[ti + 1];
+            const c = newIndices[ti + 2];
+            const a3 = a * 3;
+            const b3 = b * 3;
+            const c3 = c * 3;
+            sum[a3] += arr[b3] + arr[c3];
+            sum[a3 + 1] += arr[b3 + 1] + arr[c3 + 1];
+            sum[a3 + 2] += arr[b3 + 2] + arr[c3 + 2];
+            cnt[a] += 2;
+            sum[b3] += arr[a3] + arr[c3];
+            sum[b3 + 1] += arr[a3 + 1] + arr[c3 + 1];
+            sum[b3 + 2] += arr[a3 + 2] + arr[c3 + 2];
+            cnt[b] += 2;
+            sum[c3] += arr[a3] + arr[b3];
+            sum[c3 + 1] += arr[a3 + 1] + arr[b3 + 1];
+            sum[c3 + 2] += arr[a3 + 2] + arr[b3 + 2];
+            cnt[c] += 2;
+          }
+          // Gentle Taubin-style smoothing (0.45 blend) removes triangular creasing without shrinking volume
+          for (let i = 0; i < totalVertCount; i++) {
+            const c = cnt[i];
+            if (c === 0) continue;
+            const invC = 1 / c;
+            const i3 = i * 3;
+            const blend = i >= origVertCount ? 0.55 : 0.32;
+            arr[i3] = arr[i3] * (1 - blend) + sum[i3] * invC * blend;
+            arr[i3 + 1] = arr[i3 + 1] * (1 - blend) + sum[i3 + 1] * invC * blend;
+            arr[i3 + 2] = arr[i3 + 2] * (1 - blend) + sum[i3 + 2] * invC * blend;
+          }
+        }
+      }
+
       const nextAttr = new THREE.BufferAttribute(arr, itemSize, mAttr.normalized);
       nextAttr.name = mAttr.name;
       nextTargets.push(nextAttr);
+      if (attrName === 'position') {
+        smoothPosDeltas.push(nextAttr);
+      }
     }
     outGeo.morphAttributes[attrName] = nextTargets;
   }
 
-  // Remap index buffer & material groups (each source triangle becomes 4 child triangles)
-  outGeo.setIndex(new THREE.BufferAttribute(newIndices, 1));
-  if (source.groups.length > 0) {
-    for (const g of source.groups) {
-      outGeo.addGroup(g.start * 4, g.count * 4, g.materialIndex);
+  // If normal morph targets exist alongside smoothed position morph targets,
+  // normalize any interpolated normal deltas cleanly against high-poly base normals
+  if (baseNormAttr && outGeo.morphAttributes.normal && smoothPosDeltas.length > 0) {
+    const nTargets = outGeo.morphAttributes.normal as THREE.BufferAttribute[];
+    for (let t = 0; t < nTargets.length && t < smoothPosDeltas.length; t++) {
+      const nAttr = nTargets[t];
+      const name = (nAttr.name || smoothPosDeltas[t].name || '').toLowerCase();
+      if (!name.startsWith('dyn_')) continue;
+      // Compute true smooth high-poly normal deltas for dynamic bounce targets
+      const pDelta = smoothPosDeltas[t].array as Float32Array;
+      const nOut = nAttr.array as Float32Array;
+      const acc = new Float32Array(totalVertCount * 3);
+      const isRel = Boolean(outGeo.morphTargetsRelative);
+      const triLen = newIndices.length;
+      for (let ti = 0; ti < triLen; ti += 3) {
+        const a = newIndices[ti];
+        const b = newIndices[ti + 1];
+        const c = newIndices[ti + 2];
+        const a3 = a * 3;
+        const b3 = b * 3;
+        const c3 = c * 3;
+        const ax = isRel ? outPos[a3] + pDelta[a3] : pDelta[a3];
+        const ay = isRel ? outPos[a3 + 1] + pDelta[a3 + 1] : pDelta[a3 + 1];
+        const az = isRel ? outPos[a3 + 2] + pDelta[a3 + 2] : pDelta[a3 + 2];
+        const bx = isRel ? outPos[b3] + pDelta[b3] : pDelta[b3];
+        const by = isRel ? outPos[b3 + 1] + pDelta[b3 + 1] : pDelta[b3 + 1];
+        const bz = isRel ? outPos[b3 + 2] + pDelta[b3 + 2] : pDelta[b3 + 2];
+        const cx = isRel ? outPos[c3] + pDelta[c3] : pDelta[c3];
+        const cy = isRel ? outPos[c3 + 1] + pDelta[c3 + 1] : pDelta[c3 + 1];
+        const cz = isRel ? outPos[c3 + 2] + pDelta[c3 + 2] : pDelta[c3 + 2];
+        const e1x = bx - ax;
+        const e1y = by - ay;
+        const e1z = bz - az;
+        const e2x = cx - ax;
+        const e2y = cy - ay;
+        const e2z = cz - az;
+        const nx = e1y * e2z - e1z * e2y;
+        const ny = e1z * e2x - e1x * e2z;
+        const nz = e1x * e2y - e1y * e2x;
+        acc[a3] += nx;
+        acc[a3 + 1] += ny;
+        acc[a3 + 2] += nz;
+        acc[b3] += nx;
+        acc[b3 + 1] += ny;
+        acc[b3 + 2] += nz;
+        acc[c3] += nx;
+        acc[c3 + 1] += ny;
+        acc[c3 + 2] += nz;
+      }
+      const baseN = baseNormAttr.array as Float32Array;
+      for (let i = 0; i < totalVertCount; i++) {
+        const i3 = i * 3;
+        const nx = acc[i3];
+        const ny = acc[i3 + 1];
+        const nz = acc[i3 + 2];
+        const len = Math.hypot(nx, ny, nz);
+        if (len > 1e-8) {
+          const inv = 1 / len;
+          if (isRel) {
+            nOut[i3] = nx * inv - baseN[i3];
+            nOut[i3 + 1] = ny * inv - baseN[i3 + 1];
+            nOut[i3 + 2] = nz * inv - baseN[i3 + 2];
+          } else {
+            nOut[i3] = nx * inv;
+            nOut[i3 + 1] = ny * inv;
+            nOut[i3 + 2] = nz * inv;
+          }
+        }
+      }
+      nAttr.needsUpdate = true;
     }
   }
 
-  // Recompute smooth high-poly vertex normals so curved anatomical lighting is silky smooth
-  outGeo.computeVertexNormals();
   outGeo.computeBoundingBox();
   outGeo.computeBoundingSphere();
 

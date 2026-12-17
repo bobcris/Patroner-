@@ -295,7 +295,7 @@ export function computeAdaptiveSolverAdjustment(params: {
   readonly rollingFps: number;
   readonly baseSubsteps: number;
 }): AdaptiveBoostDecision {
-  const base = Math.round(clamp(finiteOr(params.baseSubsteps, 6), 2, 12));
+  const base = Math.round(clamp(finiteOr(params.baseSubsteps, 6), 1, 16));
   if (!params.adaptiveEnabled || params.rollingFps <= 0 || params.rollingFps >= 32) {
     return { pressureActive: false, effectiveSubsteps: base };
   }
@@ -309,7 +309,7 @@ export function computeAdaptiveSolverAdjustment(params: {
 }
 
 /**
- * Safely merges and clamps any partial cloth solver parameter patch.
+ * Safely merges and clamps any partial cloth solver parameter patch with radical professional ranges.
  */
 export function clampClothSolverParams(
   patch: Partial<ClothSolverParams> | undefined,
@@ -320,14 +320,14 @@ export function clampClothSolverParams(
 
   if (!patch) {
     return {
-      substeps: Math.round(clamp(finiteOr(base.substeps, 6), 2, 12)),
-      constraintIterations: Math.round(clamp(finiteOr(base.constraintIterations, 3), 1, 8)),
-      timeScale: Number(clamp(finiteOr(base.timeScale, 1.0), 0.25, 1.5).toFixed(2)),
-      gravityY: Number(clamp(finiteOr(base.gravityY, -9.81), -20.0, 5.0).toFixed(2)),
-      airDrag: Number(clamp(finiteOr(base.airDrag, 1.0), 0.0, 3.0).toFixed(2)),
-      stretchStiffness: Number(clamp(finiteOr(base.stretchStiffness, 1.0), 0.5, 2.0).toFixed(2)),
+      substeps: Math.round(clamp(finiteOr(base.substeps, 6), 1, 16)),
+      constraintIterations: Math.round(clamp(finiteOr(base.constraintIterations, 3), 1, 12)),
+      timeScale: Number(clamp(finiteOr(base.timeScale, 1.0), 0.1, 2.5).toFixed(2)),
+      gravityY: Number(clamp(finiteOr(base.gravityY, -9.81), -30.0, 15.0).toFixed(2)),
+      airDrag: Number(clamp(finiteOr(base.airDrag, 1.0), 0.0, 4.0).toFixed(2)),
+      stretchStiffness: Number(clamp(finiteOr(base.stretchStiffness, 1.0), 0.05, 5.0).toFixed(2)),
       selfCollisionOffsetMm: Number(
-        clamp(finiteOr(base.selfCollisionOffsetMm, 11.0), 4.0, 24.0).toFixed(1)
+        clamp(finiteOr(base.selfCollisionOffsetMm, 11.0), 2.0, 35.0).toFixed(1)
       ),
       adaptiveInit: resolveBool(base.adaptiveInit, true, true),
       femMembrane: resolveBool(base.femMembrane, true, true),
@@ -336,18 +336,18 @@ export function clampClothSolverParams(
   }
 
   return {
-    substeps: Math.round(clamp(finiteOr(patch.substeps, base.substeps), 2, 12)),
+    substeps: Math.round(clamp(finiteOr(patch.substeps, base.substeps), 1, 16)),
     constraintIterations: Math.round(
-      clamp(finiteOr(patch.constraintIterations, base.constraintIterations), 1, 8)
+      clamp(finiteOr(patch.constraintIterations, base.constraintIterations), 1, 12)
     ),
-    timeScale: Number(clamp(finiteOr(patch.timeScale, base.timeScale), 0.25, 1.5).toFixed(2)),
-    gravityY: Number(clamp(finiteOr(patch.gravityY, base.gravityY), -20.0, 5.0).toFixed(2)),
-    airDrag: Number(clamp(finiteOr(patch.airDrag, base.airDrag), 0.0, 3.0).toFixed(2)),
+    timeScale: Number(clamp(finiteOr(patch.timeScale, base.timeScale), 0.1, 2.5).toFixed(2)),
+    gravityY: Number(clamp(finiteOr(patch.gravityY, base.gravityY), -30.0, 15.0).toFixed(2)),
+    airDrag: Number(clamp(finiteOr(patch.airDrag, base.airDrag), 0.0, 4.0).toFixed(2)),
     stretchStiffness: Number(
-      clamp(finiteOr(patch.stretchStiffness, base.stretchStiffness), 0.5, 2.0).toFixed(2)
+      clamp(finiteOr(patch.stretchStiffness, base.stretchStiffness), 0.05, 5.0).toFixed(2)
     ),
     selfCollisionOffsetMm: Number(
-      clamp(finiteOr(patch.selfCollisionOffsetMm, base.selfCollisionOffsetMm), 4.0, 24.0).toFixed(1)
+      clamp(finiteOr(patch.selfCollisionOffsetMm, base.selfCollisionOffsetMm), 2.0, 35.0).toFixed(1)
     ),
     adaptiveInit: resolveBool(patch.adaptiveInit, base.adaptiveInit, true),
     femMembrane: resolveBool(patch.femMembrane, base.femMembrane, true),

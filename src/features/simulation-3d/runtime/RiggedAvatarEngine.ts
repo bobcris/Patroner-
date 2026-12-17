@@ -1633,8 +1633,17 @@ export class RiggedAvatarEngine {
     const rHipW = readBoneWorld('RightUpLeg', 0.89);
     const lKneeW = readBoneWorld('LeftLeg', 0.48);
     const rKneeW = readBoneWorld('RightLeg', 0.48);
+    const lFootW = readBoneWorld('LeftFoot', 0.08);
+    const rFootW = readBoneWorld('RightFoot', 0.08);
+    const lArmW = readBoneWorld('LeftArm', 1.38);
+    const rArmW = readBoneWorld('RightArm', 1.38);
+    const lForeArmW = readBoneWorld('LeftForeArm', 1.12);
+    const rForeArmW = readBoneWorld('RightForeArm', 1.12);
     const hipJointW = lHipW.clone().add(rHipW).multiplyScalar(0.5);
     const kneeW = lKneeW.clone().add(rKneeW).multiplyScalar(0.5);
+    const ankleW = lFootW.clone().add(rFootW).multiplyScalar(0.5);
+    const shoulderW = lArmW.clone().add(rArmW).multiplyScalar(0.5);
+    const elbowW = lForeArmW.clone().add(rForeArmW).multiplyScalar(0.5);
 
     wrapper.traverseVisible(obj => {
       const sm = obj as THREE.SkinnedMesh;
@@ -1654,6 +1663,12 @@ export class RiggedAvatarEngine {
       const localNeckY = toLocalY(neckW);
       const localHipJointY = toLocalY(hipJointW);
       const localKneeY = toLocalY(kneeW);
+      const localAnkleY = toLocalY(ankleW);
+      const localShoulderY = toLocalY(shoulderW);
+      const localElbowY = toLocalY(elbowW);
+      const localLArmX = _localLandmark.copy(lArmW).applyMatrix4(_invMeshWorld).x;
+      const localRArmX = _localLandmark.copy(rArmW).applyMatrix4(_invMeshWorld).x;
+      const shoulderHalfSpanX = Math.max(0.12, Math.abs(localLArmX - localRArmX) * 0.5);
 
       const torsoSpan = Math.max(0.32, localNeckY - localHips.y);
       const waistY = Math.max(localHips.y * 0.45 + localSpine1Y * 0.55, localHips.y + torsoSpan * 0.31);
@@ -1675,7 +1690,11 @@ export class RiggedAvatarEngine {
         collarY: localNeckY,
         centerX: (bb.min.x + bb.max.x) * 0.5,
         centerZ: localHips.z,
-        frontSign
+        frontSign,
+        shoulderY: localShoulderY,
+        elbowY: localElbowY,
+        ankleY: localAnkleY,
+        shoulderHalfSpanX
       };
 
       installProceduralSoftTissueMorphTargets(sm, landmarks);
@@ -1692,7 +1711,7 @@ export class RiggedAvatarEngine {
   }
 
   public setSoftTissueBounceIntensity(intensity: number): void {
-    this.softTissueBounceIntensity = Math.max(0, Math.min(1.5, intensity));
+    this.softTissueBounceIntensity = Math.max(0, Math.min(3.0, intensity));
   }
 
   public getSoftTissueMetrics(): SoftTissueBounceOutput {
@@ -1702,15 +1721,24 @@ export class RiggedAvatarEngine {
   public hasActiveSoftTissueBounce(): boolean {
     if (this.softTissueActiveTimerSec > 0.001) return true;
     const m = this.softTissueEngine.getLastOutput();
-    return m.bustMagnitudeMm + m.hipsMagnitudeMm + m.lowerHipsMagnitudeMm > 0.12;
+    return (
+      m.bustMagnitudeMm +
+        m.hipsMagnitudeMm +
+        m.lowerHipsMagnitudeMm +
+        m.legsMagnitudeMm +
+        m.armsMagnitudeMm >
+      0.12
+    );
   }
 
   public triggerSoftTissueBounceImpulse(strength = 1.0): void {
-    const s = Math.max(0.2, Math.min(2.0, strength)) * Math.max(0.35, this.softTissueBounceIntensity);
+    const s = Math.max(0.2, Math.min(3.0, strength)) * Math.max(0.35, this.softTissueBounceIntensity);
     this.softTissueEngine.injectImpulse('bust', 0.4 * s, -5.8 * s, 2.2 * s);
     this.softTissueEngine.injectImpulse('hips', 2.4 * s, -4.2 * s, 0.8 * s);
     this.softTissueEngine.injectImpulse('lowerHips', 2.8 * s, -5.4 * s, -2.6 * s);
-    this.softTissueActiveTimerSec = 1.45;
+    this.softTissueEngine.injectImpulse('legs', 1.4 * s, -3.2 * s, -1.1 * s);
+    this.softTissueEngine.injectImpulse('arms', 1.1 * s, -2.6 * s, -0.8 * s);
+    this.softTissueActiveTimerSec = 1.55;
     this.surfaceDirty = true;
   }
 
@@ -1796,6 +1824,10 @@ export class RiggedAvatarEngine {
       const dLowHip =
         (this.bodyMorph.hipDeltaCm - prev.hipDeltaCm) +
         ((this.bodyMorph.thighDeltaCm ?? 0) - (prev.thighDeltaCm ?? 0)) * 0.4;
+      const dLegs =
+        ((this.bodyMorph.thighDeltaCm ?? 0) - (prev.thighDeltaCm ?? 0)) +
+        ((this.bodyMorph.calfDeltaCm ?? 0) - (prev.calfDeltaCm ?? 0)) * 0.7;
+      const dArms = (this.bodyMorph.bicepDeltaCm ?? 0) - (prev.bicepDeltaCm ?? 0);
       let recoiled = false;
       if (Math.abs(dBust) > 0.25) {
         this.softTissueEngine.injectImpulse(
@@ -1821,6 +1853,24 @@ export class RiggedAvatarEngine {
           Math.sign(dLowHip) * 1.6,
           -Math.sign(dLowHip) * 2.4,
           -Math.sign(dLowHip) * 1.5
+        );
+        recoiled = true;
+      }
+      if (Math.abs(dLegs) > 0.25) {
+        this.softTissueEngine.injectImpulse(
+          'legs',
+          Math.sign(dLegs) * 1.1,
+          -Math.sign(dLegs) * 1.7,
+          -Math.sign(dLegs) * 0.8
+        );
+        recoiled = true;
+      }
+      if (Math.abs(dArms) > 0.25) {
+        this.softTissueEngine.injectImpulse(
+          'arms',
+          Math.sign(dArms) * 0.9,
+          -Math.sign(dArms) * 1.4,
+          0
         );
         recoiled = true;
       }
@@ -2194,7 +2244,15 @@ export class RiggedAvatarEngine {
         );
         const lowerHipsFullness = Math.max(
           0.55,
-          Math.min(1.6, 1 + (m.hipDeltaCm ?? 0) * 0.022 + (m.thighDeltaCm ?? 0) * 0.018 + (m.weightDelta ?? 0) * 0.28)
+          Math.min(1.65, 1 + (m.hipDeltaCm ?? 0) * 0.022 + (m.thighDeltaCm ?? 0) * 0.018 + (m.weightDelta ?? 0) * 0.28)
+        );
+        const legsFullness = Math.max(
+          0.55,
+          Math.min(1.65, 1 + (m.thighDeltaCm ?? 0) * 0.026 + (m.calfDeltaCm ?? 0) * 0.02 + (m.weightDelta ?? 0) * 0.25)
+        );
+        const armsFullness = Math.max(
+          0.55,
+          Math.min(1.6, 1 + (m.bicepDeltaCm ?? 0) * 0.032 + (m.weightDelta ?? 0) * 0.22)
         );
 
         const bounceOut = this.softTissueEngine.step({
@@ -2207,7 +2265,9 @@ export class RiggedAvatarEngine {
           bounceIntensity: this.softTissueBounceIntensity,
           bustFullness,
           hipsFullness,
-          lowerHipsFullness
+          lowerHipsFullness,
+          legsFullness,
+          armsFullness
         });
 
         let anyMorphChanged = false;

@@ -84,16 +84,16 @@ test('clampClothSolverParams sanitizes bounds and non-finite inputs', () => {
     timeScale: Number.NaN,
     gravityY: -999,
     airDrag: 10,
-    stretchStiffness: 0.1,
+    stretchStiffness: 0.01,
     selfCollisionOffsetMm: Number.POSITIVE_INFINITY
   });
 
-  assert.equal(clamped.substeps, 12);
+  assert.equal(clamped.substeps, 16);
   assert.equal(clamped.constraintIterations, 1);
   assert.equal(clamped.timeScale, DEFAULT_CLOTH_SOLVER_PARAMS.timeScale);
-  assert.equal(clamped.gravityY, -20);
-  assert.equal(clamped.airDrag, 3);
-  assert.equal(clamped.stretchStiffness, 0.5);
+  assert.equal(clamped.gravityY, -30);
+  assert.equal(clamped.airDrag, 4);
+  assert.equal(clamped.stretchStiffness, 0.05);
   assert.equal(clamped.selfCollisionOffsetMm, DEFAULT_CLOTH_SOLVER_PARAMS.selfCollisionOffsetMm);
 });
 

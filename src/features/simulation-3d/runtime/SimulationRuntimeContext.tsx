@@ -369,6 +369,7 @@ export interface SimulationRuntimeContextValue {
   readonly equipOutfitPreset: (presetId: string) => void;
   readonly addGarmentLayer: (archetypeId: Exclude<GarmentArchetypeId, 'auto'>) => void;
   readonly removeGarmentLayer: (instanceId: string) => void;
+  readonly clearAllGarments: () => void;
   readonly wearGarmentArchetype: (archetypeId: Exclude<GarmentArchetypeId, 'auto'>) => void;
   readonly updateModularDesign: (patch: Partial<GarmentModularDesign>) => void;
   readonly resetModularDesign: () => void;
@@ -1044,6 +1045,16 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       meas: BodyMeasurements,
       cons: GarmentConstructionOverride
     ): Pattern2DDocument => {
+      if (layers.length === 0) {
+        return {
+          version: 1,
+          archetypeId: resolvedPatternArchetype,
+          pieces: [],
+          sewingLines: [],
+          features: [],
+          internalLines: []
+        };
+      }
       if (layers.length >= 2) {
         return composeMultiGarmentPatternDocument(layers, meas, cons);
       }
@@ -1152,11 +1163,16 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     if (seedKey === lastPatternAutoSeedKeyRef.current) return;
     lastPatternAutoSeedKeyRef.current = seedKey;
     const activeLayers = equippedGarmentsRef.current;
+    if (activeLayers.length === 0) return;
     const measForDraft = latestFittedMeasurementsRef.current ?? effectiveMeasurementsRef.current;
     const freshDoc =
       activeLayers.length >= 2
         ? composeMultiGarmentPatternDocument(activeLayers, measForDraft, construction)
-        : buildTailored2DPatternDocument(resolvedPatternArchetype, measForDraft, construction);
+        : buildTailored2DPatternDocument(
+            activeLayers[0]?.archetypeId ?? resolvedPatternArchetype,
+            measForDraft,
+            construction
+          );
     pattern2DDocumentRef.current = freshDoc;
     pattern2DCustomEditedRef.current = false;
     setPatternHistory(() => {
@@ -1317,7 +1333,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         activeIndicesRef.current,
         activeOutwardDirsRef.current,
         false,
-        activeLockedSeamPairsRef.current
+        activeLockedSeamPairsRef.current,
+        readyFrame.panels
       );
       if (nProj > 0) {
         lastCorrectedPositionsRef.current = new Float32Array(readyFrame.positions);
@@ -1397,8 +1414,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         thicknessMm: next.thicknessMm,
         bucklingRatio: Number(next.cloPhysics.bucklingRatio.toFixed(2)),
         bucklingStiffness: Number(next.cloPhysics.bucklingStiffness.toFixed(2)),
-        friction: Number(Math.min(0.95, Math.max(0.15, next.cloPhysics.skinFriction)).toFixed(2)),
-        damping: Number(Math.min(2.0, Math.max(0.5, next.cloPhysics.internalDamping)).toFixed(2)),
+        friction: Number(Math.min(2.0, Math.max(0.0, next.cloPhysics.skinFriction)).toFixed(2)),
+        damping: Number(Math.min(3.0, Math.max(0.0, next.cloPhysics.internalDamping)).toFixed(2)),
         globalSeamStrength: seamRec.globalSeamStrength,
         topstitchHex: seamRec.topstitchHex,
         colorwayHex: null,
@@ -2148,7 +2165,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       bvhStepCounterRef.current = 0;
 
       const renderer = rendererRef.current;
-      if (renderer && riggedAvatarPresetRef.current !== 'dress-form' && !nextExploded) {
+      if (
+        renderer &&
+        readyFrame.positions.length > 0 &&
+        riggedAvatarPresetRef.current !== 'dress-form' &&
+        !nextExploded
+      ) {
         const skelFrame = renderer.getSkeletonColliderFrame(
           readyFrame.positions,
           activeOutwardDirsRef.current
@@ -2175,7 +2197,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           activeIndicesRef.current,
           activeOutwardDirsRef.current,
           false,
-          readyFrame.lockedSeamPairs ?? activeLockedSeamPairsRef.current
+          readyFrame.lockedSeamPairs ?? activeLockedSeamPairsRef.current,
+          readyFrame.panels
         );
         if (nProj > 0) {
           lastCorrectedPositionsRef.current = new Float32Array(readyFrame.positions);
@@ -2275,17 +2298,26 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const removeGarmentLayer = useCallback(
     (instanceId: string) => {
       const cur = equippedGarmentsRef.current;
-      if (cur.length <= 1) {
-        flashStudioNotice('Keep at least 1 garment layer on the avatar');
-        return;
-      }
       const remaining = cur.filter(g => g.instanceId !== instanceId);
       if (remaining.length === cur.length) return;
-      commitEquippedLayers(remaining, 'Remove Garment Layer');
-      flashStudioNotice(`Updated wardrobe (${remaining.length} ${remaining.length === 1 ? 'layer' : 'layers'})`);
+      commitEquippedLayers(
+        remaining,
+        remaining.length === 0 ? 'Remove All Garments (Bare Avatar)' : 'Remove Garment Layer'
+      );
+      flashStudioNotice(
+        remaining.length === 0
+          ? 'Bare avatar — all garments removed'
+          : `Updated wardrobe (${remaining.length} ${remaining.length === 1 ? 'layer' : 'layers'})`
+      );
     },
     [commitEquippedLayers, flashStudioNotice]
   );
+
+  const clearAllGarments = useCallback(() => {
+    if (equippedGarmentsRef.current.length === 0) return;
+    commitEquippedLayers([], 'Clear All Garments (Bare Avatar)');
+    flashStudioNotice('Bare avatar — all garments removed');
+  }, [commitEquippedLayers, flashStudioNotice]);
 
   const wearGarmentArchetype = useCallback(
     (archetypeId: Exclude<GarmentArchetypeId, 'auto'>) => {
@@ -2973,7 +3005,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           avatarMorph
         );
         latestFittedMeasurementsRef.current = fittedMeas;
-        if (!pattern2DCustomEditedRef.current || equippedGarmentsRef.current.length >= 1) {
+        if (!pattern2DCustomEditedRef.current || equippedGarmentsRef.current.length >= 0) {
           fittedDoc = buildDocumentForLayers(
             equippedGarmentsRef.current,
             fittedMeas,
@@ -2995,14 +3027,16 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       if (draftedFrame.outwardDirs) {
         activeOutwardDirsRef.current = draftedFrame.outwardDirs;
       }
-      const skelFrame = renderer.getSkeletonColliderFrame(
-        draftedFrame.positions,
-        activeOutwardDirsRef.current
-      );
-      solver.setSkeletonColliders(skelFrame);
-      const settled = await solver.runAutoFitSettle(8);
-      const finalFrame: SimulationFrameOutput = settled
-        ? {
+      let finalFrame: SimulationFrameOutput = draftedFrame;
+      if (draftedFrame.positions.length > 0) {
+        const skelFrame = renderer.getSkeletonColliderFrame(
+          draftedFrame.positions,
+          activeOutwardDirsRef.current
+        );
+        solver.setSkeletonColliders(skelFrame);
+        const settled = await solver.runAutoFitSettle(8);
+        if (settled) {
+          finalFrame = {
             ...draftedFrame,
             ...settled,
             indices: draftedFrame.indices,
@@ -3011,8 +3045,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
             sewingThreadEdges: draftedFrame.sewingThreadEdges,
             panels: draftedFrame.panels,
             outwardDirs: draftedFrame.outwardDirs
-          }
-        : draftedFrame;
+          };
+        }
+      }
       if (finalFrame.indices) {
         activeIndicesRef.current = finalFrame.indices;
       }
@@ -3030,7 +3065,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         activeIndicesRef.current,
         activeOutwardDirsRef.current,
         false,
-        activeLockedSeamPairsRef.current
+        activeLockedSeamPairsRef.current,
+        finalFrame.panels
       );
       lastCorrectedPositionsRef.current = nProj > 0 ? new Float32Array(finalFrame.positions) : null;
       latestPositionsRef.current = finalFrame.positions;
@@ -4259,6 +4295,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       equipOutfitPreset,
       addGarmentLayer,
       removeGarmentLayer,
+      clearAllGarments,
       wearGarmentArchetype,
       updateModularDesign,
       resetModularDesign,
@@ -4539,6 +4576,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       equipOutfitPreset,
       addGarmentLayer,
       removeGarmentLayer,
+      clearAllGarments,
       wearGarmentArchetype,
       updateModularDesign,
       resetModularDesign,
