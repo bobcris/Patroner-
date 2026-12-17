@@ -143,7 +143,19 @@ export type GarmentArchetypeId =
   | 'joggers'
   | 'crew-tshirt'
   | 'sweatshirt'
-  | 'tailored-suit';
+  | 'tailored-suit'
+  | 'bralette-briefs'
+  | 'sports-bra-shorts'
+  | 'boxer-briefs'
+  | 'bodysuit-base';
+
+export interface EquippedGarmentLayer {
+  readonly instanceId: string;
+  readonly archetypeId: Exclude<GarmentArchetypeId, 'auto'>;
+  readonly label: string;
+  readonly layerIndex: number;
+  readonly colorHex?: string;
+}
 
 export type TextilePrintFinishId =
   | 'solid'
@@ -165,7 +177,8 @@ export type SimulationLightingPreset =
   | 'atelier-daylight'
   | 'runway-spot'
   | 'dramatic-rim'
-  | 'dark-cyclorama';
+  | 'dark-cyclorama'
+  | 'fortnite-lobby';
 
 export type AvatarDisplayStyle =
   | 'linen-form'
@@ -176,6 +189,9 @@ export type AvatarDisplayStyle =
 export type RiggedAvatarPresetId =
   | 'rpm-female'
   | 'rpm-male'
+  | 'curvy-female'
+  | 'petite-female'
+  | 'tall-male'
   | 'ybot'
   | 'xbot'
   | 'dress-form'
@@ -857,6 +873,8 @@ export interface GarmentPanelDescriptor {
   readonly triangleStart: number;
   readonly triangleCount: number;
   readonly colorHex: string;
+  readonly garmentInstanceId?: string;
+  readonly layerIndex?: number;
 }
 
 export interface SimulationConfig {
@@ -917,6 +935,8 @@ export interface SimulationFrameOutput {
   readonly seamEdges?: Uint32Array;
   /** Pairs of vertex indices representing live 3D sewing threads bridging separated panels */
   readonly sewingThreadEdges?: Uint32Array;
+  /** Pairs of vertex indices welded by active stitched seams so post-step surface projection never splits them */
+  readonly lockedSeamPairs?: Uint32Array;
   readonly stressMap: Float32Array;
   readonly strainMap: Float32Array;
   readonly pressureMap: Float32Array;
@@ -1134,7 +1154,8 @@ export interface RendererPort {
     clearanceM?: number,
     indices?: Uint32Array | null,
     outwardDirs?: Float32Array | null,
-    fastMode?: boolean
+    fastMode?: boolean,
+    lockedSeamPairs?: Uint32Array | null
   ): number;
   applyRenderSettings(settings: SimulationSettingsConfig): void;
   setVisualizationMode(mode: SimulationVisualizationMode): void;

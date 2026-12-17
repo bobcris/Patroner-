@@ -2218,7 +2218,9 @@ export function compilePattern2DDocumentTo3DMesh(
       vertexCount: localVCount,
       triangleStart: (allIndices.length - localTris.length) / 3,
       triangleCount: localTris.length / 3,
-      colorHex: piece.fillHex
+      colorHex: piece.fillHex,
+      layerIndex: piece.layerIndex,
+      garmentInstanceId: piece.garmentInstanceId
     });
 
     globalVertOffset += localVCount;

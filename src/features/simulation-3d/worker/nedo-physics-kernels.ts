@@ -1027,8 +1027,16 @@ export class DatCollisionTruncator {
               const vz = currentPos[v3 + 2];
               if (vz < minZ || vz > maxZ) continue;
 
+              const vLayer = hasLayers ? vertexLayerOffset[v] : 0;
               const isCrossLayer =
-                hasLayers && Math.abs(vertexLayerOffset[v] - triLayer) > 1e-4;
+                hasLayers && Math.abs(vLayer - triLayer) > 1e-4;
+
+              // Strict layer ordering: for multi-garment stacks (e.g. L1 Skirt over L0 Briefs),
+              // only test OUTER-layer vertices against INNER-layer triangles so inner layers NEVER push
+              // outward through outer layers and broadphase pair count is cut cleanly!
+              if (isCrossLayer && vLayer <= triLayer + 1e-4) {
+                continue;
+              }
 
               if (hasRest) {
                 if (!isCrossLayer) {
@@ -1048,7 +1056,8 @@ export class DatCollisionTruncator {
               }
 
               closestPointOnTriangleBarycentric(vx, vy, vz, ax, ay, az, bx, by, bz, cx, cy, cz, _datSep);
-              if (_datSep.dist * _datSep.dist <= qRadSq) {
+              const activeQRadSq = isCrossLayer ? Math.min(qRadSq, 0.0085 * 0.0085) : qRadSq;
+              if (_datSep.dist * _datSep.dist <= activeQRadSq) {
                 pairV[pCount] = v;
                 pairT0[pCount] = t0;
                 pairT1[pCount] = t1;
@@ -1164,6 +1173,13 @@ export class DatCollisionTruncator {
         pushCandidates++;
       }
 
+      // Skip harsh velocity truncation on cross-layer garment pairs (L1 over L0):
+      // cross-layer clearance is resolved smoothly by one-way outward push below so outer garments
+      // glide freely over underwear without snagging or spiking!
+      if (pairCross[k] === 1) {
+        continue;
+      }
+
       const nx = _datSep.nx;
       const ny = _datSep.ny;
       const nz = _datSep.nz;
@@ -1251,6 +1267,42 @@ export class DatCollisionTruncator {
         const activePushDist = pairCross[k] === 1 ? crossLayerPushDist : sameLayerPushDist;
         if (_datSep.dist < activePushDist) {
           const gap = activePushDist - _datSep.dist;
+          const isCross = pairCross[k] === 1;
+          if (isCross) {
+            // One-way smooth outward push ONLY on the outer-layer vertex `v` along the inner triangle's
+            // outward geometric normal (never dragging inner underwear outward through the outer garment!)
+            const wv = invMass[v];
+            if (wv > 0) {
+              const e1x = proposedPos[b3] - proposedPos[a3];
+              const e1y = proposedPos[b3 + 1] - proposedPos[a3 + 1];
+              const e1z = proposedPos[b3 + 2] - proposedPos[a3 + 2];
+              const e2x = proposedPos[c3] - proposedPos[a3];
+              const e2y = proposedPos[c3 + 1] - proposedPos[a3 + 1];
+              const e2z = proposedPos[c3 + 2] - proposedPos[a3 + 2];
+              let fnx = e1y * e2z - e1z * e2y;
+              let fny = e1z * e2x - e1x * e2z;
+              let fnz = e1x * e2y - e1y * e2x;
+              const fnLen = Math.hypot(fnx, fny, fnz);
+              if (fnLen > 1e-8) {
+                fnx /= fnLen;
+                fny /= fnLen;
+                fnz /= fnLen;
+                // Ensure push direction agrees with outward radial direction from body center (0, y, 0)
+                const cxT = (proposedPos[a3] + proposedPos[b3] + proposedPos[c3]) * (1 / 3);
+                const czT = (proposedPos[a3 + 2] + proposedPos[b3 + 2] + proposedPos[c3 + 2]) * (1 / 3);
+                if (fnx * cxT + fnz * czT < 0) {
+                  fnx = -fnx;
+                  fny = -fny;
+                  fnz = -fnz;
+                }
+                const push = nedoSoftClip(gap * 0.45, 0.0028);
+                proposedPos[v3] += fnx * push;
+                proposedPos[v3 + 1] = Math.max(0.02, proposedPos[v3 + 1] + fny * push * 0.35);
+                proposedPos[v3 + 2] += fnz * push;
+              }
+            }
+            continue;
+          }
           const push = nedoSoftClip(gap * 0.36, 0.004);
           const wv = invMass[v];
           const w0 = invMass[t0] * _datSep.baryU;

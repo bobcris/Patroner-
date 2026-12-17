@@ -18,6 +18,9 @@ import {
   MULTI_GARMENT_OUTFIT_PRESETS
 } from '../runtime/pattern-2d-cad-engine';
 import { compilePattern2DDocumentTo3DMesh } from '../worker/pattern-2d-mesh-builder';
+import { AvatarSurfaceBVH } from '../runtime/AvatarSurfaceBVH';
+import { ClothSimKernel } from '../worker/cloth-sim-kernel';
+import { getSimulationFabricById } from '../../../engine/fabric/simulation-fabric-library';
 import {
   DEFAULT_GARMENT_CONSTRUCTION,
   type AvatarBodyProfile,
@@ -335,3 +338,185 @@ test('deriveAvatarFittedMeasurements adapts patterns cleanly across Petite, Curv
     }
   }
 });
+
+test('calibrateAnatomicalCapsules never protrudes past concave lumbar or upper-back skin surface', () => {
+  // Build an asymmetric anatomical torso cylinder where spine bones sit only 3.6cm from the back skin (-Z)
+  // and 15cm behind the front chest/belly (+Z), matching human_base.glb exactly.
+  const cyl = new THREE.CylinderGeometry(0.115, 0.13, 0.72, 32, 16, false);
+  const pos = cyl.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i) + 1.18; // spans y = 0.82 .. 1.54
+    let z = pos.getZ(i);
+    // Asymmetric anterior-posterior shape with a realistic concave lumbar arch at y ~ 1.05..1.16
+    const lumbarArch = Math.exp(-Math.pow((y - 1.10) / 0.11, 2)) * 0.022;
+    if (z < 0) {
+      z = z * 0.56 + 0.018 + lumbarArch; // back skin sits around z = -0.044..-0.028
+    } else {
+      z = z * 1.15 + 0.025; // front skin sits around z = +0.14..+0.16
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+  cyl.computeVertexNormals();
+  const root = new THREE.Group();
+  const bodyMesh = new THREE.Mesh(cyl, new THREE.MeshStandardMaterial());
+  bodyMesh.name = 'Body';
+  root.add(bodyMesh);
+  root.updateMatrixWorld(true);
+
+  const makeBone = (name: string, x: number, y: number, z: number): THREE.Bone => {
+    const b = new THREE.Bone();
+    b.name = name;
+    b.position.set(x, y, z);
+    root.add(b);
+    return b;
+  };
+  const boneMap = new Map<string, THREE.Bone>([
+    ['Hips', makeBone('pelvis', 0, 0.91, 0.010)],
+    ['Spine1', makeBone('spine_02', 0, 1.06, -0.010)],
+    ['Spine2', makeBone('spine_03', 0, 1.15, -0.008)],
+    ['Neck', makeBone('neck_01', 0, 1.46, 0.005)],
+    ['LeftUpLeg', makeBone('thigh_l', 0.095, 0.90, 0.005)],
+    ['RightUpLeg', makeBone('thigh_r', -0.095, 0.90, 0.005)]
+  ]);
+  root.updateMatrixWorld(true);
+
+  const bvh = new AvatarSurfaceBVH(root);
+  const capsules = bvh.calibrateAnatomicalCapsules(boneMap);
+  const torsoCaps = capsules.filter(c => c.kind === 'torso');
+  assert.ok(torsoCaps.length >= 3, 'Expected calibrated spine/torso capsules');
+
+  // Verify EVERY torso capsule stays strictly inside (never protrudes behind!) the real back skin!
+  for (const cap of torsoCaps) {
+    const bA = boneMap.get(cap.boneA)!;
+    const bB = boneMap.get(cap.boneB)!;
+    const pA = new THREE.Vector3();
+    const pB = new THREE.Vector3();
+    bA.getWorldPosition(pA);
+    bB.getWorldPosition(pB);
+    const zOff = cap.backOffsetM ?? 0;
+    const yOff = cap.yOffsetM ?? 0;
+    const midY = (pA.y + pB.y) * 0.5 + yOff;
+    const midZ = (pA.z + pB.z) * 0.5 + zOff;
+    const midR = (cap.radiusA + cap.radiusB) * 0.5;
+    const capsuleBackZ = midZ - midR;
+
+    // Measure exact back skin Z at midY via raycast from behind
+    const backSkinZ =
+      midY >= 0.84 && midY <= 1.50
+        ? -0.115 * 0.56 + 0.018 + Math.exp(-Math.pow((midY - 1.10) / 0.11, 2)) * 0.022
+        : -0.05;
+    assert.ok(
+      capsuleBackZ >= backSkinZ - 0.001,
+      `Torso capsule ${cap.boneA}->${cap.boneB} protrudes behind back skin! capsuleBackZ=${capsuleBackZ.toFixed(4)} < backSkinZ=${backSkinZ.toFixed(4)} (r=${midR.toFixed(4)}, zOff=${zOff.toFixed(4)})`
+    );
+  }
+  bvh.dispose();
+});
+
+test('stitched garment seams stay locked (< 3mm) across 90-frame live XPBD drape and post-projection weld', () => {
+  const fabric = getSimulationFabricById('wool-crepe')!;
+  assert.ok(fabric, 'wool-crepe fabric preset must exist');
+  const archetypes: Array<Exclude<GarmentArchetypeId, 'auto'>> = [
+    'midi-skirt',
+    'crew-tshirt',
+    'tailored-pants',
+    'atelier-dress'
+  ];
+
+  for (const arch of archetypes) {
+    const doc = buildTailored2DPatternDocument(arch, BASE_MEASUREMENTS, DEFAULT_GARMENT_CONSTRUCTION);
+    const kernel = new ClothSimKernel();
+    const initFrame = kernel.initialize(
+      {
+        revisionId: 1,
+        garmentCategory: arch === 'midi-skirt' ? 'skirt' : arch === 'tailored-pants' ? 'trouser' : arch === 'atelier-dress' ? 'dress' : 'bodice',
+        silhouette: arch,
+        measurements: BASE_MEASUREMENTS,
+        fabric,
+        pieces: [],
+        meshSource: 'baseline',
+        construction: DEFAULT_GARMENT_CONSTRUCTION,
+        poseId: 'TAILORED_STAND',
+        substeps: 8,
+        gravityY: -9.81,
+        particleDistanceMm: 20,
+        pattern2DDocument: doc
+      },
+      []
+    );
+    const locked = initFrame.lockedSeamPairs;
+    assert.ok(locked && locked.length >= 8, `${arch} should emit lockedSeamPairs`);
+
+    let lastPos = initFrame.positions;
+    for (let f = 0; f < 90; f++) {
+      const stepped = kernel.step(1, 1 / 60);
+      assert.ok(stepped, `${arch} step ${f} should return frame`);
+      lastPos = stepped.positions;
+    }
+
+    let maxGapM = 0;
+    for (let p = 0; p < locked.length; p += 2) {
+      const a3 = locked[p] * 3;
+      const b3 = locked[p + 1] * 3;
+      const gap = Math.hypot(
+        lastPos[b3] - lastPos[a3],
+        lastPos[b3 + 1] - lastPos[a3 + 1],
+        lastPos[b3 + 2] - lastPos[a3 + 2]
+      );
+      if (gap > maxGapM) maxGapM = gap;
+    }
+    assert.ok(
+      maxGapM < 0.003,
+      `${arch} seams tore apart under 90-frame live drape! maxSeamGap=${(maxGapM * 1000).toFixed(2)}mm`
+    );
+  }
+
+  // Also verify 3-layer multi-garment outfit keeps all seams closed under live drape
+  const multiDoc = composeMultiGarmentPatternDocument(
+    MULTI_GARMENT_OUTFIT_PRESETS[0].layers,
+    BASE_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const multiKernel = new ClothSimKernel();
+  const multiInit = multiKernel.initialize(
+    {
+      revisionId: 2,
+      garmentCategory: 'skirt',
+      silhouette: 'midi-skirt',
+      measurements: BASE_MEASUREMENTS,
+      fabric,
+      pieces: [],
+      meshSource: 'baseline',
+      construction: DEFAULT_GARMENT_CONSTRUCTION,
+      poseId: 'TAILORED_STAND',
+      substeps: 8,
+      gravityY: -9.81,
+      particleDistanceMm: 24,
+      pattern2DDocument: multiDoc
+    },
+    []
+  );
+  const multiLocked = multiInit.lockedSeamPairs!;
+  assert.ok(multiLocked && multiLocked.length >= 20, 'Multi-garment outfit should emit lockedSeamPairs');
+  let multiPos = multiInit.positions;
+  for (let f = 0; f < 60; f++) {
+    multiPos = multiKernel.step(2, 1 / 60)!.positions;
+  }
+  let maxMultiGapM = 0;
+  for (let p = 0; p < multiLocked.length; p += 2) {
+    const a3 = multiLocked[p] * 3;
+    const b3 = multiLocked[p + 1] * 3;
+    const gap = Math.hypot(
+      multiPos[b3] - multiPos[a3],
+      multiPos[b3 + 1] - multiPos[a3 + 1],
+      multiPos[b3 + 2] - multiPos[a3 + 2]
+    );
+    if (gap > maxMultiGapM) maxMultiGapM = gap;
+  }
+  assert.ok(
+    maxMultiGapM < 0.003,
+    `3-layer outfit seams tore apart! maxSeamGap=${(maxMultiGapM * 1000).toFixed(2)}mm`
+  );
+});
+

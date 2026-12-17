@@ -382,6 +382,8 @@ export class ThreeRendererAdapter implements RendererPort {
   private garmentGeo: BvhGeometry | null = null;
   private garmentBvhDirty = false;
   private vertexColorsDryWhite = false;
+  private cachedVertexLayers: Float32Array | null = null;
+  private cachedVertexLayersSig = '';
   private garmentInnerShellMesh: THREE.Mesh | null = null;
   private garmentInnerShellGeo: THREE.BufferGeometry | null = null;
   private garmentMaterial: THREE.MeshPhysicalMaterial | null = null;
@@ -534,10 +536,28 @@ export class ThreeRendererAdapter implements RendererPort {
       return this.capabilities;
     }
 
+    // Detect CPU software WebGL (SwiftShader/llvmpipe) upfront so we skip 4x MSAA only on software-GL
+    let preDetectedSoftwareGl = false;
+    try {
+      const probeCanvas = document.createElement('canvas');
+      const probeGl =
+        probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl');
+      if (probeGl) {
+        const dbg = probeGl.getExtension('WEBGL_debug_renderer_info');
+        const probeStr = dbg
+          ? String(probeGl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) ?? '')
+          : String(probeGl.getParameter(probeGl.RENDERER) ?? '');
+        preDetectedSoftwareGl = /swiftshader|llvmpipe|mesa|software/i.test(probeStr);
+        probeGl.getExtension('WEBGL_lose_context')?.loseContext();
+      }
+    } catch {
+      preDetectedSoftwareGl = false;
+    }
+
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: true,
+        antialias: !preDetectedSoftwareGl,
         alpha: false,
         preserveDrawingBuffer: false,
         powerPreference: 'high-performance'
@@ -564,10 +584,11 @@ export class ThreeRendererAdapter implements RendererPort {
     } catch {
       rendererString = 'WebGL2';
     }
-    const isSoftwareGl = /swiftshader|llvmpipe|mesa|software/i.test(rendererString);
+    const isSoftwareGl =
+      preDetectedSoftwareGl || /swiftshader|llvmpipe|mesa|software/i.test(rendererString);
 
     renderer.setPixelRatio(
-      isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, this.renderSettings.pixelRatioCap)
+      isSoftwareGl ? 0.75 : Math.min(window.devicePixelRatio || 1, this.renderSettings.pixelRatioCap)
     );
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -1949,8 +1970,26 @@ export class ThreeRendererAdapter implements RendererPort {
       }
       // Detect multi-garment layering so each worn garment displays its distinct realistic fabric tint!
       const panels = this.lastFrame.panels ?? [];
+      const layerSig = `${vCount}:${panels.map(p => `${p.vertexStart}-${p.vertexCount}-${p.layerIndex ?? 0}`).join(',')}`;
+      if (layerSig !== this.cachedVertexLayersSig) {
+        this.cachedVertexLayersSig = layerSig;
+        if (!this.cachedVertexLayers || this.cachedVertexLayers.length !== vCount) {
+          this.cachedVertexLayers = new Float32Array(vCount);
+        } else {
+          this.cachedVertexLayers.fill(0);
+        }
+        for (let p = 0; p < panels.length; p++) {
+          const panel = panels[p];
+          const li = Math.max(0, panel.layerIndex ?? 0);
+          if (li === 0) continue;
+          const start = Math.max(0, panel.vertexStart);
+          const end = Math.min(vCount, panel.vertexStart + panel.vertexCount);
+          this.cachedVertexLayers.fill(li, start, end);
+        }
+      }
+
       let hasMultiGarmentColors = false;
-      if (!this.appearance.colorwayHex && panels.length > 1) {
+      if (panels.length > 1) {
         let firstGarmentKey: string | null = null;
         for (let p = 0; p < panels.length; p++) {
           const gKey = panels[p].garmentInstanceId ?? `L${panels[p].layerIndex ?? 0}`;
@@ -2009,6 +2048,10 @@ export class ThreeRendererAdapter implements RendererPort {
         mat.color.set('#F5AE52');
         mat.emissive.set('#B45309');
         mat.emissiveIntensity = 0.25;
+      } else if (hasMultiGarmentColors) {
+        mat.color.set('#FFFFFF');
+        mat.emissive.set('#000000');
+        mat.emissiveIntensity = 0;
       } else if (this.appearance.colorwayHex) {
         mat.color.set(this.appearance.colorwayHex);
         mat.emissive.set('#000000');
@@ -3154,7 +3197,8 @@ export class ThreeRendererAdapter implements RendererPort {
     const skel = this.riggedAvatar.extractSkeletonColliders(
       clothPositions,
       outwardDirs,
-      skipSurfaceContacts
+      skipSurfaceContacts,
+      this.cachedVertexLayers
     );
     // Keep floating Arrangement Points locked to the live walking avatar pelvis & yaw
     if (skel && this.arrangementGroup) {
@@ -3178,7 +3222,8 @@ export class ThreeRendererAdapter implements RendererPort {
     clearanceM = 0.0095,
     indices?: Uint32Array | null,
     outwardDirs?: Float32Array | null,
-    fastMode = false
+    fastMode = false,
+    lockedSeamPairs?: Uint32Array | null
   ): number {
     const triIndices =
       indices ??
@@ -3190,7 +3235,9 @@ export class ThreeRendererAdapter implements RendererPort {
       clearanceM,
       triIndices,
       outwardDirs,
-      fastMode
+      fastMode,
+      lockedSeamPairs,
+      this.cachedVertexLayers
     );
   }
 
@@ -3199,7 +3246,7 @@ export class ThreeRendererAdapter implements RendererPort {
     if (this.disposed || !this.renderer) return;
 
     const isSw = this.capabilities.isSoftwareGl;
-    const targetDpr = isSw ? 1 : Math.min(window.devicePixelRatio || 1, settings.pixelRatioCap);
+    const targetDpr = isSw ? 0.75 : Math.min(window.devicePixelRatio || 1, settings.pixelRatioCap);
     this.renderer.setPixelRatio(targetDpr);
     this.renderer.setSize(this.viewportWidth, this.viewportHeight, false);
 
@@ -3530,7 +3577,7 @@ export class ThreeRendererAdapter implements RendererPort {
             for (const cb of callbacks) {
               cb();
             }
-          }, 40);
+          }, 95);
         } else {
           for (const cb of callbacks) {
             cb();

@@ -41,7 +41,7 @@ export class FortniteLobbyStage {
     // 1. Vibrant Twilight-Indigo -> Electric-Cyan Fortnite Lobby Sky Dome
     const skyTex = this.createLobbySkyTexture();
     this.textures.push(skyTex);
-    const skyGeo = new THREE.SphereGeometry(22, 40, 28);
+    const skyGeo = new THREE.SphereGeometry(22, isSoftwareGl ? 22 : 40, isSoftwareGl ? 14 : 28);
     const skyMat = new THREE.MeshBasicMaterial({
       map: skyTex,
       side: THREE.BackSide,
@@ -245,7 +245,7 @@ export class FortniteLobbyStage {
       5.2,
       5.2,
       3.4,
-      48,
+      isSoftwareGl ? 20 : 48,
       1,
       true,
       Math.PI * 0.62,
@@ -343,7 +343,9 @@ export class FortniteLobbyStage {
   public update(dtSec: number): void {
     if (!this.group.visible) return;
     this.elapsedSec += Math.min(0.1, Math.max(0, dtSec));
-    this.updateMotes(this.elapsedSec);
+    if (this.moteSeeds.length > 24) {
+      this.updateMotes(this.elapsedSec);
+    }
     if (this.pulseRingMat) {
       this.pulseRingMat.emissiveIntensity = 1.95 + Math.sin(this.elapsedSec * 2.2) * 0.28;
     }

@@ -138,6 +138,7 @@ function postFrame(requestId: number, frame: SimulationFrameOutput | null): void
   if (frame.uvs) transferables.push(frame.uvs.buffer as ArrayBuffer);
   if (frame.seamEdges) transferables.push(frame.seamEdges.buffer as ArrayBuffer);
   if (frame.sewingThreadEdges) transferables.push(frame.sewingThreadEdges.buffer as ArrayBuffer);
+  if (frame.lockedSeamPairs) transferables.push(frame.lockedSeamPairs.buffer as ArrayBuffer);
 
   (self as unknown as Worker).postMessage(
     {

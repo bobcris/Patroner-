@@ -236,6 +236,8 @@ export class RiggedAvatarEngine {
   private hasRestHips = false;
 
   private surfaceBvh: AvatarSurfaceBVH | null = null;
+  private collisionProxyMeshes: THREE.Mesh[] = [];
+  private collisionProxyPairs: Array<{ readonly visual: THREE.SkinnedMesh; readonly proxy: THREE.SkinnedMesh }> = [];
   private bodyProfile: AvatarBodyProfile | null = null;
   private calibratedCapsules: readonly CalibratedCapsuleSpec[] = [];
   private lastSkeletonCapsules: readonly SkeletonColliderCapsule[] = [];
@@ -324,7 +326,9 @@ export class RiggedAvatarEngine {
     clearanceM = 0.0095,
     indices?: Uint32Array | null,
     outwardDirs?: Float32Array | null,
-    fastMode = false
+    fastMode = false,
+    lockedSeamPairs?: Uint32Array | null,
+    vertexLayers?: Float32Array | null
   ): number {
     if (!this.surfaceBvh || !this.currentRoot || this.presetId === 'dress-form') return 0;
     if (this.surfaceDirty) {
@@ -338,7 +342,9 @@ export class RiggedAvatarEngine {
       indices,
       outwardDirs,
       this.prevHipsYaw,
-      fastMode
+      fastMode,
+      lockedSeamPairs,
+      vertexLayers
     );
   }
 
@@ -477,6 +483,8 @@ export class RiggedAvatarEngine {
       this.surfaceBvh.dispose();
       this.surfaceBvh = null;
     }
+    this.collisionProxyMeshes = [];
+    this.collisionProxyPairs = [];
     this.bodyProfile = null;
     this.surfaceDirty = true;
     this.restWaistAnchor = null;
@@ -861,6 +869,11 @@ export class RiggedAvatarEngine {
       const canonicalToBoneName = new Map<string, string>();
       this.canonicalToBoneName = canonicalToBoneName;
       let bodyTrisTotal = 0;
+      const pendingProxies: Array<{
+        readonly parent: THREE.Object3D;
+        readonly visual: THREE.SkinnedMesh;
+        readonly proxy: THREE.SkinnedMesh;
+      }> = [];
 
       model.traverse(obj => {
         if ((obj as THREE.Bone).isBone) {
@@ -877,15 +890,34 @@ export class RiggedAvatarEngine {
 
           // High-poly 1-level PN-curvature-smoothed subdivision on human body meshes (4x triangles!)
           // Preserves UVs, skin weights, and all 92 MakeHuman morph targets 1:1.
+          // Simultaneously retains the 1x base-poly geometry on a hidden SkinnedMesh proxy sharing the
+          // EXACT same live skeleton & morphTargetInfluences array so AvatarSurfaceBVH runs 4x faster!
           if (!isAccessory && mesh.geometry) {
-            const sub = subdivideSkinnedBufferGeometry(mesh.geometry, {
+            const origGeo = mesh.geometry;
+            const sub = subdivideSkinnedBufferGeometry(origGeo, {
               smoothStrength: 0.56,
               maxSourceTriangles: 26000
             });
             if (sub.subdivided) {
-              const oldGeo = mesh.geometry;
               mesh.geometry = sub.geometry;
-              oldGeo.dispose();
+              const skinned = mesh as THREE.SkinnedMesh;
+              if (skinned.isSkinnedMesh && skinned.skeleton && skinned.parent) {
+                const proxy = new THREE.SkinnedMesh(origGeo, mesh.material);
+                proxy.name = `${mesh.name}_bvh_proxy`;
+                proxy.position.copy(skinned.position);
+                proxy.quaternion.copy(skinned.quaternion);
+                proxy.scale.copy(skinned.scale);
+                proxy.bind(skinned.skeleton, skinned.bindMatrix.clone());
+                proxy.morphTargetDictionary = skinned.morphTargetDictionary;
+                proxy.morphTargetInfluences = skinned.morphTargetInfluences;
+                proxy.visible = false;
+                proxy.castShadow = false;
+                proxy.receiveShadow = false;
+                proxy.frustumCulled = false;
+                pendingProxies.push({ parent: skinned.parent, visual: skinned, proxy });
+              } else {
+                origGeo.dispose();
+              }
             }
             bodyTrisTotal += sub.outputTriangles;
           }
@@ -942,6 +974,11 @@ export class RiggedAvatarEngine {
           }
         }
       });
+      for (const entry of pendingProxies) {
+        entry.parent.add(entry.proxy);
+        this.collisionProxyMeshes.push(entry.proxy);
+        this.collisionProxyPairs.push({ visual: entry.visual, proxy: entry.proxy });
+      }
       this.lastBodyTriangleCount = bodyTrisTotal;
 
       // 2. Apply facing yaw & auto-normalize height + anatomical silhouette proportions so feet rest flush at y = 0
@@ -1200,7 +1237,10 @@ export class RiggedAvatarEngine {
         if (rightArm) this.applyWorldSpaceJointOffset(rightArm, 0, 0, -54 * deg);
         wrapper.updateMatrixWorld(true);
 
-        this.surfaceBvh = new AvatarSurfaceBVH(wrapper);
+        this.surfaceBvh = new AvatarSurfaceBVH(
+          wrapper,
+          this.collisionProxyMeshes.length > 0 ? this.collisionProxyMeshes : undefined
+        );
         const scannedProfile = this.surfaceBvh.scanBodyProfile(
           `${this.presetId}:${label}`,
           this.boneByCanonical
@@ -1640,6 +1680,14 @@ export class RiggedAvatarEngine {
 
       installProceduralSoftTissueMorphTargets(sm, landmarks);
       this.softTissueMeshes.push(sm);
+
+      // Mirror identical soft-tissue bounce morph targets onto any paired base-poly BVH collision proxy
+      // and keep them pointing to the exact same morphTargetInfluences array for zero-cost 1:1 sync!
+      const paired = this.collisionProxyPairs.find(p => p.visual === sm);
+      if (paired) {
+        installProceduralSoftTissueMorphTargets(paired.proxy, landmarks);
+        paired.proxy.morphTargetInfluences = sm.morphTargetInfluences;
+      }
     });
   }
 
@@ -2304,7 +2352,8 @@ export class RiggedAvatarEngine {
   public extractSkeletonColliders(
     clothPositions?: Float32Array | null,
     outwardDirs?: Float32Array | null,
-    skipSurfaceContacts = false
+    skipSurfaceContacts = false,
+    vertexLayers?: Float32Array | null
   ): SkeletonColliderFrame | null {
     if (!this.currentRoot || this.presetId === 'dress-form' || !this.container.visible) {
       return null;
@@ -2525,7 +2574,8 @@ export class RiggedAvatarEngine {
           clothPositions,
           0.095,
           outwardDirs,
-          hipsYaw
+          hipsYaw,
+          vertexLayers
         );
       }
     }

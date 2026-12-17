@@ -36,7 +36,7 @@ export const DEFAULT_SIMULATION_SETTINGS: SimulationSettingsConfig = {
   postStepSurfaceProjection: true,
   lockstepAvatarSync: true,
   adaptiveFpsBoost: false,
-  showFpsHud: true,
+  showFpsHud: false,
   fitMapUpdateInterval: 8
 };
 

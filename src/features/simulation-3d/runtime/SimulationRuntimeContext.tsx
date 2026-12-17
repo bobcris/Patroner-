@@ -118,6 +118,9 @@ import {
   addPattern2DSewingLine,
   applyFabricSeamProfile,
   buildTailored2DPatternDocument,
+  composeMultiGarmentPatternDocument,
+  GARMENT_ARCHETYPE_CATALOG,
+  MULTI_GARMENT_OUTFIT_PRESETS,
   resolveFabricSeamRecommendation,
   type Pattern2DArrangementZone,
   type Pattern2DDocument,
@@ -128,6 +131,7 @@ import {
   type Pattern2DToolId,
   type Pattern2DTransform3D
 } from './pattern-2d-cad-engine';
+import { deriveAvatarFittedMeasurements } from './avatar-autofit';
 import {
   addPattern2DFormPiece,
   addPattern2DInternalLine,
@@ -150,7 +154,31 @@ import {
   type Pattern2DFormPresetId,
   type PatternHistoryState
 } from './pattern-2d-booleans';
-import type { GarmentArchetypeId } from '../ports/simulation-ports';
+import type { EquippedGarmentLayer, GarmentArchetypeId } from '../ports/simulation-ports';
+
+const UNDERWEAR_ARCHETYPES = new Set<Exclude<GarmentArchetypeId, 'auto'>>([
+  'bralette-briefs',
+  'sports-bra-shorts',
+  'boxer-briefs',
+  'bodysuit-base'
+]);
+
+const OUTERWEAR_ARCHETYPES = new Set<Exclude<GarmentArchetypeId, 'auto'>>([
+  'tailored-suit',
+  'couture-cape',
+  'sweatshirt'
+]);
+
+function inferDefaultLayerIndex(archetypeId: Exclude<GarmentArchetypeId, 'auto'>): number {
+  if (UNDERWEAR_ARCHETYPES.has(archetypeId)) return 0;
+  if (OUTERWEAR_ARCHETYPES.has(archetypeId)) return 2;
+  return 1;
+}
+
+function getArchetypeShortLabel(archetypeId: Exclude<GarmentArchetypeId, 'auto'>): string {
+  const meta = GARMENT_ARCHETYPE_CATALOG.find(item => item.id === archetypeId);
+  return meta?.label ?? archetypeId;
+}
 
 function resolveEffectivePatternArchetype(
   constructionArchetype: GarmentArchetypeId,
@@ -335,6 +363,13 @@ export interface SimulationRuntimeContextValue {
   readonly updatePhysicsOverride: (patch: Partial<FabricPhysicsOverride>) => void;
   readonly resetPhysicsOverride: () => void;
   readonly updateConstruction: (patch: Partial<GarmentConstructionOverride>) => void;
+  readonly equippedGarments: readonly EquippedGarmentLayer[];
+  readonly stackModeActive: boolean;
+  readonly setStackModeActive: (active: boolean) => void;
+  readonly equipOutfitPreset: (presetId: string) => void;
+  readonly addGarmentLayer: (archetypeId: Exclude<GarmentArchetypeId, 'auto'>) => void;
+  readonly removeGarmentLayer: (instanceId: string) => void;
+  readonly wearGarmentArchetype: (archetypeId: Exclude<GarmentArchetypeId, 'auto'>) => void;
   readonly updateModularDesign: (patch: Partial<GarmentModularDesign>) => void;
   readonly resetModularDesign: () => void;
   readonly resetConstruction: () => void;
@@ -620,6 +655,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const lastCorrectedPositionsRef = useRef<Float32Array | null>(null);
   const activeIndicesRef = useRef<Uint32Array | null>(null);
   const activeOutwardDirsRef = useRef<Float32Array | null>(null);
+  const activeLockedSeamPairsRef = useRef<Uint32Array | null>(null);
   const collisionClearanceMRef = useRef<number>(
     ((DEFAULT_FABRIC_PHYSICS_OVERRIDE.collisionThicknessMm ?? 2.5) * 0.001)
   );
@@ -630,7 +666,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const [visualizationMode, setVisualizationModeState] =
     useState<SimulationVisualizationMode>('pbr-fabric');
   const [lightingPreset, setLightingPresetState] =
-    useState<SimulationLightingPreset>('atelier-daylight');
+    useState<SimulationLightingPreset>('fortnite-lobby');
   const [avatarStyle, setAvatarStyleState] = useState<AvatarDisplayStyle>('linen-form');
   const [turntableEnabled, setTurntableEnabled] = useState(false);
   const [walkCycleActive, setWalkCycleActive] = useState(false);
@@ -963,18 +999,78 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     [construction.archetype, currentSpec.garmentCategory, currentSpec.silhouette]
   );
 
+  const [equippedGarments, setEquippedGarmentsState] = useState<readonly EquippedGarmentLayer[]>(() => {
+    const initialArch = resolveEffectivePatternArchetype(
+      construction.archetype,
+      currentSpec.garmentCategory,
+      currentSpec.silhouette
+    );
+    if (UNDERWEAR_ARCHETYPES.has(initialArch)) {
+      return [
+        {
+          instanceId: 'g-uw',
+          archetypeId: initialArch,
+          label: getArchetypeShortLabel(initialArch),
+          layerIndex: 0
+        }
+      ];
+    }
+    return [
+      {
+        instanceId: 'g-uw',
+        archetypeId: 'bralette-briefs',
+        label: 'Bralette & Briefs',
+        layerIndex: 0,
+        colorHex: '#2C2A32'
+      },
+      {
+        instanceId: 'g-main',
+        archetypeId: initialArch,
+        label: getArchetypeShortLabel(initialArch),
+        layerIndex: 1
+      }
+    ];
+  });
+  const equippedGarmentsRef = useRef<readonly EquippedGarmentLayer[]>(equippedGarments);
+  equippedGarmentsRef.current = equippedGarments;
+  const [stackModeActive, setStackModeActive] = useState<boolean>(false);
+  const stackModeActiveRef = useRef<boolean>(false);
+  stackModeActiveRef.current = stackModeActive;
+  const latestFittedMeasurementsRef = useRef<BodyMeasurements>(effectiveMeasurements);
+
+  const buildDocumentForLayers = useCallback(
+    (
+      layers: readonly EquippedGarmentLayer[],
+      meas: BodyMeasurements,
+      cons: GarmentConstructionOverride
+    ): Pattern2DDocument => {
+      if (layers.length >= 2) {
+        return composeMultiGarmentPatternDocument(layers, meas, cons);
+      }
+      const single = layers[0];
+      return buildTailored2DPatternDocument(
+        single ? single.archetypeId : resolvedPatternArchetype,
+        meas,
+        cons
+      );
+    },
+    [resolvedPatternArchetype]
+  );
+
   const [patternHistory, setPatternHistory] = useState<PatternHistoryState<Pattern2DDocument>>(() =>
     createHistoryState(
-      buildTailored2DPatternDocument(
-        resolveEffectivePatternArchetype(
-          construction.archetype,
-          currentSpec.garmentCategory,
-          currentSpec.silhouette
-        ),
-        effectiveMeasurements,
-        construction
-      ),
-      'Initial Pattern',
+      equippedGarments.length >= 2
+        ? composeMultiGarmentPatternDocument(equippedGarments, effectiveMeasurements, construction)
+        : buildTailored2DPatternDocument(
+            resolveEffectivePatternArchetype(
+              construction.archetype,
+              currentSpec.garmentCategory,
+              currentSpec.silhouette
+            ),
+            effectiveMeasurements,
+            construction
+          ),
+      'Initial Outfit',
       50
     )
   );
@@ -1055,11 +1151,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     const seedKey = `${resolvedPatternArchetype}|${baseMeasSig}|${constructionGeoSig}`;
     if (seedKey === lastPatternAutoSeedKeyRef.current) return;
     lastPatternAutoSeedKeyRef.current = seedKey;
-    const freshDoc = buildTailored2DPatternDocument(
-      resolvedPatternArchetype,
-      effectiveMeasurementsRef.current,
-      construction
-    );
+    const activeLayers = equippedGarmentsRef.current;
+    const measForDraft = latestFittedMeasurementsRef.current ?? effectiveMeasurementsRef.current;
+    const freshDoc =
+      activeLayers.length >= 2
+        ? composeMultiGarmentPatternDocument(activeLayers, measForDraft, construction)
+        : buildTailored2DPatternDocument(resolvedPatternArchetype, measForDraft, construction);
     pattern2DDocumentRef.current = freshDoc;
     pattern2DCustomEditedRef.current = false;
     setPatternHistory(() => {
@@ -1194,6 +1291,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     if (readyFrame.outwardDirs) {
       activeOutwardDirsRef.current = readyFrame.outwardDirs;
     }
+    if (readyFrame.lockedSeamPairs) {
+      activeLockedSeamPairsRef.current = readyFrame.lockedSeamPairs;
+    } else if (readyFrame.indices) {
+      activeLockedSeamPairsRef.current = null;
+    }
     lastCorrectedPositionsRef.current = null;
     bvhStepCounterRef.current = 0;
     const renderer = rendererRef.current;
@@ -1206,14 +1308,16 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         solver.setSkeletonColliders(skelFrame);
         const settled = await solver.runAutoFitSettle(6);
         if (settled && activeRevisionRef.current === revId) {
-          readyFrame = { ...readyFrame, ...settled, indices: readyFrame.indices, uvs: readyFrame.uvs, seamEdges: readyFrame.seamEdges, sewingThreadEdges: readyFrame.sewingThreadEdges, panels: readyFrame.panels, outwardDirs: readyFrame.outwardDirs };
+          readyFrame = { ...readyFrame, ...settled, indices: readyFrame.indices, uvs: readyFrame.uvs, seamEdges: readyFrame.seamEdges, sewingThreadEdges: readyFrame.sewingThreadEdges, lockedSeamPairs: readyFrame.lockedSeamPairs, panels: readyFrame.panels, outwardDirs: readyFrame.outwardDirs };
         }
       }
       const nProj = renderer.projectClothOutsideAvatarSurface(
         readyFrame.positions,
         collisionClearanceMRef.current,
         activeIndicesRef.current,
-        activeOutwardDirsRef.current
+        activeOutwardDirsRef.current,
+        false,
+        activeLockedSeamPairsRef.current
       );
       if (nProj > 0) {
         lastCorrectedPositionsRef.current = new Float32Array(readyFrame.positions);
@@ -1495,6 +1599,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       if (frame.outwardDirs) {
         activeOutwardDirsRef.current = frame.outwardDirs;
       }
+      if (frame.lockedSeamPairs) {
+        activeLockedSeamPairsRef.current = frame.lockedSeamPairs;
+      }
       const renderer = rendererRef.current;
       if (renderer && isRigged && bvhPolicy.runPostStepProjection) {
         const nProj = renderer.projectClothOutsideAvatarSurface(
@@ -1502,7 +1609,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           collisionClearanceMRef.current,
           activeIndicesRef.current,
           activeOutwardDirsRef.current,
-          bvhPolicy.fastProjectionMode
+          bvhPolicy.fastProjectionMode,
+          activeLockedSeamPairsRef.current
         );
         if (nProj > 0) {
           lastCorrectedPositionsRef.current = new Float32Array(frame.positions);
@@ -1873,6 +1981,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
             if (frame.indices) activeIndicesRef.current = frame.indices;
             if (frame.outwardDirs) activeOutwardDirsRef.current = frame.outwardDirs;
+            if (frame.lockedSeamPairs) activeLockedSeamPairsRef.current = frame.lockedSeamPairs;
 
             if (activeRenderer && isRigged) {
               const nProj = activeRenderer.projectClothOutsideAvatarSurface(
@@ -1880,7 +1989,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
                 collisionClearanceMRef.current,
                 activeIndicesRef.current,
                 activeOutwardDirsRef.current,
-                !useFullBvh
+                !useFullBvh,
+                activeLockedSeamPairsRef.current
               );
               if (nProj > 0) {
                 lastCorrectedPositionsRef.current = new Float32Array(frame.positions);
@@ -2031,6 +2141,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       if (readyFrame.outwardDirs) {
         activeOutwardDirsRef.current = readyFrame.outwardDirs;
       }
+      if (readyFrame.lockedSeamPairs) {
+        activeLockedSeamPairsRef.current = readyFrame.lockedSeamPairs;
+      }
       lastCorrectedPositionsRef.current = null;
       bvhStepCounterRef.current = 0;
 
@@ -2060,7 +2173,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           readyFrame.positions,
           collisionClearanceMRef.current,
           activeIndicesRef.current,
-          activeOutwardDirsRef.current
+          activeOutwardDirsRef.current,
+          false,
+          readyFrame.lockedSeamPairs ?? activeLockedSeamPairsRef.current
         );
         if (nProj > 0) {
           lastCorrectedPositionsRef.current = new Float32Array(readyFrame.positions);
@@ -2094,6 +2209,117 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       await applyPattern2DDocumentToSolver(pattern2DDocumentRef.current, explode);
     },
     [applyPattern2DDocumentToSolver]
+  );
+
+  const commitEquippedLayers = useCallback(
+    (nextLayers: readonly EquippedGarmentLayer[], historyLabel: string) => {
+      const normalized = nextLayers.map((layer, idx) => ({
+        ...layer,
+        layerIndex: Number.isFinite(layer.layerIndex) ? layer.layerIndex : idx
+      }));
+      equippedGarmentsRef.current = normalized;
+      setEquippedGarmentsState(normalized);
+      const primary = normalized[normalized.length - 1];
+      if (primary) {
+        setConstruction(prev => ({ ...prev, archetype: primary.archetypeId }));
+      }
+      const measForDraft = latestFittedMeasurementsRef.current ?? effectiveMeasurementsRef.current;
+      const doc = buildDocumentForLayers(normalized, measForDraft, construction);
+      pattern2DDocumentRef.current = doc;
+      pattern2DCustomEditedRef.current = true;
+      setPattern2DDocumentState(doc, { push: true, label: historyLabel });
+      setPattern2DCustomEdited(true);
+      setPattern2DSelection({ kind: 'none' });
+      void applyPattern2DDocumentToSolver(doc);
+    },
+    [applyPattern2DDocumentToSolver, buildDocumentForLayers, construction, setPattern2DDocumentState]
+  );
+
+  const equipOutfitPreset = useCallback(
+    (presetId: string) => {
+      const preset = MULTI_GARMENT_OUTFIT_PRESETS.find(p => p.id === presetId);
+      if (!preset) return;
+      commitEquippedLayers(preset.layers, preset.label);
+      flashStudioNotice(`Equipped ${preset.label} (${preset.layers.length} layers)`);
+    },
+    [commitEquippedLayers, flashStudioNotice]
+  );
+
+  const addGarmentLayer = useCallback(
+    (archetypeId: Exclude<GarmentArchetypeId, 'auto'>) => {
+      const cur = equippedGarmentsRef.current;
+      const desiredLayer = inferDefaultLayerIndex(archetypeId);
+      // If adding underwear, replace existing L0 underwear cleanly; otherwise stack cleanly
+      const filtered = UNDERWEAR_ARCHETYPES.has(archetypeId)
+        ? cur.filter(g => !UNDERWEAR_ARCHETYPES.has(g.archetypeId))
+        : cur;
+      const usedLayers = new Set(filtered.map(g => g.layerIndex));
+      let nextLayer = desiredLayer;
+      while (usedLayers.has(nextLayer) && nextLayer < 4) {
+        nextLayer++;
+      }
+      const newLayer: EquippedGarmentLayer = {
+        instanceId: `g-${archetypeId}-${Date.now().toString(36).slice(-4)}`,
+        archetypeId,
+        label: getArchetypeShortLabel(archetypeId),
+        layerIndex: nextLayer,
+        colorHex: UNDERWEAR_ARCHETYPES.has(archetypeId) ? '#2C2A32' : undefined
+      };
+      const combined = [...filtered, newLayer].sort((a, b) => a.layerIndex - b.layerIndex);
+      commitEquippedLayers(combined, `Add ${newLayer.label}`);
+      flashStudioNotice(`Added L${newLayer.layerIndex} ${newLayer.label} (${combined.length} layers worn)`);
+    },
+    [commitEquippedLayers, flashStudioNotice]
+  );
+
+  const removeGarmentLayer = useCallback(
+    (instanceId: string) => {
+      const cur = equippedGarmentsRef.current;
+      if (cur.length <= 1) {
+        flashStudioNotice('Keep at least 1 garment layer on the avatar');
+        return;
+      }
+      const remaining = cur.filter(g => g.instanceId !== instanceId);
+      if (remaining.length === cur.length) return;
+      commitEquippedLayers(remaining, 'Remove Garment Layer');
+      flashStudioNotice(`Updated wardrobe (${remaining.length} ${remaining.length === 1 ? 'layer' : 'layers'})`);
+    },
+    [commitEquippedLayers, flashStudioNotice]
+  );
+
+  const wearGarmentArchetype = useCallback(
+    (archetypeId: Exclude<GarmentArchetypeId, 'auto'>) => {
+      if (stackModeActiveRef.current) {
+        addGarmentLayer(archetypeId);
+        return;
+      }
+      const cur = equippedGarmentsRef.current;
+      if (UNDERWEAR_ARCHETYPES.has(archetypeId)) {
+        // Replace or set underwear while preserving outer layers if any exist, or solo if already only underwear
+        const outerLayers = cur.filter(g => !UNDERWEAR_ARCHETYPES.has(g.archetypeId));
+        const uwLayer: EquippedGarmentLayer = {
+          instanceId: 'g-uw',
+          archetypeId,
+          label: getArchetypeShortLabel(archetypeId),
+          layerIndex: 0,
+          colorHex: '#2C2A32'
+        };
+        const nextLayers = outerLayers.length > 0 ? [uwLayer, ...outerLayers] : [uwLayer];
+        commitEquippedLayers(nextLayers, `Wear ${uwLayer.label}`);
+        return;
+      }
+      // Preserve Layer 0 underwear if currently worn so avatar stays tastefully layered
+      const existingUw = cur.find(g => UNDERWEAR_ARCHETYPES.has(g.archetypeId));
+      const mainLayer: EquippedGarmentLayer = {
+        instanceId: 'g-main',
+        archetypeId,
+        label: getArchetypeShortLabel(archetypeId),
+        layerIndex: existingUw ? 1 : 0
+      };
+      const nextLayers = existingUw ? [existingUw, mainLayer] : [mainLayer];
+      commitEquippedLayers(nextLayers, `Wear ${mainLayer.label}`);
+    },
+    [addGarmentLayer, commitEquippedLayers]
   );
 
   const beginPatternHistoryBatch = useCallback((label = 'Transform') => {
@@ -2643,7 +2869,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
               settled.positions,
               collisionClearanceMRef.current,
               activeIndicesRef.current,
-              activeOutwardDirsRef.current
+              activeOutwardDirsRef.current,
+              false,
+              activeLockedSeamPairsRef.current
             );
             lastCorrectedPositionsRef.current =
               nProj > 0 ? new Float32Array(settled.positions) : null;
@@ -2736,7 +2964,30 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       const solver = solverRef.current;
       if (!solver) return;
       const profile = renderer.getAvatarBodyProfile();
-      const draftedFrame = await solver.setAvatarBodyProfile(profile);
+      // Auto-adapt 2D fashion pattern measurements to the active avatar's true scanned height, chest, waist, hip & shoulders!
+      let fittedDoc: Pattern2DDocument | null = null;
+      if (profile) {
+        const fittedMeas = deriveAvatarFittedMeasurements(
+          measurements,
+          profile,
+          avatarMorph
+        );
+        latestFittedMeasurementsRef.current = fittedMeas;
+        if (!pattern2DCustomEditedRef.current || equippedGarmentsRef.current.length >= 1) {
+          fittedDoc = buildDocumentForLayers(
+            equippedGarmentsRef.current,
+            fittedMeas,
+            construction
+          );
+          pattern2DDocumentRef.current = fittedDoc;
+          setPattern2DDocumentState(fittedDoc, { push: false, label: 'Avatar Auto-Fit' });
+        }
+      }
+      let draftedFrame = await solver.setAvatarBodyProfile(profile);
+      if (fittedDoc) {
+        const redrafted = await solver.setPattern2DDocument(fittedDoc, arrangedExplodedRef.current);
+        if (redrafted) draftedFrame = redrafted;
+      }
       if (!draftedFrame) return;
       if (draftedFrame.indices) {
         activeIndicesRef.current = draftedFrame.indices;
@@ -2768,11 +3019,18 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       if (finalFrame.outwardDirs) {
         activeOutwardDirsRef.current = finalFrame.outwardDirs;
       }
+      if (finalFrame.lockedSeamPairs) {
+        activeLockedSeamPairsRef.current = finalFrame.lockedSeamPairs;
+      } else if (draftedFrame.lockedSeamPairs) {
+        activeLockedSeamPairsRef.current = draftedFrame.lockedSeamPairs;
+      }
       const nProj = renderer.projectClothOutsideAvatarSurface(
         finalFrame.positions,
         collisionClearanceMRef.current,
         activeIndicesRef.current,
-        activeOutwardDirsRef.current
+        activeOutwardDirsRef.current,
+        false,
+        activeLockedSeamPairsRef.current
       );
       lastCorrectedPositionsRef.current = nProj > 0 ? new Float32Array(finalFrame.positions) : null;
       latestPositionsRef.current = finalFrame.positions;
@@ -2781,7 +3039,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       if (finalFrame.panels) setPanels(finalFrame.panels);
       renderer.updateGarmentMesh(finalFrame, selectedFabric, appearanceRef.current);
     },
-    [selectedFabric]
+    [avatarMorph, buildDocumentForLayers, construction, measurements, selectedFabric, setPattern2DDocumentState]
   );
 
   scheduleNextStepRef.current = scheduleNextStep;
@@ -3180,7 +3438,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
             frame.positions,
             collisionClearanceMRef.current,
             frame.indices ?? activeIndicesRef.current,
-            frame.outwardDirs ?? activeOutwardDirsRef.current
+            frame.outwardDirs ?? activeOutwardDirsRef.current,
+            false,
+            frame.lockedSeamPairs ?? activeLockedSeamPairsRef.current
           );
         }
         latestPositionsRef.current = frame.positions;
@@ -3993,6 +4253,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       updatePhysicsOverride,
       resetPhysicsOverride,
       updateConstruction,
+      equippedGarments,
+      stackModeActive,
+      setStackModeActive,
+      equipOutfitPreset,
+      addGarmentLayer,
+      removeGarmentLayer,
+      wearGarmentArchetype,
       updateModularDesign,
       resetModularDesign,
       resetConstruction,
@@ -4266,6 +4533,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       updatePhysicsOverride,
       resetPhysicsOverride,
       updateConstruction,
+      equippedGarments,
+      stackModeActive,
+      setStackModeActive,
+      equipOutfitPreset,
+      addGarmentLayer,
+      removeGarmentLayer,
+      wearGarmentArchetype,
       updateModularDesign,
       resetModularDesign,
       resetConstruction,

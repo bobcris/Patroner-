@@ -3266,7 +3266,8 @@ export class ClothSimKernel {
         const solveStitched2DSeams = !this.isSplitPanelTopology && this.sewingPairs.length > 0;
         if (solveExplodedSewing || solveStitched2DSeams) {
           const openRatio = solveExplodedSewing ? Math.max(0, 1 - this.sewingProgress) : 0;
-          const baseSewComp = (solveExplodedSewing ? 0.000014 : 0.00000075) * invSubDtSq;
+          // Ultra-stiff lockstitch compliance for stitched 2D seams so heavy fabrics & tight bands never tear apart!
+          const baseSewComp = (solveExplodedSewing ? 0.000014 : 0.00000004) * invSubDtSq;
           for (let k = 0; k < this.sewingPairs.length; k++) {
             const pair = this.sewingPairs[k];
             const rawStr = pair.strength ?? 90;
@@ -3282,9 +3283,10 @@ export class ClothSimKernel {
               0.04,
               Math.min(2.2, (rawStr / 100) * globalSeamStr * (pair.stiffnessMult ?? 1.0))
             );
-            // High strength (>= 0.85) locks seams flush; low strength (< 0.55) behaves like loose basting with real elastic seam gape!
+            // Normal/high strength (>= 0.72) locks seams flush like real lockstitch thread;
+            // low strength (< 0.55) behaves like loose basting with real elastic seam gape!
             const sewCompliance =
-              effStr >= 0.85
+              effStr >= 0.72
                 ? baseSewComp / effStr
                 : (0.0018 / (effStr * effStr * effStr)) * invSubDtSq;
             const a3 = pair.a * 3;
@@ -3296,7 +3298,7 @@ export class ClothSimKernel {
             const gapeAllowance = !solveExplodedSewing && effStr < 0.55 ? (0.55 - effStr) * 0.036 : 0;
             const targetGap = solveExplodedSewing
               ? pair.initialGap * openRatio + 0.0004
-              : 0.00025 + gapeAllowance;
+              : 0.00015 + gapeAllowance;
             if (dist <= targetGap || dist < 1e-6) continue;
 
             const lambda = (dist - targetGap) / (wSum + sewCompliance);
@@ -3360,15 +3362,14 @@ export class ClothSimKernel {
               pos[b3 + 2] -= cz * wb;
             }
           }
-          // Couple stay-taped / high-strength sewing closures directly with the hoop pass (honoring globalSeamStr & zippers!)
+          // Couple all structural sewing closures directly with the hoop pass (honoring globalSeamStr & zippers!)
           for (let k = 0; k < this.sewingPairs.length; k++) {
             const pair = this.sewingPairs[k];
             const rawStr = pair.strength ?? 90;
             const effStr = (rawStr / 100) * globalSeamStr * (pair.stiffnessMult ?? 1.0);
             const zipOpen = pair.zipperOpenRatio ?? 0;
             if (zipOpen > 0.02 && (pair.tAlongSeam ?? 1) <= zipOpen) continue;
-            if (effStr < 0.85) continue;
-            if (!pair.stayTape && rawStr < 92) continue;
+            if (effStr < 0.72) continue;
             const wa = invM[pair.a];
             const wb = invM[pair.b];
             const wSum = wa + wb;
@@ -3379,8 +3380,8 @@ export class ClothSimKernel {
             const dy = pos[b3 + 1] - pos[a3 + 1];
             const dz = pos[b3 + 2] - pos[a3 + 2];
             const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            if (dist <= 0.00035 || dist < 1e-6) continue;
-            const lambda = ((dist - 0.0002) / wSum) * Math.min(0.95, 0.72 + (effStr - 0.85) * 0.28);
+            if (dist <= 0.00025 || dist < 1e-6) continue;
+            const lambda = ((dist - 0.00015) / wSum) * Math.min(0.98, 0.86 + (effStr - 0.72) * 0.25);
             const invDist = 1 / dist;
             const cx = dx * invDist * lambda;
             const cy = dy * invDist * lambda;
@@ -4050,6 +4051,18 @@ export class ClothSimKernel {
             continue;
           }
           if (this.isPattern2DTopology) {
+            if (kindCode === 0) {
+              // When exact 1:1 avatar body triangle mesh (bodyBvh) contact is available for this vertex,
+              // bypass the coarse inner spine/torso capsule so cloth drapes 1:1 against the concave lumbar back,
+              // waist, and chest with ZERO invisible back-collider interference!
+              if (hasBvhContacts && surfContacts) {
+                const so = i * contactStride;
+                const snx = surfContacts[so + 3];
+                const sny = surfContacts[so + 4];
+                const snz = surfContacts[so + 5];
+                if (snx * snx + sny * sny + snz * snz >= 0.25) continue;
+              }
+            }
             if (kindCode === 2) {
               if (!is2DSleeveVert) continue;
               // When exact 1:1 avatar arm triangle mesh (armBvh) contact is available for this sleeve vertex,
@@ -4096,7 +4109,9 @@ export class ClothSimKernel {
           const distSq = dx * dx + dy * dy + dz * dz;
           const taperedRadius = this.capRadA[c] + this.capRadDelta[c] * t;
           const armMuscleBoost = this.isPattern2DTopology && kindCode === 2 ? 0.0085 : 0;
-          const minR = taperedRadius + skelClearance + armMuscleBoost + vLayerOff;
+          // Never inflate inner spine/torso safety-core capsules by multi-layer vLayerOff (exact BVH handles layer spacing!)
+          const capLayerOff = kindCode === 0 ? 0 : vLayerOff;
+          const minR = taperedRadius + skelClearance + armMuscleBoost + capLayerOff;
           // ZERO Velcro suction band on 2D pattern physics (only collide on true geometric penetration!)
           const contactStickBand = this.isPattern2DTopology ? 0 : 0.0022;
           const barrierR = minR + contactStickBand;
@@ -4712,122 +4727,155 @@ export class ClothSimKernel {
         }
       }
 
-      // Final tight seam lock pass for high-strength structural seams (e.g. shoulder seams >= 85%)
-      // Runs on the final substep for BOTH rigged BVH avatars and parametric dress forms so
-      // front & back shoulder edges sit completely flush over the clavicle with zero visual gap!
-      if (!this.isSplitPanelTopology && this.sewingPairs.length > 0 && s === substeps - 1) {
-        for (let k = 0; k < this.sewingPairs.length; k++) {
-          const pair = this.sewingPairs[k];
-          const zipOpen = pair.zipperOpenRatio ?? 0;
-          if (zipOpen > 0.02 && (pair.tAlongSeam ?? 1) <= zipOpen) continue;
-          const rawStr = pair.strength ?? 90;
-          const effStr = (rawStr / 100) * globalSeamStr * (pair.stiffnessMult ?? 1.0);
-          if (effStr < 0.85) continue;
-          const wa = invM[pair.a];
-          const wb = invM[pair.b];
-          const wSum = wa + wb;
-          if (wSum <= 0) continue;
-          const a3 = pair.a * 3;
-          const b3 = pair.b * 3;
-          const dx = pos[b3] - pos[a3];
-          const dy = pos[b3 + 1] - pos[a3 + 1];
-          const dz = pos[b3 + 2] - pos[a3 + 2];
-          const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-          if (dist <= 0.0005 || dist < 1e-6) continue;
-          const lockGain = Math.min(0.98, 0.90 + (effStr - 0.85) * 0.25);
-          const lambda = ((dist - 0.0002) / wSum) * lockGain;
-          const invDist = 1 / dist;
-          const cx = dx * invDist * lambda;
-          const cy = dy * invDist * lambda;
-          const cz = dz * invDist * lambda;
-          if (wa > 0) {
-            pos[a3] += cx * wa;
-            pos[a3 + 1] += cy * wa;
-            pos[a3 + 2] += cz * wa;
-          }
-          if (wb > 0) {
-            pos[b3] -= cx * wb;
-            pos[b3 + 1] -= cy * wb;
-            pos[b3 + 2] -= cz * wb;
-          }
-          // Project both joined seam vertices outside the exact body surface, then share the
-          // outer-crest midpoint so opposite sides of the clavicle/shoulder/armhole/waist never split or gape!
-          const projectParametricSeamVert = (vIdx: number, v3: number) => {
-            const py = pos[v3 + 1];
-            if (py > 1.485 || py < 0.04) return;
-            const archS = this.resolveArchetype(this.config!);
-            if ((archS === 'tailored-pants' || archS === 'joggers') && py < 0.805) return;
-            const { rx, rz } = evaluateAvatarRadiusAtY(py, measurements);
-            const poseOff = evaluatePoseCenterOffsetAtY(py, poseId, this.walkPhaseRad);
-            const lOff = vIdx < this.vertexLayerOffset.length ? this.vertexLayerOffset[vIdx] : 0;
-            const tRx = rx + minClearanceM + lOff;
-            const tRz = rz * poseOff.zScale + minClearanceM + lOff;
-            const lx = pos[v3] - poseOff.cx;
-            const lz = pos[v3 + 2] - poseOff.cz;
-            const nSq = (lx * lx) / (tRx * tRx) + (lz * lz) / (tRz * tRz);
-            if (nSq < 1.0 && nSq > 1e-8) {
-              const sc = 1.0 / Math.sqrt(nSq);
-              pos[v3] = poseOff.cx + lx * sc;
-              pos[v3 + 2] = poseOff.cz + lz * sc;
+      // Every-substep Post-Collision Tight Seam Lock + Velocity Synchronization Pass:
+      // Runs on EVERY substep (and 2 passes on final substep) for all structural seams (effStr >= 0.72)
+      // so avatar collision, armhole torso-vs-arm transitions, gravity, and pulling NEVER split seams apart!
+      if (!this.isSplitPanelTopology && this.sewingPairs.length > 0) {
+        const isFinalSubstep = s === substeps - 1;
+        const seamLockPasses = isFinalSubstep ? 2 : 1;
+        const archS = this.resolveArchetype(this.config!);
+        for (let slp = 0; slp < seamLockPasses; slp++) {
+          for (let k = 0; k < this.sewingPairs.length; k++) {
+            const pair = this.sewingPairs[k];
+            const zipOpen = pair.zipperOpenRatio ?? 0;
+            if (zipOpen > 0.02 && (pair.tAlongSeam ?? 1) <= zipOpen) continue;
+            const rawStr = pair.strength ?? 90;
+            const effStr = (rawStr / 100) * globalSeamStr * (pair.stiffnessMult ?? 1.0);
+            if (effStr < 0.72) continue;
+            const wa = invM[pair.a];
+            const wb = invM[pair.b];
+            const wSum = wa + wb;
+            if (wSum <= 0) continue;
+            const a3 = pair.a * 3;
+            const b3 = pair.b * 3;
+            const dx = pos[b3] - pos[a3];
+            const dy = pos[b3 + 1] - pos[a3 + 1];
+            const dz = pos[b3 + 2] - pos[a3 + 2];
+            const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist > 0.00025 && dist >= 1e-6) {
+              const lockGain = isFinalSubstep
+                ? Math.min(0.995, 0.94 + (effStr - 0.72) * 0.22)
+                : Math.min(0.96, 0.84 + (effStr - 0.72) * 0.30);
+              const lambda = ((dist - 0.0001) / wSum) * lockGain;
+              const invDist = 1 / dist;
+              const cx = dx * invDist * lambda;
+              const cy = dy * invDist * lambda;
+              const cz = dz * invDist * lambda;
+              if (wa > 0) {
+                pos[a3] += cx * wa;
+                pos[a3 + 1] += cy * wa;
+                pos[a3 + 2] += cz * wa;
+              }
+              if (wb > 0) {
+                pos[b3] -= cx * wb;
+                pos[b3 + 1] -= cy * wb;
+                pos[b3 + 2] -= cz * wb;
+              }
             }
-          };
 
-          // Detect bodice <-> sleeve armhole seams so torso BVH & arm BVH never pull the front armhole apart!
-          const aOutLen = hasRestOutDirs ? Math.hypot(this.restOutDirs[pair.a * 2], this.restOutDirs[pair.a * 2 + 1]) : 1;
-          const bOutLen = hasRestOutDirs ? Math.hypot(this.restOutDirs[pair.b * 2], this.restOutDirs[pair.b * 2 + 1]) : 1;
-          const isArmholeJoin =
-            this.isPattern2DTopology &&
-            hasRestOutDirs &&
-            ((aOutLen >= 0.74 && bOutLen < 0.04) || (bOutLen >= 0.74 && aOutLen < 0.04));
-
-          if (hasBvhContacts) {
-            resolveBvhContactForVertex(pair.a, a3, 0, false);
-            resolveBvhContactForVertex(pair.b, b3, 0, false);
-          } else if (prof) {
-            const isSleevePair = this.isPattern2DTopology && hasRestOutDirs && aOutLen < 0.04 && bOutLen < 0.04;
-            if (!isSleevePair) {
-              resolveTorsoBackstopForVertex(pair.a, a3);
-              resolveTorsoBackstopForVertex(pair.b, b3);
+            if (!isFinalSubstep) {
+              // Dampen relative velocity divergence across welded seam vertices so opposite panels never jitter apart
+              if (wa > 0 && wb > 0) {
+                const vax = pos[a3] - prev[a3], vay = pos[a3 + 1] - prev[a3 + 1], vaz = pos[a3 + 2] - prev[a3 + 2];
+                const vbx = pos[b3] - prev[b3], vby = pos[b3 + 1] - prev[b3 + 1], vbz = pos[b3 + 2] - prev[b3 + 2];
+                const avgVx = (vax + vbx) * 0.5;
+                const avgVy = (vay + vby) * 0.5;
+                const avgVz = (vaz + vbz) * 0.5;
+                prev[a3] = pos[a3] - (vax * 0.35 + avgVx * 0.65);
+                prev[a3 + 1] = pos[a3 + 1] - (vay * 0.35 + avgVy * 0.65);
+                prev[a3 + 2] = pos[a3 + 2] - (vaz * 0.35 + avgVz * 0.65);
+                prev[b3] = pos[b3] - (vbx * 0.35 + avgVx * 0.65);
+                prev[b3 + 1] = pos[b3 + 1] - (vby * 0.35 + avgVy * 0.65);
+                prev[b3 + 2] = pos[b3 + 2] - (vbz * 0.35 + avgVz * 0.65);
+              }
+              continue;
             }
-          } else if (this.isPattern2DTopology) {
-            projectParametricSeamVert(pair.a, a3);
-            projectParametricSeamVert(pair.b, b3);
-          } else {
-            resolveCoreEnvelopeForVertex(a3, 0);
-            resolveCoreEnvelopeForVertex(b3, 0);
-          }
-          if (wa > 0 && wb > 0) {
-            // For armhole bodice<->sleeve joins, bias slightly outward so the seam clears the deltoid/axilla cleanly!
-            const armLift = isArmholeJoin ? 0.0028 : 0;
-            const mx = (pos[a3] + pos[b3]) * 0.5;
-            const my = (pos[a3 + 1] + pos[b3 + 1]) * 0.5;
-            const mz = (pos[a3 + 2] + pos[b3 + 2]) * 0.5;
-            const joinGain = isArmholeJoin ? 0.99 : lockGain;
-            pos[a3] += (mx - pos[a3]) * joinGain;
-            pos[a3 + 1] += (my - pos[a3 + 1]) * joinGain;
-            pos[a3 + 2] += (mz - pos[a3 + 2]) * joinGain;
-            pos[b3] += (mx - pos[b3]) * joinGain;
-            pos[b3 + 1] += (my - pos[b3 + 1]) * joinGain;
-            pos[b3 + 2] += (mz - pos[b3 + 2]) * joinGain;
-            if (armLift > 0) {
-              const rx = mx - chestX;
-              const rz = mz - chestZ;
-              const rLen = Math.max(1e-4, Math.hypot(rx, rz));
-              pos[a3] += (rx / rLen) * armLift;
-              pos[a3 + 2] += (rz / rLen) * armLift;
-              pos[b3] = pos[a3];
-              pos[b3 + 1] = pos[a3 + 1];
-              pos[b3 + 2] = pos[a3 + 2];
-            } else if (hasBvhContacts) {
+
+            // Final substep: project both joined seam vertices outside the exact body surface, then share the
+            // outer-crest welded point so shoulder/armhole/back/waist/inseam edges sit 100% flush with zero visual gap!
+            const projectParametricSeamVert = (vIdx: number, v3: number) => {
+              const py = pos[v3 + 1];
+              if (py > 1.485 || py < 0.04) return;
+              if ((archS === 'tailored-pants' || archS === 'joggers') && py < 0.805) return;
+              const { rx, rz } = evaluateAvatarRadiusAtY(py, measurements);
+              const poseOff = evaluatePoseCenterOffsetAtY(py, poseId, this.walkPhaseRad);
+              const lOff = vIdx < this.vertexLayerOffset.length ? this.vertexLayerOffset[vIdx] : 0;
+              const tRx = rx + minClearanceM + lOff;
+              const tRz = rz * poseOff.zScale + minClearanceM + lOff;
+              const lx = pos[v3] - poseOff.cx;
+              const lz = pos[v3 + 2] - poseOff.cz;
+              const nSq = (lx * lx) / (tRx * tRx) + (lz * lz) / (tRz * tRz);
+              if (nSq < 1.0 && nSq > 1e-8) {
+                const sc = 1.0 / Math.sqrt(nSq);
+                pos[v3] = poseOff.cx + lx * sc;
+                pos[v3 + 2] = poseOff.cz + lz * sc;
+              }
+            };
+
+            const aOutLen = hasRestOutDirs ? Math.hypot(this.restOutDirs[pair.a * 2], this.restOutDirs[pair.a * 2 + 1]) : 1;
+            const bOutLen = hasRestOutDirs ? Math.hypot(this.restOutDirs[pair.b * 2], this.restOutDirs[pair.b * 2 + 1]) : 1;
+            const isArmholeJoin =
+              this.isPattern2DTopology &&
+              hasRestOutDirs &&
+              ((aOutLen >= 0.74 && bOutLen < 0.04) || (bOutLen >= 0.74 && aOutLen < 0.04));
+
+            if (hasBvhContacts) {
               resolveBvhContactForVertex(pair.a, a3, 0, false);
-              pos[b3] = pos[a3];
-              pos[b3 + 1] = pos[a3 + 1];
-              pos[b3 + 2] = pos[a3 + 2];
-            } else if (!prof && this.isPattern2DTopology) {
+              resolveBvhContactForVertex(pair.b, b3, 0, false);
+            } else if (prof) {
+              const isSleevePair = this.isPattern2DTopology && hasRestOutDirs && aOutLen < 0.04 && bOutLen < 0.04;
+              if (!isSleevePair) {
+                resolveTorsoBackstopForVertex(pair.a, a3);
+                resolveTorsoBackstopForVertex(pair.b, b3);
+              }
+            } else if (this.isPattern2DTopology) {
               projectParametricSeamVert(pair.a, a3);
-              pos[b3] = pos[a3];
-              pos[b3 + 1] = pos[a3 + 1];
-              pos[b3 + 2] = pos[a3 + 2];
+              projectParametricSeamVert(pair.b, b3);
+            } else {
+              resolveCoreEnvelopeForVertex(a3, 0);
+              resolveCoreEnvelopeForVertex(b3, 0);
+            }
+            if (wa > 0 && wb > 0) {
+              const armLift = isArmholeJoin ? 0.0028 : 0;
+              const mx = (pos[a3] + pos[b3]) * 0.5;
+              const my = (pos[a3 + 1] + pos[b3 + 1]) * 0.5;
+              const mz = (pos[a3 + 2] + pos[b3 + 2]) * 0.5;
+              pos[a3] = mx;
+              pos[a3 + 1] = my;
+              pos[a3 + 2] = mz;
+              pos[b3] = mx;
+              pos[b3 + 1] = my;
+              pos[b3 + 2] = mz;
+              if (armLift > 0) {
+                const rx = mx - chestX;
+                const rz = mz - chestZ;
+                const rLen = Math.max(1e-4, Math.hypot(rx, rz));
+                pos[a3] += (rx / rLen) * armLift;
+                pos[a3 + 2] += (rz / rLen) * armLift;
+                pos[b3] = pos[a3];
+                pos[b3 + 1] = pos[a3 + 1];
+                pos[b3 + 2] = pos[a3 + 2];
+              } else if (hasBvhContacts) {
+                resolveBvhContactForVertex(pair.a, a3, 0, false);
+                pos[b3] = pos[a3];
+                pos[b3 + 1] = pos[a3 + 1];
+                pos[b3 + 2] = pos[a3 + 2];
+              } else if (!prof && this.isPattern2DTopology) {
+                projectParametricSeamVert(pair.a, a3);
+                pos[b3] = pos[a3];
+                pos[b3 + 1] = pos[a3 + 1];
+                pos[b3 + 2] = pos[a3 + 2];
+              }
+              // Sync welded velocity smoothly so next frame starts with zero inter-seam impulse
+              const avgPx = (prev[a3] + prev[b3]) * 0.5;
+              const avgPy = (prev[a3 + 1] + prev[b3 + 1]) * 0.5;
+              const avgPz = (prev[a3 + 2] + prev[b3 + 2]) * 0.5;
+              prev[a3] = avgPx;
+              prev[a3 + 1] = avgPy;
+              prev[a3 + 2] = avgPz;
+              prev[b3] = avgPx;
+              prev[b3 + 1] = avgPy;
+              prev[b3 + 2] = avgPz;
             }
           }
         }
@@ -6488,6 +6536,25 @@ export class ClothSimKernel {
       }
     }
 
+    let lockedSeamPairsOut: Uint32Array | undefined;
+    if (includeTopology && !this.isSplitPanelTopology && this.sewingPairs.length > 0) {
+      const globalStr = Math.max(0.05, Math.min(2.0, this.physicsOverride.globalSeamStrength ?? 1.0));
+      const lockedList: number[] = [];
+      for (let k = 0; k < this.sewingPairs.length; k++) {
+        const pair = this.sewingPairs[k];
+        const zipOpen = pair.zipperOpenRatio ?? 0;
+        if (zipOpen > 0.02 && (pair.tAlongSeam ?? 1) <= zipOpen) continue;
+        const rawStr = pair.strength ?? 90;
+        const effStr = (rawStr / 100) * globalStr * (pair.stiffnessMult ?? 1.0);
+        if (effStr >= 0.72) {
+          lockedList.push(pair.a, pair.b);
+        }
+      }
+      if (lockedList.length >= 2) {
+        lockedSeamPairsOut = new Uint32Array(lockedList);
+      }
+    }
+
     return {
       revisionId: this.revisionId,
       positions: new Float32Array(this.positions),
@@ -6496,6 +6563,7 @@ export class ClothSimKernel {
       uvs: includeTopology ? new Float32Array(this.uvs) : undefined,
       seamEdges: includeTopology ? new Uint32Array(this.seamEdges) : undefined,
       sewingThreadEdges: includeTopology ? new Uint32Array(this.sewingThreadEdges) : undefined,
+      lockedSeamPairs: lockedSeamPairsOut,
       stressMap: emitFitMaps ? new Float32Array(this.stressMap) : new Float32Array(0),
       strainMap: emitFitMaps ? new Float32Array(this.strainMap) : new Float32Array(0),
       pressureMap: emitFitMaps ? new Float32Array(this.pressureMap) : new Float32Array(0),

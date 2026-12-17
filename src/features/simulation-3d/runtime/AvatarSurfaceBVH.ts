@@ -192,6 +192,8 @@ export class AvatarSurfaceBVH {
   private readonly armBvh: MeshBVH | null;
   private readonly prevSkinPositions: Float32Array;
   private readonly hasSkinWeightMask: boolean;
+  /** Outward curvature margin compensating for 4x PN-subdivided visual skin over 1x base-poly collision proxy */
+  private readonly proxySurfaceMarginM: number;
   private readonly skinnedBatches: readonly CompactSkinnedBodyBatch[];
   private readonly canUseFastDirectSkinning: boolean;
   private nearVertMask: Uint8Array = new Uint8Array(0);
@@ -210,22 +212,31 @@ export class AvatarSurfaceBVH {
   private maxCoreTorsoRadius = 0.165;
   private bustArmpitHalfX = 0.136;
 
-  constructor(avatarRoot: THREE.Object3D) {
+  constructor(avatarRoot: THREE.Object3D, explicitSourceMeshes?: readonly THREE.Mesh[]) {
     avatarRoot.updateMatrixWorld(true);
 
     // 1. Collect core body meshes only (exclude hair, eyes, eyebrows, eyelashes, teeth, tongue)
-    const allMeshes: THREE.Mesh[] = [];
-    const bodyMeshes: THREE.Mesh[] = [];
-    avatarRoot.traverseVisible(obj => {
-      if ((obj as THREE.Mesh).isMesh) {
-        const mesh = obj as THREE.Mesh;
-        allMeshes.push(mesh);
-        if (!isNonBodyAccessoryMeshName(mesh.name)) {
-          bodyMeshes.push(mesh);
+    //    When `explicitSourceMeshes` is supplied (base-poly collision proxies sharing the exact live
+    //    skeleton & morphTargetInfluences of the 4x-subdivided visual avatar), use them directly for 4x BVH speed!
+    let sourceMeshes: THREE.Mesh[];
+    if (explicitSourceMeshes && explicitSourceMeshes.length > 0) {
+      sourceMeshes = [...explicitSourceMeshes];
+      this.proxySurfaceMarginM = 0.0052;
+    } else {
+      this.proxySurfaceMarginM = 0;
+      const allMeshes: THREE.Mesh[] = [];
+      const bodyMeshes: THREE.Mesh[] = [];
+      avatarRoot.traverseVisible(obj => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const mesh = obj as THREE.Mesh;
+          allMeshes.push(mesh);
+          if (!isNonBodyAccessoryMeshName(mesh.name)) {
+            bodyMeshes.push(mesh);
+          }
         }
-      }
-    });
-    const sourceMeshes = bodyMeshes.length > 0 ? bodyMeshes : allMeshes;
+      });
+      sourceMeshes = bodyMeshes.length > 0 ? bodyMeshes : allMeshes;
+    }
 
     this.generator = new StaticGeometryGenerator(sourceMeshes.length > 0 ? sourceMeshes : avatarRoot);
     this.generator.attributes = ['position'];
@@ -296,14 +307,14 @@ export class AvatarSurfaceBVH {
             if (headBoneFlags[b3]) headW += w3;
             if (armBoneFlags[b3]) armW += w3;
           }
-          if (excludedW > 0.52) {
+          if (excludedW > 0.62) {
             excludedVerts[vertexCursor + v] = 1;
             excludedVertCount++;
           }
           if (headW > 0.52) {
             headVerts[vertexCursor + v] = 1;
           }
-          if (armW > 0.18) {
+          if (armW > 0.16) {
             armVerts[vertexCursor + v] = 1;
           }
         }
@@ -1214,8 +1225,9 @@ export class AvatarSurfaceBVH {
       let sumMeasured = 0;
       let hitCount = 0;
 
-      for (let k = 0; k < 8; k++) {
-        const ang = (k / 8) * Math.PI * 2;
+      // Cast 16 radial rays around the bone cross-section so concave lumbar/thoracic back skin is sampled accurately
+      for (let k = 0; k < 16; k++) {
+        const ang = (k / 16) * Math.PI * 2;
         const c = Math.cos(ang);
         const s = Math.sin(ang);
         const dx = _orthoU.x * c + _orthoV.x * s;
@@ -1232,7 +1244,7 @@ export class AvatarSurfaceBVH {
         const hit = this.bvh.raycastFirst(_ray, THREE.DoubleSide);
         if (hit && hit.distance > 0.005 && hit.distance < startDist) {
           const r = startDist - hit.distance;
-          if (r >= 0.018 && r <= maxR * 1.8) {
+          if (r >= 0.010 && r <= maxR * 2.2) {
             if (r < minMeasured) minMeasured = r;
             sumMeasured += r;
             hitCount++;
@@ -1240,12 +1252,37 @@ export class AvatarSurfaceBVH {
         }
       }
 
-      if (hitCount < 3) return fallbackR;
-      // CRITICAL: Torso & limbs have elliptical cross-sections (e.g. slim front-to-back waist!).
-      // Taking `minMeasured * 0.84` inscribes every anti-tunneling capsule STRICTLY INSIDE the real
-      // BVH skin mesh so a circular capsule NEVER bulges outside the stomach, lower back, hips, or knees!
-      const rawR = mode === 'inscribed' ? minMeasured * 0.84 : (sumMeasured / hitCount) * 0.94;
+      if (hitCount < 4) return fallbackR;
+      // CRITICAL: The human spine sits only ~2.5-3.8cm in front of the concave lumbar/mid-back skin!
+      // Taking `minMeasured * 0.74` (and NEVER clamping upward past `minMeasured * 0.78`) guarantees every
+      // anti-tunneling inner capsule stays STRICTLY INSIDE the real BVH skin mesh with ZERO invisible back bulge!
+      if (mode === 'inscribed') {
+        const safeCap = Math.min(maxR, minMeasured * 0.74);
+        return Math.max(Math.min(minR, safeCap), safeCap);
+      }
+      const rawR = (sumMeasured / hitCount) * 0.92;
       return Math.max(minR, Math.min(maxR, rawR));
+    };
+
+    // Measure anterior-posterior torso centroid shift at a spine bone so core spine capsules sit
+    // inside the true center of the abdomen/ribcage instead of hugging the posterior lumbar back skin!
+    const measureAnteriorTorsoCenterShift = (x: number, y: number, z: number): number => {
+      const startD = 0.28;
+      // Ray from back (-Z) inward (+Z)
+      _ray.origin.set(x, y, z - startD);
+      _ray.direction.set(0, 0, 1);
+      const backHit = this.bvh.raycastFirst(_ray, THREE.DoubleSide);
+      // Ray from front (+Z) inward (-Z)
+      _ray.origin.set(x, y, z + startD);
+      _ray.direction.set(0, 0, -1);
+      const frontHit = this.bvh.raycastFirst(_ray, THREE.DoubleSide);
+      if (!backHit || !frontHit) return 0;
+      const backZ = backHit.point.z;
+      const frontZ = frontHit.point.z;
+      if (frontZ - backZ < 0.06 || frontZ - backZ > 0.42) return 0;
+      const midZ = (backZ + frontZ) * 0.5;
+      // Shift forward toward torso centerline (positive Z in rest space), clamped conservatively
+      return Math.max(-0.015, Math.min(0.055, (midZ - z) * 0.78));
     };
 
     const specs: CalibratedCapsuleSpec[] = [];
@@ -1261,35 +1298,36 @@ export class AvatarSurfaceBVH {
       maxB: number;
       fbB: number;
       mode?: 'inscribed' | 'mean';
+      centerTorsoZ?: boolean;
       backOffsetM?: number;
       yOffsetM?: number;
       anchorBone?: string;
     }> = [
-      // Core spine (strictly inscribed inside slim waist/ribcage skin — BVH triangles handle exact 1:1 skin!)
-      { boneA: 'Hips', boneB: 'Spine1', kind: 'torso', side: 'center', minA: 0.044, maxA: 0.072, fbA: 0.056, minB: 0.042, maxB: 0.068, fbB: 0.054 },
-      { boneA: 'Spine1', boneB: 'Spine2', kind: 'torso', side: 'center', minA: 0.046, maxA: 0.074, fbA: 0.058, minB: 0.048, maxB: 0.078, fbB: 0.062 },
-      { boneA: 'Spine2', boneB: 'Neck', kind: 'torso', side: 'center', minA: 0.044, maxA: 0.070, fbA: 0.056, minB: 0.032, maxB: 0.048, fbB: 0.040 },
+      // Core spine (centered inside the true anterior-posterior torso cavity & strictly inscribed <= 74% of skin distance — ZERO invisible back bulge!)
+      { boneA: 'Hips', boneB: 'Spine1', kind: 'torso', side: 'center', minA: 0.016, maxA: 0.054, fbA: 0.032, minB: 0.016, maxB: 0.050, fbB: 0.028, centerTorsoZ: true },
+      { boneA: 'Spine1', boneB: 'Spine2', kind: 'torso', side: 'center', minA: 0.016, maxA: 0.052, fbA: 0.028, minB: 0.016, maxB: 0.056, fbB: 0.030, centerTorsoZ: true },
+      { boneA: 'Spine2', boneB: 'Neck', kind: 'torso', side: 'center', minA: 0.016, maxA: 0.050, fbA: 0.028, minB: 0.016, maxB: 0.036, fbB: 0.024, centerTorsoZ: true },
       // Pelvis core cross-bar (inscribed strictly inside hip/glute skin — zero protruding back bulge!)
-      { boneA: 'LeftUpLeg', boneB: 'RightUpLeg', kind: 'torso', side: 'center', minA: 0.044, maxA: 0.066, fbA: 0.054, minB: 0.044, maxB: 0.066, fbB: 0.054, anchorBone: 'Hips' },
+      { boneA: 'LeftUpLeg', boneB: 'RightUpLeg', kind: 'torso', side: 'center', minA: 0.022, maxA: 0.058, fbA: 0.044, minB: 0.022, maxB: 0.058, fbB: 0.044, anchorBone: 'Hips' },
       // Upper-chest/scapula inner core bar (strictly deep inside torso — BVH triangles handle exact shoulder/chest skin!)
-      { boneA: 'LeftShoulder', boneB: 'RightShoulder', kind: 'torso', side: 'center', minA: 0.022, maxA: 0.032, fbA: 0.026, minB: 0.022, maxB: 0.032, fbB: 0.026, yOffsetM: -0.042, anchorBone: 'Spine2' },
+      { boneA: 'LeftShoulder', boneB: 'RightShoulder', kind: 'torso', side: 'center', minA: 0.016, maxA: 0.028, fbA: 0.022, minB: 0.016, maxB: 0.028, fbB: 0.022, yOffsetM: -0.042, anchorBone: 'Spine2' },
       // Clavicle / Shoulder-Bridge deep bone core (strictly INSIDE real trapezius/shoulder BVH mesh — ZERO floating ridge!)
-      { boneA: 'Neck', boneB: 'LeftArm', kind: 'torso', side: 'center', minA: 0.018, maxA: 0.024, fbA: 0.020, minB: 0.016, maxB: 0.022, fbB: 0.018, yOffsetM: -0.030 },
-      { boneA: 'Neck', boneB: 'RightArm', kind: 'torso', side: 'center', minA: 0.018, maxA: 0.024, fbA: 0.020, minB: 0.016, maxB: 0.022, fbB: 0.018, yOffsetM: -0.030 },
+      { boneA: 'Neck', boneB: 'LeftArm', kind: 'torso', side: 'center', minA: 0.014, maxA: 0.022, fbA: 0.018, minB: 0.014, maxB: 0.020, fbB: 0.016, yOffsetM: -0.030 },
+      { boneA: 'Neck', boneB: 'RightArm', kind: 'torso', side: 'center', minA: 0.014, maxA: 0.022, fbA: 0.018, minB: 0.014, maxB: 0.020, fbB: 0.016, yOffsetM: -0.030 },
       // Tapered upper thighs (inscribed anti-tunneling core strictly inside BVH leg skin)
-      { boneA: 'LeftUpLeg', boneB: 'LeftLeg', kind: 'leg', side: 'left', minA: 0.042, maxA: 0.066, fbA: 0.054, minB: 0.036, maxB: 0.052, fbB: 0.044 },
-      { boneA: 'RightUpLeg', boneB: 'RightLeg', kind: 'leg', side: 'right', minA: 0.042, maxA: 0.066, fbA: 0.054, minB: 0.036, maxB: 0.052, fbB: 0.044 },
+      { boneA: 'LeftUpLeg', boneB: 'LeftLeg', kind: 'leg', side: 'left', minA: 0.036, maxA: 0.064, fbA: 0.050, minB: 0.032, maxB: 0.050, fbB: 0.042 },
+      { boneA: 'RightUpLeg', boneB: 'RightLeg', kind: 'leg', side: 'right', minA: 0.036, maxA: 0.064, fbA: 0.050, minB: 0.032, maxB: 0.050, fbB: 0.042 },
       // Knee joint inner core sphere (strictly inside real knee mesh — zero oversized protruding balls!)
-      { boneA: 'LeftLeg', boneB: 'LeftLeg', kind: 'leg', side: 'left', minA: 0.034, maxA: 0.048, fbA: 0.042, minB: 0.034, maxB: 0.048, fbB: 0.042, anchorBone: 'Hips' },
-      { boneA: 'RightLeg', boneB: 'RightLeg', kind: 'leg', side: 'right', minA: 0.034, maxA: 0.048, fbA: 0.042, minB: 0.034, maxB: 0.048, fbB: 0.042, anchorBone: 'Hips' },
+      { boneA: 'LeftLeg', boneB: 'LeftLeg', kind: 'leg', side: 'left', minA: 0.030, maxA: 0.046, fbA: 0.038, minB: 0.030, maxB: 0.046, fbB: 0.038, anchorBone: 'Hips' },
+      { boneA: 'RightLeg', boneB: 'RightLeg', kind: 'leg', side: 'right', minA: 0.030, maxA: 0.046, fbA: 0.038, minB: 0.030, maxB: 0.046, fbB: 0.038, anchorBone: 'Hips' },
       // Tapered lower legs (knee/calf -> ankle, inscribed strictly inside BVH shin skin)
-      { boneA: 'LeftLeg', boneB: 'LeftFoot', kind: 'leg', side: 'left', minA: 0.034, maxA: 0.050, fbA: 0.042, minB: 0.024, maxB: 0.036, fbB: 0.030 },
-      { boneA: 'RightLeg', boneB: 'RightFoot', kind: 'leg', side: 'right', minA: 0.034, maxA: 0.050, fbA: 0.042, minB: 0.024, maxB: 0.036, fbB: 0.030 },
+      { boneA: 'LeftLeg', boneB: 'LeftFoot', kind: 'leg', side: 'left', minA: 0.030, maxA: 0.048, fbA: 0.040, minB: 0.022, maxB: 0.034, fbB: 0.028 },
+      { boneA: 'RightLeg', boneB: 'RightFoot', kind: 'leg', side: 'right', minA: 0.030, maxA: 0.048, fbA: 0.040, minB: 0.022, maxB: 0.034, fbB: 0.028 },
       // Upper Arms & Forearms (tagged kind: 'arm' & side: 'left'|'right' — ONLY collide with sleeves; overridden by measureMorphedArmSegments)
-      { boneA: 'LeftArm', boneB: 'LeftForeArm', kind: 'arm', side: 'left', minA: 0.032, maxA: 0.046, fbA: 0.038, minB: 0.026, maxB: 0.038, fbB: 0.032, mode: 'mean' },
-      { boneA: 'RightArm', boneB: 'RightForeArm', kind: 'arm', side: 'right', minA: 0.032, maxA: 0.046, fbA: 0.038, minB: 0.026, maxB: 0.038, fbB: 0.032, mode: 'mean' },
-      { boneA: 'LeftForeArm', boneB: 'LeftHand', kind: 'arm', side: 'left', minA: 0.026, maxA: 0.038, fbA: 0.031, minB: 0.020, maxB: 0.029, fbB: 0.024, mode: 'mean' },
-      { boneA: 'RightForeArm', boneB: 'RightHand', kind: 'arm', side: 'right', minA: 0.026, maxA: 0.038, fbA: 0.031, minB: 0.020, maxB: 0.029, fbB: 0.024, mode: 'mean' }
+      { boneA: 'LeftArm', boneB: 'LeftForeArm', kind: 'arm', side: 'left', minA: 0.030, maxA: 0.044, fbA: 0.036, minB: 0.024, maxB: 0.036, fbB: 0.030, mode: 'mean' },
+      { boneA: 'RightArm', boneB: 'RightForeArm', kind: 'arm', side: 'right', minA: 0.030, maxA: 0.044, fbA: 0.036, minB: 0.024, maxB: 0.036, fbB: 0.030, mode: 'mean' },
+      { boneA: 'LeftForeArm', boneB: 'LeftHand', kind: 'arm', side: 'left', minA: 0.024, maxA: 0.036, fbA: 0.029, minB: 0.018, maxB: 0.028, fbB: 0.023, mode: 'mean' },
+      { boneA: 'RightForeArm', boneB: 'RightHand', kind: 'arm', side: 'right', minA: 0.024, maxA: 0.036, fbA: 0.029, minB: 0.018, maxB: 0.028, fbB: 0.023, mode: 'mean' }
     ];
 
     for (const p of basePairs) {
@@ -1326,8 +1364,15 @@ export class AvatarSurfaceBVH {
       }
       const ay = _bonePos.y + (p.yOffsetM ?? 0);
       const by = _bonePosB.y + (p.yOffsetM ?? 0);
-      const az = _bonePos.z + (p.backOffsetM ?? 0);
-      const bz = _bonePosB.z + (p.backOffsetM ?? 0);
+      let computedZOffset = p.backOffsetM ?? 0;
+      if (p.centerTorsoZ) {
+        const midX = (_bonePos.x + _bonePosB.x) * 0.5;
+        const midY = (ay + by) * 0.5;
+        const midZ = (_bonePos.z + _bonePosB.z) * 0.5;
+        computedZOffset = measureAnteriorTorsoCenterShift(midX, midY, midZ);
+      }
+      const az = _bonePos.z + computedZOffset;
+      const bz = _bonePosB.z + computedZOffset;
 
       const radiusA = measurePerpRadius(_bonePos.x, ay, az, _bonePosB.x, by, bz, 0.22, p.minA, p.maxA, p.fbA, sampleMode);
       const radiusB = measurePerpRadius(_bonePos.x, ay, az, _bonePosB.x, by, bz, 0.78, p.minB, p.maxB, p.fbB, sampleMode);
@@ -1338,7 +1383,7 @@ export class AvatarSurfaceBVH {
         radiusB,
         kind: p.kind,
         side: p.side,
-        backOffsetM: p.backOffsetM,
+        backOffsetM: computedZOffset !== 0 ? computedZOffset : undefined,
         yOffsetM: p.yOffsetM,
         anchorBone: p.anchorBone
       });
@@ -1382,7 +1427,8 @@ export class AvatarSurfaceBVH {
     clothPositions: Float32Array,
     searchRadiusM = 0.085,
     outwardDirs?: Float32Array | null,
-    hipsYawRad = 0
+    hipsYawRad = 0,
+    vertexLayers?: Float32Array | null
   ): Float32Array {
     const nVerts = Math.floor(clothPositions.length / 3);
     const contacts = new Float32Array(nVerts * 9);
@@ -1395,6 +1441,7 @@ export class AvatarSurfaceBVH {
     const indexArr = indexAttr ? indexAttr.array : null;
     const triCount = this.triangleCount;
     const hasOutDirs = Boolean(outwardDirs && outwardDirs.length >= nVerts * 2);
+    const hasLayers = Boolean(vertexLayers && vertexLayers.length >= nVerts);
     const cosYaw = Math.cos(hipsYawRad);
     const sinYaw = Math.sin(hipsYawRad);
 
@@ -1580,9 +1627,11 @@ export class AvatarSurfaceBVH {
       }
 
       const o = i * 9;
-      contacts[o] = hitX;
-      contacts[o + 1] = hitY;
-      contacts[o + 2] = hitZ;
+      const layerShellM = hasLayers ? Math.max(0, vertexLayers![i]) * 0.0048 : 0;
+      const pm = this.proxySurfaceMarginM + layerShellM;
+      contacts[o] = hitX + _faceN.x * pm;
+      contacts[o + 1] = hitY + _faceN.y * pm;
+      contacts[o + 2] = hitZ + _faceN.z * pm;
       contacts[o + 3] = _faceN.x;
       contacts[o + 4] = _faceN.y;
       contacts[o + 5] = _faceN.z;
@@ -1664,7 +1713,9 @@ export class AvatarSurfaceBVH {
     indices?: Uint32Array | null,
     outwardDirs?: Float32Array | null,
     hipsYawRad = 0,
-    fastMode = false
+    fastMode = false,
+    lockedSeamPairs?: Uint32Array | null,
+    vertexLayers?: Float32Array | null
   ): number {
     if (this.disposed) return 0;
     const nVerts = Math.floor(clothPositions.length / 3);
@@ -1673,12 +1724,14 @@ export class AvatarSurfaceBVH {
     const indexAttr = this.collisionGeometry.index;
     const indexArr = indexAttr ? indexAttr.array : null;
     const hasOutDirs = Boolean(outwardDirs && outwardDirs.length >= nVerts * 2);
+    const hasLayers = Boolean(vertexLayers && vertexLayers.length >= nVerts);
     const cosYaw = Math.cos(hipsYawRad);
     const sinYaw = Math.sin(hipsYawRad);
 
     let projectedCount = 0;
-    const searchRadius = Math.max(0.085, clearanceM * 8.5);
-    const nearSkinRadius = Math.max(0.032, clearanceM * 3.1);
+    const effClearanceM = clearanceM + this.proxySurfaceMarginM;
+    const searchRadius = Math.max(0.095, effClearanceM * 9.5);
+    const nearSkinRadius = Math.max(0.044, effClearanceM * 3.8);
 
     const triCount = this.triangleCount;
     if (this.nearVertMask.length < nVerts) {
@@ -1803,12 +1856,17 @@ export class AvatarSurfaceBVH {
           (vx - hitArm.point.x) * _faceN.x +
           (vy - hitArm.point.y) * _faceN.y +
           (vz - hitArm.point.z) * _faceN.z;
-        const armClearance = clearanceM + 0.0012;
+        const layerShellM = hasLayers ? Math.max(0, vertexLayers![i]) * 0.0048 : 0;
+        const armClearance = effClearanceM + layerShellM + 0.0014;
+        if (recordNear && hitArm.distance < nearSkinRadius + layerShellM) {
+          nearMask[i] = 1;
+        }
         if (signedDistArm < armClearance) {
-          const push = Math.min(0.042, armClearance - signedDistArm);
+          const push = Math.min(0.048, armClearance - signedDistArm);
           clothPositions[i3] = vx + _faceN.x * push;
           clothPositions[i3 + 1] = Math.max(0.02, vy + _faceN.y * push);
           clothPositions[i3 + 2] = vz + _faceN.z * push;
+          if (recordNear) nearMask[i] = 1;
           projectedCount++;
         }
         return;
@@ -1872,17 +1930,20 @@ export class AvatarSurfaceBVH {
         (vy - hit.point.y) * _faceN.y +
         (vz - hit.point.z) * _faceN.z;
 
-      // Skirt/dress knee-crossing raycast MUST NEVER run on bifurcated trouser leg tubes!
-      const isLowerLimbZone = hasOutDirs && !isLegTube && vy < this.pelvisY + 0.02 && vy > 0.14;
-      const normalOpposesPanel = _faceN.x * outX + _faceN.z * outZ < 0.05;
+      const layerShellM = hasLayers ? Math.max(0, vertexLayers![i]) * 0.0048 : 0;
+      const vertClearanceM = effClearanceM + layerShellM;
 
-      // Side-aware knee/thigh crossing raycast ONLY when vertex is actually penetrating or facing the wrong limb side!
-      if (isLowerLimbZone && (normalOpposesPanel || signedDist < clearanceM * 0.6)) {
+      // Skirt/dress knee-crossing raycast ONLY below crotch/upper-thigh and ONLY on genuine penetration or opposing limb normal!
+      const isLowerLimbZone = hasOutDirs && !isLegTube && vy < this.pelvisY - 0.10 && vy > 0.14;
+      const normalOpposesPanel = _faceN.x * outX + _faceN.z * outZ < -0.05;
+
+      // Side-aware knee/thigh crossing raycast ONLY when vertex is actually deeply penetrating or facing the wrong limb side!
+      if (isLowerLimbZone && (normalOpposesPanel || signedDist < -0.003)) {
         const exitAhead = this.findOutwardLimbExitPoint(vx, vy, vz, outX, outZ, cosYaw, sinYaw);
         if (exitAhead) {
           const forwardGap = (exitAhead.x - vx) * outX + (exitAhead.z - vz) * outZ;
-          if (forwardGap > -clearanceM && forwardGap < 0.22) {
-            const margin = clearanceM + 0.0012;
+          if (forwardGap > -vertClearanceM && forwardGap < 0.22) {
+            const margin = vertClearanceM + 0.0012;
             clothPositions[i3] = exitAhead.x + outX * margin;
             clothPositions[i3 + 1] = Math.max(0.02, vy);
             clothPositions[i3 + 2] = exitAhead.z + outZ * margin;
@@ -1893,12 +1954,12 @@ export class AvatarSurfaceBVH {
         }
       }
 
-      // Deep inside-outside ray-parity check ONLY when vertex is inside or within clearanceM * 1.15 of skin
-      if (signedDist < clearanceM * 1.15 && this.isPointInsideSurface(_pt)) {
+      // Deep inside-outside ray-parity check ONLY when vertex is inside or within vertClearanceM * 1.15 of skin
+      if (signedDist < vertClearanceM * 1.15 && this.isPointInsideSurface(_pt)) {
         if (isLowerLimbZone) {
           const exitPt = this.findOutwardLimbExitPoint(vx, vy, vz, outX, outZ, cosYaw, sinYaw);
           if (exitPt) {
-            const margin = clearanceM + 0.0012;
+            const margin = vertClearanceM + 0.0012;
             clothPositions[i3] = exitPt.x + outX * margin;
             clothPositions[i3 + 1] = Math.max(0.02, exitPt.y);
             clothPositions[i3 + 2] = exitPt.z + outZ * margin;
@@ -1910,9 +1971,9 @@ export class AvatarSurfaceBVH {
         if (signedDist > 0) {
           _faceN.negate();
         }
-        clothPositions[i3] = hit.point.x + _faceN.x * clearanceM;
-        clothPositions[i3 + 1] = Math.max(0.02, hit.point.y + _faceN.y * clearanceM * 0.65);
-        clothPositions[i3 + 2] = hit.point.z + _faceN.z * clearanceM;
+        clothPositions[i3] = hit.point.x + _faceN.x * vertClearanceM;
+        clothPositions[i3 + 1] = Math.max(0.02, hit.point.y + _faceN.y * vertClearanceM * 0.65);
+        clothPositions[i3 + 2] = hit.point.z + _faceN.z * vertClearanceM;
         if (recordNear) nearMask[i] = 1;
         projectedCount++;
         return;
@@ -1923,8 +1984,8 @@ export class AvatarSurfaceBVH {
         return;
       }
 
-      if (signedDist < clearanceM) {
-        const push = Math.min(0.048, clearanceM - signedDist);
+      if (signedDist < vertClearanceM) {
+        const push = Math.min(0.052, vertClearanceM - signedDist);
         const yGain = _faceN.y > 0 ? 1.0 : 0.65;
         clothPositions[i3] = vx + _faceN.x * push;
         clothPositions[i3 + 1] = Math.max(0.02, vy + _faceN.y * push * yGain);
@@ -1944,6 +2005,7 @@ export class AvatarSurfaceBVH {
       midClearance: number,
       midSearch: number
     ) => {
+      let isSleeveTri = false;
       let isLegTubeTri = false;
       if (hasOutDirs && outwardDirs) {
         const lA = outwardDirs[ia * 2] * outwardDirs[ia * 2] + outwardDirs[ia * 2 + 1] * outwardDirs[ia * 2 + 1];
@@ -1952,11 +2014,67 @@ export class AvatarSurfaceBVH {
           ic !== null
             ? outwardDirs[ic * 2] * outwardDirs[ic * 2] + outwardDirs[ic * 2 + 1] * outwardDirs[ic * 2 + 1]
             : lA;
-        if (lA < 0.04 || lB < 0.04 || lC < 0.04) return; // Skip sleeve triangles
-        isLegTubeTri = lA < 0.55 || lB < 0.55 || lC < 0.55;
+        if (lA < 0.04 || lB < 0.04 || lC < 0.04) {
+          if (!this.armBvh || armTriCountProj === 0) return;
+          isSleeveTri = true;
+        } else {
+          isLegTubeTri = lA < 0.55 || lB < 0.55 || lC < 0.55;
+        }
       }
 
       _midPt.set(mx, my, mz);
+      if (isSleeveTri) {
+        const hitArm = this.armBvh!.closestPointToPoint(_midPt, _hitTarget, 0, midSearch);
+        if (!hitArm || hitArm.faceIndex < 0) return;
+        const localMxA = (mx - this.bodyCenterX) * cosYaw - (mz - this.bodyCenterZ) * sinYaw;
+        const localHitXA = (hitArm.point.x - this.bodyCenterX) * cosYaw - (hitArm.point.z - this.bodyCenterZ) * sinYaw;
+        if (Math.abs(localMxA) > 0.012 && localMxA * localHitXA < -0.0002) return;
+        const f3 = hitArm.faceIndex * 3;
+        const fia = armIndexArrProj ? armIndexArrProj[f3] : f3;
+        const fib = armIndexArrProj ? armIndexArrProj[f3 + 1] : f3 + 1;
+        const fic = armIndexArrProj ? armIndexArrProj[f3 + 2] : f3 + 2;
+        const fa3 = fia * 3, fb3 = fib * 3, fc3 = fic * 3;
+        _v0.set(posArr[fa3], posArr[fa3 + 1], posArr[fa3 + 2]);
+        _v1.set(posArr[fb3], posArr[fb3 + 1], posArr[fb3 + 2]);
+        _v2.set(posArr[fc3], posArr[fc3 + 1], posArr[fc3 + 2]);
+        _e1.subVectors(_v1, _v0);
+        _e2.subVectors(_v2, _v0);
+        _faceN.crossVectors(_e1, _e2);
+        const nLen = _faceN.length();
+        if (nLen < 1e-8) return;
+        _faceN.multiplyScalar(1 / nLen);
+        const sDistArm =
+          (mx - hitArm.point.x) * _faceN.x +
+          (my - hitArm.point.y) * _faceN.y +
+          (mz - hitArm.point.z) * _faceN.z;
+        const armMidClear = midClearance + 0.0012;
+        if (sDistArm < armMidClear) {
+          const lift = Math.min(0.036, armMidClear - sDistArm);
+          const lx = _faceN.x * lift;
+          const ly = _faceN.y * lift;
+          const lz = _faceN.z * lift;
+          const a3 = ia * 3;
+          const b3 = ib * 3;
+          clothPositions[a3] += lx;
+          clothPositions[a3 + 1] = Math.max(0.02, clothPositions[a3 + 1] + ly);
+          clothPositions[a3 + 2] += lz;
+          clothPositions[b3] += lx;
+          clothPositions[b3 + 1] = Math.max(0.02, clothPositions[b3 + 1] + ly);
+          clothPositions[b3 + 2] += lz;
+          liftedMask[ia] = 1;
+          liftedMask[ib] = 1;
+          if (ic !== null) {
+            const c3 = ic * 3;
+            clothPositions[c3] += lx;
+            clothPositions[c3 + 1] = Math.max(0.02, clothPositions[c3 + 1] + ly);
+            clothPositions[c3 + 2] += lz;
+            liftedMask[ic] = 1;
+          }
+          projectedCount++;
+        }
+        return;
+      }
+
       const hit = this.bvh.closestPointToPoint(_midPt, _hitTarget, 0, midSearch);
       if (!hit || hit.faceIndex < 0) return;
 
@@ -2035,8 +2153,8 @@ export class AvatarSurfaceBVH {
 
     // Pass 2: Near-Surface Triangle Anti-Slice Pass (only inspects triangles touching near-skin vertices!)
     if (indices && indices.length >= 3) {
-      const midClearance = Math.max(clearanceM + 0.0014, clearanceM * 1.35);
-      const midSearch = Math.max(0.034, clearanceM * 5.0);
+      const midClearance = Math.max(effClearanceM + 0.0014, effClearanceM * 1.28);
+      const midSearch = Math.max(0.036, effClearanceM * 5.0);
       const longEdgeSq = fastMode ? 0.00034 : 0.00026; // ~1.6–1.8cm chord threshold prevents bust/knee slicing
       let anyLifted = false;
       const beforePass2 = projectedCount;
@@ -2059,6 +2177,12 @@ export class AvatarSurfaceBVH {
         const bx = clothPositions[b3], by = clothPositions[b3 + 1], bz = clothPositions[b3 + 2];
         const cx = clothPositions[c3], cy = clothPositions[c3 + 1], cz = clothPositions[c3 + 2];
 
+        const triLayerShellM = hasLayers
+          ? Math.max(vertexLayers![ia] ?? 0, vertexLayers![ib] ?? 0, vertexLayers![ic] ?? 0) * 0.0048
+          : 0;
+        const triMidClearance = midClearance + triLayerShellM;
+        const triMidSearch = midSearch + triLayerShellM;
+
         // Centroid check covers interior triangle slicing against curved bust, shoulders, knees & thighs in 1 query
         projectSampleOnTri(
           (ax + bx + cx) / 3,
@@ -2067,27 +2191,27 @@ export class AvatarSurfaceBVH {
           ia,
           ib,
           ic,
-          midClearance,
-          midSearch
+          triMidClearance,
+          triMidSearch
         );
 
         // Deduplicated long-edge midpoint checks (u < v avoids testing every shared edge twice)
         if (ia < ib) {
           const dx = bx - ax, dy = by - ay, dz = bz - az;
           if (dx * dx + dy * dy + dz * dz > longEdgeSq) {
-            projectSampleOnTri((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5, ia, ib, null, midClearance, midSearch);
+            projectSampleOnTri((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5, ia, ib, null, triMidClearance, triMidSearch);
           }
         }
         if (ib < ic) {
           const dx = cx - bx, dy = cy - by, dz = cz - bz;
           if (dx * dx + dy * dy + dz * dz > longEdgeSq) {
-            projectSampleOnTri((bx + cx) * 0.5, (by + cy) * 0.5, (bz + cz) * 0.5, ib, ic, null, midClearance, midSearch);
+            projectSampleOnTri((bx + cx) * 0.5, (by + cy) * 0.5, (bz + cz) * 0.5, ib, ic, null, triMidClearance, triMidSearch);
           }
         }
         if (ic < ia) {
           const dx = ax - cx, dy = ay - cy, dz = az - cz;
           if (dx * dx + dy * dy + dz * dz > longEdgeSq) {
-            projectSampleOnTri((cx + ax) * 0.5, (cy + ay) * 0.5, (cz + az) * 0.5, ic, ia, null, midClearance, midSearch);
+            projectSampleOnTri((cx + ax) * 0.5, (cy + ay) * 0.5, (cz + az) * 0.5, ic, ia, null, triMidClearance, triMidSearch);
           }
         }
       }
@@ -2100,6 +2224,60 @@ export class AvatarSurfaceBVH {
             projectSingleVertex(i, false);
           }
         }
+      }
+    }
+
+    // Pass 4: Post-Projection Seam Weld & Re-Clearance Pass
+    // Guarantees Pass 1-3 (including torso vs arm BVH differences and triangle anti-slice lifts)
+    // NEVER pull stitched shoulder, armhole, center-back, waist, side, or inseam pairs apart!
+    if (lockedSeamPairs && lockedSeamPairs.length >= 2) {
+      const pairCount = lockedSeamPairs.length;
+      const seamClear = effClearanceM + 0.0008;
+      const seamSearch = Math.max(0.055, effClearanceM * 6.0);
+      for (let p = 0; p < pairCount; p += 2) {
+        const ia = lockedSeamPairs[p];
+        const ib = lockedSeamPairs[p + 1];
+        const a3 = ia * 3;
+        const b3 = ib * 3;
+        if (a3 + 2 >= clothPositions.length || b3 + 2 >= clothPositions.length) continue;
+
+        const ax = clothPositions[a3], ay = clothPositions[a3 + 1], az = clothPositions[a3 + 2];
+        const bx = clothPositions[b3], by = clothPositions[b3 + 1], bz = clothPositions[b3 + 2];
+        const dx = bx - ax, dy = by - ay, dz = bz - az;
+        if (dx * dx + dy * dy + dz * dz <= 0.00035 * 0.00035) continue;
+
+        let mx = (ax + bx) * 0.5;
+        let my = (ay + by) * 0.5;
+        let mz = (az + bz) * 0.5;
+
+        const pairLayerShellM = hasLayers
+          ? Math.max(vertexLayers![ia] ?? 0, vertexLayers![ib] ?? 0) * 0.0048
+          : 0;
+        const pairSeamClear = seamClear + pairLayerShellM;
+
+        // Ensure the welded seam midpoint still clears the exact body surface cleanly
+        _pt.set(mx, my, mz);
+        const hitBody = this.bvh.closestPointToPoint(_pt, _hitTarget, 0, seamSearch + pairLayerShellM);
+        if (hitBody && hitBody.faceIndex >= 0 && resolveNormalForHit(hitBody.faceIndex, hitBody.point, my, true)) {
+          const sd =
+            (mx - hitBody.point.x) * _faceN.x +
+            (my - hitBody.point.y) * _faceN.y +
+            (mz - hitBody.point.z) * _faceN.z;
+          if (sd < pairSeamClear) {
+            const push = Math.min(0.036, pairSeamClear - sd);
+            mx += _faceN.x * push;
+            my = Math.max(0.02, my + _faceN.y * push);
+            mz += _faceN.z * push;
+          }
+        }
+
+        clothPositions[a3] = mx;
+        clothPositions[a3 + 1] = my;
+        clothPositions[a3 + 2] = mz;
+        clothPositions[b3] = mx;
+        clothPositions[b3 + 1] = my;
+        clothPositions[b3 + 2] = mz;
+        projectedCount++;
       }
     }
 

@@ -2309,24 +2309,27 @@ export function buildTailored2DPatternDocument(
       isAvatarLeft: boolean
     ): Pattern2DPiece => {
       const ox = isAvatarLeft ? hipQuarter + frontExt + 3 : 3;
+      const outerLegInset = isBoxers ? 1.0 : isSportsSet ? 1.4 : 2.2;
+      const outerHipY = isBoxers ? crotchDrop * 0.78 : crotchDrop * 0.68;
+      const legWidth = Math.max(hemHalf, hipQuarter - outerLegInset + 1.4);
       const verts = !isAvatarLeft
         ? makeVerts([
             [ox, 0],
             [ox + waistQuarter, 0.7],
-            [ox + hipQuarter, crotchDrop * 0.72],
-            [ox + hipQuarter + frontExt, crotchDrop],
-            [ox + hipQuarter * 0.72 + hemHalf * 0.5, legLen],
-            [ox + hipQuarter * 0.72 - hemHalf * 0.5, legLen],
-            [ox - 0.6, crotchDrop * 0.84]
+            [ox + hipQuarter * 0.94, crotchDrop * 0.72],
+            [ox + hipQuarter * 0.94 + frontExt, crotchDrop],
+            [ox + outerLegInset + legWidth, legLen],
+            [ox + outerLegInset, legLen],
+            [ox - 0.1, outerHipY]
           ])
         : makeVerts([
             [ox - waistQuarter, 0.7],
             [ox, 0],
-            [ox + 0.6, crotchDrop * 0.84],
-            [ox - hipQuarter * 0.72 + hemHalf * 0.5, legLen],
-            [ox - hipQuarter * 0.72 - hemHalf * 0.5, legLen],
-            [ox - hipQuarter - frontExt, crotchDrop],
-            [ox - hipQuarter, crotchDrop * 0.72]
+            [ox + 0.1, outerHipY],
+            [ox - outerLegInset, legLen],
+            [ox - outerLegInset - legWidth, legLen],
+            [ox - hipQuarter * 0.94 - frontExt, crotchDrop],
+            [ox - hipQuarter * 0.94, crotchDrop * 0.72]
           ]);
       return {
         id,
@@ -2338,14 +2341,14 @@ export function buildTailored2DPatternDocument(
         vertices: verts,
         edgeCurves: !isAvatarLeft
           ? {
-              2: { cpX: ox + hipQuarter + 0.6, cpY: crotchDrop * 0.94 },
-              4: { cpX: ox + hipQuarter * 0.72, cpY: legLen - (isBraletteSet || isBodysuit ? 1.8 : 0.4) },
-              6: { cpX: ox - 1.0, cpY: crotchDrop * 0.44 }
+              2: { cpX: ox + hipQuarter * 0.94 + 0.5, cpY: crotchDrop * 0.94 },
+              4: { cpX: ox + outerLegInset + legWidth * 0.5, cpY: legLen - (isBraletteSet || isBodysuit ? 1.2 : 0.3) },
+              6: { cpX: ox - 0.3, cpY: outerHipY * 0.5 }
             }
           : {
-              1: { cpX: ox + 1.0, cpY: crotchDrop * 0.44 },
-              3: { cpX: ox - hipQuarter * 0.72, cpY: legLen - (isBraletteSet || isBodysuit ? 1.8 : 0.4) },
-              5: { cpX: ox - hipQuarter - 0.6, cpY: crotchDrop * 0.94 }
+              1: { cpX: ox + 0.3, cpY: outerHipY * 0.5 },
+              3: { cpX: ox - outerLegInset - legWidth * 0.5, cpY: legLen - (isBraletteSet || isBodysuit ? 1.2 : 0.3) },
+              5: { cpX: ox - hipQuarter * 0.94 - 0.5, cpY: crotchDrop * 0.94 }
             },
         arrangementZone: isAvatarLeft ? 'leg-front-left' : 'leg-front-right',
         layerIndex: 0,
@@ -2370,24 +2373,27 @@ export function buildTailored2DPatternDocument(
       isAvatarLeft: boolean
     ): Pattern2DPiece => {
       const ox = isAvatarLeft ? 3 : hipQuarter + backExt + 3;
+      const outerLegInset = isBoxers ? 1.0 : isSportsSet ? 1.4 : 2.2;
+      const outerHipY = isBoxers ? crotchDrop * 0.78 : crotchDrop * 0.68;
+      const legWidth = Math.max(hemHalf + 0.6, hipQuarter - outerLegInset + 2.0);
       const verts = isAvatarLeft
         ? makeVerts([
             [ox, 0.4],
             [ox + waistQuarter + 0.8, -0.6],
-            [ox + hipQuarter + 0.8, crotchDrop * 0.72],
-            [ox + hipQuarter + backExt, crotchDrop + 0.6],
-            [ox + hipQuarter * 0.72 + (hemHalf + 0.8) * 0.5, legLen],
-            [ox + hipQuarter * 0.72 - (hemHalf + 0.8) * 0.5, legLen],
-            [ox - 0.8, crotchDrop * 0.84]
+            [ox + hipQuarter * 0.96 + 0.8, crotchDrop * 0.72],
+            [ox + hipQuarter * 0.96 + backExt, crotchDrop + 0.6],
+            [ox + outerLegInset + legWidth, legLen],
+            [ox + outerLegInset, legLen],
+            [ox - 0.1, outerHipY]
           ])
         : makeVerts([
             [ox - waistQuarter - 0.8, -0.6],
             [ox, 0.4],
-            [ox + 0.8, crotchDrop * 0.84],
-            [ox - hipQuarter * 0.72 + (hemHalf + 0.8) * 0.5, legLen],
-            [ox - hipQuarter * 0.72 - (hemHalf + 0.8) * 0.5, legLen],
-            [ox - hipQuarter - backExt, crotchDrop + 0.6],
-            [ox - hipQuarter - 0.8, crotchDrop * 0.72]
+            [ox + 0.1, outerHipY],
+            [ox - outerLegInset, legLen],
+            [ox - outerLegInset - legWidth, legLen],
+            [ox - hipQuarter * 0.96 - backExt, crotchDrop + 0.6],
+            [ox - hipQuarter * 0.96 - 0.8, crotchDrop * 0.72]
           ]);
       return {
         id,
@@ -2399,14 +2405,14 @@ export function buildTailored2DPatternDocument(
         vertices: verts,
         edgeCurves: isAvatarLeft
           ? {
-              2: { cpX: ox + hipQuarter + 1.2, cpY: crotchDrop * 0.98 },
-              4: { cpX: ox + hipQuarter * 0.72, cpY: legLen - (isBraletteSet || isBodysuit ? 1.4 : 0.3) },
-              6: { cpX: ox - 1.2, cpY: crotchDrop * 0.44 }
+              2: { cpX: ox + hipQuarter * 0.96 + 1.1, cpY: crotchDrop * 0.98 },
+              4: { cpX: ox + outerLegInset + legWidth * 0.5, cpY: legLen - (isBraletteSet || isBodysuit ? 1.0 : 0.3) },
+              6: { cpX: ox - 0.3, cpY: outerHipY * 0.5 }
             }
           : {
-              1: { cpX: ox + 1.2, cpY: crotchDrop * 0.44 },
-              3: { cpX: ox - hipQuarter * 0.72, cpY: legLen - (isBraletteSet || isBodysuit ? 1.4 : 0.3) },
-              5: { cpX: ox - hipQuarter - 1.2, cpY: crotchDrop * 0.98 }
+              1: { cpX: ox + 0.3, cpY: outerHipY * 0.5 },
+              3: { cpX: ox - outerLegInset - legWidth * 0.5, cpY: legLen - (isBraletteSet || isBodysuit ? 1.0 : 0.3) },
+              5: { cpX: ox - hipQuarter * 0.96 - 1.1, cpY: crotchDrop * 0.98 }
             },
         arrangementZone: isAvatarLeft ? 'leg-back-left' : 'leg-back-right',
         layerIndex: 0,
@@ -2723,10 +2729,10 @@ export function buildTailored2DPatternDocument(
 
     // Upper piece for Bralette Set, Sports Bra Set, or Seamless Bodysuit
     if (isBraletteSet) {
-      const bustFrontHalf = Math.max(18, (bustCm * 0.49 + easeCm * 0.2) * 0.5);
+      const bustFrontHalf = Math.max(18.5, (bustCm * 0.50 + easeCm * 0.2) * 0.5);
       const underbustHalf = Math.max(15.5, (bustCm * 0.43 + easeCm * 0.15) * 0.5);
       const backHalf = Math.max(15.5, (bustCm * 0.45 + easeCm * 0.15) * 0.5);
-      const braHeight = 13.5;
+      const braHeight = 15.6;
       const cxB = bustFrontHalf + 2;
 
       const braFront: Pattern2DPiece = {
@@ -2737,23 +2743,23 @@ export function buildTailored2DPatternDocument(
         boardX: 136,
         boardY: 12,
         vertices: makeVerts([
-          [cxB - bustFrontHalf * 0.92, 1.4],
-          [cxB, 3.2],
-          [cxB + bustFrontHalf * 0.92, 1.4],
+          [cxB - bustFrontHalf * 0.92, 1.2],
+          [cxB, 2.3],
+          [cxB + bustFrontHalf * 0.92, 1.2],
           [cxB + underbustHalf, braHeight],
           [cxB - underbustHalf, braHeight]
         ]),
         edgeCurves: {
-          0: { cpX: cxB - bustFrontHalf * 0.48, cpY: -1.6 },
-          1: { cpX: cxB + bustFrontHalf * 0.48, cpY: -1.6 },
-          3: { cpX: cxB, cpY: braHeight + 0.8 }
+          0: { cpX: cxB - bustFrontHalf * 0.48, cpY: -0.6 },
+          1: { cpX: cxB + bustFrontHalf * 0.48, cpY: -0.6 },
+          3: { cpX: cxB, cpY: braHeight + 0.6 }
         },
         arrangementZone: 'corset-front',
         layerIndex: 0,
         anchorEdgeIndices: [0, 1],
         edgeFinishes: {
-          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 90, elasticStrength: 90, contactGrip: 92 },
-          1: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 90, elasticStrength: 90, contactGrip: 92 },
+          0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 84, elasticStrength: 96, contactGrip: 96 },
+          1: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 84, elasticStrength: 96, contactGrip: 96 },
           3: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 82, elasticStrength: 98, contactGrip: 98 }
         }
       };
@@ -2765,20 +2771,20 @@ export function buildTailored2DPatternDocument(
         boardX: Number((136 + cxB * 2 + 8).toFixed(1)),
         boardY: 14,
         vertices: makeVerts([
-          [2, 2.2],
-          [2 + backHalf * 2, 2.2],
+          [2, 1.8],
+          [2 + backHalf * 2, 1.8],
           [2 + backHalf * 2, braHeight],
           [2, braHeight]
         ]),
         edgeCurves: {
-          0: { cpX: 2 + backHalf, cpY: 3.4 },
+          0: { cpX: 2 + backHalf, cpY: 2.6 },
           2: { cpX: 2 + backHalf, cpY: braHeight + 0.4 }
         },
         arrangementZone: 'corset-back',
         layerIndex: 0,
         anchorEdgeIndices: [0],
         edgeFinishes: {
-          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 86, elasticStrength: 92, contactGrip: 94 },
+          0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 84, elasticStrength: 96, contactGrip: 96 },
           2: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 82, elasticStrength: 98, contactGrip: 98 }
         }
       };

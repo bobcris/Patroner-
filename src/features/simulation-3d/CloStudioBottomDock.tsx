@@ -71,6 +71,7 @@ import {
   buildSimpleClothPatternDocument,
   ensurePhysicalBandPieces,
   inspectAnatomicalContactBands,
+  MULTI_GARMENT_OUTFIT_PRESETS,
   toggleGarmentMultiLayer,
   updateAnatomicalContactBand,
   type AnatomicalBandZone
@@ -146,7 +147,12 @@ const GARMENT_ARCHETYPES: ReadonlyArray<{
   readonly id: Exclude<GarmentArchetypeId, 'auto'>;
   readonly label: string;
   readonly svgPath: string;
+  readonly isUnderwear?: boolean;
 }> = [
+  { id: 'bralette-briefs', label: 'Bralette', isUnderwear: true, svgPath: 'M10 7v4l6 4 6-4V7M8 14h16v3H8zM10 20h12l-2 6h-8z' },
+  { id: 'sports-bra-shorts', label: 'Sports', isUnderwear: true, svgPath: 'M11 6h10l1 9H10zM10 18h12l1 8h-5l-2-4-2 4H9z' },
+  { id: 'boxer-briefs', label: 'Boxers', isUnderwear: true, svgPath: 'M9 11h14v3H9zM9 14h14l1 10h-6l-2-4-2 4H8z' },
+  { id: 'bodysuit-base', label: 'Bodysuit', isUnderwear: true, svgPath: 'M11 6v4c2 2 8 2 10 0V6M10 10h12l-1 10-5 6-5-6z' },
   { id: 'tailored-pants', label: 'Pants', svgPath: 'M10 6h12l2 21h-6l-2-13-2 13H8z' },
   { id: 'joggers', label: 'Sweats', svgPath: 'M10 6h12l2.5 14-1.5 7h-5l-2-13-2 13H9l-1.5-7zM10 24h4M18 24h4' },
   { id: 'crew-tshirt', label: 'T-Shirt', svgPath: 'M12 6c2 2.5 6 2.5 8 0l6 4-2.5 5-3.5-2v13H12V13l-3.5 2L6 10z' },
@@ -310,6 +316,11 @@ const LIGHTING_SPHERES: ReadonlyArray<{
   readonly label: string;
   readonly sphereGrad: string;
 }> = [
+  {
+    id: 'fortnite-lobby',
+    label: 'Lobby',
+    sphereGrad: 'radial-gradient(circle at 38% 26%, #7BE4FF 0%, #1F63C9 48%, #0B193B 100%)'
+  },
   {
     id: 'atelier-daylight',
     label: 'Daylight',
@@ -769,28 +780,98 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
             </div>
           )}
 
-          {/* 1. GARMENT SILHOUETTES, LIVE 3D SEWING, PLEATS & PUFFER PRESSURE */}
+          {/* 1. GARMENT SILHOUETTES, MULTI-GARMENT WARDROBE, UNDERWEAR & LIVE 3D SEWING */}
           {activeTab === 'garment' && (
             <div className="flex flex-col gap-2">
-              {/* 15 Avatar-Tailored Ready-to-Wear & Couture Garment Block Cards */}
+              {/* Row 0: Multi-Garment Outfit Presets + Currently Wearing Layer Chips + Stack Mode */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-neutral-200/20">
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className={`text-[9.5px] font-mono uppercase mr-0.5 ${mutedCls}`}>
+                    Outfits:
+                  </span>
+                  {MULTI_GARMENT_OUTFIT_PRESETS.map(preset => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-testid={`sim3d-outfit-${preset.id}`}
+                      onClick={() => sim.equipOutfitPreset(preset.id)}
+                      className={`h-6 px-2 rounded-xs border text-[10px] font-medium cursor-pointer transition-colors whitespace-nowrap ${tileIdleCls}`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className={`text-[9.5px] font-mono uppercase ${mutedCls}`}>
+                    Wearing:
+                  </span>
+                  {sim.equippedGarments.map(layer => (
+                    <span
+                      key={layer.instanceId}
+                      data-testid={`sim3d-worn-layer-${layer.archetypeId}`}
+                      className={`h-6 pl-1.5 pr-1 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 ${
+                        layer.layerIndex === 0
+                          ? 'bg-sky-600/20 border-sky-400/40 text-sky-300'
+                          : 'bg-[#C2593F]/20 border-[#C2593F]/50 text-[#F2A995]'
+                      }`}
+                    >
+                      <span>L{layer.layerIndex} {layer.label}</span>
+                      {sim.equippedGarments.length > 1 && (
+                        <button
+                          type="button"
+                          aria-label={`Remove ${layer.label}`}
+                          onClick={() => sim.removeGarmentLayer(layer.instanceId)}
+                          className="w-4 h-4 rounded-xs hover:bg-black/20 inline-flex items-center justify-center cursor-pointer"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                  <button
+                    type="button"
+                    data-testid="sim3d-stack-mode-btn"
+                    aria-pressed={sim.stackModeActive}
+                    title="When active, clicking any garment stacks it as an extra simultaneous layer instead of replacing"
+                    onClick={() => sim.setStackModeActive(!sim.stackModeActive)}
+                    className={`h-6 px-2 rounded-xs border text-[10px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                      sim.stackModeActive
+                        ? 'bg-emerald-600 text-white border-emerald-500'
+                        : tileIdleCls
+                    }`}
+                  >
+                    {sim.stackModeActive ? '✓ Stack Mode ON' : '+ Stack Layer'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Row 1: 4 Underwear (L0) + 15 Ready-to-Wear & Couture Garment Block Cards */}
               <div className="flex flex-wrap items-center gap-1">
                 {GARMENT_ARCHETYPES.map(arch => {
-                  const active =
-                    sim.construction.archetype === arch.id ||
-                    (sim.construction.archetype === 'auto' && arch.id === 'midi-skirt');
+                  const isWorn = sim.equippedGarments.some(g => g.archetypeId === arch.id);
                   return (
                     <button
                       key={arch.id}
                       type="button"
                       data-testid={`sim3d-archetype-${arch.id}`}
-                      onClick={() => sim.updateConstruction({ archetype: arch.id })}
-                      className={`w-[50px] py-1 rounded-xs border flex flex-col items-center gap-0.5 cursor-pointer transition-colors ${
-                        active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                      onClick={() => sim.wearGarmentArchetype(arch.id)}
+                      className={`relative w-[48px] py-1 rounded-xs border flex flex-col items-center gap-0.5 cursor-pointer transition-colors ${
+                        isWorn
+                          ? arch.isUnderwear
+                            ? 'bg-sky-600 text-white border-sky-500'
+                            : 'bg-[#C2593F] text-white border-[#C2593F]'
+                          : tileIdleCls
                       }`}
                     >
+                      {arch.isUnderwear && (
+                        <span className="absolute top-0.5 right-0.5 text-[7px] font-mono opacity-80 leading-none">
+                          L0
+                        </span>
+                      )}
                       <svg
                         viewBox="0 0 32 32"
-                        className="w-5 h-5"
+                        className="w-4.5 h-4.5"
                         fill="none"
                         stroke="currentColor"
                         strokeWidth="1.8"
@@ -799,7 +880,9 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       >
                         <path d={arch.svgPath} />
                       </svg>
-                      <span className="text-[8.5px] font-medium leading-none">{arch.label}</span>
+                      <span className="text-[8px] font-medium leading-none truncate max-w-full px-0.5">
+                        {arch.label}
+                      </span>
                     </button>
                   );
                 })}

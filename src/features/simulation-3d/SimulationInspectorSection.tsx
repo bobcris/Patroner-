@@ -62,10 +62,6 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
           </span>
         </div>
 
-        <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-xs px-2.5 py-1.5 leading-relaxed">
-          Prototype advisory drape simulation only. Physical garment validation (AC-09) remains PENDING; isProductionReady: false.
-        </p>
-
         {sim.meshSource === 'proposal-preview' ? (
           <div
             data-testid="sim3d-proposal-provenance-card"

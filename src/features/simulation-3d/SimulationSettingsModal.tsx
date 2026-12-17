@@ -112,6 +112,7 @@ const LIGHTING_OPTIONS: ReadonlyArray<{
   readonly id: SimulationLightingPreset;
   readonly label: string;
 }> = [
+  { id: 'fortnite-lobby', label: 'Fortnite Lobby' },
   { id: 'atelier-daylight', label: 'Atelier Daylight' },
   { id: 'runway-spot', label: 'Runway Spot' },
   { id: 'dramatic-rim', label: 'Dramatic Rim' },
