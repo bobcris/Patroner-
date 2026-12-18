@@ -2193,7 +2193,8 @@ export class RiggedAvatarEngine {
     }
     const clampedDt = Math.min(0.05, Math.max(0.001, dtSec));
     if (this.motionPlaying && dtSec > 0) {
-      this.mixer.update(clampedDt * this.motionSpeed);
+      const idleCalmScale = this.activeClipId === 'idle' ? 0.25 : 1.0;
+      this.mixer.update(clampedDt * this.motionSpeed * idleCalmScale);
       this.surfaceDirty = true;
     } else {
       this.mixer.update(0);

@@ -34,13 +34,11 @@ import {
   DEFAULT_GARMENT_MODULAR_DESIGN,
   type AvatarDisplayStyle,
   type BackCutId,
-  type ClothSolverQualityPreset,
   type ExtendedAvatarPoseId,
   type GarmentArchetypeId,
   type GravityEnvironmentId,
   type HemlineCutId,
   type NecklineCutId,
-  type ParticleDistanceMm,
   type SimulationCameraPreset,
   type SimulationLightingPreset,
   type SimulationVisualizationMode,
@@ -837,15 +835,15 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       </span>
                     ))
                   )}
-                  {sim.equippedGarments.length > 0 && (
+                  {(sim.equippedGarments.length > 0 || sim.panels.length > 0) && (
                     <button
                       type="button"
                       data-testid="sim3d-clear-all-garments-btn"
-                      title="Remove all garment layers down to the bare avatar"
+                      title="Unwear all garments down to the bare avatar"
                       onClick={sim.clearAllGarments}
-                      className="h-6 px-2 rounded-xs border border-rose-500/40 bg-rose-500/10 hover:bg-rose-600 hover:text-white text-rose-400 text-[10px] font-mono cursor-pointer transition-colors whitespace-nowrap"
+                      className="h-6 px-2 rounded-xs border border-rose-500/50 bg-rose-500/15 hover:bg-rose-600 hover:text-white text-rose-400 text-[10px] font-mono font-semibold cursor-pointer transition-colors whitespace-nowrap"
                     >
-                      Clear All
+                      Unwear All
                     </button>
                   )}
                   <button
@@ -874,6 +872,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       key={arch.id}
                       type="button"
                       data-testid={`sim3d-archetype-${arch.id}`}
+                      title={isWorn ? `Wearing ${arch.label} — click to unwear` : `Wear ${arch.label}`}
                       onClick={() => sim.wearGarmentArchetype(arch.id)}
                       className={`relative w-[48px] py-1 rounded-xs border flex flex-col items-center gap-0.5 cursor-pointer transition-colors ${
                         isWorn
@@ -907,9 +906,9 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                 })}
               </div>
 
-              {/* Row 2: Live Tailoring Fit Ease + Cut Sliders + Arrange/Sew */}
+              {/* Row 2: Live Tailoring Fit Ease + Cut Sliders + Arrange/Sew (Garment-Specific Only) */}
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 flex-1 min-w-[300px]">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 flex-1 min-w-[260px]">
                   <label className="flex flex-col gap-0.5">
                     <div className="flex justify-between text-[10px] font-mono">
                       <span className={mutedCls}>Fit Ease</span>
@@ -981,26 +980,6 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       step={0.1}
                       value={sim.construction.pleatDepth}
                       onChange={e => sim.updateConstruction({ pleatDepth: Number(e.target.value) })}
-                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-0.5">
-                    <div className="flex justify-between text-[10px] font-mono">
-                      <span className={mutedCls}>Puffer</span>
-                      <span className="tabular-nums">{sim.construction.internalPressureKpa.toFixed(1)} kPa</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-5}
-                      max={25}
-                      step={0.2}
-                      value={sim.construction.internalPressureKpa}
-                      onChange={e => {
-                        const val = Number(e.target.value);
-                        sim.updateConstruction({ internalPressureKpa: val });
-                        if (val !== 0 && !sim.isRunning) sim.setIsRunning(true);
-                      }}
                       className="w-full h-1 accent-[#C2593F] cursor-pointer"
                     />
                   </label>
@@ -1268,10 +1247,68 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                   </div>
                 </div>
 
-                {/* Row 4: Complete CLO3D Physical Properties Matrix (15 Live Mechanics & Seam Controls) */}
+                {/* Row 3.5: Researched Material Characteristics & KES-F Physics DNA Strip */}
+                {activeFabricPreset && (() => {
+                  const dna = activeFabricPreset.characteristics;
+                  const drapePct = Math.round(
+                    Math.max(6, Math.min(100, (1 - (activeFabricPreset.directional.bias.drapeCoefficient ?? 0.5)) * 115))
+                  );
+                  const stretchPct = Math.round(
+                    Math.max(4, Math.min(100, (activeFabricPreset.directional.weft.stretchPercent / 85) * 100))
+                  );
+                  const gripPct = Math.round(
+                    Math.max(8, Math.min(100, activeFabricPreset.cloPhysics.skinFriction * dna.staticFrictionBonus * 85))
+                  );
+                  const weightPct = Math.round(
+                    Math.max(8, Math.min(100, (activeFabricPreset.gsm / 520) * 100))
+                  );
+                  return (
+                    <div
+                      data-testid="sim3d-fabric-dna-strip"
+                      className={`px-2 py-1.5 rounded-xs border flex flex-wrap items-center justify-between gap-2 text-[9.5px] ${
+                        isDarkStage
+                          ? 'bg-neutral-900/70 border-neutral-700/70'
+                          : 'bg-neutral-50 border-neutral-200'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
+                        <span className="px-1.5 py-0.5 rounded-xs bg-[#C2593F] text-white font-mono text-[8px] uppercase tracking-wider shrink-0">
+                          SPECIFIC · MATERIAL
+                        </span>
+                        <span className="font-semibold truncate">{dna.weaveStructure}</span>
+                        <span className={mutedCls}>{dna.handFeel}</span>
+                        <span className="font-mono uppercase text-[8.5px] px-1 py-0.5 rounded-xs border border-current/20">
+                          {dna.drapeClass}
+                        </span>
+                        <span className={`font-mono tabular-nums ${mutedCls}`}>
+                          KES B {dna.kesBendingGfCm.toFixed(2)} · G {dna.kesShearGfCmDeg.toFixed(2)} · Porosity {Math.round(dna.airPermeability * 100)}% · Stiction {dna.staticFrictionBonus.toFixed(2)}×
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0 font-mono text-[8.5px]">
+                        {(
+                          [
+                            ['Drape', drapePct, 'bg-sky-500'],
+                            ['Stretch', stretchPct, 'bg-emerald-500'],
+                            ['Grip', gripPct, 'bg-amber-500'],
+                            ['Weight', weightPct, 'bg-[#C2593F]']
+                          ] as const
+                        ).map(([lbl, pct, barCls]) => (
+                          <div key={lbl} className="flex items-center gap-1">
+                            <span className={mutedCls}>{lbl}</span>
+                            <span className="w-10 h-1.5 rounded-xs bg-neutral-400/25 overflow-hidden block">
+                              <span className={`block h-full ${barCls}`} style={{ width: `${pct}%` }} />
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Row 4: Material-Specific Physical Properties Matrix (14 Exclusive Textile & Seam Controls) */}
                 <div
                   data-testid="sim3d-fabric-physics-matrix"
-                  className="grid grid-cols-3 sm:grid-cols-5 gap-x-3 gap-y-1.5 pt-1.5 border-t border-neutral-200/20"
+                  className="grid grid-cols-3 sm:grid-cols-7 gap-x-3 gap-y-1.5 pt-1.5 border-t border-neutral-200/20"
                 >
                   {(
                     [
@@ -1288,8 +1325,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       ['Damping', 'damping', 0.0, 3.0, 0.05, sim.physicsOverride.damping, `${Math.round(sim.physicsOverride.damping * 100)}%`],
                       ['Friction', 'friction', 0.0, 2.0, 0.02, sim.physicsOverride.friction, `${Math.round(sim.physicsOverride.friction * 100)}%`],
                       ['Thickness', 'thicknessMm', 0.1, 12.0, 0.1, sim.physicsOverride.thicknessMm ?? sim.selectedFabric.thicknessMm, `${(sim.physicsOverride.thicknessMm ?? sim.selectedFabric.thicknessMm).toFixed(2)}mm`],
-                      ['Seam Str', 'globalSeamStrength', 0.05, 3.0, 0.05, sim.physicsOverride.globalSeamStrength ?? 1.0, `${Math.round((sim.physicsOverride.globalSeamStrength ?? 1.0) * 100)}%`],
-                      ['Coll Offset', 'collisionThicknessMm', 0.5, 25.0, 0.5, sim.physicsOverride.collisionThicknessMm ?? 2.5, `${(sim.physicsOverride.collisionThicknessMm ?? 2.5).toFixed(1)}mm`]
+                      ['Seam Str', 'globalSeamStrength', 0.05, 3.0, 0.05, sim.physicsOverride.globalSeamStrength ?? 1.0, `${Math.round((sim.physicsOverride.globalSeamStrength ?? 1.0) * 100)}%`]
                     ] as const
                   ).map(([label, key, min, max, step, val, readout]) => (
                     <label key={key} className="flex flex-col gap-0.5">
@@ -1453,174 +1489,29 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                   </button>
                   <button
                     type="button"
-                    title="Reset Physics & Solver Parameters"
-                    onClick={sim.resetSolverParams}
+                    title="Reset Dynamic Forces (Gravity World, Twirl, Rain Soak & Air Pressure)"
+                    onClick={() => {
+                      sim.updatePhysicsEnv({
+                        gravityPreset: 'earth',
+                        angularVelocityRadSec: 0,
+                        rainWetness: 0
+                      });
+                      sim.updateConstruction({ internalPressureKpa: 0 });
+                    }}
                     className={`h-10 px-2 rounded-xs border cursor-pointer ${tileIdleCls}`}
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
-
-              {/* Row 2: Live XPBD Cloth Simulation Parameters (Presets, Substeps, Iterations, Time Scale, Gravity, Air Drag, Collision) */}
-              <div
-                data-testid="sim3d-physics-solver-row"
-                className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-neutral-200/20"
-              >
-                <div className="flex items-center gap-1 shrink-0">
-                  {(
-                    [
-                      ['turbo', 'Turbo'],
-                      ['fast', 'Fast'],
-                      ['balanced', 'Balanced'],
-                      ['couture', 'Couture']
-                    ] as ReadonlyArray<readonly [ClothSolverQualityPreset, string]>
-                  ).map(([presetId, label]) => {
-                    const active = sim.solverQualityPreset === presetId;
-                    return (
-                      <button
-                        key={presetId}
-                        type="button"
-                        data-testid={`sim3d-dock-preset-${presetId}`}
-                        aria-pressed={active}
-                        onClick={() => sim.applySolverQualityPreset(presetId)}
-                        className={`h-6.5 px-2 rounded-xs border text-[9.5px] font-mono cursor-pointer transition-colors ${
-                          active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-x-3 gap-y-1 flex-1 min-w-[340px]">
-                  <label className="flex flex-col gap-0.5">
-                    <div className="flex items-center justify-between text-[9.5px] font-mono">
-                      <span className={mutedCls}>Substeps</span>
-                      <span className="tabular-nums">{sim.solverParams.substeps}</span>
-                    </div>
-                    <input
-                      type="range"
-                      data-testid="sim3d-dock-substeps"
-                      min={1}
-                      max={16}
-                      step={1}
-                      value={sim.solverParams.substeps}
-                      onChange={e => sim.updateSolverParams({ substeps: Number(e.target.value) })}
-                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-0.5">
-                    <div className="flex items-center justify-between text-[9.5px] font-mono">
-                      <span className={mutedCls}>Iters</span>
-                      <span className="tabular-nums">{sim.solverParams.constraintIterations}</span>
-                    </div>
-                    <input
-                      type="range"
-                      data-testid="sim3d-dock-iterations"
-                      min={1}
-                      max={12}
-                      step={1}
-                      value={sim.solverParams.constraintIterations}
-                      onChange={e =>
-                        sim.updateSolverParams({ constraintIterations: Number(e.target.value) })
-                      }
-                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-0.5">
-                    <div className="flex items-center justify-between text-[9.5px] font-mono">
-                      <span className={mutedCls}>Time</span>
-                      <span className="tabular-nums">{sim.solverParams.timeScale.toFixed(2)}×</span>
-                    </div>
-                    <input
-                      type="range"
-                      data-testid="sim3d-dock-timescale"
-                      min={0.1}
-                      max={2.5}
-                      step={0.05}
-                      value={sim.solverParams.timeScale}
-                      onChange={e => sim.updateSolverParams({ timeScale: Number(e.target.value) })}
-                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-0.5">
-                    <div className="flex items-center justify-between text-[9.5px] font-mono">
-                      <span className={mutedCls}>Gravity</span>
-                      <span className="tabular-nums">{sim.solverParams.gravityY.toFixed(1)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      data-testid="sim3d-dock-gravity"
-                      min={-30}
-                      max={15}
-                      step={0.1}
-                      value={sim.solverParams.gravityY}
-                      onChange={e => sim.updateSolverParams({ gravityY: Number(e.target.value) })}
-                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-0.5">
-                    <div className="flex items-center justify-between text-[9.5px] font-mono">
-                      <span className={mutedCls}>Air Drag</span>
-                      <span className="tabular-nums">
-                        {Math.round(sim.solverParams.airDrag * 100)}%
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      data-testid="sim3d-dock-airdrag"
-                      min={0}
-                      max={4}
-                      step={0.05}
-                      value={sim.solverParams.airDrag}
-                      onChange={e => sim.updateSolverParams({ airDrag: Number(e.target.value) })}
-                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-0.5">
-                    <div className="flex items-center justify-between text-[9.5px] font-mono">
-                      <span className={mutedCls}>Coll Off</span>
-                      <span className="tabular-nums">
-                        {(sim.physicsOverride.collisionThicknessMm ?? 2.5).toFixed(1)}mm
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      data-testid="sim3d-dock-collision-off"
-                      min={0.5}
-                      max={25}
-                      step={0.5}
-                      value={sim.physicsOverride.collisionThicknessMm ?? 2.5}
-                      onChange={e =>
-                        sim.updatePhysicsOverride({ collisionThicknessMm: Number(e.target.value) })
-                      }
-                      className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                    />
-                  </label>
-                </div>
-
-                <button
-                  type="button"
-                  data-testid="sim3d-physics-self-coll"
-                  aria-pressed={sim.construction.selfCollision}
-                  onClick={() =>
-                    sim.updateConstruction({ selfCollision: !sim.construction.selfCollision })
-                  }
-                  className={`h-6.5 px-2 rounded-xs border text-[9.5px] font-mono cursor-pointer whitespace-nowrap shrink-0 ${
-                    sim.construction.selfCollision
-                      ? 'bg-emerald-600 text-white border-emerald-600'
-                      : tileIdleCls
-                  }`}
-                >
-                  Self-Coll {sim.construction.selfCollision ? 'ON' : 'OFF'}
-                </button>
+              <div className={`flex items-center justify-between text-[9.5px] font-mono ${mutedCls}`}>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="px-1.5 py-0.5 rounded-xs bg-[#C2593F] text-white text-[8px] uppercase tracking-wider">
+                    SPECIFIC · FORCES
+                  </span>
+                  <span>Scene forces, pressure &amp; lookbook capture</span>
+                </span>
+                <span>Global solver (Substeps, Iterations, Particle Distance, Collisions) → Right Inspector</span>
               </div>
             </div>
           )}
@@ -2712,7 +2603,6 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                               avatarBodyDampingScale: 1.0,
                               avatarSoftTissueBounce: 0.85
                             });
-                            sim.updatePhysicsOverride({ collisionThicknessMm: 4.5 });
                           }}
                           className={`h-5 px-1.5 rounded-xs border text-[9px] font-mono cursor-pointer ${tileIdleCls}`}
                         >
@@ -2724,7 +2614,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     <div className="grid grid-cols-2 gap-2.5">
                       <label className="flex flex-col gap-0.5">
                         <div className="flex items-center justify-between text-[9.5px] font-mono">
-                          <span>Skin Friction</span>
+                          <span>Skin Friction Mult</span>
                           <span className="tabular-nums font-semibold">
                             {(sim.physicsEnv.avatarSkinFrictionScale ?? 1.0).toFixed(2)}×
                           </span>
@@ -2759,27 +2649,6 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                           value={sim.physicsEnv.avatarSoftTissueMm ?? 0}
                           onChange={e =>
                             sim.updatePhysicsEnv({ avatarSoftTissueMm: Number(e.target.value) })
-                          }
-                          className="w-full h-1 accent-[#C2593F] cursor-pointer"
-                        />
-                      </label>
-
-                      <label className="flex flex-col gap-0.5">
-                        <div className="flex items-center justify-between text-[9.5px] font-mono">
-                          <span>Collision Offset</span>
-                          <span className="tabular-nums font-semibold">
-                            {(sim.physicsOverride.collisionThicknessMm ?? 6).toFixed(1)} mm
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          data-testid="sim3d-avatar-collision-offset"
-                          min={0.5}
-                          max={25}
-                          step={0.5}
-                          value={sim.physicsOverride.collisionThicknessMm ?? 6}
-                          onChange={e =>
-                            sim.updatePhysicsOverride({ collisionThicknessMm: Number(e.target.value) })
                           }
                           className="w-full h-1 accent-[#C2593F] cursor-pointer"
                         />
@@ -2957,33 +2826,14 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                 </div>
               </div>
 
-              {/* Particle Distance (2mm – 20mm) */}
-              <div className="flex items-center gap-1">
-                {(
-                  [
-                    [20, '20mm'],
-                    [12, '12mm'],
-                    [8, '8mm'],
-                    [5, '5mm'],
-                    [3, '3mm'],
-                    [2, '2mm']
-                  ] as ReadonlyArray<readonly [ParticleDistanceMm, string]>
-                ).map(([pd, mm]) => (
-                  <button
-                    key={pd}
-                    type="button"
-                    data-testid={`sim3d-pd-${pd}`}
-                    aria-pressed={sim.particleDistanceMm === pd}
-                    onClick={() => sim.setParticleDistanceMm(pd)}
-                    className={`h-8 px-1.5 rounded-xs border text-[9.5px] font-mono tabular-nums cursor-pointer whitespace-nowrap ${
-                      sim.particleDistanceMm === pd
-                        ? 'bg-[#C2593F] text-white border-[#C2593F]'
-                        : tileIdleCls
-                    }`}
-                  >
-                    {mm}
-                  </button>
-                ))}
+              {/* Stage Scope Note (Particle Distance lives exclusively in Global Right Inspector) */}
+              <div className="hidden lg:flex flex-col items-start gap-0.5">
+                <span className="px-1.5 py-0.5 rounded-xs bg-[#C2593F] text-white font-mono text-[8px] uppercase tracking-wider">
+                  SPECIFIC · STAGE
+                </span>
+                <span className={`text-[9px] font-mono ${mutedCls}`}>
+                  Lighting, Wind &amp; Export
+                </span>
               </div>
 
               {/* Turntable & Real Exporters */}

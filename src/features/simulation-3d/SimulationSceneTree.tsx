@@ -100,9 +100,27 @@ export const SimulationSceneTree: React.FC = React.memo(() => {
 
           {/* Garment Panels mapped from PatternPieces */}
           <section className="space-y-1 pt-2 border-t border-neutral-100">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 px-1 block">
-              Garment Panels ({sim.panels.length})
-            </span>
+            <div className="flex items-center justify-between px-1">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
+                Garment Panels ({sim.panels.length})
+              </span>
+              {(sim.panels.length > 0 || sim.equippedGarments.length > 0) && (
+                <button
+                  type="button"
+                  data-testid="sim3d-tree-unwear-all-btn"
+                  onClick={sim.clearAllGarments}
+                  className="text-[10px] font-medium text-rose-700 hover:underline cursor-pointer"
+                  title="Remove all garments to bare avatar"
+                >
+                  Unwear All
+                </button>
+              )}
+            </div>
+            {sim.panels.length === 0 && (
+              <p className="px-1 text-[11px] text-neutral-400 italic">
+                Bare avatar — no garments worn.
+              </p>
+            )}
             {sim.panels.map(panel => {
               const isSelected = selectedPieceId === panel.pieceId;
               return (

@@ -1442,17 +1442,44 @@ export class ThreeRendererAdapter implements RendererPort {
     }
 
     if (frame.positions.length === 0) {
-      // Bare avatar (0 garments worn): hide all cloth shells, edges, seams, and threads cleanly!
+      // Bare avatar (0 garments worn): physically wipe GPU geometry buffers AND hide every cloth/seam/hardware group!
       this.garmentMesh.visible = false;
+      this.garmentGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
+      this.garmentGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(0), 3));
+      this.garmentGeo.setIndex(null);
+      this.garmentGeo.boundsTree = undefined;
+      this.cachedBoundaryEdges = new Uint32Array(0);
+      this.panels = [];
+      this.seamEdgeIndices = new Uint32Array(0);
+      this.sewingThreadEdgeIndices = new Uint32Array(0);
       if (this.garmentBackfaceMesh) this.garmentBackfaceMesh.visible = false;
-      if (this.garmentInnerShellMesh) this.garmentInnerShellMesh.visible = false;
-      if (this.garmentEdgeRimMesh) this.garmentEdgeRimMesh.visible = false;
+      if (this.garmentInnerShellMesh) {
+        this.garmentInnerShellMesh.visible = false;
+        if (this.garmentInnerShellGeo) {
+          this.garmentInnerShellGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
+          this.garmentInnerShellGeo.setIndex(null);
+        }
+      }
+      if (this.garmentEdgeRimMesh) {
+        this.garmentEdgeRimMesh.visible = false;
+        if (this.garmentEdgeRimGeo) {
+          this.garmentEdgeRimGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
+          this.garmentEdgeRimGeo.setIndex(null);
+        }
+      }
       if (this.seamLines) this.seamLines.visible = false;
       if (this.sewingThreadLines) this.sewingThreadLines.visible = false;
+      if (this.tackLines) this.tackLines.visible = false;
+      if (this.trimsGroup) this.trimsGroup.visible = false;
+      if (this.cinchGroup) this.cinchGroup.visible = false;
+      if (this.pinsGroup) this.pinsGroup.visible = false;
       this.rebuildGarmentFeatureHardware([]);
       this.requestRender();
       return;
     }
+    if (this.trimsGroup) this.trimsGroup.visible = true;
+    if (this.cinchGroup) this.cinchGroup.visible = true;
+    if (this.pinsGroup) this.pinsGroup.visible = this.visibility.showPins;
 
     this.garmentMesh.visible = this.visibility.showGarment;
 
@@ -1567,11 +1594,15 @@ export class ThreeRendererAdapter implements RendererPort {
           : isFastMatte
             ? Math.max(0.75, maps.envMapIntensity * 0.8)
             : maps.envMapIntensity;
+        const isSheer = maps.transparent && maps.opacity < 0.92;
         mat.transparent = maps.transparent;
         mat.opacity = isInner && maps.transparent ? Math.max(0.28, maps.opacity * 0.62) : maps.opacity;
-        // Keep depthWrite=true on outer shell (renderOrder=2) so opaque avatar renders cleanly underneath
-        // and front triangles NEVER z-sort checkerboard against back triangles; keep inner shell depthWrite=!transparent (renderOrder=1).
-        mat.depthWrite = isInner ? !maps.transparent : true;
+        // For sheer/translucent fabrics (Chiffon, Organza, Voile, Power Mesh), render a single crisp DoubleSide shell
+        // and hide the inner offset shell so overlapping transparent layers never z-fight or turn blotchy!
+        if (!isInner) {
+          mat.side = isSheer ? THREE.DoubleSide : THREE.FrontSide;
+        }
+        mat.depthWrite = isInner ? !maps.transparent : !isSheer;
         mat.needsUpdate = true;
       }
       if (this.garmentEdgeRimMaterial) {
@@ -1742,9 +1773,13 @@ export class ThreeRendererAdapter implements RendererPort {
   private updateThickInnerShell(frame: SimulationFrameOutput, topologyChanged = false): void {
     if (!this.garmentInnerShellMesh || !this.garmentInnerShellGeo || !this.garmentGeo) return;
     const hasCloth = frame.positions.length > 0;
+    const isSheerTransparent = Boolean(
+      this.activeFabricMaps?.transparent && this.activeFabricMaps.opacity < 0.92
+    );
     const showSolidShell =
       hasCloth &&
       this.visibility.showGarment &&
+      !isSheerTransparent &&
       (this.visualizationMode === 'pbr-fabric' ||
         this.visualizationMode === 'thick-surface' ||
         this.visualizationMode === 'monochrome');
@@ -3212,8 +3247,12 @@ export class ThreeRendererAdapter implements RendererPort {
     if (this.garmentBackfaceMesh) {
       this.garmentBackfaceMesh.visible = false;
     }
+    const isSheerTransparent = Boolean(
+      this.activeFabricMaps?.transparent && this.activeFabricMaps.opacity < 0.92
+    );
     const showSolidShell =
       showCloth &&
+      !isSheerTransparent &&
       (this.visualizationMode === 'pbr-fabric' ||
         this.visualizationMode === 'thick-surface' ||
         this.visualizationMode === 'monochrome');
@@ -3223,10 +3262,11 @@ export class ThreeRendererAdapter implements RendererPort {
     if (this.garmentEdgeRimMesh) {
       this.garmentEdgeRimMesh.visible =
         showCloth &&
+        !isSheerTransparent &&
         (this.visualizationMode === 'pbr-fabric' || this.visualizationMode === 'thick-surface') &&
         (this.appearance.thicknessMm >= 0.45 || this.visualizationMode === 'thick-surface');
     }
-    if (this.pinsGroup) this.pinsGroup.visible = flags.showPins;
+    if (this.pinsGroup) this.pinsGroup.visible = flags.showPins && hasCloth;
     if (this.studioGrid) this.studioGrid.visible = flags.showStudioGrid;
     if (this.seamLines) {
       this.seamLines.visible = flags.showSeamLines && showCloth;

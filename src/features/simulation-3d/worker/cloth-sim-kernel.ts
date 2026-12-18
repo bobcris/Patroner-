@@ -337,6 +337,8 @@ interface CloFabricMechanicalProfile {
   readonly airDragMult: number;
   readonly maxStretchLimit: number;
   readonly grabFlexibility: number;
+  readonly airPermeability?: number;
+  readonly staticFrictionBonus?: number;
 }
 
 const CLO_FABRIC_PROFILES: Readonly<Record<string, CloFabricMechanicalProfile>> = {
@@ -2708,10 +2710,15 @@ export class ClothSimKernel {
       Math.min(0.98, fProf.bucklingStiffness * ((ov.bucklingStiffness ?? 0.48) / 0.48))
     );
     const buckleThresholdRad = 0.04 + effBucklingRatio * 0.56;
-    // Strong aerodynamic billowing/drag contrast: featherweight silk catches air dramatically; heavy denim/leather cuts right through!
+    // Strong aerodynamic billowing/drag contrast + ASTM D737 air permeability (porosity):
+    // Porous sheer fabrics (Chiffon, Voile, Power Mesh) bleed air partially with delicate flutter,
+    // whereas sealed weaves (Ripstop, Neoprene, Leather) capture full blunt sail pressure!
+    const airPorosity = Math.max(0.01, Math.min(0.95, fProf.airPermeability ?? 0.35));
+    const staticFrictionRatio = Math.max(1.05, Math.min(2.1, fProf.staticFrictionBonus ?? 1.45));
     const airNormalDrag = Math.min(
       0.68,
-      (0.042 * fProf.airDragMult * Math.max(0, spParams.airDrag)) / Math.max(0.10, gsmFactor * gsmFactor)
+      (0.042 * fProf.airDragMult * (1.0 - airPorosity * 0.32) * Math.max(0, spParams.airDrag)) /
+        Math.max(0.10, gsmFactor * gsmFactor)
     );
     const elasticRecScale = Math.max(0.1, Math.min(3.0, ov.elasticRecoveryScale ?? 1.0));
     const maxFabricStretch = this.strengthenActive
@@ -2777,16 +2784,20 @@ export class ClothSimKernel {
         const dz = synced[i3 + 2] - pos[i3 + 2];
         const diffSq = dx * dx + dy * dy + dz * dz;
         if (diffSq > 1.44e-6) {
-          // 1.2mm threshold -> blend firmly to projected skin-safe position and calm residual velocity
+          // 1.2mm threshold -> blend firmly to projected skin-safe position WITHOUT injecting
+          // the projection displacement (dx, dy, dz) into Verlet velocity (which caused perpetual jitter!)
+          const oldVx = pos[i3] - prev[i3];
+          const oldVy = pos[i3 + 1] - prev[i3 + 1];
+          const oldVz = pos[i3 + 2] - prev[i3 + 2];
           const nx = pos[i3] + dx * 0.9;
           const ny = Math.max(0.02, pos[i3 + 1] + dy * 0.9);
           const nz = pos[i3 + 2] + dz * 0.9;
           pos[i3] = nx;
           pos[i3 + 1] = ny;
           pos[i3 + 2] = nz;
-          prev[i3] = nx - (nx - prev[i3]) * 0.35;
-          prev[i3 + 1] = ny - (ny - prev[i3 + 1]) * 0.35;
-          prev[i3 + 2] = nz - (nz - prev[i3 + 2]) * 0.35;
+          prev[i3] = nx - oldVx * 0.22;
+          prev[i3 + 1] = ny - oldVy * 0.22;
+          prev[i3 + 2] = nz - oldVz * 0.22;
         }
       }
       // Consume snapshot once so subsequent frames without new sync do not re-apply stale coords
@@ -2834,17 +2845,21 @@ export class ClothSimKernel {
     }
 
     // Prepare per-substep inertial skinning follow-through deltas (CLO3D / Chaos Cloth moving-avatar coupling)
-    const pDeltaX = skel?.pelvisFrameDelta ? skel.pelvisFrameDelta[0] / substeps : 0;
-    const pDeltaY = skel?.pelvisFrameDelta ? skel.pelvisFrameDelta[1] / substeps : 0;
-    const pDeltaZ = skel?.pelvisFrameDelta ? skel.pelvisFrameDelta[2] / substeps : 0;
-    const pYawDelta = (skel?.pelvisYawDelta ?? 0) / substeps;
+    // Apply a subtle micro-sway deadzone (< 0.42mm/frame) so idle breathing never pumps perpetual drift into resting hems!
+    const rawPelvisDx = skel?.pelvisFrameDelta ? skel.pelvisFrameDelta[0] : 0;
+    const rawPelvisDy = skel?.pelvisFrameDelta ? skel.pelvisFrameDelta[1] : 0;
+    const rawPelvisDz = skel?.pelvisFrameDelta ? skel.pelvisFrameDelta[2] : 0;
+    const rawPelvisYaw = skel?.pelvisYawDelta ?? 0;
+    const rawPelvisSpeed = Math.hypot(rawPelvisDx, rawPelvisDy, rawPelvisDz);
+    const pelvisAboveIdleNoise = rawPelvisSpeed > 0.00042 || Math.abs(rawPelvisYaw) > 0.0008;
+    const pDeltaX = pelvisAboveIdleNoise ? rawPelvisDx / substeps : 0;
+    const pDeltaY = pelvisAboveIdleNoise ? rawPelvisDy / substeps : 0;
+    const pDeltaZ = pelvisAboveIdleNoise ? rawPelvisDz / substeps : 0;
+    const pYawDelta = pelvisAboveIdleNoise ? rawPelvisYaw / substeps : 0;
     const hasInertialDelta =
       !this.isSplitPanelTopology &&
       !isArticulatedLive &&
-      (Math.abs(pDeltaX) > 1e-6 ||
-        Math.abs(pDeltaY) > 1e-6 ||
-        Math.abs(pDeltaZ) > 1e-6 ||
-        Math.abs(pYawDelta) > 1e-6);
+      pelvisAboveIdleNoise;
     const advHipY = this.avatarBodyProfile?.hipY ?? 0.86;
     const advWaistY = this.avatarBodyProfile?.waistY ?? 1.04;
     const advKneeY = this.avatarBodyProfile?.kneeY ?? 0.5;
@@ -3073,12 +3088,21 @@ export class ClothSimKernel {
 
         if (windActive) {
           const dot = windX * nxV + windZ * nzV;
+          const sailCapture = 1.0 - airPorosity * 0.42;
           const aeroScale =
-            (0.44 * fProf.airDragMult * Math.max(0.15, spParams.airDrag)) /
+            (0.46 * fProf.airDragMult * sailCapture * Math.max(0.15, spParams.airDrag)) /
             Math.max(0.32, gsmFactor * (1 + wet * 0.45));
-          ax += (windX * 0.28 + nxV * dot * 0.72) * aeroScale;
+          // Porous sheer textiles (Chiffon, Voile, Mesh) add delicate high-frequency edge flutter in wind
+          const flutter =
+            airPorosity > 0.45
+              ? Math.sin(this.simTimeSec * 9.2 + x * 17.5 + y * 13.0) *
+                (airPorosity - 0.45) *
+                0.55 *
+                this.wind.speedMps
+              : 0;
+          ax += (windX * 0.28 + nxV * (dot * 0.72 + flutter)) * aeroScale;
           ay = nyV * dot * 0.35 * aeroScale;
-          az += (windZ * 0.28 + nzV * dot * 0.72) * aeroScale;
+          az += (windZ * 0.28 + nzV * (dot * 0.72 + flutter)) * aeroScale;
         } else {
           ay = 0;
         }
@@ -3935,9 +3959,14 @@ export class ClothSimKernel {
           }
 
           if (applyFriction) {
-            const sdx = surfContacts[o + 6] * invSubsteps;
-            const sdy = contactStride === 9 ? surfContacts[o + 7] * invSubsteps : 0;
-            const sdz = surfContacts[o + (contactStride === 9 ? 8 : 7)] * invSubsteps;
+            let sdx = surfContacts[o + 6] * invSubsteps;
+            let sdy = contactStride === 9 ? surfContacts[o + 7] * invSubsteps : 0;
+            let sdz = surfContacts[o + (contactStride === 9 ? 8 : 7)] * invSubsteps;
+            if (sdx * sdx + sdy * sdy + sdz * sdz < 0.00024 * 0.00024) {
+              sdx = 0;
+              sdy = 0;
+              sdz = 0;
+            }
 
             x += sdx;
             y = Math.max(0.02, y + sdy);
@@ -3977,21 +4006,39 @@ export class ClothSimKernel {
               const penLoad = this.isPattern2DTopology
                 ? normalImpulse * (gripBoost > 1.35 ? 1.85 : 1.0)
                 : pen + gravNormalLoad + staticStickThreshold * (1.25 + wet * 0.9);
-              const cRes = computeSmoothCoulombFriction(
-                rvx,
-                rvy,
-                rvz,
-                nx,
-                ny,
-                nz,
-                penLoad,
-                Math.min(6.5, effectiveFriction * (1 + wet * 0.45) * gripBoost),
-                Math.max(0.00018, 0.01 * subDt),
-                this.coulombScratch
-              );
-              prev[i3] = x - (sdx + cRes.rvx);
-              prev[i3 + 1] = y - (sdy + cRes.rvy);
-              prev[i3 + 2] = z - (sdz + cRes.rvz);
+              // True Static vs Kinetic Coulomb Stiction:
+              // Below static slip threshold, multiply μ by fabric's staticFrictionBonus (1.12× satin .. 1.92× leather)
+              // and lock sub-threshold tangential creep strictly to 0 so garments hold steady on bust/shoulders/waist!
+              const vnRel = rvx * nx + rvy * ny + rvz * nz;
+              const vtx = rvx - nx * vnRel;
+              const vty = rvy - ny * vnRel;
+              const vtz = rvz - nz * vnRel;
+              const vtMag = Math.hypot(vtx, vty, vtz);
+              const baseMu = Math.min(6.5, effectiveFriction * (1 + wet * 0.45) * gripBoost);
+              const stictionThresh = Math.max(0.00022, 0.016 * subDt) * Math.min(2.2, staticFrictionRatio);
+              if (vtMag < stictionThresh && baseMu * staticFrictionRatio * Math.max(penLoad, 0.00045) >= vtMag * 0.65) {
+                const outVn = vnRel > 0 ? vnRel : 0;
+                prev[i3] = x - (sdx + nx * outVn);
+                prev[i3 + 1] = y - (sdy + ny * outVn);
+                prev[i3 + 2] = z - (sdz + nz * outVn);
+              } else {
+                const effMu = vtMag < stictionThresh * 2.2 ? Math.min(7.5, baseMu * staticFrictionRatio) : baseMu;
+                const cRes = computeSmoothCoulombFriction(
+                  rvx,
+                  rvy,
+                  rvz,
+                  nx,
+                  ny,
+                  nz,
+                  penLoad,
+                  effMu,
+                  Math.max(0.00018, 0.01 * subDt),
+                  this.coulombScratch
+                );
+                prev[i3] = x - (sdx + cRes.rvx);
+                prev[i3 + 1] = y - (sdy + cRes.rvy);
+                prev[i3 + 2] = z - (sdz + cRes.rvz);
+              }
             }
           } else {
             pos[i3] = x;
@@ -4955,6 +5002,47 @@ export class ClothSimKernel {
           pos[i3] = pin.position[0];
           pos[i3 + 1] = pin.position[1];
           pos[i3 + 2] = pin.position[2];
+        }
+      }
+
+      // 5. Smooth Resting Equilibrium Micro-Jitter Sleep Damping:
+      // Eliminates endless sub-millimeter XPBD constraint micro-tremor when wind is off and avatar is idling,
+      // while waking instantaneously whenever wind, grab, twirl, walk, bounce, or slider edits disturb equilibrium!
+      const isCalmRestingEnvironment =
+        !windActive &&
+        !grab &&
+        !isZeroG &&
+        !isUnderwater &&
+        omegaSq < 1e-4 &&
+        Math.abs(globalPressureAccel) < 1e-4 &&
+        !hasInertialDelta &&
+        !this.sewingActive &&
+        !this.walkCycleEnabled &&
+        this.iterationCount > 14;
+      if (isCalmRestingEnvironment) {
+        const sleepStopSq = 0.00022 * 0.00022;
+        const sleepRampHi = 0.00085;
+        const sleepRampLo = 0.00022;
+        const invSpan = 1 / (sleepRampHi - sleepRampLo);
+        for (let i = 0; i < nVerts; i++) {
+          if (invM[i] <= 0) continue;
+          const i3 = i * 3;
+          const dvx = pos[i3] - prev[i3];
+          const dvy = pos[i3 + 1] - prev[i3 + 1];
+          const dvz = pos[i3 + 2] - prev[i3 + 2];
+          const speedSq = dvx * dvx + dvy * dvy + dvz * dvz;
+          if (speedSq <= sleepStopSq) {
+            prev[i3] = pos[i3];
+            prev[i3 + 1] = pos[i3 + 1];
+            prev[i3 + 2] = pos[i3 + 2];
+          } else if (speedSq < sleepRampHi * sleepRampHi) {
+            const spd = Math.sqrt(speedSq);
+            const t = (spd - sleepRampLo) * invSpan;
+            const retain = t * t;
+            prev[i3] = pos[i3] - dvx * retain;
+            prev[i3 + 1] = pos[i3 + 1] - dvy * retain;
+            prev[i3 + 2] = pos[i3 + 2] - dvz * retain;
+          }
         }
       }
     }

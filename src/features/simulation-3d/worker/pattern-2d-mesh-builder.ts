@@ -2570,11 +2570,17 @@ export function compilePattern2DDocumentTo3DMesh(
         cz /= origArr.length;
 
         const zone = segs[0].zone;
+        const bustYRef = profile ? profile.bustY : ((measurements.height || 170) / 100) * 0.725;
+        const bustCircM = Math.max(waistCircM * 1.06, (measurements.bust || 88) / 100);
         let targetPerimeterM = perimM;
-        if (zone === 'waist' && Math.abs(cy - waistYRef) < 0.095) {
+        if (zone === 'waist' && cy <= waistYRef + 0.048 && Math.abs(cy - waistYRef) < 0.095) {
           // Real elastic natural-waist hoop: ~90% of waist skin circumference (<= 78% of hip) so it hugs skin tightly!
           const maxHoldPerim = Math.min(waistCircM * 0.90, hipCircM * 0.78);
           targetPerimeterM = Math.min(perimM, maxHoldPerim);
+        } else if (zone === 'waist' && cy > waistYRef + 0.048 && cy < bustYRef) {
+          // Underbust / ribcage elastic bra band: snug ~91% of anatomical ribcage circumference (never strangled to waist!)
+          const ribcageCircM = waistCircM * 0.52 + bustCircM * 0.48;
+          targetPerimeterM = Math.min(perimM, ribcageCircM * 0.91);
         }
 
         // Sort loop vertices by azimuth around centroid so live perimeter sum traces the physical 1-ring accurately

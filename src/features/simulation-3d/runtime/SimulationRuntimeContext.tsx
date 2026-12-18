@@ -2148,8 +2148,55 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         });
       }
 
+      // Increment active revision BEFORE awaiting worker so any in-flight solver.step() from a
+      // previous garment/bare transition is discarded and can NEVER resurrect unequipped cloth!
+      activeRevisionRef.current += 1;
+      const myRev = activeRevisionRef.current;
+
+      if (doc.pieces.length === 0) {
+        // Immediately wipe 3D cloth & hardware on the main thread so bare avatar appears in 1 frame
+        latestPositionsRef.current = new Float32Array(0);
+        lastCorrectedPositionsRef.current = null;
+        activeIndicesRef.current = null;
+        activeOutwardDirsRef.current = null;
+        activeLockedSeamPairsRef.current = null;
+        setPanels([]);
+        setPins([]);
+        setTrims([]);
+        setTacks([]);
+        setCinchBelts([]);
+        rendererRef.current?.setPins([]);
+        rendererRef.current?.setTrims([]);
+        rendererRef.current?.setTacks([]);
+        rendererRef.current?.setCinchBelts([]);
+        const emptyFrame: SimulationFrameOutput = {
+          revisionId: myRev,
+          positions: new Float32Array(0),
+          normals: new Float32Array(0),
+          stressMap: new Float32Array(0),
+          strainMap: new Float32Array(0),
+          pressureMap: new Float32Array(0),
+          easeMap: new Float32Array(0),
+          panels: [],
+          seamEdges: new Uint32Array(0),
+          sewingThreadEdges: new Uint32Array(0),
+          metrics: {
+            ...DEFAULT_METRICS,
+            vertexCount: 0,
+            triangleCount: 0,
+            activePinCount: 0
+          }
+        };
+        setLatestFrame(emptyFrame);
+        setMetrics(emptyFrame.metrics);
+        rendererRef.current?.updateGarmentMesh(emptyFrame, selectedFabricRef.current, {
+          ...appearanceRef.current,
+          arrangedExploded: false
+        });
+      }
+
       const frame = await solver.setPattern2DDocument(doc, nextExploded);
-      if (!frame) return;
+      if (!frame || activeRevisionRef.current !== myRev) return;
 
       let readyFrame = frame;
       if (readyFrame.indices) {
@@ -2314,18 +2361,39 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   );
 
   const clearAllGarments = useCallback(() => {
-    if (equippedGarmentsRef.current.length === 0) return;
-    commitEquippedLayers([], 'Clear All Garments (Bare Avatar)');
+    // Always clear unconditionally (handles equipped layers, Simple Cloth, and custom 2D pieces alike!)
+    setPins([]);
+    setTrims([]);
+    setTacks([]);
+    setCinchBelts([]);
+    solverRef.current?.setPins([]);
+    solverRef.current?.setTacks([]);
+    solverRef.current?.setCinchBelts([]);
+    rendererRef.current?.setPins([]);
+    rendererRef.current?.setTrims([]);
+    rendererRef.current?.setTacks([]);
+    rendererRef.current?.setCinchBelts([]);
+    commitEquippedLayers([], 'Unwear All Garments (Bare Avatar)');
     flashStudioNotice('Bare avatar — all garments removed');
   }, [commitEquippedLayers, flashStudioNotice]);
 
   const wearGarmentArchetype = useCallback(
     (archetypeId: Exclude<GarmentArchetypeId, 'auto'>) => {
+      const cur = equippedGarmentsRef.current;
+      const alreadyWorn = cur.find(g => g.archetypeId === archetypeId);
       if (stackModeActiveRef.current) {
+        if (alreadyWorn) {
+          removeGarmentLayer(alreadyWorn.instanceId);
+          return;
+        }
         addGarmentLayer(archetypeId);
         return;
       }
-      const cur = equippedGarmentsRef.current;
+      // Clicking an already-worn garment card toggles/unwears it cleanly so every garment is removable in 1 click!
+      if (alreadyWorn) {
+        removeGarmentLayer(alreadyWorn.instanceId);
+        return;
+      }
       if (UNDERWEAR_ARCHETYPES.has(archetypeId)) {
         // Replace or set underwear while preserving outer layers if any exist, or solo if already only underwear
         const outerLayers = cur.filter(g => !UNDERWEAR_ARCHETYPES.has(g.archetypeId));
@@ -2351,7 +2419,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       const nextLayers = existingUw ? [existingUw, mainLayer] : [mainLayer];
       commitEquippedLayers(nextLayers, `Wear ${mainLayer.label}`);
     },
-    [addGarmentLayer, commitEquippedLayers]
+    [addGarmentLayer, commitEquippedLayers, removeGarmentLayer]
   );
 
   const beginPatternHistoryBatch = useCallback((label = 'Transform') => {

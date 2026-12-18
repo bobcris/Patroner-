@@ -2729,11 +2729,16 @@ export function buildTailored2DPatternDocument(
 
     // Upper piece for Bralette Set, Sports Bra Set, or Seamless Bodysuit
     if (isBraletteSet) {
-      const bustFrontHalf = Math.max(20.8, (bustCm * 0.55 + easeCm * 0.25) * 0.5);
-      const underbustHalf = Math.max(18.6, (bustCm * 0.49 + easeCm * 0.2) * 0.5);
-      const backHalf = Math.max(16.8, (bustCm * 0.47 + easeCm * 0.18) * 0.5);
-      const braHeight = 17.6;
-      const cxB = bustFrontHalf + 2;
+      // Real 2D-drafted V-Neck Bralette with sewn over-the-shoulder straps + contoured bust cup ease
+      // + snug closed-loop elastic underbust band seated squarely in the underbust crease (ZERO fake pins!)
+      const chestHalf = Math.max(19.8, (bustCm * 0.54 + easeCm * 0.22) * 0.5);
+      const underbustHalf = Math.max(17.2, (waistCm * 0.30 + bustCm * 0.20 + easeCm * 0.12) * 0.5);
+      const shoulderHalf = Math.max(15.0, Math.min(21.8, acrossBackCm * 0.43));
+      const neckHalf = Math.max(7.4, Math.min(9.6, shoulderHalf * 0.49));
+      const strapEndX = Math.min(shoulderHalf * 0.86, neckHalf + 4.2);
+      const armholeDrop = Math.max(18.5, Math.min(23.0, (heightCm / 170) * 20.2));
+      const braLen = Math.max(29.8, Math.min(35.2, (measurements.backWaistLength || 40) * 0.78));
+      const cxB = Math.max(chestHalf, shoulderHalf, underbustHalf) + 2;
 
       const braFront: Pattern2DPiece = {
         id: 'pat-bra-f',
@@ -2741,66 +2746,118 @@ export function buildTailored2DPatternDocument(
         code: 'BR-F',
         fillHex: baseFill,
         boardX: 136,
-        boardY: 12,
+        boardY: 6,
         vertices: makeVerts([
-          [cxB - bustFrontHalf * 0.96, 1.0],
-          [cxB, 2.2],
-          [cxB + bustFrontHalf * 0.96, 1.0],
-          [cxB + underbustHalf, braHeight],
-          [cxB - underbustHalf, braHeight]
+          [cxB - neckHalf, 0],
+          [cxB + neckHalf, 0],
+          [cxB + strapEndX, 2.2],
+          [cxB + chestHalf, armholeDrop],
+          [cxB + underbustHalf, braLen],
+          [cxB - underbustHalf, braLen],
+          [cxB - chestHalf, armholeDrop],
+          [cxB - strapEndX, 2.2]
         ]),
         edgeCurves: {
-          0: { cpX: cxB - bustFrontHalf * 0.48, cpY: -0.6 },
-          1: { cpX: cxB + bustFrontHalf * 0.48, cpY: -0.6 },
-          3: { cpX: cxB, cpY: braHeight + 0.7 }
+          // Flattering, structurally sound V-neck plunge between the two contoured cups
+          0: { cpX: cxB, cpY: Math.min(braLen * 0.44, armholeDrop * 0.66) },
+          2: { cpX: cxB + shoulderHalf * 0.68, cpY: armholeDrop * 0.72 },
+          4: { cpX: cxB, cpY: braLen + 0.4 },
+          6: { cpX: cxB - shoulderHalf * 0.68, cpY: armholeDrop * 0.72 }
         },
-        arrangementZone: 'corset-front',
+        arrangementZone: 'bodice-front',
         layerIndex: 0,
-        anchorEdgeIndices: [0, 1],
+        anchorEdgeIndices: [1, 7],
         edgeFinishes: {
-          0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 90, elasticStrength: 94, contactGrip: 94 },
-          1: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 90, elasticStrength: 94, contactGrip: 94 },
-          3: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 88, elasticStrength: 96, contactGrip: 96 }
+          // Non-shrinking bias binding on V-neckline so it never forms an elastic band across the bust
+          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 100, elasticStrength: 0, contactGrip: 55 },
+          4: {
+            ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+            elasticRatioPct: 92,
+            elasticStrength: 96,
+            contactGrip: 100
+          }
         }
       };
+
       const braBack: Pattern2DPiece = {
         id: 'pat-bra-b',
         name: 'Bralette Back Band',
         code: 'BR-B',
         fillHex: baseFill,
-        boardX: Number((136 + cxB * 2 + 8).toFixed(1)),
-        boardY: 14,
+        boardX: Number((136 + cxB * 2 + 10).toFixed(1)),
+        boardY: 6,
         vertices: makeVerts([
-          [2, 1.8],
-          [2 + backHalf * 2, 1.8],
-          [2 + backHalf * 2, braHeight],
-          [2, braHeight]
+          [cxB - neckHalf, 0],
+          [cxB + neckHalf, 0],
+          [cxB + strapEndX, 2.2],
+          [cxB + chestHalf * 0.94, armholeDrop],
+          [cxB + underbustHalf, braLen],
+          [cxB - underbustHalf, braLen],
+          [cxB - chestHalf * 0.94, armholeDrop],
+          [cxB - strapEndX, 2.2]
         ]),
         edgeCurves: {
-          0: { cpX: 2 + backHalf, cpY: 2.6 },
-          2: { cpX: 2 + backHalf, cpY: braHeight + 0.4 }
+          // Low scooped bralette back
+          0: { cpX: cxB, cpY: Math.min(braLen * 0.40, armholeDrop * 0.58) },
+          2: { cpX: cxB + shoulderHalf * 0.64, cpY: armholeDrop * 0.70 },
+          4: { cpX: cxB, cpY: braLen + 0.4 },
+          6: { cpX: cxB - shoulderHalf * 0.64, cpY: armholeDrop * 0.70 }
         },
-        arrangementZone: 'corset-back',
+        arrangementZone: 'bodice-back',
         layerIndex: 0,
-        anchorEdgeIndices: [0],
+        anchorEdgeIndices: [1, 7],
         edgeFinishes: {
-          0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 90, elasticStrength: 94, contactGrip: 94 },
-          2: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 88, elasticStrength: 96, contactGrip: 96 }
+          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 100, elasticStrength: 0, contactGrip: 55 },
+          4: {
+            ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+            elasticRatioPct: 92,
+            elasticStrength: 96,
+            contactGrip: 100
+          }
         }
       };
+
       pieces.push(braFront, braBack);
       sewingLines.push(
+        {
+          id: 'sew-bra-sh-l',
+          label: 'Bralette Left Shoulder Strap',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[1],
+          a: { pieceId: braFront.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          b: { pieceId: braBack.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 99,
+          stayTape: true,
+          seamPress: 'flat'
+        },
+        {
+          id: 'sew-bra-sh-r',
+          label: 'Bralette Right Shoulder Strap',
+          kind: 'segment',
+          colorHex: CLO_SEWING_PALETTE[3],
+          a: { pieceId: braFront.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+          b: { pieceId: braBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          reversed: true,
+          seamType: 'overlock-stretch',
+          foldAngleDeg: 180,
+          strength: 99,
+          stayTape: true,
+          seamPress: 'flat'
+        },
         {
           id: 'sew-bra-side-l',
           label: 'Bralette Left Band Seam',
           kind: 'segment',
           colorHex: CLO_SEWING_PALETTE[0],
-          a: { pieceId: braFront.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
-          b: { pieceId: braBack.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          a: { pieceId: braFront.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+          b: { pieceId: braBack.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
           reversed: true,
           seamType: 'overlock-stretch',
           foldAngleDeg: 180,
-          strength: 98,
+          strength: 99,
           stayTape: true,
           seamPress: 'flat'
         },
@@ -2809,25 +2866,27 @@ export function buildTailored2DPatternDocument(
           label: 'Bralette Right Band Seam',
           kind: 'segment',
           colorHex: CLO_SEWING_PALETTE[2],
-          a: { pieceId: braFront.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
-          b: { pieceId: braBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+          a: { pieceId: braFront.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+          b: { pieceId: braBack.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
           reversed: true,
           seamType: 'overlock-stretch',
           foldAngleDeg: 180,
-          strength: 98,
+          strength: 99,
           stayTape: true,
           seamPress: 'flat'
         }
       );
     } else if (isSportsSet || isBodysuit) {
-      const chestHalf = Math.max(17.5, (bustCm * 0.48 + easeCm * 0.2) * 0.5);
-      const waistHalf = Math.max(14.5, (waistCm * 0.46 + easeCm * 0.15) * 0.5);
+      const chestHalf = Math.max(19.6, (bustCm * 0.53 + easeCm * 0.22) * 0.5);
+      const waistHalf = isBodysuit
+        ? Math.max(15.2, (waistCm * 0.46 + easeCm * 0.15) * 0.5)
+        : Math.max(16.8, (waistCm * 0.34 + bustCm * 0.16 + easeCm * 0.12) * 0.5);
       const shoulderHalf = Math.max(15.2, Math.min(22.5, acrossBackCm * 0.44));
       const neckHalf = Math.max(7.2, Math.min(9.5, shoulderHalf * 0.46));
-      const armholeDrop = Math.max(17.5, Math.min(22.0, (heightCm / 170) * 19.0));
+      const armholeDrop = Math.max(18.0, Math.min(22.5, (heightCm / 170) * 19.6));
       const torsoLen = isBodysuit
         ? Math.max(36, Math.min(46, (measurements.backWaistLength || 40) - 1.0))
-        : Math.max(26, Math.min(33, (measurements.backWaistLength || 40) * 0.72));
+        : Math.max(30.0, Math.min(35.5, (measurements.backWaistLength || 40) * 0.78));
       const cxTop = Math.max(chestHalf, shoulderHalf, waistHalf) + 2;
 
       const topFront: Pattern2DPiece = {
@@ -2856,10 +2915,10 @@ export function buildTailored2DPatternDocument(
         layerIndex: 0,
         anchorEdgeIndices: [1, 7],
         edgeFinishes: {
-          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 92, contactGrip: 84 },
+          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 100, elasticStrength: 0, contactGrip: 55 },
           4: isBodysuit
             ? { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 92, elasticStrength: 90, contactGrip: 90 }
-            : { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 82, elasticStrength: 98, contactGrip: 98 }
+            : { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 89, elasticStrength: 96, contactGrip: 100 }
         }
       };
 
@@ -2889,10 +2948,10 @@ export function buildTailored2DPatternDocument(
         layerIndex: 0,
         anchorEdgeIndices: [1, 7],
         edgeFinishes: {
-          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 92, contactGrip: 84 },
+          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 100, elasticStrength: 0, contactGrip: 55 },
           4: isBodysuit
             ? { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 92, elasticStrength: 90, contactGrip: 90 }
-            : { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 82, elasticStrength: 98, contactGrip: 98 }
+            : { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 89, elasticStrength: 96, contactGrip: 100 }
         }
       };
 
@@ -6435,7 +6494,12 @@ export function composeMultiGarmentPatternDocument(
   construction: GarmentConstructionOverride
 ): Pattern2DDocument {
   if (layers.length === 0) {
-    return buildTailored2DPatternDocument('midi-skirt', measurements, construction);
+    return {
+      version: 1,
+      archetypeId: 'midi-skirt',
+      pieces: [],
+      sewingLines: []
+    };
   }
 
   const ordered = [...layers].sort((a, b) => a.layerIndex - b.layerIndex);

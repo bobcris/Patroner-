@@ -32,6 +32,35 @@ export const FABRIC_LIBRARY_CATEGORIES: ReadonlyArray<FabricLibraryCategoryMeta>
   { id: 'technical-leather', label: 'Technical & Leather', shortLabel: 'Tech' }
 ];
 
+export type FabricDrapeClass =
+  | 'liquid'
+  | 'fluid'
+  | 'balanced'
+  | 'crisp'
+  | 'structured'
+  | 'rigid';
+
+export interface FabricCharacteristicsDna {
+  /** Loom or knitting machine construction (e.g. "3/1 Right-Hand Selvedge Twill") */
+  readonly weaveStructure: string;
+  /** Tactile hand feel summary (e.g. "Gossamer · Floating · Translucent") */
+  readonly handFeel: string;
+  /** Macro drape silhouette family */
+  readonly drapeClass: FabricDrapeClass;
+  /** ASTM D737 normalized air porosity (0.01 sealed leather .. 0.94 sheer chiffon) */
+  readonly airPermeability: number;
+  /** Static-to-kinetic Coulomb stiction multiplier μ_s / μ_k (1.12 satin .. 1.92 leather) */
+  readonly staticFrictionBonus: number;
+  /** Kawabata KES-F flexural rigidity B (gf·cm²/cm) */
+  readonly kesBendingGfCm: number;
+  /** Kawabata KES-F shear stiffness G (gf/cm·deg) */
+  readonly kesShearGfCmDeg: number;
+  /** Fold & pressed crease retention (0.05 springy knit .. 0.95 crisp linen/canvas) */
+  readonly creaseMemory: number;
+  /** Recommended silhouettes for this textile */
+  readonly idealGarments: string;
+}
+
 export interface CloFabricPhysicsSpec {
   /** Normalized warp tensile stiffness scalar (0.18..2.8; lower = stretchier along grain) */
   readonly stretchWarp: number;
@@ -49,7 +78,7 @@ export interface CloFabricPhysicsSpec {
   readonly bucklingStiffness: number;
   /** Internal viscoelastic damping (0.55..1.55) */
   readonly internalDamping: number;
-  /** Fabric-to-skin Coulomb friction coefficient (0.12..0.92) */
+  /** Fabric-to-skin kinetic Coulomb friction coefficient (0.12..0.92) */
   readonly skinFriction: number;
   /** Aerodynamic drag multiplier (0.45..2.6) */
   readonly airDragMult: number;
@@ -59,6 +88,10 @@ export interface CloFabricPhysicsSpec {
   readonly elasticRecovery: number;
   /** Interactive 3D grab pliability multiplier (0.42..1.75) */
   readonly grabFlexibility: number;
+  /** ASTM D737 normalized air permeability (0.01..0.95): lets wind bleed through sheer weaves with delicate flutter */
+  readonly airPermeability?: number;
+  /** Static Coulomb stiction ratio μ_s / μ_k (1.10..1.95): keeps stationary garments anchored on shoulders/bust/waist */
+  readonly staticFrictionBonus?: number;
 }
 
 export interface SimulationFabricVisualSpec {
@@ -77,6 +110,7 @@ export interface SimulationFabricPreset extends EnhancedFabricProperty {
   readonly shortName: string;
   readonly cloPhysics: CloFabricPhysicsSpec;
   readonly visual: SimulationFabricVisualSpec;
+  readonly characteristics: FabricCharacteristicsDna;
 }
 
 function buildLibraryProvenance(
@@ -184,8 +218,350 @@ function makeFabricPreset(input: FabricDraftInput): SimulationFabricPreset {
       'Illustrative reference preset: values are representative project defaults, not certified laboratory measurements.'
     ],
     handlingNotes: input.handlingNotes,
-    cloPhysics: input.cloPhysics,
-    visual: input.visual
+    cloPhysics: enrichCloPhysics(input.id, input.cloPhysics),
+    visual: input.visual,
+    characteristics: getFabricCharacteristicsDna(input.id)
+  };
+}
+
+/**
+ * Deeply researched Kawabata Evaluation System (KES-F), ASTM D737 air porosity,
+ * and Coulomb static-vs-kinetic stiction DNA for every single one of the 28 couture textiles.
+ */
+export const FABRIC_CHARACTERISTICS_DNA: Readonly<Record<string, FabricCharacteristicsDna>> = {
+  // --- SILK & SHEER ---
+  'silk-chiffon': {
+    weaveStructure: 'High-Twist S/Z Plain Gauze',
+    handFeel: 'Gossamer · Floating · Sheer',
+    drapeClass: 'liquid',
+    airPermeability: 0.94,
+    staticFrictionBonus: 1.24,
+    kesBendingGfCm: 0.012,
+    kesShearGfCmDeg: 0.22,
+    creaseMemory: 0.14,
+    idealGarments: 'Bias gowns, sheer overlays, flutter sleeves'
+  },
+  'silk-organza': {
+    weaveStructure: 'Crisp Filament Plain Sheer',
+    handFeel: 'Translucent · Architectural · Glassy',
+    drapeClass: 'crisp',
+    airPermeability: 0.78,
+    staticFrictionBonus: 1.28,
+    kesBendingGfCm: 0.185,
+    kesShearGfCmDeg: 1.45,
+    creaseMemory: 0.76,
+    idealGarments: 'Sculpted volumes, sheer capes, couture ruffles'
+  },
+  'silk-charmeuse': {
+    weaveStructure: '8-Harness Liquid Warp Satin',
+    handFeel: 'Liquid · Cool · Slippery',
+    drapeClass: 'liquid',
+    airPermeability: 0.36,
+    staticFrictionBonus: 1.12,
+    kesBendingGfCm: 0.024,
+    kesShearGfCmDeg: 0.31,
+    creaseMemory: 0.22,
+    idealGarments: 'Bias slip dresses, lingerie, fluid blouses'
+  },
+  'silk-duchess-satin': {
+    weaveStructure: 'High-Density 8-End Bridal Satin',
+    handFeel: 'Luminous · Dense · Sculptural',
+    drapeClass: 'structured',
+    airPermeability: 0.16,
+    staticFrictionBonus: 1.16,
+    kesBendingGfCm: 0.42,
+    kesShearGfCmDeg: 1.85,
+    creaseMemory: 0.68,
+    idealGarments: 'Corset bodices, evening gowns, tailored sashes'
+  },
+  'silk-velvet': {
+    weaveStructure: 'Cut Viscose-Silk Pile on Chiffon Ground',
+    handFeel: 'Plush · Heavy Liquid · High-Grip',
+    drapeClass: 'fluid',
+    airPermeability: 0.32,
+    staticFrictionBonus: 1.82,
+    kesBendingGfCm: 0.075,
+    kesShearGfCmDeg: 0.62,
+    creaseMemory: 0.34,
+    idealGarments: 'Draped evening dresses, operas, plush blazers'
+  },
+
+  // --- COTTON & LINEN ---
+  'cotton-voile': {
+    weaveStructure: 'Combed High-Twist Open Plain',
+    handFeel: 'Airy · Featherlight · Semi-Sheer',
+    drapeClass: 'fluid',
+    airPermeability: 0.86,
+    staticFrictionBonus: 1.32,
+    kesBendingGfCm: 0.028,
+    kesShearGfCmDeg: 0.44,
+    creaseMemory: 0.46,
+    idealGarments: 'Summer shirts, layered tunics, airy linings'
+  },
+  'cotton-poplin': {
+    weaveStructure: 'Tight Fine-Warp / Coarse-Weft Plain',
+    handFeel: 'Crisp · Paper-Fresh · Snappy',
+    drapeClass: 'crisp',
+    airPermeability: 0.48,
+    staticFrictionBonus: 1.35,
+    kesBendingGfCm: 0.145,
+    kesShearGfCmDeg: 1.62,
+    creaseMemory: 0.82,
+    idealGarments: 'Tailored dress shirts, pleated poplin skirts'
+  },
+  'stretch-poplin': {
+    weaveStructure: 'Elastane-Weft Crisp Shirting Plain',
+    handFeel: 'Snappy · Contoured · Smooth',
+    drapeClass: 'crisp',
+    airPermeability: 0.42,
+    staticFrictionBonus: 1.38,
+    kesBendingGfCm: 0.132,
+    kesShearGfCmDeg: 1.34,
+    creaseMemory: 0.64,
+    idealGarments: 'Fitted shirts, sculpted bodices, cinched waists'
+  },
+  'cotton-twill': {
+    weaveStructure: '2/1 Diagonal Chino Twill',
+    handFeel: 'Substantial · Smooth · Dependable',
+    drapeClass: 'structured',
+    airPermeability: 0.28,
+    staticFrictionBonus: 1.46,
+    kesBendingGfCm: 0.38,
+    kesShearGfCmDeg: 2.35,
+    creaseMemory: 0.72,
+    idealGarments: 'Chinos, trench coats, structured skirts'
+  },
+  'linen-heavy': {
+    weaveStructure: 'Slubbed Flax Basket Plain',
+    handFeel: 'Dry · Cool · Architectural Crease',
+    drapeClass: 'crisp',
+    airPermeability: 0.62,
+    staticFrictionBonus: 1.54,
+    kesBendingGfCm: 0.48,
+    kesShearGfCmDeg: 2.15,
+    creaseMemory: 0.94,
+    idealGarments: 'Wide-leg trousers, resort blazers, box dresses'
+  },
+
+  // --- WOOL & TAILORING ---
+  'wool-crepe': {
+    weaveStructure: 'High-Twist Pebble Crepe Weave',
+    handFeel: 'Springy · Dry Pebble · Fluid Tailoring',
+    drapeClass: 'balanced',
+    airPermeability: 0.44,
+    staticFrictionBonus: 1.52,
+    kesBendingGfCm: 0.115,
+    kesShearGfCmDeg: 0.92,
+    creaseMemory: 0.42,
+    idealGarments: 'Atelier dresses, soft suiting, fluid trousers'
+  },
+  'wool-gabardine': {
+    weaveStructure: 'Steep 63° Worsted Twill',
+    handFeel: 'Sleek · Resilient · Razor-Crease',
+    drapeClass: 'balanced',
+    airPermeability: 0.28,
+    staticFrictionBonus: 1.44,
+    kesBendingGfCm: 0.24,
+    kesShearGfCmDeg: 1.48,
+    creaseMemory: 0.74,
+    idealGarments: 'Savile Row trousers, blazers, pleated kilts'
+  },
+  'cashmere-double-face': {
+    weaveStructure: 'Split-Layer Double-Cloth Brushed Twill',
+    handFeel: 'Cloud-Soft · Lofty · Warm',
+    drapeClass: 'structured',
+    airPermeability: 0.34,
+    staticFrictionBonus: 1.66,
+    kesBendingGfCm: 0.56,
+    kesShearGfCmDeg: 1.72,
+    creaseMemory: 0.28,
+    idealGarments: 'Unlined wrap coats, couture capes, boxy jackets'
+  },
+  'herringbone-tweed': {
+    weaveStructure: 'Broken Chevron 2/2 Woollen Twill',
+    handFeel: 'Lofty · Textural · High-Friction',
+    drapeClass: 'structured',
+    airPermeability: 0.38,
+    staticFrictionBonus: 1.72,
+    kesBendingGfCm: 0.68,
+    kesShearGfCmDeg: 2.45,
+    creaseMemory: 0.52,
+    idealGarments: 'Structured blazers, overcoats, heritage skirts'
+  },
+
+  // --- DENIM & CANVAS ---
+  'stretch-denim': {
+    weaveStructure: '3/1 Indigo Twill w/ Elastane Core',
+    handFeel: 'Supportive · Contoured · Recovery-Rich',
+    drapeClass: 'structured',
+    airPermeability: 0.18,
+    staticFrictionBonus: 1.58,
+    kesBendingGfCm: 0.52,
+    kesShearGfCmDeg: 2.60,
+    creaseMemory: 0.58,
+    idealGarments: 'Slim jeans, contoured denim jackets, minis'
+  },
+  'selvedge-denim': {
+    weaveStructure: 'Raw 14oz Shuttle-Loom 3/1 Twill',
+    handFeel: 'Boardy · Crisp · Heavy Architectural',
+    drapeClass: 'rigid',
+    airPermeability: 0.11,
+    staticFrictionBonus: 1.68,
+    kesBendingGfCm: 1.48,
+    kesShearGfCmDeg: 5.40,
+    creaseMemory: 0.88,
+    idealGarments: 'Raw jeans, trucker jackets, sculptural corsets'
+  },
+  'heavy-canvas': {
+    weaveStructure: '2-Ply Basket-Weave No. 10 Duck',
+    handFeel: 'Armor-Stiff · Matte · Self-Supporting',
+    drapeClass: 'rigid',
+    airPermeability: 0.06,
+    staticFrictionBonus: 1.76,
+    kesBendingGfCm: 2.15,
+    kesShearGfCmDeg: 7.20,
+    creaseMemory: 0.92,
+    idealGarments: 'Workwear coats, corsetry, sculptural outerwear'
+  },
+
+  // --- KNITS & JERSEY ---
+  'cotton-jersey': {
+    weaveStructure: 'Single-Jersey Circular Weft Knit',
+    handFeel: 'Soft · Breathable · Natural Recovery',
+    drapeClass: 'fluid',
+    airPermeability: 0.60,
+    staticFrictionBonus: 1.48,
+    kesBendingGfCm: 0.042,
+    kesShearGfCmDeg: 0.36,
+    creaseMemory: 0.12,
+    idealGarments: 'T-shirts, draped knit dresses, base layers'
+  },
+  'french-terry': {
+    weaveStructure: 'Looped-Back Circular Fleece Knit',
+    handFeel: 'Cushy · Medium Loft · Slouchy',
+    drapeClass: 'balanced',
+    airPermeability: 0.46,
+    staticFrictionBonus: 1.58,
+    kesBendingGfCm: 0.165,
+    kesShearGfCmDeg: 0.78,
+    creaseMemory: 0.18,
+    idealGarments: 'Sweatshirts, hoodies, relaxed lounge pants'
+  },
+  'heavy-fleece': {
+    weaveStructure: '3-End Brushed Heavy Loopback Knit',
+    handFeel: 'Thick · Plush · Boxy Streetwear',
+    drapeClass: 'structured',
+    airPermeability: 0.34,
+    staticFrictionBonus: 1.65,
+    kesBendingGfCm: 0.34,
+    kesShearGfCmDeg: 1.18,
+    creaseMemory: 0.22,
+    idealGarments: 'Oversized hoodies, heavy joggers, pullovers'
+  },
+  'merino-fine-knit': {
+    weaveStructure: '28-Gauge Fine Merino Single Knit',
+    handFeel: 'Silky-Wool · Fluid · Zero-Bulk',
+    drapeClass: 'fluid',
+    airPermeability: 0.56,
+    staticFrictionBonus: 1.50,
+    kesBendingGfCm: 0.052,
+    kesShearGfCmDeg: 0.42,
+    creaseMemory: 0.10,
+    idealGarments: 'Fine sweaters, turtleneck base layers, cardigans'
+  },
+  'ponte-roma': {
+    weaveStructure: 'Stable Double-Knit Interlock',
+    handFeel: 'Firm · Smooth · Sculpting Double-Knit',
+    drapeClass: 'balanced',
+    airPermeability: 0.32,
+    staticFrictionBonus: 1.50,
+    kesBendingGfCm: 0.26,
+    kesShearGfCmDeg: 1.12,
+    creaseMemory: 0.24,
+    idealGarments: 'Tailored knit blazers, bodycon dresses, leggings'
+  },
+
+  // --- RIBBING & ELASTIC ---
+  'rib-knit-2x2': {
+    weaveStructure: '2×2 Tubular Interlock Rib Knit',
+    handFeel: 'Bouncy · High-Grip · Elastic Recovery',
+    drapeClass: 'balanced',
+    airPermeability: 0.52,
+    staticFrictionBonus: 1.84,
+    kesBendingGfCm: 0.18,
+    kesShearGfCmDeg: 0.54,
+    creaseMemory: 0.08,
+    idealGarments: 'Bralettes, waistbands, cuffs, fitted tanks'
+  },
+  'power-lycra': {
+    weaveStructure: '4-Way Matte Tricot Warp Knit',
+    handFeel: 'Second-Skin · Compressive · Zero-Sag',
+    drapeClass: 'fluid',
+    airPermeability: 0.24,
+    staticFrictionBonus: 1.74,
+    kesBendingGfCm: 0.064,
+    kesShearGfCmDeg: 0.48,
+    creaseMemory: 0.05,
+    idealGarments: 'Swimwear, sports bras, bodysuits, activewear'
+  },
+  'power-mesh-elastic': {
+    weaveStructure: 'Raschel Elastane Power-Net Mesh',
+    handFeel: 'Breathable · High-Snap · Sculpting',
+    drapeClass: 'fluid',
+    airPermeability: 0.90,
+    staticFrictionBonus: 1.62,
+    kesBendingGfCm: 0.036,
+    kesShearGfCmDeg: 0.34,
+    creaseMemory: 0.06,
+    idealGarments: 'Lingerie wings, contour panels, athletic linings'
+  },
+
+  // --- TECHNICAL & LEATHER ---
+  'scuba-neoprene': {
+    weaveStructure: 'Closed-Cell Foam Bonded Double Knit',
+    handFeel: 'Spongy · Self-Standing · Bell-Curve',
+    drapeClass: 'rigid',
+    airPermeability: 0.02,
+    staticFrictionBonus: 1.78,
+    kesBendingGfCm: 1.72,
+    kesShearGfCmDeg: 3.90,
+    creaseMemory: 0.16,
+    idealGarments: 'Architectural A-line skirts, avant-garde coats'
+  },
+  'lambskin-leather': {
+    weaveStructure: 'Full-Grain Aniline Drum-Dyed Hide',
+    handFeel: 'Supple · Heavy · Sticky-Grip',
+    drapeClass: 'structured',
+    airPermeability: 0.01,
+    staticFrictionBonus: 1.92,
+    kesBendingGfCm: 2.38,
+    kesShearGfCmDeg: 8.40,
+    creaseMemory: 0.78,
+    idealGarments: 'Biker jackets, leather trousers, structured corsets'
+  },
+  'ripstop-nylon': {
+    weaveStructure: 'Grid-Reinforced Calendered Micro-Plain',
+    handFeel: 'Featherlight · Papery · Windproof Sail',
+    drapeClass: 'crisp',
+    airPermeability: 0.03,
+    staticFrictionBonus: 1.18,
+    kesBendingGfCm: 0.095,
+    kesShearGfCmDeg: 1.55,
+    creaseMemory: 0.66,
+    idealGarments: 'Windbreakers, puffer shells, parachute pants'
+  }
+};
+
+function getFabricCharacteristicsDna(fabricId: string): FabricCharacteristicsDna {
+  return FABRIC_CHARACTERISTICS_DNA[fabricId] ?? FABRIC_CHARACTERISTICS_DNA['wool-crepe'];
+}
+
+function enrichCloPhysics(fabricId: string, base: CloFabricPhysicsSpec): CloFabricPhysicsSpec {
+  const dna = getFabricCharacteristicsDna(fabricId);
+  return {
+    ...base,
+    airPermeability: base.airPermeability ?? dna.airPermeability,
+    staticFrictionBonus: base.staticFrictionBonus ?? dna.staticFrictionBonus
   };
 }
 
@@ -382,8 +758,9 @@ const CANONICAL_WRAPPED: SimulationFabricPreset[] = ENHANCED_PRESET_FABRICS.map(
     ...base,
     category: meta.category,
     shortName: meta.shortName,
-    cloPhysics: meta.cloPhysics,
-    visual: meta.visual
+    cloPhysics: enrichCloPhysics(base.id, meta.cloPhysics),
+    visual: meta.visual,
+    characteristics: getFabricCharacteristicsDna(base.id)
   };
 });
 

@@ -8,23 +8,15 @@ import {
   X,
   RotateCcw,
   Gauge,
-  Sliders,
   ShieldCheck,
-  Monitor,
-  Zap,
-  Sparkles,
-  Check
+  Monitor
 } from 'lucide-react';
 import type {
-  ClothSolverQualityPreset,
-  ParticleDistanceMm,
   ShadowQualityId,
   SimulationCameraPreset,
-  SimulationLightingPreset,
   SurfaceCollisionQuality,
   ViewportRenderQuality
 } from './ports/simulation-ports';
-import { CLOTH_SOLVER_PRESETS } from './runtime/sim-params-math';
 import {
   useSimulationRuntime,
   type SimulationSettingsTab
@@ -35,17 +27,9 @@ const SETTINGS_TABS: ReadonlyArray<{
   readonly label: string;
   readonly Icon: React.FC<{ className?: string }>;
 }> = [
-  { id: 'performance', label: 'Performance', Icon: Gauge },
-  { id: 'solver', label: 'Cloth Solver', Icon: Sliders },
-  { id: 'collision', label: 'Collision', Icon: ShieldCheck },
-  { id: 'viewport', label: 'Viewport', Icon: Monitor }
-];
-
-const QUALITY_PRESET_ORDER: readonly ClothSolverQualityPreset[] = [
-  'turbo',
-  'fast',
-  'balanced',
-  'couture'
+  { id: 'performance', label: 'Hardware & Performance', Icon: Gauge },
+  { id: 'solver', label: 'Engine & BVH', Icon: ShieldCheck },
+  { id: 'viewport', label: 'Viewport Overlays', Icon: Monitor }
 ];
 
 const PIXEL_RATIO_OPTIONS: ReadonlyArray<{ readonly value: number; readonly label: string }> = [
@@ -86,37 +70,6 @@ const STRIDE_OPTIONS: ReadonlyArray<{ readonly value: 1 | 2 | 3; readonly label:
   { value: 1, label: 'Every Frame' },
   { value: 2, label: 'Every 2nd' },
   { value: 3, label: 'Every 3rd' }
-];
-
-const PARTICLE_DISTANCE_OPTIONS: ReadonlyArray<{
-  readonly value: ParticleDistanceMm;
-  readonly label: string;
-  readonly sub: string;
-}> = [
-  { value: 20, label: '20 mm', sub: 'Fast' },
-  { value: 12, label: '12 mm', sub: 'Balanced' },
-  { value: 8, label: '8 mm', sub: 'Couture' },
-  { value: 5, label: '5 mm', sub: 'Fine' },
-  { value: 3, label: '3 mm', sub: 'Micro' },
-  { value: 2, label: '2 mm', sub: 'Ultra' }
-];
-
-const GRAVITY_QUICK_BUTTONS: ReadonlyArray<{ readonly label: string; readonly value: number }> = [
-  { label: 'Earth', value: -9.81 },
-  { label: 'Moon', value: -1.62 },
-  { label: 'Zero-G', value: 0 },
-  { label: 'Heavy', value: -15.5 }
-];
-
-const LIGHTING_OPTIONS: ReadonlyArray<{
-  readonly id: SimulationLightingPreset;
-  readonly label: string;
-}> = [
-  { id: 'fortnite-lobby', label: 'Fortnite Lobby' },
-  { id: 'atelier-daylight', label: 'Atelier Daylight' },
-  { id: 'runway-spot', label: 'Runway Spot' },
-  { id: 'dramatic-rim', label: 'Dramatic Rim' },
-  { id: 'dark-cyclorama', label: 'Dark Cyclorama' }
 ];
 
 const CAMERA_PRESETS: ReadonlyArray<{
@@ -225,8 +178,8 @@ const SliderRow: React.FC<SliderRowProps> = ({
 );
 
 /**
- * Studio-grade 3D Simulation Settings Modal.
- * Provides live control over FPS performance, XPBD cloth solver, BVH collision, and viewport options.
+ * Studio Preferences Modal — exclusively owns Hardware/Renderer, Engine Architecture/BVH algorithms,
+ * and Viewport Overlay toggles with ZERO duplication against the Global Right Inspector or Specific Bottom Dock.
  */
 export const SimulationSettingsModal: React.FC = React.memo(() => {
   const sim = useSimulationRuntime();
@@ -248,6 +201,8 @@ export const SimulationSettingsModal: React.FC = React.memo(() => {
 
   const settings = sim.simulationSettings;
   const solver = sim.solverParams;
+  const effectiveTab: SimulationSettingsTab =
+    settingsActiveTab === 'collision' ? 'solver' : settingsActiveTab;
 
   const fpsColorCls =
     sim.fps >= 30
@@ -271,16 +226,21 @@ export const SimulationSettingsModal: React.FC = React.memo(() => {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="3D Simulation Settings"
+        aria-label="Studio Preferences"
         data-testid="sim3d-settings-modal"
-        className="w-full max-w-[660px] max-h-[84vh] bg-white border border-neutral-300 rounded-sm shadow-2xl flex flex-col overflow-hidden text-neutral-900"
+        className="w-full max-w-[640px] max-h-[84vh] bg-white border border-neutral-300 rounded-sm shadow-2xl flex flex-col overflow-hidden text-neutral-900"
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-neutral-200 bg-neutral-50">
           <div className="min-w-0">
-            <h2 className="text-[13.5px] font-semibold tracking-tight text-neutral-950">
-              3D Simulation Settings
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-[13.5px] font-semibold tracking-tight text-neutral-950">
+                Studio Engine &amp; Hardware Preferences
+              </h2>
+              <span className="px-1.5 py-0.5 rounded-xs bg-neutral-900 text-white font-mono text-[8.5px] uppercase tracking-wider">
+                SYSTEM
+              </span>
+            </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-neutral-600">
               <span className="inline-flex items-center gap-1.5 font-semibold text-neutral-900">
                 <span className={`w-1.5 h-1.5 rounded-full ${fpsColorCls}`} />
@@ -302,7 +262,7 @@ export const SimulationSettingsModal: React.FC = React.memo(() => {
           <button
             type="button"
             data-testid="sim3d-settings-close-btn"
-            aria-label="Close Simulation Settings"
+            aria-label="Close Studio Preferences"
             onClick={() => setSettingsMenuOpen(false)}
             className="w-7 h-7 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 text-neutral-700 flex items-center justify-center cursor-pointer"
           >
@@ -313,11 +273,11 @@ export const SimulationSettingsModal: React.FC = React.memo(() => {
         {/* Navigation Tabs */}
         <div
           role="tablist"
-          aria-label="Simulation Settings Categories"
+          aria-label="Studio Preferences Categories"
           className="flex items-center border-b border-neutral-200 px-3 bg-white shrink-0"
         >
           {SETTINGS_TABS.map(({ id, label, Icon }) => {
-            const active = settingsActiveTab === id;
+            const active = effectiveTab === id;
             return (
               <button
                 key={id}
@@ -341,57 +301,9 @@ export const SimulationSettingsModal: React.FC = React.memo(() => {
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-4 py-4 space-y-5">
-          {/* TAB 1: PERFORMANCE */}
-          {settingsActiveTab === 'performance' && (
+          {/* TAB 1: HARDWARE & PERFORMANCE */}
+          {effectiveTab === 'performance' && (
             <div data-testid="sim3d-settings-panel-performance" className="space-y-5">
-              {/* Quality Presets */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-mono uppercase tracking-wider text-neutral-500">
-                    Quality & FPS Preset
-                  </span>
-                  <span className="text-[10.5px] font-mono uppercase text-neutral-500">
-                    Active: <strong className="text-neutral-900">{sim.solverQualityPreset}</strong>
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {QUALITY_PRESET_ORDER.map(presetId => {
-                    const def = CLOTH_SOLVER_PRESETS[presetId];
-                    const active = sim.solverQualityPreset === presetId;
-                    return (
-                      <button
-                        key={presetId}
-                        type="button"
-                        data-testid={`sim3d-settings-preset-${presetId}`}
-                        aria-pressed={active}
-                        onClick={() => sim.applySolverQualityPreset(presetId)}
-                        className={`p-2.5 rounded-xs border text-left transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-neutral-900 text-white border-neutral-900'
-                            : 'bg-neutral-50 text-neutral-800 border-neutral-200 hover:border-neutral-400 hover:bg-white'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-[12px] font-semibold inline-flex items-center gap-1">
-                            {presetId === 'turbo' && <Zap className="w-3 h-3 text-amber-400" />}
-                            {presetId === 'couture' && <Sparkles className="w-3 h-3 text-[#C2593F]" />}
-                            {def.label}
-                          </span>
-                          {active && <Check className="w-3.5 h-3.5 text-[#C2593F]" />}
-                        </div>
-                        <div
-                          className={`mt-1 text-[10px] font-mono tabular-nums ${
-                            active ? 'text-neutral-300' : 'text-neutral-500'
-                          }`}
-                        >
-                          {def.particleDistanceMm}mm · {def.params.substeps}×{def.params.constraintIterations}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
               {/* Resolution Scale (DPR Cap) */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
@@ -520,191 +432,9 @@ export const SimulationSettingsModal: React.FC = React.memo(() => {
             </div>
           )}
 
-          {/* TAB 2: CLOTH SOLVER */}
-          {settingsActiveTab === 'solver' && (
+          {/* TAB 2: ENGINE ARCHITECTURE & BVH COLLISION ALGORITHMS */}
+          {effectiveTab === 'solver' && (
             <div data-testid="sim3d-settings-panel-solver" className="space-y-4">
-              {/* Particle Distance (2mm – 20mm) */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11.5px] font-medium text-neutral-800">
-                    Mesh Particle Distance
-                  </span>
-                  <span className="font-mono text-[11px] tabular-nums text-neutral-600">
-                    {sim.particleDistanceMm} mm ({sim.metrics.triangleCount.toLocaleString()} tris)
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  aria-label="Mesh Particle Distance (mm)"
-                  data-testid="sim3d-settings-pd-slider"
-                  min={2}
-                  max={20}
-                  step={1}
-                  value={sim.particleDistanceMm}
-                  onChange={e => sim.setParticleDistanceMm(Number(e.target.value))}
-                  className="w-full h-1.5 accent-[#C2593F] cursor-pointer"
-                />
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
-                  {PARTICLE_DISTANCE_OPTIONS.map(opt => {
-                    const active = sim.particleDistanceMm === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        data-testid={`sim3d-settings-pd-${opt.value}`}
-                        aria-pressed={active}
-                        onClick={() => sim.setParticleDistanceMm(opt.value)}
-                        className={`py-1.5 px-2 rounded-xs border text-left cursor-pointer transition-colors ${
-                          active
-                            ? 'bg-neutral-900 text-white border-neutral-900'
-                            : 'bg-neutral-50 text-neutral-800 border-neutral-200 hover:bg-white'
-                        }`}
-                      >
-                        <div className="font-mono text-[11.5px] font-semibold tabular-nums whitespace-nowrap">
-                          {opt.label}
-                        </div>
-                        <div
-                          className={`text-[9.5px] ${active ? 'text-neutral-300' : 'text-neutral-500'}`}
-                        >
-                          {opt.sub}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Solver Sliders */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-1 pt-2 border-t border-neutral-200">
-                <SliderRow
-                  label="Substeps / Frame"
-                  valueText={`${solver.substeps}`}
-                  min={2}
-                  max={12}
-                  step={1}
-                  value={solver.substeps}
-                  onChange={v => sim.updateSolverParams({ substeps: v })}
-                  testId="sim3d-settings-substeps"
-                />
-                <SliderRow
-                  label="Constraint Iterations"
-                  valueText={`${solver.constraintIterations}`}
-                  min={1}
-                  max={8}
-                  step={1}
-                  value={solver.constraintIterations}
-                  onChange={v => sim.updateSolverParams({ constraintIterations: v })}
-                  testId="sim3d-settings-iterations"
-                />
-                <SliderRow
-                  label="Simulation Time Scale"
-                  valueText={`${solver.timeScale.toFixed(2)}×`}
-                  min={0.25}
-                  max={1.5}
-                  step={0.05}
-                  value={solver.timeScale}
-                  onChange={v => sim.updateSolverParams({ timeScale: v })}
-                  testId="sim3d-settings-timescale"
-                />
-                <SliderRow
-                  label="Air Drag"
-                  valueText={`${Math.round(solver.airDrag * 100)}%`}
-                  min={0}
-                  max={3}
-                  step={0.05}
-                  value={solver.airDrag}
-                  onChange={v => sim.updateSolverParams({ airDrag: v })}
-                  testId="sim3d-settings-airdrag"
-                />
-                <SliderRow
-                  label="Stretch Stiffness"
-                  valueText={`${Math.round(solver.stretchStiffness * 100)}%`}
-                  min={0.5}
-                  max={2.0}
-                  step={0.05}
-                  value={solver.stretchStiffness}
-                  onChange={v => sim.updateSolverParams({ stretchStiffness: v })}
-                  testId="sim3d-settings-stiffness"
-                />
-                <SliderRow
-                  label="Fabric Damping"
-                  valueText={sim.physicsOverride.damping.toFixed(2)}
-                  min={0.2}
-                  max={2.0}
-                  step={0.05}
-                  value={sim.physicsOverride.damping}
-                  onChange={v => sim.updatePhysicsOverride({ damping: v })}
-                  testId="sim3d-settings-damping"
-                />
-                <SliderRow
-                  label="Internal Puffer Pressure"
-                  valueText={`${sim.construction.internalPressureKpa.toFixed(2)} kPa`}
-                  min={0}
-                  max={2.5}
-                  step={0.05}
-                  value={sim.construction.internalPressureKpa}
-                  onChange={v => sim.updateConstruction({ internalPressureKpa: v })}
-                  testId="sim3d-settings-pressure"
-                />
-                <div className="space-y-1.5 py-1.5">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-[11.5px] font-medium text-neutral-800">Gravity Y</span>
-                    <span className="font-mono text-[11px] tabular-nums font-semibold text-neutral-950">
-                      {solver.gravityY.toFixed(2)} m/s²
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    data-testid="sim3d-settings-gravity"
-                    min={-20}
-                    max={5}
-                    step={0.1}
-                    value={solver.gravityY}
-                    onChange={e => sim.updateSolverParams({ gravityY: Number(e.target.value) })}
-                    className="w-full h-1.5 accent-[#C2593F] cursor-pointer"
-                  />
-                  <div className="flex items-center gap-1 pt-0.5">
-                    {GRAVITY_QUICK_BUTTONS.map(g => (
-                      <button
-                        key={g.label}
-                        type="button"
-                        onClick={() => sim.updateSolverParams({ gravityY: g.value })}
-                        className={`px-1.5 py-0.5 rounded-xs border text-[10px] font-mono cursor-pointer ${
-                          Math.abs(solver.gravityY - g.value) < 0.15
-                            ? 'bg-neutral-900 text-white border-neutral-900'
-                            : 'bg-neutral-50 text-neutral-600 border-neutral-200 hover:bg-neutral-100'
-                        }`}
-                      >
-                        {g.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* NeDO Solver Core Upgrades */}
-              <div className="pt-2 border-t border-neutral-200">
-                <ToggleRow
-                  label="Continuum Triangle FEM Membrane"
-                  description="Inversion-safe Neo-Hookean triangle shear & area mechanics for authentic woven drape."
-                  checked={solver.femMembrane !== false}
-                  onChange={v => sim.updateSolverParams({ femMembrane: v })}
-                  testId="sim3d-settings-fem-membrane"
-                />
-                <ToggleRow
-                  label="Adaptive Warm-Start Initialization"
-                  description="Tracks vertical velocity change so skin-supported cloth stays rock-steady with zero sag."
-                  checked={solver.adaptiveInit !== false}
-                  onChange={v => sim.updateSolverParams({ adaptiveInit: v })}
-                  testId="sim3d-settings-adaptive-init"
-                />
-              </div>
-            </div>
-          )}
-
-          {/* TAB 3: COLLISION */}
-          {settingsActiveTab === 'collision' && (
-            <div data-testid="sim3d-settings-panel-collision" className="space-y-4">
               {/* Surface Collision Mode */}
               <div className="space-y-1.5">
                 <span className="text-[11.5px] font-medium text-neutral-800 block">
@@ -773,8 +503,22 @@ export const SimulationSettingsModal: React.FC = React.memo(() => {
                 </div>
               </div>
 
-              {/* Collision Toggles */}
+              {/* Solver & Collision Algorithms */}
               <div className="pt-2 border-t border-neutral-200">
+                <ToggleRow
+                  label="Continuum Triangle FEM Membrane"
+                  description="Inversion-safe Neo-Hookean triangle shear & area mechanics for authentic woven drape."
+                  checked={solver.femMembrane !== false}
+                  onChange={v => sim.updateSolverParams({ femMembrane: v })}
+                  testId="sim3d-settings-fem-membrane"
+                />
+                <ToggleRow
+                  label="Adaptive Warm-Start Initialization"
+                  description="Tracks vertical velocity change so skin-supported cloth stays rock-steady with zero sag."
+                  checked={solver.adaptiveInit !== false}
+                  onChange={v => sim.updateSolverParams({ adaptiveInit: v })}
+                  testId="sim3d-settings-adaptive-init"
+                />
                 <ToggleRow
                   label="Post-Step Anti-Poke Guard"
                   description="Projects cloth triangles outside the animated avatar surface after each solver frame."
@@ -791,13 +535,6 @@ export const SimulationSettingsModal: React.FC = React.memo(() => {
                   testId="sim3d-settings-lockstep"
                 />
                 <ToggleRow
-                  label="Cloth Self-Collision"
-                  description="Prevents overlapping cloth folds and pleats from passing through each other."
-                  checked={sim.construction.selfCollision}
-                  onChange={v => sim.updateConstruction({ selfCollision: v })}
-                  testId="sim3d-settings-self-collision"
-                />
-                <ToggleRow
                   label="DAT Separating-Plane Truncation"
                   description="Velocity-weighted Divide-and-Truncate separating planes prevent fold & multi-layer clipping."
                   checked={solver.datCollision !== false}
@@ -806,78 +543,19 @@ export const SimulationSettingsModal: React.FC = React.memo(() => {
                   testId="sim3d-settings-dat-collision"
                 />
               </div>
-
-              {/* Collision Sliders */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-4 pt-2 border-t border-neutral-200">
-                <SliderRow
-                  label="Skin Clearance"
-                  valueText={`${(sim.physicsOverride.collisionThicknessMm ?? 2.5).toFixed(1)} mm`}
-                  min={1.5}
-                  max={16}
-                  step={0.5}
-                  value={sim.physicsOverride.collisionThicknessMm ?? 2.5}
-                  onChange={v => sim.updatePhysicsOverride({ collisionThicknessMm: v })}
-                  testId="sim3d-settings-clearance"
-                />
-                <SliderRow
-                  label="Self-Collision Offset"
-                  valueText={`${solver.selfCollisionOffsetMm.toFixed(1)} mm`}
-                  min={4}
-                  max={24}
-                  step={0.5}
-                  value={solver.selfCollisionOffsetMm}
-                  onChange={v => sim.updateSolverParams({ selfCollisionOffsetMm: v })}
-                  testId="sim3d-settings-self-offset"
-                />
-                <SliderRow
-                  label="Skin Friction"
-                  valueText={`${Math.round(sim.physicsOverride.friction * 100)}%`}
-                  min={0}
-                  max={1}
-                  step={0.02}
-                  value={sim.physicsOverride.friction}
-                  onChange={v => sim.updatePhysicsOverride({ friction: v })}
-                  testId="sim3d-settings-friction"
-                />
-              </div>
+              <p className="text-[10.5px] text-neutral-500">
+                Global solver tuning (Particle Distance, Substeps, Gravity, Offsets) lives in the Right Global Inspector; per-material mechanics live in the Fabric tab.
+              </p>
             </div>
           )}
 
-          {/* TAB 4: VIEWPORT */}
-          {settingsActiveTab === 'viewport' && (
+          {/* TAB 3: VIEWPORT OVERLAYS */}
+          {effectiveTab === 'viewport' && (
             <div data-testid="sim3d-settings-panel-viewport" className="space-y-5">
-              {/* Studio Lighting */}
-              <div className="space-y-1.5">
-                <span className="text-[11.5px] font-medium text-neutral-800 block">
-                  Studio Lighting Stage
-                </span>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                  {LIGHTING_OPTIONS.map(opt => {
-                    const active = sim.lightingPreset === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        data-testid={`sim3d-settings-light-${opt.id}`}
-                        aria-pressed={active}
-                        onClick={() => sim.setLightingPreset(opt.id)}
-                        className={`h-7.5 px-2 rounded-xs border text-[11px] font-medium cursor-pointer transition-colors ${
-                          active
-                            ? 'bg-neutral-900 text-white border-neutral-900'
-                            : 'bg-neutral-50 text-neutral-700 border-neutral-200 hover:bg-neutral-100'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
               {/* Camera Presets */}
               <div className="space-y-1.5">
                 <span className="text-[11.5px] font-medium text-neutral-800 block">
-                  Camera Angle
+                  Quick Camera Angle
                 </span>
                 <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
                   {CAMERA_PRESETS.map(cam => (
@@ -965,13 +643,12 @@ export const SimulationSettingsModal: React.FC = React.memo(() => {
             type="button"
             data-testid="sim3d-settings-reset-all-btn"
             onClick={() => {
-              sim.resetSolverParams();
               sim.resetSimulationSettings();
             }}
             className="h-8 px-3 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 text-neutral-700 text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset All Defaults</span>
+            <span>Reset Hardware Defaults</span>
           </button>
 
           <button
