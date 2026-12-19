@@ -28,10 +28,14 @@ test('clampBakeSettings preserves max-quality defaults and clamps out-of-range i
   assert.equal(clampedLow.fps, 30);
   assert.equal(clampedLow.maxQualitySolver, true);
 
-  const clampedHigh = clampBakeSettings({ frameCount: 999, fps: 60, maxQualitySolver: false });
-  assert.equal(clampedHigh.frameCount, 300);
+  const clampedHigh = clampBakeSettings({ frameCount: 9999, fps: 60, maxQualitySolver: false });
+  assert.equal(clampedHigh.frameCount, 3600);
   assert.equal(clampedHigh.fps, 60);
   assert.equal(clampedHigh.maxQualitySolver, false);
+
+  const extended30s = clampBakeSettings({ frameCount: 900, fps: 30 });
+  assert.equal(extended30s.frameCount, 900);
+  assert.equal(extended30s.fps, 30);
 });
 
 test('buildMaxQualityBakeSolverParams elevates turbo/low solver settings to Max Couture precision while keeping custom physics', () => {

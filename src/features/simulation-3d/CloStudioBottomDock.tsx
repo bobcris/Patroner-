@@ -28,12 +28,19 @@ import {
   Sparkles,
   BookmarkPlus,
   X,
-  ImageDown
+  ImageDown,
+  Eye,
+  EyeOff,
+  Snowflake,
+  Wind,
+  ArrowUp,
+  ArrowDown
 } from 'lucide-react';
 import {
   DEFAULT_GARMENT_MODULAR_DESIGN,
   type AvatarDisplayStyle,
   type BackCutId,
+  type CameraLensMm,
   type ExtendedAvatarPoseId,
   type GarmentArchetypeId,
   type GravityEnvironmentId,
@@ -43,9 +50,11 @@ import {
   type SimulationLightingPreset,
   type SimulationVisualizationMode,
   type SkirtCutId,
+  type StageFloorFinishId,
   type TextilePrintFinishId,
   type TrimHardwareKind,
-  type WaistlineStyleId
+  type WaistlineStyleId,
+  type WindModeId
 } from './ports/simulation-ports';
 import {
   AVATAR_MOTION_CATALOG,
@@ -338,8 +347,90 @@ const LIGHTING_SPHERES: ReadonlyArray<{
     id: 'dark-cyclorama',
     label: 'Slate',
     sphereGrad: 'radial-gradient(circle at 35% 30%, #E8EEF8 0%, #586070 55%, #1E2026 100%)'
+  },
+  {
+    id: 'golden-hour',
+    label: 'Golden',
+    sphereGrad: 'radial-gradient(circle at 28% 28%, #FFD89B 0%, #D96B43 52%, #2E1F27 100%)'
+  },
+  {
+    id: 'cyber-neon',
+    label: 'Neon',
+    sphereGrad: 'radial-gradient(circle at 30% 25%, #22D3EE 0%, #EC4899 54%, #0B0C1A 100%)'
+  },
+  {
+    id: 'concrete-loft',
+    label: 'Loft',
+    sphereGrad: 'radial-gradient(circle at 35% 25%, #F8FAFC 0%, #CBD5E1 56%, #64748B 100%)'
   }
 ];
+
+const WIND_PRESETS: ReadonlyArray<{
+  readonly id: string;
+  readonly label: string;
+  readonly patch: {
+    readonly enabled: boolean;
+    readonly speedMps: number;
+    readonly azimuthDeg: number;
+    readonly elevationDeg: number;
+    readonly turbulence: number;
+    readonly gustFrequencyHz: number;
+    readonly gustStrength: number;
+    readonly mode: WindModeId;
+  };
+}> = [
+  {
+    id: 'calm',
+    label: 'Calm',
+    patch: { enabled: false, speedMps: 0, azimuthDeg: 90, elevationDeg: 0, turbulence: 0.1, gustFrequencyHz: 0.5, gustStrength: 0, mode: 'steady' }
+  },
+  {
+    id: 'studio-fan',
+    label: 'Studio Fan',
+    patch: { enabled: true, speedMps: 4.5, azimuthDeg: 65, elevationDeg: 6, turbulence: 0.18, gustFrequencyHz: 0.6, gustStrength: 0.12, mode: 'steady' }
+  },
+  {
+    id: 'runway-breeze',
+    label: 'Breeze',
+    patch: { enabled: true, speedMps: 7.5, azimuthDeg: 0, elevationDeg: 8, turbulence: 0.35, gustFrequencyHz: 0.9, gustStrength: 0.35, mode: 'gusting' }
+  },
+  {
+    id: 'crosswind',
+    label: 'Crosswind',
+    patch: { enabled: true, speedMps: 11.0, azimuthDeg: 90, elevationDeg: 4, turbulence: 0.45, gustFrequencyHz: 1.2, gustStrength: 0.45, mode: 'crosswind' }
+  },
+  {
+    id: 'updraft',
+    label: 'Updraft',
+    patch: { enabled: true, speedMps: 13.5, azimuthDeg: 0, elevationDeg: 45, turbulence: 0.38, gustFrequencyHz: 1.0, gustStrength: 0.3, mode: 'updraft' }
+  },
+  {
+    id: 'vortex',
+    label: 'Vortex',
+    patch: { enabled: true, speedMps: 15.0, azimuthDeg: 45, elevationDeg: 18, turbulence: 0.55, gustFrequencyHz: 1.5, gustStrength: 0.4, mode: 'vortex' }
+  },
+  {
+    id: 'storm-gale',
+    label: 'Storm Gale',
+    patch: { enabled: true, speedMps: 26.0, azimuthDeg: 115, elevationDeg: 10, turbulence: 0.82, gustFrequencyHz: 2.2, gustStrength: 0.78, mode: 'gusting' }
+  }
+];
+
+const WIND_MODES: ReadonlyArray<{ readonly id: WindModeId; readonly label: string }> = [
+  { id: 'steady', label: 'Steady' },
+  { id: 'gusting', label: 'Gusting' },
+  { id: 'crosswind', label: 'Cross' },
+  { id: 'updraft', label: 'Updraft' },
+  { id: 'vortex', label: 'Vortex' }
+];
+
+const FLOOR_FINISHES: ReadonlyArray<{ readonly id: StageFloorFinishId; readonly label: string }> = [
+  { id: 'matte', label: 'Matte' },
+  { id: 'satin', label: 'Satin' },
+  { id: 'mirror', label: 'Mirror' }
+];
+
+const CAMERA_LENSES: ReadonlyArray<CameraLensMm> = [24, 35, 50, 85];
 
 function triggerDownload(url: string, filename: string): void {
   const a = document.createElement('a');
@@ -410,6 +501,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
   const [fabricCategory, setFabricCategory] = useState<'all' | FabricLibraryCategoryId>('all');
   const [motionCategory, setMotionCategory] = useState<'all' | AvatarMotionCategory>('all');
   const [avatarSubTab, setAvatarSubTab] = useState<'avatars' | 'measurements' | 'physics'>('avatars');
+  const [stageSubTab, setStageSubTab] = useState<'env' | 'wind'>('env');
   const [activeBandZone, setActiveBandZone] = useState<AnatomicalBandZone>('waist');
   const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -418,7 +510,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
     [sim.pattern2DDocument]
   );
 
-  const isDarkStage = sim.lightingPreset !== 'atelier-daylight';
+  const isDarkStage =
+    sim.lightingPreset !== 'atelier-daylight' && sim.lightingPreset !== 'concrete-loft';
   const shellCls = isDarkStage
     ? 'bg-[#18191D] border-neutral-700 text-neutral-200'
     : 'bg-white border-neutral-300 text-neutral-900';
@@ -444,7 +537,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
     const angleRad = Math.atan2(dx, -dy);
     const azimuthDeg = Math.round(((angleRad * 180) / Math.PI + 360) % 360);
     const radiusFrac = Math.min(1, Math.hypot(dx, dy) / (rect.width * 0.44));
-    const speedMps = Number((0.8 + radiusFrac * 9.2).toFixed(1));
+    const speedMps = Number((1.0 + radiusFrac * 24.0).toFixed(1));
     sim.updateWind({ enabled: true, azimuthDeg, speedMps });
     if (!sim.isRunning) {
       sim.setIsRunning(true);
@@ -493,14 +586,14 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
   const modular = sim.construction.modularDesign ?? DEFAULT_GARMENT_MODULAR_DESIGN;
 
   const windRad = (sim.wind.azimuthDeg * Math.PI) / 180;
-  const windNorm = Math.min(1, sim.wind.speedMps / 10);
+  const windNorm = Math.min(1, sim.wind.speedMps / 25);
   const windDotX = 36 + Math.sin(windRad) * windNorm * 26;
   const windDotY = 36 - Math.cos(windRad) * windNorm * 26;
 
   return (
     <div
       data-testid="sim3d-bottom-dock"
-      className="pointer-events-none absolute bottom-2.5 inset-x-3 z-10 flex flex-col items-center gap-1.5"
+      className="pointer-events-none absolute bottom-2.5 left-[54px] right-3 z-10 flex flex-col items-center gap-1.5"
     >
       {/* Floating Max-Quality Bake & 60 FPS Timeline Bar (stacks cleanly with zero overlap) */}
       <SimulationBakeTimelineBar />
@@ -812,28 +905,52 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       Bare Avatar (0 layers)
                     </span>
                   ) : (
-                    sim.equippedGarments.map(layer => (
-                      <span
-                        key={layer.instanceId}
-                        data-testid={`sim3d-worn-layer-${layer.archetypeId}`}
-                        className={`h-6 pl-1.5 pr-1 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 ${
-                          layer.layerIndex === 0
-                            ? 'bg-sky-600/20 border-sky-400/40 text-sky-300'
-                            : 'bg-[#C2593F]/20 border-[#C2593F]/50 text-[#F2A995]'
-                        }`}
-                      >
-                        <span>L{layer.layerIndex} {layer.label}</span>
-                        <button
-                          type="button"
-                          aria-label={`Remove ${layer.label}`}
-                          data-testid={`sim3d-remove-layer-${layer.archetypeId}`}
-                          onClick={() => sim.removeGarmentLayer(layer.instanceId)}
-                          className="w-4 h-4 rounded-xs hover:bg-black/20 inline-flex items-center justify-center cursor-pointer"
+                    sim.equippedGarments.map(layer => {
+                      const isSel = sim.selectedGarmentLayer?.instanceId === layer.instanceId;
+                      const fabMeta = getSimulationFabricById(layer.fabricId ?? sim.selectedFabricId);
+                      const swatchHex = layer.colorHex ?? fabMeta?.visual.baseHex ?? '#78716C';
+                      return (
+                        <span
+                          key={layer.instanceId}
+                          data-testid={`sim3d-worn-layer-${layer.archetypeId}`}
+                          className={`h-6 pl-1 pr-1 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 transition-all ${
+                            isSel
+                              ? 'bg-[#C2593F] border-[#C2593F] text-white ring-1 ring-[#C2593F]/60'
+                              : layer.layerIndex === 0
+                                ? 'bg-sky-600/20 border-sky-400/40 text-sky-300'
+                                : 'bg-[#C2593F]/20 border-[#C2593F]/50 text-[#F2A995]'
+                          }`}
                         >
-                          ×
-                        </button>
-                      </span>
-                    ))
+                          <button
+                            type="button"
+                            data-testid={`sim3d-select-layer-${layer.archetypeId}`}
+                            onClick={() => sim.selectGarmentLayer(layer.instanceId)}
+                            title={`Click to select ${layer.label} and edit its fabric, physics & tailoring`}
+                            className="inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <span
+                              className="w-2.5 h-2.5 rounded-xs border border-black/30 shrink-0"
+                              style={{ backgroundColor: swatchHex }}
+                            />
+                            <span className={layer.visible === false ? 'line-through opacity-60' : ''}>
+                              L{layer.layerIndex} {layer.label}
+                            </span>
+                            <span className="opacity-75 hidden sm:inline">
+                              · {fabMeta?.shortName ?? 'Fab'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${layer.label}`}
+                            data-testid={`sim3d-remove-layer-${layer.archetypeId}`}
+                            onClick={() => sim.removeGarmentLayer(layer.instanceId)}
+                            className="w-4 h-4 rounded-xs hover:bg-black/25 inline-flex items-center justify-center cursor-pointer"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      );
+                    })
                   )}
                   {(sim.equippedGarments.length > 0 || sim.panels.length > 0) && (
                     <button
@@ -862,6 +979,122 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                   </button>
                 </div>
               </div>
+
+              {/* Row 0.5: Selected Garment Inspector Bar (Per-Garment Fabric jump, Hide, Freeze, Layer Order & Opacity) */}
+              {sim.selectedGarmentLayer && (() => {
+                const sel = sim.selectedGarmentLayer;
+                const selFab = getSimulationFabricById(sel.fabricId ?? sim.selectedFabricId);
+                const sortedIdx = [...sim.equippedGarments]
+                  .sort((a, b) => a.layerIndex - b.layerIndex)
+                  .findIndex(g => g.instanceId === sel.instanceId);
+                return (
+                  <div
+                    data-testid="sim3d-selected-garment-bar"
+                    className={`flex flex-wrap items-center justify-between gap-2 px-2 py-1 rounded-xs border text-[10px] ${
+                      isDarkStage
+                        ? 'bg-neutral-900/70 border-neutral-700/80'
+                        : 'bg-neutral-50 border-neutral-200'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="px-1.5 py-0.5 rounded-xs bg-[#C2593F] text-white font-mono text-[8.5px] uppercase tracking-wider shrink-0">
+                        SELECTED · L{sel.layerIndex}
+                      </span>
+                      <span className="font-semibold truncate">{sel.label}</span>
+                      <span className={`font-mono truncate ${mutedCls}`}>
+                        {selFab?.name ?? sim.selectedFabric.name}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <label className="flex items-center gap-1.5">
+                        <span className={`font-mono text-[9.5px] ${mutedCls}`}>Opacity</span>
+                        <input
+                          type="range"
+                          data-testid="sim3d-selected-garment-opacity"
+                          min={0.2}
+                          max={1.0}
+                          step={0.05}
+                          value={sel.opacityScale ?? 1}
+                          onChange={e =>
+                            sim.updateGarmentLayer(sel.instanceId, {
+                              opacityScale: Number(e.target.value)
+                            })
+                          }
+                          className="w-16 h-1 accent-[#C2593F] cursor-pointer"
+                        />
+                        <span className="font-mono text-[9.5px] tabular-nums w-8">
+                          {Math.round((sel.opacityScale ?? 1) * 100)}%
+                        </span>
+                      </label>
+
+                      <button
+                        type="button"
+                        data-testid="sim3d-selected-garment-visibility"
+                        onClick={() => sim.toggleGarmentLayerVisibility(sel.instanceId)}
+                        className={`h-5.5 px-1.5 rounded-xs border text-[9.5px] font-mono inline-flex items-center gap-1 cursor-pointer ${
+                          sel.visible === false
+                            ? 'bg-amber-600 text-white border-amber-500'
+                            : tileIdleCls
+                        }`}
+                      >
+                        {sel.visible === false ? (
+                          <EyeOff className="w-3 h-3" />
+                        ) : (
+                          <Eye className="w-3 h-3" />
+                        )}
+                        <span>{sel.visible === false ? 'Hidden' : 'Visible'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="sim3d-selected-garment-freeze"
+                        onClick={() => sim.toggleGarmentLayerFrozen(sel.instanceId)}
+                        className={`h-5.5 px-1.5 rounded-xs border text-[9.5px] font-mono inline-flex items-center gap-1 cursor-pointer ${
+                          sel.frozen ? 'bg-sky-600 text-white border-sky-500' : tileIdleCls
+                        }`}
+                      >
+                        <Snowflake className="w-3 h-3" />
+                        <span>{sel.frozen ? 'Frozen' : 'Freeze'}</span>
+                      </button>
+
+                      {sim.equippedGarments.length >= 2 && (
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            data-testid="sim3d-selected-garment-layer-down"
+                            disabled={sortedIdx <= 0}
+                            title="Move garment closer to body (lower layer)"
+                            onClick={() => sim.moveGarmentLayerOrder(sel.instanceId, -1)}
+                            className={`h-5.5 px-1 rounded-xs border inline-flex items-center cursor-pointer disabled:opacity-35 ${tileIdleCls}`}
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="sim3d-selected-garment-layer-up"
+                            disabled={sortedIdx >= sim.equippedGarments.length - 1}
+                            title="Move garment outward (higher layer)"
+                            onClick={() => sim.moveGarmentLayerOrder(sel.instanceId, 1)}
+                            className={`h-5.5 px-1 rounded-xs border inline-flex items-center cursor-pointer disabled:opacity-35 ${tileIdleCls}`}
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        data-testid="sim3d-selected-garment-edit-fabric"
+                        onClick={() => setActiveTab('fabric')}
+                        className="h-5.5 px-2 rounded-xs bg-[#C2593F] hover:bg-[#AA4A33] text-white text-[9.5px] font-medium cursor-pointer whitespace-nowrap"
+                      >
+                        Edit Fabric →
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Row 1: 4 Underwear (L0) + 15 Ready-to-Wear & Couture Garment Block Cards */}
               <div className="flex flex-wrap items-center gap-1">
@@ -906,17 +1139,28 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                 })}
               </div>
 
-              {/* Row 2: Live Tailoring Fit Ease + Cut Sliders + Arrange/Sew (Garment-Specific Only) */}
+              {/* Row 2: Live Per-Garment Tailoring Fit Ease + Cut Sliders + Arrange/Sew */}
+              {(() => {
+                const sel = sim.selectedGarmentLayer;
+                const activeEase = sel?.construction?.fitEaseCm ?? sim.construction.fitEaseCm ?? 0;
+                const activeHem = sel?.construction?.hemDeltaCm ?? sim.construction.hemDeltaCm;
+                const activeFlare = sel?.construction?.flareScale ?? sim.construction.flareScale;
+                const activePleat = sel?.construction?.pleatDepth ?? sim.construction.pleatDepth;
+                const patchCut = (patch: Partial<typeof sim.construction>) => {
+                  if (sel) {
+                    sim.updateGarmentLayer(sel.instanceId, { construction: patch });
+                  } else {
+                    sim.updateConstruction(patch);
+                  }
+                };
+                return (
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 flex-1 min-w-[260px]">
                   <label className="flex flex-col gap-0.5">
                     <div className="flex justify-between text-[10px] font-mono">
                       <span className={mutedCls}>Fit Ease</span>
                       <span className="tabular-nums">
-                        {(sim.construction.fitEaseCm ?? 0) > 0
-                          ? `+${(sim.construction.fitEaseCm ?? 0).toFixed(1)}`
-                          : (sim.construction.fitEaseCm ?? 0).toFixed(1)}
-                        cm
+                        {activeEase > 0 ? `+${activeEase.toFixed(1)}` : activeEase.toFixed(1)}cm
                       </span>
                     </div>
                     <input
@@ -925,8 +1169,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       min={-8.0}
                       max={20.0}
                       step={0.5}
-                      value={sim.construction.fitEaseCm ?? 0}
-                      onChange={e => sim.updateConstruction({ fitEaseCm: Number(e.target.value) })}
+                      value={activeEase}
+                      onChange={e => patchCut({ fitEaseCm: Number(e.target.value) })}
                       className="w-full h-1 accent-[#C2593F] cursor-pointer"
                     />
                   </label>
@@ -935,10 +1179,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     <div className="flex justify-between text-[10px] font-mono">
                       <span className={mutedCls}>Hem</span>
                       <span className="tabular-nums">
-                        {sim.construction.hemDeltaCm > 0
-                          ? `+${sim.construction.hemDeltaCm}`
-                          : sim.construction.hemDeltaCm}
-                        cm
+                        {activeHem > 0 ? `+${activeHem}` : activeHem}cm
                       </span>
                     </div>
                     <input
@@ -946,8 +1187,8 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                       min={-30}
                       max={45}
                       step={2}
-                      value={sim.construction.hemDeltaCm}
-                      onChange={e => sim.updateConstruction({ hemDeltaCm: Number(e.target.value) })}
+                      value={activeHem}
+                      onChange={e => patchCut({ hemDeltaCm: Number(e.target.value) })}
                       className="w-full h-1 accent-[#C2593F] cursor-pointer"
                     />
                   </label>
@@ -955,15 +1196,15 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                   <label className="flex flex-col gap-0.5">
                     <div className="flex justify-between text-[10px] font-mono">
                       <span className={mutedCls}>Flare</span>
-                      <span className="tabular-nums">{Math.round(sim.construction.flareScale * 100)}%</span>
+                      <span className="tabular-nums">{Math.round(activeFlare * 100)}%</span>
                     </div>
                     <input
                       type="range"
                       min={0.2}
                       max={3.5}
                       step={0.1}
-                      value={sim.construction.flareScale}
-                      onChange={e => sim.updateConstruction({ flareScale: Number(e.target.value) })}
+                      value={activeFlare}
+                      onChange={e => patchCut({ flareScale: Number(e.target.value) })}
                       className="w-full h-1 accent-[#C2593F] cursor-pointer"
                     />
                   </label>
@@ -971,15 +1212,15 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                   <label className="flex flex-col gap-0.5">
                     <div className="flex justify-between text-[10px] font-mono">
                       <span className={mutedCls}>Pleats</span>
-                      <span className="tabular-nums">{Math.round(sim.construction.pleatDepth * 100)}%</span>
+                      <span className="tabular-nums">{Math.round(activePleat * 100)}%</span>
                     </div>
                     <input
                       type="range"
                       min={0}
                       max={4.0}
                       step={0.1}
-                      value={sim.construction.pleatDepth}
-                      onChange={e => sim.updateConstruction({ pleatDepth: Number(e.target.value) })}
+                      value={activePleat}
+                      onChange={e => patchCut({ pleatDepth: Number(e.target.value) })}
                       className="w-full h-1 accent-[#C2593F] cursor-pointer"
                     />
                   </label>
@@ -1062,10 +1303,12 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                 </button>
               </div>
               </div>
+                );
+              })()}
             </div>
           )}
 
-          {/* 2. 24-FABRIC TEXTILE LIBRARY, COUTURE FINISHES, COLORWAY & FULL PHYSICAL PROPERTIES */}
+          {/* 2. 28-FABRIC TEXTILE LIBRARY, PER-GARMENT TARGET SELECTOR, COUTURE FINISHES & PHYSICS */}
           {activeTab === 'fabric' && (() => {
             const activeFabricPreset = getSimulationFabricById(sim.selectedFabricId);
             const filteredFabrics = sim.fabricCatalog.filter(fab => {
@@ -1075,6 +1318,88 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
 
             return (
               <div className="flex flex-col gap-2">
+                {/* Row 0: Target Worn Garment Selector Strip (choose which worn garment receives fabric/color/physics) */}
+                {sim.equippedGarments.length > 0 && (
+                  <div
+                    data-testid="sim3d-fabric-target-strip"
+                    className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-neutral-200/20"
+                  >
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className={`text-[9.5px] font-mono uppercase tracking-wide mr-0.5 ${mutedCls}`}>
+                        Target Garment:
+                      </span>
+                      {sim.equippedGarments.map(layer => {
+                        const isSel = sim.selectedGarmentLayer?.instanceId === layer.instanceId;
+                        const fabMeta = getSimulationFabricById(layer.fabricId ?? sim.selectedFabricId);
+                        const swatchHex = layer.colorHex ?? fabMeta?.visual.baseHex ?? '#78716C';
+                        return (
+                          <button
+                            key={layer.instanceId}
+                            type="button"
+                            data-testid={`sim3d-fabric-target-${layer.archetypeId}`}
+                            aria-pressed={isSel}
+                            onClick={() => sim.selectGarmentLayer(layer.instanceId)}
+                            className={`h-6 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                              isSel
+                                ? 'bg-[#C2593F] text-white border-[#C2593F]'
+                                : tileIdleCls
+                            }`}
+                          >
+                            <span
+                              className="w-2.5 h-2.5 rounded-xs border border-black/25 shrink-0"
+                              style={{ backgroundColor: swatchHex }}
+                            />
+                            <span>
+                              L{layer.layerIndex} {layer.label}
+                            </span>
+                            <span className="opacity-75">· {fabMeta?.shortName ?? 'Fabric'}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {sim.selectedGarmentLayer && (
+                      <div className="flex items-center gap-2">
+                        <label className="flex items-center gap-1.5 text-[9.5px] font-mono">
+                          <span className={mutedCls}>Opacity</span>
+                          <input
+                            type="range"
+                            data-testid="sim3d-fabric-opacity-slider"
+                            min={0.2}
+                            max={1.0}
+                            step={0.05}
+                            value={sim.selectedGarmentLayer.opacityScale ?? 1}
+                            onChange={e =>
+                              sim.updateGarmentLayer(sim.selectedGarmentLayer!.instanceId, {
+                                opacityScale: Number(e.target.value)
+                              })
+                            }
+                            className="w-16 h-1 accent-[#C2593F] cursor-pointer"
+                          />
+                          <span className="tabular-nums w-8">
+                            {Math.round((sim.selectedGarmentLayer.opacityScale ?? 1) * 100)}%
+                          </span>
+                        </label>
+                        <button
+                          type="button"
+                          title={sim.selectedGarmentLayer.frozen ? 'Unfreeze selected garment' : 'Freeze selected garment'}
+                          onClick={() =>
+                            sim.toggleGarmentLayerFrozen(sim.selectedGarmentLayer!.instanceId)
+                          }
+                          className={`h-5.5 px-1.5 rounded-xs border text-[9.5px] font-mono inline-flex items-center gap-1 cursor-pointer ${
+                            sim.selectedGarmentLayer.frozen
+                              ? 'bg-sky-600 text-white border-sky-500'
+                              : tileIdleCls
+                          }`}
+                        >
+                          <Snowflake className="w-3 h-3" />
+                          <span>{sim.selectedGarmentLayer.frozen ? 'Frozen' : 'Freeze'}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Row 1: Category Filter Pills + Active Textile Physics Telemetry Strip */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Fabric library categories">
@@ -2754,130 +3079,396 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
             </div>
           )}
 
-          {/* 6. STUDIO LIGHTING SPHERES, WIND COMPASS, PARTICLE DISTANCE & EXPORTERS */}
+          {/* 6. STUDIO ENVIRONMENTS, LIGHTING RIG, CAMERA LENS, WIND AERODYNAMICS & EXPORTERS */}
           {activeTab === 'stage' && (
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              {/* Visual Lighting Spheres */}
-              <div className="flex items-center gap-1.5">
-                {LIGHTING_SPHERES.map(light => {
-                  const active = sim.lightingPreset === light.id;
-                  return (
-                    <button
-                      key={light.id}
-                      type="button"
-                      data-testid={`sim3d-light-${light.id}`}
-                      onClick={() => sim.setLightingPreset(light.id)}
-                      className={`flex flex-col items-center gap-1 px-2 py-1.5 rounded-xs border cursor-pointer ${
-                        active ? 'border-[#C2593F] ring-1 ring-[#C2593F]' : tileIdleCls
-                      }`}
-                    >
-                      <span
-                        className="w-6 h-6 rounded-full block shadow-inner border border-black/20"
-                        style={{ background: light.sphereGrad }}
-                      />
-                      <span className="text-[9.5px] font-medium leading-none">{light.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Interactive 2D Wind Compass */}
-              <div className="flex items-center gap-2.5">
-                <svg
-                  viewBox="0 0 72 72"
-                  data-testid="sim3d-wind-compass"
-                  onPointerDown={handleWindCompassPointer}
-                  onPointerMove={handleWindCompassPointer}
-                  className="w-13 h-13 cursor-crosshair shrink-0 select-none"
-                >
-                  <circle
-                    cx="36"
-                    cy="36"
-                    r="31"
-                    fill={isDarkStage ? '#111216' : '#F5F4F0'}
-                    stroke={sim.wind.enabled ? '#10B981' : '#9CA3AF'}
-                    strokeWidth="1.5"
-                  />
-                  <circle cx="36" cy="36" r="16" fill="none" stroke="#9CA3AF" strokeOpacity="0.35" strokeDasharray="2 2" />
-                  <line
-                    x1="36"
-                    y1="36"
-                    x2={windDotX}
-                    y2={windDotY}
-                    stroke={sim.wind.enabled ? '#10B981' : '#C2593F'}
-                    strokeWidth="2.2"
-                    strokeLinecap="round"
-                  />
-                  <circle cx={windDotX} cy={windDotY} r="4.5" fill={sim.wind.enabled ? '#10B981' : '#C2593F'} />
-                </svg>
-                <div className="flex flex-col gap-0.5">
+            <div className="flex flex-col gap-2">
+              {/* Subtab Header: Environments & Lighting | Wind & Atmosphere + Turntable & Exporters */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-neutral-200/20">
+                <div className="flex items-center gap-1" role="tablist" aria-label="Stage sections">
                   <button
                     type="button"
-                    onClick={() => sim.updateWind({ enabled: !sim.wind.enabled })}
-                    className={`h-5 px-2 rounded-xs text-[9.5px] font-mono cursor-pointer ${
-                      sim.wind.enabled ? 'bg-emerald-600 text-white' : 'bg-neutral-200 text-neutral-700'
+                    role="tab"
+                    aria-selected={stageSubTab === 'env'}
+                    data-testid="sim3d-stage-subtab-env"
+                    onClick={() => setStageSubTab('env')}
+                    className={`h-6 px-2.5 rounded-xs border text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                      stageSubTab === 'env'
+                        ? 'bg-[#C2593F] text-white border-[#C2593F]'
+                        : tileIdleCls
                     }`}
                   >
-                    Wind {sim.wind.enabled ? 'ON' : 'OFF'}
+                    <Sun className="w-3 h-3" />
+                    <span>Environments &amp; Lighting (8)</span>
                   </button>
-                  <span className={`text-[9.5px] font-mono tabular-nums ${mutedCls}`}>
-                    {sim.wind.speedMps.toFixed(1)}m/s · {sim.wind.azimuthDeg}°
-                  </span>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={stageSubTab === 'wind'}
+                    data-testid="sim3d-stage-subtab-wind"
+                    onClick={() => setStageSubTab('wind')}
+                    className={`h-6 px-2.5 rounded-xs border text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                      stageSubTab === 'wind'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : tileIdleCls
+                    }`}
+                  >
+                    <Wind className="w-3 h-3" />
+                    <span>
+                      Wind &amp; Aerodynamics
+                      {sim.wind.enabled ? ` (${sim.wind.speedMps.toFixed(1)} m/s)` : ''}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Turntable & Real Exporters */}
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="sim3d-turntable-btn"
+                    aria-pressed={sim.turntableEnabled}
+                    onClick={sim.toggleTurntable}
+                    className={`h-6.5 px-2 rounded-xs border text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                      sim.turntableEnabled ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                    }`}
+                  >
+                    <RotateCw className="w-3 h-3" />
+                    <span>360°</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sim3d-export-png"
+                    onClick={handleExportPNG}
+                    className={`h-6.5 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
+                  >
+                    <Camera className="w-3 h-3" />
+                    <span>.PNG</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sim3d-export-glb"
+                    onClick={() => void handleExportGLB()}
+                    className={`h-6.5 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>.GLB</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sim3d-export-obj"
+                    onClick={handleExportOBJ}
+                    className={`h-6.5 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>.OBJ</span>
+                  </button>
                 </div>
               </div>
 
-              {/* Stage Scope Note (Particle Distance lives exclusively in Global Right Inspector) */}
-              <div className="hidden lg:flex flex-col items-start gap-0.5">
-                <span className="px-1.5 py-0.5 rounded-xs bg-[#C2593F] text-white font-mono text-[8px] uppercase tracking-wider">
-                  SPECIFIC · STAGE
-                </span>
-                <span className={`text-[9px] font-mono ${mutedCls}`}>
-                  Lighting, Wind &amp; Export
-                </span>
-              </div>
+              {/* SUBTAB A: 8 3D ENVIRONMENTS + LIGHTING RIG + FLOOR FINISH + VIRTUAL LENS */}
+              {stageSubTab === 'env' && (
+                <div className="flex flex-col gap-2">
+                  {/* Row 1: All 8 3D Stage Environments + Floor Finish & Camera Lens */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1">
+                      {LIGHTING_SPHERES.map(light => {
+                        const active = sim.lightingPreset === light.id;
+                        return (
+                          <button
+                            key={light.id}
+                            type="button"
+                            data-testid={`sim3d-light-${light.id}`}
+                            aria-pressed={active}
+                            onClick={() => sim.setLightingPreset(light.id)}
+                            className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-xs border cursor-pointer transition-colors ${
+                              active ? 'border-[#C2593F] ring-1 ring-[#C2593F]' : tileIdleCls
+                            }`}
+                          >
+                            <span
+                              className="w-5.5 h-5.5 rounded-full block shadow-inner border border-black/20"
+                              style={{ background: light.sphereGrad }}
+                            />
+                            <span className="text-[9px] font-medium leading-none">{light.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
 
-              {/* Turntable & Real Exporters */}
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  data-testid="sim3d-turntable-btn"
-                  aria-pressed={sim.turntableEnabled}
-                  onClick={sim.toggleTurntable}
-                  className={`h-8 px-2.5 rounded-xs border text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
-                    sim.turntableEnabled ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
-                  }`}
-                >
-                  <RotateCw className="w-3.5 h-3.5" />
-                  <span>360°</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="sim3d-export-png"
-                  onClick={handleExportPNG}
-                  className={`h-8 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
-                >
-                  <Camera className="w-3.5 h-3.5" />
-                  <span>.PNG</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="sim3d-export-glb"
-                  onClick={() => void handleExportGLB()}
-                  className={`h-8 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>.GLB</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="sim3d-export-obj"
-                  onClick={handleExportOBJ}
-                  className={`h-8 px-2 rounded-xs border text-[10px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>.OBJ</span>
-                </button>
-              </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {/* Floor Finish */}
+                      <div className="flex items-center gap-0.5">
+                        <span className={`text-[9px] font-mono uppercase mr-0.5 ${mutedCls}`}>
+                          Floor
+                        </span>
+                        {FLOOR_FINISHES.map(fl => {
+                          const active = sim.stageEnvironment.floorFinish === fl.id;
+                          return (
+                            <button
+                              key={fl.id}
+                              type="button"
+                              data-testid={`sim3d-floor-${fl.id}`}
+                              aria-pressed={active}
+                              onClick={() => sim.updateStageEnvironment({ floorFinish: fl.id })}
+                              className={`h-6 px-1.5 rounded-xs border text-[9.5px] font-mono cursor-pointer ${
+                                active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                              }`}
+                            >
+                              {fl.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Cinema Camera Lens Focal Length */}
+                      <div className="flex items-center gap-0.5">
+                        <span className={`text-[9px] font-mono uppercase mr-0.5 ${mutedCls}`}>
+                          Lens
+                        </span>
+                        {CAMERA_LENSES.map(mm => {
+                          const active = sim.stageEnvironment.cameraLensMm === mm;
+                          return (
+                            <button
+                              key={mm}
+                              type="button"
+                              data-testid={`sim3d-lens-${mm}`}
+                              aria-pressed={active}
+                              onClick={() => sim.updateStageEnvironment({ cameraLensMm: mm })}
+                              className={`h-6 px-1.5 rounded-xs border text-[9.5px] font-mono cursor-pointer ${
+                                active ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+                              }`}
+                            >
+                              {mm}mm
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        type="button"
+                        data-testid="sim3d-stage-env-reset"
+                        title="Reset stage lighting & camera lens"
+                        onClick={sim.resetStageEnvironment}
+                        className={`h-6 px-1.5 rounded-xs border text-[9.5px] font-mono inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>Reset</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Row 2: Fine Studio Lighting & Atmosphere Sliders */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 pt-1 border-t border-neutral-200/20">
+                    {(
+                      [
+                        ['Exposure', 'exposureScale', 0.5, 1.8, 0.05, sim.stageEnvironment.exposureScale, `${Math.round(sim.stageEnvironment.exposureScale * 100)}%`],
+                        ['Key Power', 'keyIntensityScale', 0.2, 2.2, 0.05, sim.stageEnvironment.keyIntensityScale, `${Math.round(sim.stageEnvironment.keyIntensityScale * 100)}%`],
+                        ['Key Angle', 'keyAzimuthDeg', 0, 360, 5, sim.stageEnvironment.keyAzimuthDeg, `${Math.round(sim.stageEnvironment.keyAzimuthDeg)}°`],
+                        ['Color Temp', 'keyTempKelvin', 2800, 8500, 100, sim.stageEnvironment.keyTempKelvin, `${sim.stageEnvironment.keyTempKelvin}K`],
+                        ['Fill Light', 'ambientFillScale', 0.2, 2.0, 0.05, sim.stageEnvironment.ambientFillScale, `${Math.round(sim.stageEnvironment.ambientFillScale * 100)}%`],
+                        ['Fog Haze', 'fogDensity', 0, 1.0, 0.05, sim.stageEnvironment.fogDensity, `${Math.round(sim.stageEnvironment.fogDensity * 100)}%`],
+                        ['360° Speed', 'turntableSpeed', -4, 4, 0.2, sim.stageEnvironment.turntableSpeed, `${sim.stageEnvironment.turntableSpeed.toFixed(1)}×`]
+                      ] as const
+                    ).map(([label, key, min, max, step, val, display]) => (
+                      <label key={key} className="flex flex-col gap-0.5">
+                        <div className="flex items-center justify-between text-[9.5px] font-mono">
+                          <span className={mutedCls}>{label}</span>
+                          <span className="tabular-nums font-semibold">{display}</span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid={`sim3d-env-${key}`}
+                          min={min}
+                          max={max}
+                          step={step}
+                          value={val}
+                          onChange={e =>
+                            sim.updateStageEnvironment({ [key]: Number(e.target.value) })
+                          }
+                          className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* SUBTAB B: FULL AERODYNAMIC WIND STUDIO (Compass, 7 Presets, 5 Flow Modes, 6 Controls) */}
+              {stageSubTab === 'wind' && (
+                <div className="flex flex-col gap-2">
+                  {/* Row 1: 7 1-Click Wind Presets + 5 Flow Modes + Master ON/OFF & 3D Gizmo */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className={`text-[9px] font-mono uppercase mr-0.5 ${mutedCls}`}>
+                        Presets:
+                      </span>
+                      {WIND_PRESETS.map(preset => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          data-testid={`sim3d-wind-preset-${preset.id}`}
+                          onClick={() => {
+                            sim.updateWind(preset.patch);
+                            if (preset.patch.enabled && !sim.isRunning) sim.setIsRunning(true);
+                          }}
+                          className={`h-6 px-2 rounded-xs border text-[9.5px] font-medium cursor-pointer transition-colors ${tileIdleCls}`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className={`text-[9px] font-mono uppercase mr-0.5 ${mutedCls}`}>
+                        Flow:
+                      </span>
+                      {WIND_MODES.map(m => {
+                        const active = (sim.wind.mode ?? 'steady') === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            data-testid={`sim3d-wind-mode-${m.id}`}
+                            aria-pressed={active}
+                            onClick={() => {
+                              sim.updateWind({ mode: m.id, enabled: true, speedMps: Math.max(4, sim.wind.speedMps) });
+                              if (!sim.isRunning) sim.setIsRunning(true);
+                            }}
+                            className={`h-6 px-1.5 rounded-xs border text-[9.5px] font-mono cursor-pointer ${
+                              active ? 'bg-emerald-600 text-white border-emerald-500' : tileIdleCls
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        );
+                      })}
+
+                      <button
+                        type="button"
+                        data-testid="sim3d-wind-gizmo-toggle"
+                        aria-pressed={sim.wind.showGizmo !== false}
+                        onClick={() =>
+                          sim.updateWind({ showGizmo: sim.wind.showGizmo === false })
+                        }
+                        className={`h-6 px-1.5 rounded-xs border text-[9.5px] font-mono cursor-pointer ${
+                          sim.wind.showGizmo !== false
+                            ? 'bg-sky-600 text-white border-sky-500'
+                            : tileIdleCls
+                        }`}
+                      >
+                        3D Arrows
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Row 2: Interactive 2D Wind Compass + 6 Aerodynamic Physics Sliders */}
+                  <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-neutral-200/20">
+                    <div className="flex items-center gap-2 shrink-0">
+                      <svg
+                        viewBox="0 0 72 72"
+                        data-testid="sim3d-wind-compass"
+                        onPointerDown={handleWindCompassPointer}
+                        onPointerMove={handleWindCompassPointer}
+                        className="w-13 h-13 cursor-crosshair shrink-0 select-none"
+                      >
+                        <circle
+                          cx="36"
+                          cy="36"
+                          r="31"
+                          fill={isDarkStage ? '#111216' : '#F5F4F0'}
+                          stroke={sim.wind.enabled ? '#10B981' : '#9CA3AF'}
+                          strokeWidth="1.5"
+                        />
+                        <circle
+                          cx="36"
+                          cy="36"
+                          r="16"
+                          fill="none"
+                          stroke="#9CA3AF"
+                          strokeOpacity="0.35"
+                          strokeDasharray="2 2"
+                        />
+                        <line
+                          x1="36"
+                          y1="36"
+                          x2={windDotX}
+                          y2={windDotY}
+                          stroke={sim.wind.enabled ? '#10B981' : '#C2593F'}
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                        />
+                        <circle
+                          cx={windDotX}
+                          cy={windDotY}
+                          r="4.5"
+                          fill={sim.wind.enabled ? '#10B981' : '#C2593F'}
+                        />
+                      </svg>
+                      <div className="flex flex-col gap-1">
+                        <button
+                          type="button"
+                          data-testid="sim3d-wind-toggle-btn"
+                          onClick={() => {
+                            const nextOn = !sim.wind.enabled;
+                            sim.updateWind({
+                              enabled: nextOn,
+                              speedMps: nextOn && sim.wind.speedMps < 1 ? 6 : sim.wind.speedMps
+                            });
+                            if (nextOn && !sim.isRunning) sim.setIsRunning(true);
+                          }}
+                          className={`h-6 px-2.5 rounded-xs text-[10px] font-mono font-semibold cursor-pointer ${
+                            sim.wind.enabled
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-neutral-200 text-neutral-800'
+                          }`}
+                        >
+                          Wind {sim.wind.enabled ? 'ON' : 'OFF'}
+                        </button>
+                        <span className={`text-[9.5px] font-mono tabular-nums ${mutedCls}`}>
+                          {sim.wind.speedMps.toFixed(1)} m/s · {sim.wind.azimuthDeg}°
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 flex-1 min-w-[260px]">
+                      {(
+                        [
+                          ['Speed', 'speedMps', 0, 35, 0.5, sim.wind.speedMps, `${sim.wind.speedMps.toFixed(1)}m/s`],
+                          ['Azimuth', 'azimuthDeg', 0, 360, 5, sim.wind.azimuthDeg, `${Math.round(sim.wind.azimuthDeg)}°`],
+                          ['Elevation', 'elevationDeg', -45, 45, 3, sim.wind.elevationDeg ?? 0, `${(sim.wind.elevationDeg ?? 0) > 0 ? '+' : ''}${Math.round(sim.wind.elevationDeg ?? 0)}°`],
+                          ['Turbulence', 'turbulence', 0, 1, 0.05, sim.wind.turbulence, `${Math.round(sim.wind.turbulence * 100)}%`],
+                          ['Gust Freq', 'gustFrequencyHz', 0.1, 4.0, 0.1, sim.wind.gustFrequencyHz ?? 0.8, `${(sim.wind.gustFrequencyHz ?? 0.8).toFixed(1)}Hz`],
+                          ['Gust Power', 'gustStrength', 0, 1, 0.05, sim.wind.gustStrength ?? 0.35, `${Math.round((sim.wind.gustStrength ?? 0.35) * 100)}%`]
+                        ] as const
+                      ).map(([label, key, min, max, step, val, display]) => (
+                        <label key={key} className="flex flex-col gap-0.5">
+                          <div className="flex items-center justify-between text-[9.5px] font-mono">
+                            <span className={mutedCls}>{label}</span>
+                            <span className="tabular-nums font-semibold">{display}</span>
+                          </div>
+                          <input
+                            type="range"
+                            data-testid={`sim3d-wind-${key}`}
+                            min={min}
+                            max={max}
+                            step={step}
+                            value={val}
+                            onChange={e => {
+                              const num = Number(e.target.value);
+                              sim.updateWind({
+                                [key]: num,
+                                ...(key === 'speedMps' ? { enabled: num > 0.1 } : {})
+                              });
+                              if (key === 'speedMps' && num > 0.1 && !sim.isRunning) {
+                                sim.setIsRunning(true);
+                              }
+                            }}
+                            className="w-full h-1 accent-emerald-500 cursor-pointer"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

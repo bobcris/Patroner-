@@ -25,6 +25,7 @@ import {
   DEFAULT_GARMENT_CONSTRUCTION,
   DEFAULT_GARMENT_MODULAR_DESIGN,
   DEFAULT_PHYSICS_ENVIRONMENT,
+  DEFAULT_STAGE_ENVIRONMENT,
   DEFAULT_WIND_CONFIG,
   type AvatarDisplayStyle,
   type AvatarMorphOverride,
@@ -52,6 +53,8 @@ import {
   type FoldCreaseStroke,
   type GarmentAppearanceOptions,
   type GarmentConstructionOverride,
+  type GarmentLayerPhysicsSpec,
+  type GarmentLayerRenderStyle,
   type GarmentModularDesign,
   type GarmentPanelDescriptor,
   type HemSculptStroke,
@@ -82,6 +85,7 @@ import {
   type SimulationStudioTool,
   type SimulationVisualizationMode,
   type SmockSculptStroke,
+  type StageEnvironmentConfig,
   type StampMotifId,
   type SteamBrushStroke,
   type SurfaceTapeMeasure,
@@ -111,6 +115,7 @@ import {
   encodeBakeCacheToMdd,
   type BakeCacheSummary,
   type BakeModeStatus,
+  type BakePlaybackMode,
   type BakePlaybackSpeed,
   type BakeSettings
 } from './cloth-bake-cache';
@@ -228,6 +233,7 @@ export interface SimulationRuntimeContextValue {
   readonly studioTool: SimulationStudioTool;
   readonly visualizationMode: SimulationVisualizationMode;
   readonly lightingPreset: SimulationLightingPreset;
+  readonly stageEnvironment: StageEnvironmentConfig;
   readonly avatarStyle: AvatarDisplayStyle;
   readonly turntableEnabled: boolean;
   readonly walkCycleActive: boolean;
@@ -320,6 +326,7 @@ export interface SimulationRuntimeContextValue {
   readonly bakePlaybackPlaying: boolean;
   readonly bakePlaybackSpeed: BakePlaybackSpeed;
   readonly bakePlaybackLoop: boolean;
+  readonly bakePlaybackMode: BakePlaybackMode;
 
   // CLO3D Interactive 2D Pattern CAD & Sewing Studio + Unified 2D/3D Undo/Redo & CAD Authoring
   readonly pattern2DDocument: Pattern2DDocument;
@@ -353,6 +360,8 @@ export interface SimulationRuntimeContextValue {
   readonly setStudioTool: (tool: SimulationStudioTool) => void;
   readonly setVisualizationMode: (mode: SimulationVisualizationMode) => void;
   readonly setLightingPreset: (preset: SimulationLightingPreset) => void;
+  readonly updateStageEnvironment: (patch: Partial<StageEnvironmentConfig>) => void;
+  readonly resetStageEnvironment: () => void;
   readonly setAvatarStyle: (style: AvatarDisplayStyle) => void;
   readonly toggleTurntable: () => void;
   readonly toggleWalkCycle: () => void;
@@ -364,6 +373,16 @@ export interface SimulationRuntimeContextValue {
   readonly resetPhysicsOverride: () => void;
   readonly updateConstruction: (patch: Partial<GarmentConstructionOverride>) => void;
   readonly equippedGarments: readonly EquippedGarmentLayer[];
+  readonly selectedGarmentInstanceId: string | null;
+  readonly selectedGarmentLayer: EquippedGarmentLayer | null;
+  readonly selectGarmentLayer: (instanceId: string) => void;
+  readonly updateGarmentLayer: (
+    instanceId: string,
+    patch: Partial<EquippedGarmentLayer>
+  ) => void;
+  readonly moveGarmentLayerOrder: (instanceId: string, delta: -1 | 1) => void;
+  readonly toggleGarmentLayerVisibility: (instanceId: string) => void;
+  readonly toggleGarmentLayerFrozen: (instanceId: string) => void;
   readonly stackModeActive: boolean;
   readonly setStackModeActive: (active: boolean) => void;
   readonly equipOutfitPreset: (presetId: string) => void;
@@ -506,8 +525,11 @@ export interface SimulationRuntimeContextValue {
   readonly setBakePlaybackPlaying: (playing: boolean) => void;
   readonly scrubBakeFrame: (frameIndex: number) => void;
   readonly stepBakeFrame: (delta: number) => void;
+  readonly jumpBakeFrame: (edge: 'start' | 'end') => void;
   readonly setBakePlaybackSpeed: (speed: BakePlaybackSpeed) => void;
   readonly toggleBakePlaybackLoop: () => void;
+  readonly setBakePlaybackMode: (mode: BakePlaybackMode) => void;
+  readonly cycleBakePlaybackMode: () => void;
   readonly downloadBakedMdd: () => void;
   readonly setPattern2DTool: (tool: Pattern2DToolId) => void;
   readonly setPattern2DSelection: (sel: Pattern2DSelection) => void;
@@ -668,6 +690,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     useState<SimulationVisualizationMode>('pbr-fabric');
   const [lightingPreset, setLightingPresetState] =
     useState<SimulationLightingPreset>('fortnite-lobby');
+  const [stageEnvironment, setStageEnvironmentState] = useState<StageEnvironmentConfig>({
+    ...DEFAULT_STAGE_ENVIRONMENT
+  });
+  const stageEnvironmentRef = useRef<StageEnvironmentConfig>(stageEnvironment);
+  stageEnvironmentRef.current = stageEnvironment;
   const [avatarStyle, setAvatarStyleState] = useState<AvatarDisplayStyle>('linen-form');
   const [turntableEnabled, setTurntableEnabled] = useState(false);
   const [walkCycleActive, setWalkCycleActive] = useState(false);
@@ -838,8 +865,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const bakePlaybackPlayingRef = useRef<boolean>(false);
   const [bakePlaybackSpeed, setBakePlaybackSpeedState] = useState<BakePlaybackSpeed>(1);
   const bakePlaybackSpeedRef = useRef<BakePlaybackSpeed>(1);
-  const [bakePlaybackLoop, setBakePlaybackLoopState] = useState<boolean>(true);
+  const [bakePlaybackMode, setBakePlaybackModeState] = useState<BakePlaybackMode>('loop');
+  const bakePlaybackModeRef = useRef<BakePlaybackMode>('loop');
+  const bakePlaybackLoop = bakePlaybackMode !== 'once';
   const bakePlaybackLoopRef = useRef<boolean>(true);
+  bakePlaybackLoopRef.current = bakePlaybackLoop;
   const poseIdRef = useRef<ExtendedAvatarPoseId>(poseId);
   poseIdRef.current = poseId;
   const avatarMotionClipRef = useRef<AvatarMotionClipId>(avatarMotionClip);
@@ -883,12 +913,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     };
   }, []);
 
-  const selectedFabric = useMemo<EnhancedFabricProperty>(() => {
+  const selectedFabric = useMemo(() => {
     return (
       EXTENDED_SIMULATION_FABRICS.find(f => f.id === selectedFabricId) ?? EXTENDED_SIMULATION_FABRICS[0]
     );
   }, [selectedFabricId]);
-  const selectedFabricRef = useRef<EnhancedFabricProperty>(selectedFabric);
+  const selectedFabricRef = useRef(selectedFabric);
   selectedFabricRef.current = selectedFabric;
 
   const computeEffectiveMeasurements = useCallback(
@@ -1006,13 +1036,21 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       currentSpec.garmentCategory,
       currentSpec.silhouette
     );
+    const initialMainFabricId =
+      EXTENDED_SIMULATION_FABRICS.find(f => f.id === currentSpec.fabric.id)?.id ??
+      EXTENDED_SIMULATION_FABRICS[0].id;
     if (UNDERWEAR_ARCHETYPES.has(initialArch)) {
       return [
         {
           instanceId: 'g-uw',
           archetypeId: initialArch,
           label: getArchetypeShortLabel(initialArch),
-          layerIndex: 0
+          layerIndex: 0,
+          fabricId: 'rib-knit-2x2',
+          colorHex: '#2C2A32',
+          visible: true,
+          frozen: false,
+          opacityScale: 1
         }
       ];
     }
@@ -1022,18 +1060,118 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         archetypeId: 'bralette-briefs',
         label: 'Bralette & Briefs',
         layerIndex: 0,
-        colorHex: '#2C2A32'
+        fabricId: 'rib-knit-2x2',
+        colorHex: '#2C2A32',
+        visible: true,
+        frozen: false,
+        opacityScale: 1
       },
       {
         instanceId: 'g-main',
         archetypeId: initialArch,
         label: getArchetypeShortLabel(initialArch),
-        layerIndex: 1
+        layerIndex: 1,
+        fabricId: initialMainFabricId,
+        visible: true,
+        frozen: false,
+        opacityScale: 1
       }
     ];
   });
   const equippedGarmentsRef = useRef<readonly EquippedGarmentLayer[]>(equippedGarments);
   equippedGarmentsRef.current = equippedGarments;
+  const [selectedGarmentInstanceId, setSelectedGarmentInstanceIdState] = useState<string | null>(
+    () => equippedGarments[equippedGarments.length - 1]?.instanceId ?? null
+  );
+  const selectedGarmentInstanceIdRef = useRef<string | null>(selectedGarmentInstanceId);
+  selectedGarmentInstanceIdRef.current = selectedGarmentInstanceId;
+
+  const selectedGarmentLayer = useMemo<EquippedGarmentLayer | null>(() => {
+    if (equippedGarments.length === 0) return null;
+    if (selectedGarmentInstanceId) {
+      const found = equippedGarments.find(g => g.instanceId === selectedGarmentInstanceId);
+      if (found) return found;
+    }
+    return equippedGarments[equippedGarments.length - 1] ?? null;
+  }, [equippedGarments, selectedGarmentInstanceId]);
+
+  const buildLayerPhysicsAndRenderStyles = useCallback(
+    (
+      layers: readonly EquippedGarmentLayer[],
+      fallbackFabric: (typeof EXTENDED_SIMULATION_FABRICS)[number],
+      fallbackOverride: FabricPhysicsOverride
+    ): {
+      readonly physicsSpecs: readonly GarmentLayerPhysicsSpec[];
+      readonly renderStyles: Readonly<Record<string, GarmentLayerRenderStyle>>;
+    } => {
+      const physicsSpecs: GarmentLayerPhysicsSpec[] = [];
+      const renderStyles: Record<string, GarmentLayerRenderStyle> = {};
+      for (const layer of layers) {
+        const layerFabric =
+          EXTENDED_SIMULATION_FABRICS.find(f => f.id === layer.fabricId) ??
+          (UNDERWEAR_ARCHETYPES.has(layer.archetypeId)
+            ? EXTENDED_SIMULATION_FABRICS.find(f => f.id === 'rib-knit-2x2') ?? fallbackFabric
+            : fallbackFabric);
+        const layerSeamRec = resolveFabricSeamRecommendation(layerFabric);
+        const layerOv: FabricPhysicsOverride = layer.physicsOverride
+          ? {
+              ...DEFAULT_FABRIC_PHYSICS_OVERRIDE,
+              ...layer.physicsOverride,
+              thicknessMm: layer.physicsOverride.thicknessMm ?? layerFabric.thicknessMm
+            }
+          : {
+              ...DEFAULT_FABRIC_PHYSICS_OVERRIDE,
+              collisionThicknessMm: fallbackOverride.collisionThicknessMm,
+              thicknessMm: layerFabric.thicknessMm,
+              bucklingRatio: Number(layerFabric.cloPhysics.bucklingRatio.toFixed(2)),
+              bucklingStiffness: Number(layerFabric.cloPhysics.bucklingStiffness.toFixed(2)),
+              friction: Number(Math.min(2.0, Math.max(0.0, layerFabric.cloPhysics.skinFriction)).toFixed(2)),
+              damping: Number(Math.min(3.0, Math.max(0.0, layerFabric.cloPhysics.internalDamping)).toFixed(2)),
+              globalSeamStrength: layerSeamRec.globalSeamStrength,
+              topstitchHex: layer.topstitchHex ?? layerSeamRec.topstitchHex,
+              colorwayHex: layer.colorHex ?? null,
+              printFinish: layer.printFinish ?? 'solid'
+            };
+        physicsSpecs.push({
+          instanceId: layer.instanceId,
+          layerIndex: layer.layerIndex,
+          fabric: layerFabric,
+          physicsOverride: layerOv,
+          frozen: Boolean(layer.frozen),
+          visible: layer.visible !== false,
+          internalPressureKpa: layer.construction?.internalPressureKpa
+        });
+        renderStyles[layer.instanceId] = {
+          instanceId: layer.instanceId,
+          layerIndex: layer.layerIndex,
+          fabric: layerFabric,
+          colorwayHex: layer.colorHex ?? layerOv.colorwayHex ?? null,
+          printFinish: layer.printFinish ?? layerOv.printFinish ?? 'solid',
+          topstitchHex: layer.topstitchHex ?? layerOv.topstitchHex ?? '#C8A054',
+          thicknessMm: layerOv.thicknessMm ?? layerFabric.thicknessMm,
+          visible: layer.visible !== false,
+          frozen: Boolean(layer.frozen),
+          opacityScale: layer.opacityScale ?? 1
+        };
+      }
+      return { physicsSpecs, renderStyles };
+    },
+    []
+  );
+
+  const syncGarmentLayersToRuntime = useCallback(
+    (layers: readonly EquippedGarmentLayer[]) => {
+      const { physicsSpecs, renderStyles } = buildLayerPhysicsAndRenderStyles(
+        layers,
+        selectedFabricRef.current,
+        physicsOverride
+      );
+      solverRef.current?.setGarmentLayerPhysics?.(physicsSpecs);
+      rendererRef.current?.setGarmentLayerStyles?.(renderStyles);
+    },
+    [buildLayerPhysicsAndRenderStyles, physicsOverride]
+  );
+
   const [stackModeActive, setStackModeActive] = useState<boolean>(false);
   const stackModeActiveRef = useRef<boolean>(false);
   stackModeActiveRef.current = stackModeActive;
@@ -1055,32 +1193,14 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           internalLines: []
         };
       }
-      if (layers.length >= 2) {
-        return composeMultiGarmentPatternDocument(layers, meas, cons);
-      }
-      const single = layers[0];
-      return buildTailored2DPatternDocument(
-        single ? single.archetypeId : resolvedPatternArchetype,
-        meas,
-        cons
-      );
+      return composeMultiGarmentPatternDocument(layers, meas, cons);
     },
     [resolvedPatternArchetype]
   );
 
   const [patternHistory, setPatternHistory] = useState<PatternHistoryState<Pattern2DDocument>>(() =>
     createHistoryState(
-      equippedGarments.length >= 2
-        ? composeMultiGarmentPatternDocument(equippedGarments, effectiveMeasurements, construction)
-        : buildTailored2DPatternDocument(
-            resolveEffectivePatternArchetype(
-              construction.archetype,
-              currentSpec.garmentCategory,
-              currentSpec.silhouette
-            ),
-            effectiveMeasurements,
-            construction
-          ),
+      composeMultiGarmentPatternDocument(equippedGarments, effectiveMeasurements, construction),
       'Initial Outfit',
       50
     )
@@ -1151,6 +1271,21 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     rendererRef.current?.setSelectedPieceId(pieceId);
     if (pieceId) {
       setPattern2DSelection({ kind: 'face', pieceId });
+      const matchedPiece = pattern2DDocumentRef.current.pieces.find(p => p.id === pieceId);
+      if (matchedPiece?.garmentInstanceId && matchedPiece.garmentInstanceId !== selectedGarmentInstanceIdRef.current) {
+        selectedGarmentInstanceIdRef.current = matchedPiece.garmentInstanceId;
+        setSelectedGarmentInstanceIdState(matchedPiece.garmentInstanceId);
+        const layer = equippedGarmentsRef.current.find(
+          g => g.instanceId === matchedPiece.garmentInstanceId
+        );
+        if (layer?.fabricId) {
+          const matchedFab = EXTENDED_SIMULATION_FABRICS.find(f => f.id === layer.fabricId);
+          if (matchedFab) setSelectedFabricIdState(matchedFab.id);
+        }
+        if (layer?.physicsOverride) {
+          setPhysicsOverride(prev => ({ ...prev, ...layer.physicsOverride }));
+        }
+      }
     }
   }, []);
 
@@ -1165,14 +1300,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     const activeLayers = equippedGarmentsRef.current;
     if (activeLayers.length === 0) return;
     const measForDraft = latestFittedMeasurementsRef.current ?? effectiveMeasurementsRef.current;
-    const freshDoc =
-      activeLayers.length >= 2
-        ? composeMultiGarmentPatternDocument(activeLayers, measForDraft, construction)
-        : buildTailored2DPatternDocument(
-            activeLayers[0]?.archetypeId ?? resolvedPatternArchetype,
-            measForDraft,
-            construction
-          );
+    const freshDoc = composeMultiGarmentPatternDocument(activeLayers, measForDraft, construction);
     pattern2DDocumentRef.current = freshDoc;
     pattern2DCustomEditedRef.current = false;
     setPatternHistory(() => {
@@ -1262,6 +1390,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     const usePattern2DForMesh =
       pattern2DCustomEditedRef.current || !construction.modularDesign?.enabled;
 
+    const { physicsSpecs: initLayerSpecs, renderStyles: initLayerStyles } =
+      buildLayerPhysicsAndRenderStyles(
+        equippedGarmentsRef.current,
+        selectedFabric,
+        physicsOverride
+      );
+
     const config: SimulationConfig = {
       revisionId: revId,
       garmentCategory: currentSpec.garmentCategory,
@@ -1286,7 +1421,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       strengthenActive,
       frozenActive,
       arrangedExploded,
-      pattern2DDocument: usePattern2DForMesh ? pattern2DDocumentRef.current : null
+      pattern2DDocument: usePattern2DForMesh ? pattern2DDocumentRef.current : null,
+      garmentLayerPhysics: initLayerSpecs
     };
 
     const initialFrame = await solver.initialize(config, pins);
@@ -1350,6 +1486,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
     if (renderer) {
       renderer.updateAvatarMeasurements(effectiveMeasurementsRef.current, poseId, avatarStyle, 0);
+      renderer.setGarmentLayerStyles?.(initLayerStyles);
       renderer.updateGarmentMesh(readyFrame, selectedFabric, appearanceRef.current);
       renderer.setPins(pins);
       renderer.setTacks(tacks, readyFrame.positions);
@@ -1422,33 +1559,78 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         printFinish: 'solid'
       };
       setPhysicsOverride(nextOv);
-      solverRef.current?.updateFabric(next, nextOv);
 
-      // Automatically adapt 2D/3D seam construction (Flat-Felled on Denim, French on Silk,
-      // Overlock Stretch on Knit/Lycra, Piped-Welted on Leather, etc.) to match the new textile!
-      const { doc: adaptedDoc } = applyFabricSeamProfile(pattern2DDocumentRef.current, next);
-      if (adaptedDoc !== pattern2DDocumentRef.current) {
-        pattern2DDocumentRef.current = adaptedDoc;
-        setPattern2DDocumentState(adaptedDoc);
-        if (solverRef.current && (!construction.modularDesign?.enabled || pattern2DCustomEditedRef.current)) {
-          void solverRef.current.setPattern2DDocument(adaptedDoc, arrangedExploded).then(frame => {
-            if (!frame) return;
-            latestPositionsRef.current = frame.positions;
-            setLatestFrame(frame);
-            setMetrics(frame.metrics);
-            if (rendererRef.current) {
-              rendererRef.current.updateGarmentMesh(frame, next, {
-                ...appearanceRef.current,
-                colorwayHex: null,
-                printFinish: 'solid',
+      const curLayers = equippedGarmentsRef.current;
+      const targetId =
+        selectedGarmentInstanceIdRef.current ??
+        curLayers[curLayers.length - 1]?.instanceId ??
+        null;
+
+      if (targetId && curLayers.length > 0) {
+        const nextLayers = curLayers.map(layer =>
+          layer.instanceId === targetId
+            ? {
+                ...layer,
+                fabricId: next.id,
+                colorHex: undefined,
+                printFinish: 'solid' as const,
                 topstitchHex: seamRec.topstitchHex,
-                thicknessMm: next.thicknessMm
-              });
-            }
+                physicsOverride: nextOv
+              }
+            : layer
+        );
+        equippedGarmentsRef.current = nextLayers;
+        setEquippedGarmentsState(nextLayers);
+        const { physicsSpecs, renderStyles } = buildLayerPhysicsAndRenderStyles(
+          nextLayers,
+          next,
+          nextOv
+        );
+        solverRef.current?.setGarmentLayerPhysics?.(physicsSpecs);
+        if (nextLayers.length === 1) {
+          solverRef.current?.updateFabric(next, nextOv);
+        }
+        rendererRef.current?.setGarmentLayerStyles?.(renderStyles);
+        const curFrame = latestFrameRef.current;
+        if (rendererRef.current && curFrame) {
+          rendererRef.current.updateGarmentMesh(curFrame, next, {
+            ...appearanceRef.current,
+            colorwayHex: null,
+            printFinish: 'solid',
+            topstitchHex: seamRec.topstitchHex,
+            thicknessMm: next.thicknessMm
           });
         }
+        // Adapt 2D seam recommendations when editing a solo garment
+        if (nextLayers.length === 1) {
+          const { doc: adaptedDoc } = applyFabricSeamProfile(pattern2DDocumentRef.current, next);
+          if (adaptedDoc !== pattern2DDocumentRef.current) {
+            pattern2DDocumentRef.current = adaptedDoc;
+            setPattern2DDocumentState(adaptedDoc);
+            if (solverRef.current && (!construction.modularDesign?.enabled || pattern2DCustomEditedRef.current)) {
+              void solverRef.current.setPattern2DDocument(adaptedDoc, arrangedExploded).then(frame => {
+                if (!frame) return;
+                latestPositionsRef.current = frame.positions;
+                setLatestFrame(frame);
+                setMetrics(frame.metrics);
+                if (rendererRef.current) {
+                  rendererRef.current.setGarmentLayerStyles?.(renderStyles);
+                  rendererRef.current.updateGarmentMesh(frame, next, {
+                    ...appearanceRef.current,
+                    colorwayHex: null,
+                    printFinish: 'solid',
+                    topstitchHex: seamRec.topstitchHex,
+                    thicknessMm: next.thicknessMm
+                  });
+                }
+              });
+            }
+          }
+        }
+        return;
       }
 
+      solverRef.current?.updateFabric(next, nextOv);
       const curFrame = latestFrameRef.current;
       if (rendererRef.current && curFrame) {
         rendererRef.current.updateGarmentMesh(curFrame, next, {
@@ -1460,14 +1642,60 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         });
       }
     },
-    [arrangedExploded, construction.modularDesign?.enabled, physicsOverride]
+    [
+      arrangedExploded,
+      buildLayerPhysicsAndRenderStyles,
+      construction.modularDesign?.enabled,
+      physicsOverride.collisionThicknessMm,
+      setLatestFrame,
+      setPattern2DDocumentState
+    ]
   );
 
   const updatePhysicsOverride = useCallback(
     (patch: Partial<FabricPhysicsOverride>) => {
       setPhysicsOverride(prev => {
         const next = { ...prev, ...patch };
-        solverRef.current?.updateFabric(selectedFabric, next);
+        const curLayers = equippedGarmentsRef.current;
+        const targetId =
+          selectedGarmentInstanceIdRef.current ??
+          curLayers[curLayers.length - 1]?.instanceId ??
+          null;
+
+        if (targetId && curLayers.length > 0) {
+          const nextLayers = curLayers.map(layer =>
+            layer.instanceId === targetId
+              ? {
+                  ...layer,
+                  colorHex:
+                    patch.colorwayHex !== undefined
+                      ? (patch.colorwayHex ?? undefined)
+                      : layer.colorHex,
+                  printFinish: patch.printFinish ?? layer.printFinish,
+                  topstitchHex: patch.topstitchHex ?? layer.topstitchHex,
+                  physicsOverride: {
+                    ...(layer.physicsOverride ?? prev),
+                    ...patch
+                  }
+                }
+              : layer
+          );
+          equippedGarmentsRef.current = nextLayers;
+          setEquippedGarmentsState(nextLayers);
+          const { physicsSpecs, renderStyles } = buildLayerPhysicsAndRenderStyles(
+            nextLayers,
+            selectedFabric,
+            next
+          );
+          solverRef.current?.setGarmentLayerPhysics?.(physicsSpecs);
+          if (nextLayers.length === 1 || patch.collisionThicknessMm !== undefined) {
+            solverRef.current?.updateFabric(selectedFabric, next);
+          }
+          rendererRef.current?.setGarmentLayerStyles?.(renderStyles);
+        } else {
+          solverRef.current?.updateFabric(selectedFabric, next);
+        }
+
         const curFrame = latestFrameRef.current;
         if (rendererRef.current && curFrame) {
           rendererRef.current.updateGarmentMesh(curFrame, selectedFabric, {
@@ -1481,13 +1709,51 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         return next;
       });
     },
-    [selectedFabric]
+    [buildLayerPhysicsAndRenderStyles, selectedFabric]
   );
 
   const resetPhysicsOverride = useCallback(() => {
-    const fresh = { ...DEFAULT_FABRIC_PHYSICS_OVERRIDE };
+    const seamRec = resolveFabricSeamRecommendation(selectedFabric);
+    const fresh: FabricPhysicsOverride = {
+      ...DEFAULT_FABRIC_PHYSICS_OVERRIDE,
+      thicknessMm: selectedFabric.thicknessMm,
+      bucklingRatio: Number(selectedFabric.cloPhysics.bucklingRatio.toFixed(2)),
+      bucklingStiffness: Number(selectedFabric.cloPhysics.bucklingStiffness.toFixed(2)),
+      friction: Number(Math.min(2.0, Math.max(0.0, selectedFabric.cloPhysics.skinFriction)).toFixed(2)),
+      damping: Number(Math.min(3.0, Math.max(0.0, selectedFabric.cloPhysics.internalDamping)).toFixed(2)),
+      globalSeamStrength: seamRec.globalSeamStrength,
+      topstitchHex: seamRec.topstitchHex,
+      colorwayHex: null,
+      printFinish: 'solid'
+    };
     setPhysicsOverride(fresh);
-    solverRef.current?.updateFabric(selectedFabric, fresh);
+    const curLayers = equippedGarmentsRef.current;
+    const targetId =
+      selectedGarmentInstanceIdRef.current ?? curLayers[curLayers.length - 1]?.instanceId ?? null;
+    if (targetId && curLayers.length > 0) {
+      const nextLayers = curLayers.map(layer =>
+        layer.instanceId === targetId
+          ? {
+              ...layer,
+              colorHex: undefined,
+              printFinish: 'solid' as const,
+              topstitchHex: fresh.topstitchHex,
+              physicsOverride: fresh
+            }
+          : layer
+      );
+      equippedGarmentsRef.current = nextLayers;
+      setEquippedGarmentsState(nextLayers);
+      const { physicsSpecs, renderStyles } = buildLayerPhysicsAndRenderStyles(
+        nextLayers,
+        selectedFabric,
+        fresh
+      );
+      solverRef.current?.setGarmentLayerPhysics?.(physicsSpecs);
+      rendererRef.current?.setGarmentLayerStyles?.(renderStyles);
+    } else {
+      solverRef.current?.updateFabric(selectedFabric, fresh);
+    }
     const curFrame = latestFrameRef.current;
     if (rendererRef.current && curFrame) {
       rendererRef.current.updateGarmentMesh(curFrame, selectedFabric, {
@@ -1498,7 +1764,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         thicknessMm: fresh.thicknessMm
       });
     }
-  }, [selectedFabric]);
+  }, [buildLayerPhysicsAndRenderStyles, selectedFabric]);
 
   const updateConstruction = useCallback((patch: Partial<GarmentConstructionOverride>) => {
     setConstruction(prev => {
@@ -1720,22 +1986,25 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     [scheduleNextStep, stopBakePlaybackLoop]
   );
 
-  const applyBakedSampleAtFloat = useCallback((frameFloat: number, loop: boolean): number => {
-    const sample = bakeCacheRef.current.sampleAtFrameFloat(frameFloat, loop);
-    if (!sample) return 0;
-    bakePlayheadFloatRef.current = sample.frameFloat;
-    rendererRef.current?.applyBakedClothFrame(
-      sample.positions,
-      sample.normals,
-      sample.avatarNormTime,
-      sample.walkPhaseRad
-    );
-    if (sample.frameIndex !== bakeLastUiFrameRef.current) {
-      bakeLastUiFrameRef.current = sample.frameIndex;
-      setBakeCurrentFrame(sample.frameIndex);
-    }
-    return sample.frameFloat;
-  }, []);
+  const applyBakedSampleAtFloat = useCallback(
+    (frameFloat: number, mode: BakePlaybackMode | boolean): number => {
+      const sample = bakeCacheRef.current.sampleAtFrameFloat(frameFloat, mode);
+      if (!sample) return 0;
+      bakePlayheadFloatRef.current = mode === 'pingpong' ? frameFloat : sample.frameFloat;
+      rendererRef.current?.applyBakedClothFrame(
+        sample.positions,
+        sample.normals,
+        sample.avatarNormTime,
+        sample.walkPhaseRad
+      );
+      if (sample.frameIndex !== bakeLastUiFrameRef.current) {
+        bakeLastUiFrameRef.current = sample.frameIndex;
+        setBakeCurrentFrame(sample.frameIndex);
+      }
+      return sample.frameFloat;
+    },
+    []
+  );
 
   const setBakePlaybackPlaying = useCallback(
     (playing: boolean) => {
@@ -1755,7 +2024,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       rendererRef.current?.setSimLockstepActive(true);
 
       const maxIdx = bakeCacheRef.current.getFrameCount() - 1;
-      if (!bakePlaybackLoopRef.current && bakePlayheadFloatRef.current >= maxIdx - 0.01) {
+      if (bakePlaybackModeRef.current === 'once' && bakePlayheadFloatRef.current >= maxIdx - 0.01) {
         bakePlayheadFloatRef.current = 0;
       }
 
@@ -1780,15 +2049,19 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           stopBakePlaybackLoop();
           return;
         }
-        const nextFloat =
+        const mode = bakePlaybackModeRef.current;
+        let nextFloat =
           bakePlayheadFloatRef.current + dtSec * cache.getFps() * bakePlaybackSpeedRef.current;
-        const loop = bakePlaybackLoopRef.current;
-        if (!loop && nextFloat >= count - 1) {
-          applyBakedSampleAtFloat(count - 1, false);
+        if (mode === 'once' && nextFloat >= count - 1) {
+          applyBakedSampleAtFloat(count - 1, 'once');
           stopBakePlaybackLoop();
           return;
         }
-        applyBakedSampleAtFloat(nextFloat, loop);
+        if (mode === 'pingpong') {
+          const period = Math.max(2, (count - 1) * 2);
+          nextFloat = ((nextFloat % period) + period) % period;
+        }
+        applyBakedSampleAtFloat(nextFloat, mode);
         bakePlaybackRafRef.current = window.requestAnimationFrame(tick);
       };
       bakePlaybackRafRef.current = window.requestAnimationFrame(tick);
@@ -1809,7 +2082,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         setIsRunningState(false);
       }
       rendererRef.current?.setSimLockstepActive(true);
-      applyBakedSampleAtFloat(frameIndex, false);
+      applyBakedSampleAtFloat(frameIndex, 'once');
     },
     [applyBakedSampleAtFloat, stopBakePlaybackLoop]
   );
@@ -1819,10 +2092,20 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       const count = bakeCacheRef.current.getFrameCount();
       if (bakeStatusRef.current !== 'ready' || count === 0) return;
       const cur = Math.round(bakePlayheadFloatRef.current);
-      const next = bakePlaybackLoopRef.current
-        ? ((cur + delta) % count + count) % count
-        : Math.max(0, Math.min(count - 1, cur + delta));
+      const next =
+        bakePlaybackModeRef.current !== 'once'
+          ? ((cur + delta) % count + count) % count
+          : Math.max(0, Math.min(count - 1, cur + delta));
       scrubBakeFrame(next);
+    },
+    [scrubBakeFrame]
+  );
+
+  const jumpBakeFrame = useCallback(
+    (edge: 'start' | 'end') => {
+      const count = bakeCacheRef.current.getFrameCount();
+      if (bakeStatusRef.current !== 'ready' || count === 0) return;
+      scrubBakeFrame(edge === 'start' ? 0 : count - 1);
     },
     [scrubBakeFrame]
   );
@@ -1832,11 +2115,22 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     setBakePlaybackSpeedState(speed);
   }, []);
 
-  const toggleBakePlaybackLoop = useCallback(() => {
-    const next = !bakePlaybackLoopRef.current;
-    bakePlaybackLoopRef.current = next;
-    setBakePlaybackLoopState(next);
+  const setBakePlaybackMode = useCallback((mode: BakePlaybackMode) => {
+    bakePlaybackModeRef.current = mode;
+    bakePlaybackLoopRef.current = mode !== 'once';
+    setBakePlaybackModeState(mode);
   }, []);
+
+  const cycleBakePlaybackMode = useCallback(() => {
+    const order: readonly BakePlaybackMode[] = ['loop', 'pingpong', 'once'];
+    const curIdx = order.indexOf(bakePlaybackModeRef.current);
+    const next = order[(curIdx + 1) % order.length];
+    setBakePlaybackMode(next);
+  }, [setBakePlaybackMode]);
+
+  const toggleBakePlaybackLoop = useCallback(() => {
+    setBakePlaybackMode(bakePlaybackModeRef.current === 'once' ? 'loop' : 'once');
+  }, [setBakePlaybackMode]);
 
   const updateBakeSettings = useCallback((patch: Partial<BakeSettings>) => {
     setBakeSettingsState(prev => {
@@ -2259,13 +2553,27 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         setPanels(readyFrame.panels);
       }
       if (renderer) {
+        const { physicsSpecs, renderStyles } = buildLayerPhysicsAndRenderStyles(
+          equippedGarmentsRef.current,
+          selectedFabricRef.current,
+          physicsOverride
+        );
+        solver.setGarmentLayerPhysics?.(physicsSpecs);
+        renderer.setGarmentLayerStyles?.(renderStyles);
         renderer.updateGarmentMesh(readyFrame, selectedFabricRef.current, {
           ...appearanceRef.current,
           arrangedExploded: nextExploded
         });
       }
     },
-    [arrangedExploded, clearBakeCacheInternal, setIsRunning, setLatestFrame]
+    [
+      arrangedExploded,
+      buildLayerPhysicsAndRenderStyles,
+      clearBakeCacheInternal,
+      physicsOverride,
+      setIsRunning,
+      setLatestFrame
+    ]
   );
 
   const syncPattern2DTo3D = useCallback(
@@ -2281,14 +2589,71 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     [applyPattern2DDocumentToSolver]
   );
 
+  const selectGarmentLayer = useCallback((instanceId: string) => {
+    const layer = equippedGarmentsRef.current.find(g => g.instanceId === instanceId);
+    if (!layer) return;
+    selectedGarmentInstanceIdRef.current = instanceId;
+    setSelectedGarmentInstanceIdState(instanceId);
+    const layerFabric =
+      EXTENDED_SIMULATION_FABRICS.find(f => f.id === layer.fabricId) ??
+      (UNDERWEAR_ARCHETYPES.has(layer.archetypeId)
+        ? EXTENDED_SIMULATION_FABRICS.find(f => f.id === 'rib-knit-2x2') ?? selectedFabricRef.current
+        : selectedFabricRef.current);
+    setSelectedFabricIdState(layerFabric.id);
+    const seamRec = resolveFabricSeamRecommendation(layerFabric);
+    const syncedOv: FabricPhysicsOverride = layer.physicsOverride
+      ? {
+          ...DEFAULT_FABRIC_PHYSICS_OVERRIDE,
+          ...layer.physicsOverride,
+          colorwayHex: layer.colorHex ?? layer.physicsOverride.colorwayHex ?? null,
+          printFinish: layer.printFinish ?? layer.physicsOverride.printFinish ?? 'solid',
+          topstitchHex: layer.topstitchHex ?? layer.physicsOverride.topstitchHex ?? seamRec.topstitchHex
+        }
+      : {
+          ...DEFAULT_FABRIC_PHYSICS_OVERRIDE,
+          thicknessMm: layerFabric.thicknessMm,
+          bucklingRatio: Number(layerFabric.cloPhysics.bucklingRatio.toFixed(2)),
+          bucklingStiffness: Number(layerFabric.cloPhysics.bucklingStiffness.toFixed(2)),
+          friction: Number(Math.min(2.0, Math.max(0.0, layerFabric.cloPhysics.skinFriction)).toFixed(2)),
+          damping: Number(Math.min(3.0, Math.max(0.0, layerFabric.cloPhysics.internalDamping)).toFixed(2)),
+          globalSeamStrength: seamRec.globalSeamStrength,
+          topstitchHex: layer.topstitchHex ?? seamRec.topstitchHex,
+          colorwayHex: layer.colorHex ?? null,
+          printFinish: layer.printFinish ?? 'solid'
+        };
+    setPhysicsOverride(syncedOv);
+  }, []);
+
   const commitEquippedLayers = useCallback(
-    (nextLayers: readonly EquippedGarmentLayer[], historyLabel: string) => {
-      const normalized = nextLayers.map((layer, idx) => ({
-        ...layer,
-        layerIndex: Number.isFinite(layer.layerIndex) ? layer.layerIndex : idx
-      }));
+    (
+      nextLayers: readonly EquippedGarmentLayer[],
+      historyLabel: string,
+      focusInstanceId?: string | null
+    ) => {
+      const normalized = nextLayers.map((layer, idx) => {
+        const defaultFabId = UNDERWEAR_ARCHETYPES.has(layer.archetypeId)
+          ? 'rib-knit-2x2'
+          : selectedFabricRef.current.id;
+        return {
+          ...layer,
+          layerIndex: Number.isFinite(layer.layerIndex) ? layer.layerIndex : idx,
+          fabricId: layer.fabricId ?? defaultFabId,
+          visible: layer.visible ?? true,
+          frozen: layer.frozen ?? false,
+          opacityScale: layer.opacityScale ?? 1
+        };
+      });
       equippedGarmentsRef.current = normalized;
       setEquippedGarmentsState(normalized);
+
+      const curSel = focusInstanceId ?? selectedGarmentInstanceIdRef.current;
+      const validSel =
+        curSel && normalized.some(l => l.instanceId === curSel)
+          ? curSel
+          : (normalized[normalized.length - 1]?.instanceId ?? null);
+      selectedGarmentInstanceIdRef.current = validSel;
+      setSelectedGarmentInstanceIdState(validSel);
+
       const primary = normalized[normalized.length - 1];
       if (primary) {
         setConstruction(prev => ({ ...prev, archetype: primary.archetypeId }));
@@ -2303,6 +2668,85 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       void applyPattern2DDocumentToSolver(doc);
     },
     [applyPattern2DDocumentToSolver, buildDocumentForLayers, construction, setPattern2DDocumentState]
+  );
+
+  const updateGarmentLayer = useCallback(
+    (instanceId: string, patch: Partial<EquippedGarmentLayer>) => {
+      const cur = equippedGarmentsRef.current;
+      const existing = cur.find(g => g.instanceId === instanceId);
+      if (!existing) return;
+      const nextLayers = cur.map(g =>
+        g.instanceId === instanceId
+          ? {
+              ...g,
+              ...patch,
+              construction:
+                patch.construction !== undefined
+                  ? { ...(g.construction ?? {}), ...patch.construction }
+                  : g.construction,
+              physicsOverride:
+                patch.physicsOverride !== undefined
+                  ? { ...(g.physicsOverride ?? {}), ...patch.physicsOverride }
+                  : g.physicsOverride
+            }
+          : g
+      );
+      const geoChanged =
+        patch.layerIndex !== undefined ||
+        (patch.construction !== undefined &&
+          (patch.construction.fitEaseCm !== undefined ||
+            patch.construction.hemDeltaCm !== undefined ||
+            patch.construction.flareScale !== undefined ||
+            patch.construction.pleatDepth !== undefined));
+      if (geoChanged) {
+        const sorted = [...nextLayers].sort((a, b) => a.layerIndex - b.layerIndex);
+        commitEquippedLayers(sorted, `Update ${existing.label}`, instanceId);
+        return;
+      }
+      equippedGarmentsRef.current = nextLayers;
+      setEquippedGarmentsState(nextLayers);
+      syncGarmentLayersToRuntime(nextLayers);
+    },
+    [commitEquippedLayers, syncGarmentLayersToRuntime]
+  );
+
+  const moveGarmentLayerOrder = useCallback(
+    (instanceId: string, delta: -1 | 1) => {
+      const sorted = [...equippedGarmentsRef.current].sort((a, b) => a.layerIndex - b.layerIndex);
+      const idx = sorted.findIndex(g => g.instanceId === instanceId);
+      const swapIdx = idx + delta;
+      if (idx < 0 || swapIdx < 0 || swapIdx >= sorted.length) return;
+      const copy = [...sorted];
+      const tmp = copy[idx];
+      copy[idx] = copy[swapIdx];
+      copy[swapIdx] = tmp;
+      const reindexed = copy.map((g, i) => ({ ...g, layerIndex: i }));
+      commitEquippedLayers(reindexed, `Reorder ${tmp.label}`, instanceId);
+      flashStudioNotice(`Moved ${tmp.label} to Layer L${swapIdx}`);
+    },
+    [commitEquippedLayers, flashStudioNotice]
+  );
+
+  const toggleGarmentLayerVisibility = useCallback(
+    (instanceId: string) => {
+      const layer = equippedGarmentsRef.current.find(g => g.instanceId === instanceId);
+      if (!layer) return;
+      const nextVis = layer.visible === false;
+      updateGarmentLayer(instanceId, { visible: nextVis });
+      flashStudioNotice(`${nextVis ? 'Shown' : 'Hidden'}: ${layer.label}`);
+    },
+    [flashStudioNotice, updateGarmentLayer]
+  );
+
+  const toggleGarmentLayerFrozen = useCallback(
+    (instanceId: string) => {
+      const layer = equippedGarmentsRef.current.find(g => g.instanceId === instanceId);
+      if (!layer) return;
+      const nextFrozen = !layer.frozen;
+      updateGarmentLayer(instanceId, { frozen: nextFrozen });
+      flashStudioNotice(`${nextFrozen ? 'Frozen' : 'Unfrozen'}: ${layer.label}`);
+    },
+    [flashStudioNotice, updateGarmentLayer]
   );
 
   const equipOutfitPreset = useCallback(
@@ -2872,6 +3316,22 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const setLightingPreset = useCallback((preset: SimulationLightingPreset) => {
     setLightingPresetState(preset);
     rendererRef.current?.setLightingPreset(preset);
+  }, []);
+
+  const updateStageEnvironment = useCallback((patch: Partial<StageEnvironmentConfig>) => {
+    setStageEnvironmentState(prev => {
+      const next: StageEnvironmentConfig = { ...prev, ...patch };
+      stageEnvironmentRef.current = next;
+      rendererRef.current?.setStageEnvironment?.(next);
+      return next;
+    });
+  }, []);
+
+  const resetStageEnvironment = useCallback(() => {
+    const fresh: StageEnvironmentConfig = { ...DEFAULT_STAGE_ENVIRONMENT };
+    stageEnvironmentRef.current = fresh;
+    setStageEnvironmentState(fresh);
+    rendererRef.current?.setStageEnvironment?.(fresh);
   }, []);
 
   const setAvatarStyle = useCallback(
@@ -4184,6 +4644,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       renderer.setSceneVisibility(sceneVisibility);
       renderer.setVisualizationMode(visualizationMode);
       renderer.setLightingPreset(lightingPreset);
+      renderer.setStageEnvironment?.(stageEnvironmentRef.current);
       renderer.setTurntableEnabled(turntableEnabled);
       renderer.setWindVisual(wind);
       renderer.setPins(pins);
@@ -4193,6 +4654,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       renderer.setTapeMeasures(tapeMeasures, curFrame?.positions);
       renderer.setChalkStrokes(chalkStrokes, curFrame?.positions);
       renderer.setCinchBelts(cinchBelts, effectiveMeasurementsRef.current);
+      const { renderStyles } = buildLayerPhysicsAndRenderStyles(
+        equippedGarmentsRef.current,
+        selectedFabric,
+        physicsOverride
+      );
+      renderer.setGarmentLayerStyles?.(renderStyles);
       if (curFrame) {
         renderer.updateGarmentMesh(curFrame, selectedFabric, appearanceRef.current);
       } else {
@@ -4341,12 +4808,16 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       bakePlaybackPlaying,
       bakePlaybackSpeed,
       bakePlaybackLoop,
+      bakePlaybackMode,
       togglePlayPause,
       setIsRunning,
       resetSimulation,
       setStudioTool,
       setVisualizationMode,
       setLightingPreset,
+      stageEnvironment,
+      updateStageEnvironment,
+      resetStageEnvironment,
       setAvatarStyle,
       toggleTurntable,
       toggleWalkCycle,
@@ -4358,6 +4829,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       resetPhysicsOverride,
       updateConstruction,
       equippedGarments,
+      selectedGarmentInstanceId,
+      selectedGarmentLayer,
+      selectGarmentLayer,
+      updateGarmentLayer,
+      moveGarmentLayerOrder,
+      toggleGarmentLayerVisibility,
+      toggleGarmentLayerFrozen,
       stackModeActive,
       setStackModeActive,
       equipOutfitPreset,
@@ -4491,8 +4969,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setBakePlaybackPlaying,
       scrubBakeFrame,
       stepBakeFrame,
+      jumpBakeFrame,
       setBakePlaybackSpeed,
       toggleBakePlaybackLoop,
+      setBakePlaybackMode,
+      cycleBakePlaybackMode,
       downloadBakedMdd,
       setPattern2DTool,
       setPattern2DSelection,
@@ -4622,12 +5103,16 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       bakePlaybackPlaying,
       bakePlaybackSpeed,
       bakePlaybackLoop,
+      bakePlaybackMode,
       togglePlayPause,
       setIsRunning,
       resetSimulation,
       setStudioTool,
       setVisualizationMode,
       setLightingPreset,
+      stageEnvironment,
+      updateStageEnvironment,
+      resetStageEnvironment,
       setAvatarStyle,
       toggleTurntable,
       toggleWalkCycle,
@@ -4639,6 +5124,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       resetPhysicsOverride,
       updateConstruction,
       equippedGarments,
+      selectedGarmentInstanceId,
+      selectedGarmentLayer,
+      selectGarmentLayer,
+      updateGarmentLayer,
+      moveGarmentLayerOrder,
+      toggleGarmentLayerVisibility,
+      toggleGarmentLayerFrozen,
       stackModeActive,
       setStackModeActive,
       equipOutfitPreset,
@@ -4744,8 +5236,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setBakePlaybackPlaying,
       scrubBakeFrame,
       stepBakeFrame,
+      jumpBakeFrame,
       setBakePlaybackSpeed,
       toggleBakePlaybackLoop,
+      setBakePlaybackMode,
+      cycleBakePlaybackMode,
       downloadBakedMdd,
       patternHistory,
       activeFormPreset,

@@ -6504,9 +6504,25 @@ export function composeMultiGarmentPatternDocument(
 
   const ordered = [...layers].sort((a, b) => a.layerIndex - b.layerIndex);
 
+  const resolveLayerConstruction = (layer: EquippedGarmentLayer): GarmentConstructionOverride =>
+    layer.construction
+      ? {
+          ...construction,
+          ...layer.construction,
+          archetype: layer.archetypeId
+        }
+      : {
+          ...construction,
+          archetype: layer.archetypeId
+        };
+
   if (ordered.length === 1) {
     const only = ordered[0];
-    const singleDoc = buildTailored2DPatternDocument(only.archetypeId, measurements, construction);
+    const singleDoc = buildTailored2DPatternDocument(
+      only.archetypeId,
+      measurements,
+      resolveLayerConstruction(only)
+    );
     const meta = getGarmentArchetypeMeta(only.archetypeId);
     return {
       ...singleDoc,
@@ -6528,7 +6544,11 @@ export function composeMultiGarmentPatternDocument(
   for (let i = 0; i < ordered.length; i++) {
     const layer = ordered[i];
     const meta = getGarmentArchetypeMeta(layer.archetypeId);
-    const subDoc = buildTailored2DPatternDocument(layer.archetypeId, measurements, construction);
+    const subDoc = buildTailored2DPatternDocument(
+      layer.archetypeId,
+      measurements,
+      resolveLayerConstruction(layer)
+    );
     const prefix = `${layer.instanceId}__`;
     const colorHex = layer.colorHex ?? meta.defaultColorHex;
 

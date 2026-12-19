@@ -11,6 +11,7 @@ import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
 import type { BodyMeasurements } from '../../../types';
 import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types';
 import {
+  DEFAULT_STAGE_ENVIRONMENT,
   DEFAULT_WIND_CONFIG,
   type AvatarBodyProfile,
   type AvatarDisplayStyle,
@@ -26,6 +27,7 @@ import {
   type CompiledFeature3DAnchor,
   type ExtendedAvatarPoseId,
   type GarmentAppearanceOptions,
+  type GarmentLayerRenderStyle,
   type GarmentPanelDescriptor,
   type MotifUvStamp,
   type PaintUvStroke,
@@ -43,7 +45,9 @@ import {
   type SimulationVisualizationMode,
   type SkeletonColliderCapsule,
   type SkeletonColliderFrame,
+  type StageEnvironmentConfig,
   type SurfaceTapeMeasure,
+  type WindModeId,
   type WindVectorConfig
 } from '../ports/simulation-ports';
 import {
@@ -319,8 +323,84 @@ const LIGHTING_PRESETS: Readonly<Record<SimulationLightingPreset, LightingConfig
     rimColor: '#E5EDF8',
     rimIntensity: 0.85,
     exposure: 1.06
+  },
+  'golden-hour': {
+    bgHex: '#2E1F27',
+    plinthHex: '#43302B',
+    gridCenterHex: '#D97757',
+    gridLineHex: '#6E453B',
+    hemiSky: '#FFD8B0',
+    hemiGround: '#3A2229',
+    hemiIntensity: 0.64,
+    keyColor: '#FFBD7A',
+    keyIntensity: 2.05,
+    keyPos: [3.1, 1.9, 1.8],
+    fillColor: '#9E8DC2',
+    fillIntensity: 0.56,
+    rimColor: '#FF8A4C',
+    rimIntensity: 1.55,
+    exposure: 1.12
+  },
+  'cyber-neon': {
+    bgHex: '#0B0C1A',
+    plinthHex: '#151830',
+    gridCenterHex: '#E11D48',
+    gridLineHex: '#1E2A5E',
+    hemiSky: '#7DD3FC',
+    hemiGround: '#2B103A',
+    hemiIntensity: 0.48,
+    keyColor: '#E0F2FE',
+    keyIntensity: 1.68,
+    keyPos: [2.0, 2.9, 2.2],
+    fillColor: '#F472B6',
+    fillIntensity: 0.92,
+    rimColor: '#22D3EE',
+    rimIntensity: 1.85,
+    exposure: 1.15
+  },
+  'concrete-loft': {
+    bgHex: '#D6D4CF',
+    plinthHex: '#BDBBB5',
+    gridCenterHex: '#8C8982',
+    gridLineHex: '#B2AFA8',
+    hemiSky: '#F8FAFC',
+    hemiGround: '#8B8983',
+    hemiIntensity: 0.82,
+    keyColor: '#F5F7FA',
+    keyIntensity: 1.56,
+    keyPos: [-2.4, 3.5, 2.2],
+    fillColor: '#E2E8F0',
+    fillIntensity: 0.68,
+    rimColor: '#CBD5E1',
+    rimIntensity: 0.62,
+    exposure: 1.04
   }
 };
+
+function kelvinToRgbColor(kelvin: number, out: THREE.Color): THREE.Color {
+  const k = Math.max(2400, Math.min(9500, kelvin)) / 100;
+  let r = 255;
+  let g = 255;
+  let b = 255;
+  if (k <= 66) {
+    r = 255;
+    g = Math.max(0, Math.min(255, 99.4708025861 * Math.log(k) - 161.1195681661));
+    b = k <= 19 ? 0 : Math.max(0, Math.min(255, 138.5177312231 * Math.log(k - 10) - 305.0447927307));
+  } else {
+    r = Math.max(0, Math.min(255, 329.698727446 * Math.pow(k - 60, -0.1332047592)));
+    g = Math.max(0, Math.min(255, 288.1221695283 * Math.pow(k - 60, -0.0755148492)));
+    b = 255;
+  }
+  out.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+  return out;
+}
+
+function cameraLensMmToVerticalFov(lensMm: number): number {
+  if (lensMm <= 26) return 50;
+  if (lensMm <= 40) return 38;
+  if (lensMm <= 62) return 28;
+  return 20;
+}
 
 export class ThreeRendererAdapter implements RendererPort {
   public capabilities: RendererCapabilityReport = {
@@ -400,6 +480,17 @@ export class ThreeRendererAdapter implements RendererPort {
   private garmentWireMaterial: THREE.MeshBasicMaterial | null = null;
   private fabricTextureCache = new Map<string, ProceduralTextileTextures>();
   private activeMaterialCacheKey = '';
+  private garmentLayerStyles: Readonly<Record<string, GarmentLayerRenderStyle>> = {};
+  private garmentLayerMaterials = new Map<
+    string,
+    {
+      outer: THREE.MeshPhysicalMaterial;
+      inner: THREE.MeshPhysicalMaterial;
+      sig: string;
+      isSheer: boolean;
+    }
+  >();
+  private garmentGroupsSig = '';
   private appearance: GarmentAppearanceOptions = {
     colorwayHex: null,
     printFinish: 'solid',
@@ -475,6 +566,9 @@ export class ThreeRendererAdapter implements RendererPort {
 
   private windGroup: THREE.Group | null = null;
   private windConfig: WindVectorConfig = { ...DEFAULT_WIND_CONFIG };
+  private lastWindGizmoMode: WindModeId = 'steady';
+  private windLineMat: THREE.LineBasicMaterial | null = null;
+  private windConeMat: THREE.MeshBasicMaterial | null = null;
 
   private raycaster = new THREE.Raycaster();
   private tmpColor = new THREE.Color();
@@ -497,6 +591,8 @@ export class ThreeRendererAdapter implements RendererPort {
   private panels: readonly GarmentPanelDescriptor[] = [];
   private visualizationMode: SimulationVisualizationMode = 'pbr-fabric';
   private lightingPreset: SimulationLightingPreset = 'fortnite-lobby';
+  private stageEnv: StageEnvironmentConfig = { ...DEFAULT_STAGE_ENVIRONMENT };
+  private lastCameraLensMm: number = DEFAULT_STAGE_ENVIRONMENT.cameraLensMm;
   private turntableEnabled = false;
   private selectedPieceId: string | null = null;
   private visibility: SceneVisibilityFlags = {
@@ -1069,45 +1165,104 @@ export class ThreeRendererAdapter implements RendererPort {
     return this.capabilities;
   }
 
-  private buildWindStreamlines(): void {
+  private buildWindStreamlines(mode: WindModeId = 'steady'): void {
     if (!this.windGroup) return;
     while (this.windGroup.children.length > 0) {
-      this.windGroup.remove(this.windGroup.children[0]);
+      const ch = this.windGroup.children[0];
+      this.windGroup.remove(ch);
+      if ((ch as THREE.Mesh).geometry) (ch as THREE.Mesh).geometry.dispose();
     }
-    const lineMat = new THREE.LineBasicMaterial({
-      color: '#10B981',
-      transparent: true,
-      opacity: 0.62
-    });
+    this.lastWindGizmoMode = mode;
+
+    if (!this.windLineMat) {
+      this.windLineMat = new THREE.LineBasicMaterial({
+        color: '#10B981',
+        transparent: true,
+        opacity: 0.68
+      });
+    }
+    if (!this.windConeMat) {
+      this.windConeMat = new THREE.MeshBasicMaterial({
+        color: '#10B981',
+        transparent: true,
+        opacity: 0.84
+      });
+    }
+    const lineMat = this.windLineMat;
+    const coneMat = this.windConeMat;
+
+    if (mode === 'updraft') {
+      const coneGeo = new THREE.ConeGeometry(0.018, 0.058, 8);
+      for (let lane = 0; lane < 6; lane++) {
+        const ang = (lane / 6) * Math.PI * 2;
+        const rad = 0.42 + (lane % 2) * 0.14;
+        const pts: THREE.Vector3[] = [];
+        for (let i = 0; i <= 18; i++) {
+          const t = i / 18;
+          const y = 0.12 + t * 1.48;
+          const swirl = ang + t * 0.9;
+          const rCur = rad * (1 + t * 0.15);
+          pts.push(new THREE.Vector3(Math.cos(swirl) * rCur, y, Math.sin(swirl) * rCur));
+        }
+        this.windGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat));
+        const tip = pts[pts.length - 1];
+        const arrow = new THREE.Mesh(coneGeo.clone(), coneMat);
+        arrow.position.copy(tip);
+        this.windGroup.add(arrow);
+      }
+      coneGeo.dispose();
+      return;
+    }
+
+    if (mode === 'vortex') {
+      const coneGeo = new THREE.ConeGeometry(0.016, 0.052, 8);
+      for (let ring = 0; ring < 3; ring++) {
+        const baseY = 0.42 + ring * 0.42;
+        const baseR = 0.56 - ring * 0.04;
+        const pts: THREE.Vector3[] = [];
+        const segs = 40;
+        for (let i = 0; i <= segs; i++) {
+          const t = i / segs;
+          const a = t * Math.PI * 1.75 + ring * 1.1;
+          pts.push(new THREE.Vector3(Math.cos(a) * baseR, baseY + t * 0.16, Math.sin(a) * baseR));
+        }
+        this.windGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat));
+        const last = pts[pts.length - 1];
+        const prev = pts[pts.length - 2];
+        const dir = last.clone().sub(prev).normalize();
+        const arrow = new THREE.Mesh(coneGeo.clone(), coneMat);
+        arrow.position.copy(last);
+        arrow.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+        this.windGroup.add(arrow);
+      }
+      coneGeo.dispose();
+      return;
+    }
+
     const coneGeo = new THREE.ConeGeometry(0.016, 0.055, 8);
     coneGeo.rotateX(Math.PI / 2);
-    const coneMat = new THREE.MeshBasicMaterial({
-      color: '#10B981',
-      transparent: true,
-      opacity: 0.78
-    });
-
+    const waveAmp = mode === 'gusting' ? 0.045 : mode === 'crosswind' ? 0.036 : 0.02;
     const lanes: ReadonlyArray<readonly [number, number]> = [
-      [-0.42, 0.72],
-      [0.42, 0.88],
-      [-0.36, 1.14],
-      [0.38, 0.56],
-      [0.0, 1.32]
+      [-0.44, 0.68],
+      [0.44, 0.86],
+      [-0.36, 1.16],
+      [0.38, 0.52],
+      [0.0, 1.34]
     ];
     for (const [xOff, yOff] of lanes) {
       const pts: THREE.Vector3[] = [];
-      for (let i = 0; i <= 16; i++) {
-        const t = i / 16;
+      for (let i = 0; i <= 18; i++) {
+        const t = i / 18;
         const z = -0.78 + t * 1.48;
-        const wave = Math.sin(t * Math.PI * 2 + xOff * 4) * 0.025;
+        const wave = Math.sin(t * Math.PI * (mode === 'gusting' ? 3 : 2) + xOff * 4) * waveAmp;
         pts.push(new THREE.Vector3(xOff + wave, yOff + wave * 0.4, z));
       }
-      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat);
-      this.windGroup.add(line);
-      const arrow = new THREE.Mesh(coneGeo, coneMat);
+      this.windGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat));
+      const arrow = new THREE.Mesh(coneGeo.clone(), coneMat);
       arrow.position.set(xOff, yOff, 0.72);
       this.windGroup.add(arrow);
     }
+    coneGeo.dispose();
   }
 
   private rebuildStudioGrid(centerHex: string, lineHex: string): void {
@@ -1773,9 +1928,10 @@ export class ThreeRendererAdapter implements RendererPort {
   private updateThickInnerShell(frame: SimulationFrameOutput, topologyChanged = false): void {
     if (!this.garmentInnerShellMesh || !this.garmentInnerShellGeo || !this.garmentGeo) return;
     const hasCloth = frame.positions.length > 0;
-    const isSheerTransparent = Boolean(
-      this.activeFabricMaps?.transparent && this.activeFabricMaps.opacity < 0.92
-    );
+    const hasLayerStyles = Object.keys(this.garmentLayerStyles).length > 0;
+    const isSheerTransparent =
+      !hasLayerStyles &&
+      Boolean(this.activeFabricMaps?.transparent && this.activeFabricMaps.opacity < 0.92);
     const showSolidShell =
       hasCloth &&
       this.visibility.showGarment &&
@@ -1793,11 +1949,11 @@ export class ThreeRendererAdapter implements RendererPort {
       return;
     }
 
-    // Physical 3D fabric thickness offset (true mm -> meters, clearly visible in BOTH pbr-fabric & thick-surface!)
+    // Physical 3D fabric thickness offset (true mm -> meters, per-garment aware when multiple garments are worn!)
     const rawMm = Math.max(0.1, this.appearance.thicknessMm);
     const visualScale = this.visualizationMode === 'thick-surface' ? 1.45 : 1.0;
     // Keep at least 0.55mm separation so outer & reversed inner FrontSide shells NEVER z-fight even on sheer silk!
-    const thickOffsetM = Math.max(0.00055, rawMm * 0.001 * visualScale);
+    const defaultThickOffsetM = Math.max(0.00055, rawMm * 0.001 * visualScale);
     const nVerts = frame.positions.length / 3;
 
     let posAttr = this.garmentInnerShellGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
@@ -1839,18 +1995,49 @@ export class ThreeRendererAdapter implements RendererPort {
     const normOut = normAttr.array as Float32Array;
     const pSrc = frame.positions;
     const nSrc = frame.normals;
-    for (let i = 0; i < nVerts; i++) {
-      const i3 = i * 3;
-      const nx = nSrc[i3];
-      const ny = nSrc[i3 + 1];
-      const nz = nSrc[i3 + 2];
-      posOut[i3] = pSrc[i3] - nx * thickOffsetM;
-      posOut[i3 + 1] = pSrc[i3 + 1] - ny * thickOffsetM;
-      posOut[i3 + 2] = pSrc[i3 + 2] - nz * thickOffsetM;
-      // Negate vertex normal directly so inner FrontSide shell receives crisp physically-correct lighting!
-      normOut[i3] = -nx;
-      normOut[i3 + 1] = -ny;
-      normOut[i3 + 2] = -nz;
+    const panels = this.panels;
+    if (hasLayerStyles && panels.length > 0) {
+      for (let i = 0; i < nVerts; i++) {
+        const i3 = i * 3;
+        const nx = nSrc[i3];
+        const ny = nSrc[i3 + 1];
+        const nz = nSrc[i3 + 2];
+        posOut[i3] = pSrc[i3] - nx * defaultThickOffsetM;
+        posOut[i3 + 1] = pSrc[i3 + 1] - ny * defaultThickOffsetM;
+        posOut[i3 + 2] = pSrc[i3 + 2] - nz * defaultThickOffsetM;
+        normOut[i3] = -nx;
+        normOut[i3 + 1] = -ny;
+        normOut[i3 + 2] = -nz;
+      }
+      for (let p = 0; p < panels.length; p++) {
+        const panel = panels[p];
+        const gId = panel.garmentInstanceId;
+        const st = gId ? this.garmentLayerStyles[gId] : undefined;
+        if (!st) continue;
+        const pThickM = Math.max(0.00055, Math.max(0.1, st.thicknessMm) * 0.001 * visualScale);
+        const start = Math.max(0, panel.vertexStart);
+        const end = Math.min(nVerts, panel.vertexStart + panel.vertexCount);
+        for (let i = start; i < end; i++) {
+          const i3 = i * 3;
+          posOut[i3] = pSrc[i3] - nSrc[i3] * pThickM;
+          posOut[i3 + 1] = pSrc[i3 + 1] - nSrc[i3 + 1] * pThickM;
+          posOut[i3 + 2] = pSrc[i3 + 2] - nSrc[i3 + 2] * pThickM;
+        }
+      }
+    } else {
+      for (let i = 0; i < nVerts; i++) {
+        const i3 = i * 3;
+        const nx = nSrc[i3];
+        const ny = nSrc[i3 + 1];
+        const nz = nSrc[i3 + 2];
+        posOut[i3] = pSrc[i3] - nx * defaultThickOffsetM;
+        posOut[i3 + 1] = pSrc[i3 + 1] - ny * defaultThickOffsetM;
+        posOut[i3 + 2] = pSrc[i3 + 2] - nz * defaultThickOffsetM;
+        // Negate vertex normal directly so inner FrontSide shell receives crisp physically-correct lighting!
+        normOut[i3] = -nx;
+        normOut[i3 + 1] = -ny;
+        normOut[i3 + 2] = -nz;
+      }
     }
     posAttr.needsUpdate = true;
     normAttr.needsUpdate = true;
@@ -1859,8 +2046,16 @@ export class ThreeRendererAdapter implements RendererPort {
     if (this.garmentEdgeRimMesh && this.garmentEdgeRimGeo) {
       const bEdges = this.cachedBoundaryEdges;
       const edgeCount = bEdges ? bEdges.length / 2 : 0;
+      const hasHiddenOrSheerLayer =
+        hasLayerStyles &&
+        Object.values(this.garmentLayerStyles).some(st => {
+          if (!st.visible) return true;
+          const entry = this.garmentLayerMaterials.get(st.instanceId);
+          return Boolean(entry?.isSheer);
+        });
       const showRim =
         edgeCount > 0 &&
+        !hasHiddenOrSheerLayer &&
         (rawMm >= 0.45 || this.visualizationMode === 'thick-surface') &&
         this.visualizationMode !== 'monochrome';
       this.garmentEdgeRimMesh.visible = showRim;
@@ -2337,26 +2532,38 @@ export class ThreeRendererAdapter implements RendererPort {
     }
 
     if (this.visualizationMode === 'wireframe') {
+      this.garmentGeo.clearGroups();
+      this.garmentInnerShellGeo?.clearGroups();
+      this.garmentGroupsSig = '';
       this.garmentMesh.material = this.garmentWireMaterial!;
       return;
     }
 
     if (this.visualizationMode === 'monochrome') {
+      this.garmentGeo.clearGroups();
+      this.garmentInnerShellGeo?.clearGroups();
+      this.garmentGroupsSig = '';
       this.garmentMesh.material = this.garmentMonochromeMaterial!;
       return;
     }
 
     if (this.visualizationMode === 'translucent') {
+      this.garmentGeo.clearGroups();
+      this.garmentInnerShellGeo?.clearGroups();
+      this.garmentGroupsSig = '';
       this.garmentMesh.material = this.garmentTranslucentMaterial!;
       return;
     }
 
     if (this.visualizationMode === 'pbr-fabric' || this.visualizationMode === 'thick-surface') {
-      const mat =
-        this.visualizationMode === 'thick-surface'
-          ? this.garmentThickMaterial!
-          : this.garmentMaterial!;
-      this.garmentMesh.material = mat;
+      const thickMode = this.visualizationMode === 'thick-surface';
+      const mat = thickMode ? this.garmentThickMaterial! : this.garmentMaterial!;
+      const panels = this.panels;
+      const styleKeys = Object.keys(this.garmentLayerStyles);
+      const usePerGarmentMaterials =
+        styleKeys.length > 0 &&
+        Boolean(this.garmentGeo.index) &&
+        panels.some(p => Boolean(p.garmentInstanceId && this.garmentLayerStyles[p.garmentInstanceId]));
 
       // Update per-vertex wetness darkening; skip VBO rewrite/upload when cloth is already dry white
       const vCount = this.lastFrame.positions.length / 3;
@@ -2379,9 +2586,39 @@ export class ThreeRendererAdapter implements RendererPort {
           }
         }
       }
+
+      if (usePerGarmentMaterials) {
+        if (hasWet || recreated || !this.vertexColorsDryWhite) {
+          const arr = colorAttr.array as Float32Array;
+          arr.fill(1);
+          if (hasWet && wetMap) {
+            for (let i = 0; i < vCount; i++) {
+              const w = wetMap[i] ?? 0;
+              if (w > 0.001) {
+                const shade = 1 - w * 0.44;
+                const blueTint = 1 - w * 0.36;
+                arr[i * 3] *= shade;
+                arr[i * 3 + 1] *= shade;
+                arr[i * 3 + 2] *= blueTint;
+              }
+            }
+            this.vertexColorsDryWhite = false;
+          } else {
+            this.vertexColorsDryWhite = true;
+          }
+          colorAttr.needsUpdate = true;
+        }
+        this.applyPerGarmentMultiMaterials(panels, thickMode);
+        return;
+      }
+
+      this.garmentGeo.clearGroups();
+      this.garmentInnerShellGeo?.clearGroups();
+      this.garmentGroupsSig = '';
+      this.garmentMesh.material = mat;
+
       // Detect multi-garment layering so underwear/base layers keep distinct contrast while
       // the primary outer garment displays the 100% pure selected fabric material (never muddied)!
-      const panels = this.lastFrame.panels ?? [];
       const layerSig = `${vCount}:${panels.map(p => `${p.vertexStart}-${p.vertexCount}-${p.layerIndex ?? 0}`).join(',')}`;
       if (layerSig !== this.cachedVertexLayersSig) {
         this.cachedVertexLayersSig = layerSig;
@@ -2428,8 +2665,6 @@ export class ThreeRendererAdapter implements RendererPort {
             for (let p = 0; p < panels.length; p++) {
               const panel = panels[p];
               const li = panel.layerIndex ?? 0;
-              // Keep outermost active garment layer pure white (#FFFFFF or user dye) so the chosen
-              // fabric swatch's true albedo, sheen, denim twill, silk, or leather pops vividly!
               if (li >= maxLayerIdx) {
                 pCol.set(this.appearance.colorwayHex || '#FFFFFF');
               } else {
@@ -2499,6 +2734,10 @@ export class ThreeRendererAdapter implements RendererPort {
       return;
     }
 
+    this.garmentGeo.clearGroups();
+    this.garmentInnerShellGeo?.clearGroups();
+    this.garmentGroupsSig = '';
+
     // CLO3D 8-Color Diagnostic Fit Maps (stress / strain / pressure / ease)
     const vCount = this.lastFrame.positions.length / 3;
     let colorAttr = this.garmentGeo.getAttribute('color') as THREE.BufferAttribute | undefined;
@@ -2542,47 +2781,344 @@ export class ThreeRendererAdapter implements RendererPort {
     this.requestRender();
   }
 
+  private getOrBuildLayerMaterialEntry(
+    instanceId: string,
+    style: GarmentLayerRenderStyle,
+    thickMode: boolean
+  ): {
+    outer: THREE.MeshPhysicalMaterial;
+    inner: THREE.MeshPhysicalMaterial;
+    sig: string;
+    isSheer: boolean;
+  } {
+    const isFastMatte = this.renderSettings.renderQuality === 'fast-matte';
+    const effColor = style.frozen
+      ? '#A5C8E4'
+      : this.appearance.strengthenActive
+        ? '#F5AE52'
+        : style.colorwayHex || '#FFFFFF';
+    const effOpacityScale = Math.max(0.18, Math.min(1, style.opacityScale ?? 1));
+    const sig = `${style.fabric.id}|${style.printFinish}|${effColor}|${style.frozen ? 1 : 0}|${this.appearance.strengthenActive ? 1 : 0}|${effOpacityScale.toFixed(2)}|${thickMode ? 1 : 0}|${isFastMatte ? 1 : 0}`;
+    const existing = this.garmentLayerMaterials.get(instanceId);
+    if (existing && existing.sig === sig) {
+      return existing;
+    }
+
+    const outer =
+      existing?.outer ??
+      new THREE.MeshPhysicalMaterial({
+        color: '#ffffff',
+        vertexColors: true,
+        roughness: 0.8,
+        metalness: 0,
+        side: THREE.FrontSide
+      });
+    const inner =
+      existing?.inner ??
+      new THREE.MeshPhysicalMaterial({
+        color: '#F0ECE6',
+        vertexColors: true,
+        roughness: 0.88,
+        metalness: 0,
+        side: THREE.FrontSide
+      });
+
+    const texKey = `${style.fabric.id}::${style.printFinish}`;
+    let maps = this.fabricTextureCache.get(texKey);
+    if (!maps) {
+      const visStyle = FABRIC_VISUAL_STYLES[style.fabric.id] ?? FABRIC_VISUAL_STYLES['wool-crepe'];
+      const maxAniso = this.renderer?.capabilities.getMaxAnisotropy() ?? 4;
+      maps = createCoutureTextileMaps(visStyle, style.printFinish, maxAniso, style.fabric.id);
+      this.fabricTextureCache.set(texKey, maps);
+    }
+
+    const effOpacity = Math.max(0.18, Math.min(1, maps.opacity * effOpacityScale));
+    const isSheer = maps.transparent || effOpacity < 0.94;
+
+    const applyTo = (m: THREE.MeshPhysicalMaterial, isInner: boolean) => {
+      m.map = maps!.albedo;
+      m.normalMap = maps!.normal;
+      const nScale = isInner
+        ? maps!.normalStrength * 0.72
+        : thickMode
+          ? maps!.normalStrength * 1.35
+          : maps!.normalStrength;
+      m.normalScale.set(nScale, nScale);
+      m.roughnessMap = maps!.roughnessMap;
+      m.bumpMap = isFastMatte || isInner ? null : maps!.bump;
+      m.bumpScale =
+        isFastMatte || isInner ? 0 : thickMode ? maps!.bumpScale * 1.65 : maps!.bumpScale;
+      m.roughness = isInner ? Math.min(0.95, maps!.roughness + 0.1) : maps!.roughness;
+      m.metalness = isInner
+        ? maps!.metalness * 0.65
+        : isFastMatte
+          ? maps!.metalness * 0.5
+          : maps!.metalness;
+      m.sheen = isInner
+        ? Math.min(0.55, maps!.sheen * 0.75)
+        : isFastMatte
+          ? Math.min(0.75, maps!.sheen)
+          : maps!.sheen;
+      m.sheenRoughness = maps!.sheenRoughness;
+      m.sheenColor.set(maps!.sheenColorHex);
+      m.iridescence = isFastMatte || isInner ? 0 : maps!.iridescence;
+      m.clearcoat = isInner
+        ? maps!.clearcoat * 0.35
+        : isFastMatte
+          ? maps!.clearcoat * 0.7
+          : thickMode
+            ? Math.max(0.14, maps!.clearcoat)
+            : maps!.clearcoat;
+      m.clearcoatRoughness = maps!.clearcoatRoughness;
+      m.envMapIntensity = isInner
+        ? Math.max(0.82, maps!.envMapIntensity * 0.78)
+        : isFastMatte
+          ? Math.max(0.75, maps!.envMapIntensity * 0.8)
+          : maps!.envMapIntensity;
+      m.transparent = isSheer;
+      m.opacity = isInner ? Math.max(0.28, effOpacity * 0.62) : effOpacity;
+      m.side = !isInner && isSheer ? THREE.DoubleSide : THREE.FrontSide;
+      m.depthWrite = !isSheer;
+      m.color.set(effColor);
+      if (style.frozen) {
+        m.emissive.set('#1E3A5F');
+        m.emissiveIntensity = 0.24;
+      } else if (this.appearance.strengthenActive) {
+        m.emissive.set('#B45309');
+        m.emissiveIntensity = 0.25;
+      } else {
+        m.emissive.set(isInner ? '#141312' : '#000000');
+        m.emissiveIntensity = isInner ? 0.08 : 0;
+      }
+      m.needsUpdate = true;
+    };
+
+    applyTo(outer, false);
+    applyTo(inner, true);
+
+    const entry = { outer, inner, sig, isSheer };
+    this.garmentLayerMaterials.set(instanceId, entry);
+    return entry;
+  }
+
+  private applyPerGarmentMultiMaterials(
+    panels: readonly GarmentPanelDescriptor[],
+    thickMode: boolean
+  ): void {
+    if (!this.garmentGeo || !this.garmentMesh || !this.garmentGeo.index) return;
+    const idxArr = this.garmentGeo.index.array;
+    const triCount = Math.floor(idxArr.length / 3);
+    if (triCount === 0) return;
+
+    // Build ordered unique garment layer list and per-garment material entries
+    const outerMats: THREE.MeshPhysicalMaterial[] = [];
+    const innerMats: THREE.MeshPhysicalMaterial[] = [];
+    const instanceToMatIdx = new Map<string, number>();
+    const instanceHidden = new Set<string>();
+    const instanceSheer = new Set<string>();
+    const sigParts: string[] = [String(idxArr.length), thickMode ? 'T' : 'P'];
+
+    for (let p = 0; p < panels.length; p++) {
+      const gId = panels[p].garmentInstanceId ?? '__default';
+      if (instanceToMatIdx.has(gId)) continue;
+      const st = this.garmentLayerStyles[gId];
+      if (st) {
+        const entry = this.getOrBuildLayerMaterialEntry(gId, st, thickMode);
+        instanceToMatIdx.set(gId, outerMats.length);
+        outerMats.push(entry.outer);
+        innerMats.push(entry.inner);
+        if (!st.visible) instanceHidden.add(gId);
+        if (entry.isSheer) instanceSheer.add(gId);
+        sigParts.push(`${gId}:${st.visible ? 1 : 0}:${entry.isSheer ? 1 : 0}`);
+      } else {
+        instanceToMatIdx.set(gId, outerMats.length);
+        outerMats.push(thickMode ? this.garmentThickMaterial! : this.garmentMaterial!);
+        innerMats.push(this.garmentInnerShellMaterial!);
+        sigParts.push(`${gId}:1:0`);
+      }
+    }
+
+    this.garmentMesh.material = outerMats;
+    if (this.garmentInnerShellMesh) {
+      this.garmentInnerShellMesh.material = innerMats;
+    }
+
+    const nextGroupSig = `${sigParts.join(';')}|${panels.map(p => `${p.vertexStart}:${p.vertexCount}:${p.garmentInstanceId ?? ''}`).join(',')}`;
+    if (nextGroupSig === this.garmentGroupsSig && this.garmentGeo.groups.length > 0) {
+      if (this.garmentInnerShellMesh) {
+        this.garmentInnerShellMesh.visible =
+          this.visibility.showGarment && (this.garmentInnerShellGeo?.groups.length ?? 0) > 0;
+      }
+      return;
+    }
+    this.garmentGroupsSig = nextGroupSig;
+
+    // Map each vertex to its panel's garmentInstanceId
+    const nVerts = this.lastFrame ? this.lastFrame.positions.length / 3 : 0;
+    const vertMatIdx = new Int16Array(nVerts);
+    const vertSkipInner = new Uint8Array(nVerts);
+    vertMatIdx.fill(-1);
+    for (let p = 0; p < panels.length; p++) {
+      const panel = panels[p];
+      const gId = panel.garmentInstanceId ?? '__default';
+      const isHidden = instanceHidden.has(gId) || this.visibility.hiddenPieceIds.has(panel.pieceId);
+      const mIdx = isHidden ? -1 : (instanceToMatIdx.get(gId) ?? 0);
+      const skipInner = isHidden || instanceSheer.has(gId) ? 1 : 0;
+      const start = Math.max(0, panel.vertexStart);
+      const end = Math.min(nVerts, panel.vertexStart + panel.vertexCount);
+      vertMatIdx.fill(mIdx, start, end);
+      vertSkipInner.fill(skipInner, start, end);
+    }
+
+    this.garmentGeo.clearGroups();
+    this.garmentInnerShellGeo?.clearGroups();
+
+    // Emit contiguous draw groups for outer mesh
+    let runStart = 0;
+    let runMat = -2;
+    for (let t = 0; t < triCount; t++) {
+      const v0 = idxArr[t * 3];
+      const mIdx = v0 < nVerts ? vertMatIdx[v0] : -1;
+      if (mIdx !== runMat) {
+        if (runMat >= 0 && t > runStart) {
+          this.garmentGeo.addGroup(runStart * 3, (t - runStart) * 3, runMat);
+        }
+        runStart = t;
+        runMat = mIdx;
+      }
+    }
+    if (runMat >= 0 && triCount > runStart) {
+      this.garmentGeo.addGroup(runStart * 3, (triCount - runStart) * 3, runMat);
+    }
+
+    // Emit contiguous draw groups for opaque inner shell (skipping hidden & sheer layers)
+    let innerGroups = 0;
+    if (this.garmentInnerShellGeo) {
+      let iStart = 0;
+      let iMat = -2;
+      for (let t = 0; t < triCount; t++) {
+        const v0 = idxArr[t * 3];
+        const mIdx = v0 < nVerts && vertSkipInner[v0] === 0 ? vertMatIdx[v0] : -1;
+        if (mIdx !== iMat) {
+          if (iMat >= 0 && t > iStart) {
+            this.garmentInnerShellGeo.addGroup(iStart * 3, (t - iStart) * 3, iMat);
+            innerGroups += 1;
+          }
+          iStart = t;
+          iMat = mIdx;
+        }
+      }
+      if (iMat >= 0 && triCount > iStart) {
+        this.garmentInnerShellGeo.addGroup(iStart * 3, (triCount - iStart) * 3, iMat);
+        innerGroups += 1;
+      }
+    }
+    if (this.garmentInnerShellMesh) {
+      this.garmentInnerShellMesh.visible = this.visibility.showGarment && innerGroups > 0;
+    }
+  }
+
+  public setGarmentLayerStyles(styles: Readonly<Record<string, GarmentLayerRenderStyle>>): void {
+    this.garmentLayerStyles = styles;
+    this.garmentGroupsSig = '';
+    this.applyGarmentVisualizationAndColors();
+    if (this.lastFrame) {
+      this.updateThickInnerShell(this.lastFrame, false);
+    }
+    this.requestRender();
+  }
+
   private applyLightingPreset(preset: SimulationLightingPreset): void {
     const cfg = LIGHTING_PRESETS[preset];
     if (!cfg || !this.scene || !this.renderer) return;
+    const env = this.stageEnv;
     const isLobby = preset === 'fortnite-lobby';
     this.scene.background = new THREE.Color(cfg.bgHex);
-    this.scene.fog = isLobby
-      ? new THREE.Fog('#1B4EA6', 9.5, 22.0)
-      : new THREE.Fog(cfg.bgHex, 7.5, 18.0);
-    this.renderer.toneMappingExposure = cfg.exposure;
+
+    const fogBaseHex = isLobby ? '#1B4EA6' : cfg.bgHex;
+    if (env.fogDensity > 0.01) {
+      this.scene.fog = new THREE.FogExp2(fogBaseHex, env.fogDensity * 0.14);
+    } else {
+      this.scene.fog = isLobby
+        ? new THREE.Fog('#1B4EA6', 9.5, 22.0)
+        : new THREE.Fog(cfg.bgHex, 7.5, 18.0);
+    }
+
+    this.renderer.toneMappingExposure = Math.max(0.45, Math.min(2.2, cfg.exposure * env.exposureScale));
 
     if (this.hemiLight) {
       this.hemiLight.color.set(cfg.hemiSky);
       this.hemiLight.groundColor.set(cfg.hemiGround);
-      this.hemiLight.intensity = cfg.hemiIntensity;
+      this.hemiLight.intensity = cfg.hemiIntensity * env.ambientFillScale;
     }
     if (this.keyLight) {
-      this.keyLight.color.set(cfg.keyColor);
-      this.keyLight.intensity = cfg.keyIntensity;
-      this.keyLight.position.set(cfg.keyPos[0], cfg.keyPos[1], cfg.keyPos[2]);
+      const baseKey = new THREE.Color(cfg.keyColor);
+      const tempTint = kelvinToRgbColor(env.keyTempKelvin, this.tmpColor);
+      // Blend 58% Kelvin temperature onto preset key so 2800K sunset & 8500K cool daylight are unmistakably visible
+      baseKey.lerp(tempTint, Math.abs(env.keyTempKelvin - 5600) < 120 ? 0.0 : 0.65);
+      this.keyLight.color.copy(baseKey);
+      this.keyLight.intensity = cfg.keyIntensity * env.keyIntensityScale;
+      const baseRadius = Math.hypot(cfg.keyPos[0], cfg.keyPos[2]);
+      const azRad = (env.keyAzimuthDeg * Math.PI) / 180;
+      this.keyLight.position.set(
+        Math.sin(azRad) * baseRadius,
+        cfg.keyPos[1],
+        Math.cos(azRad) * baseRadius
+      );
     }
     if (this.fillLight) {
       this.fillLight.color.set(cfg.fillColor);
-      this.fillLight.intensity = cfg.fillIntensity;
+      this.fillLight.intensity = cfg.fillIntensity * env.ambientFillScale;
     }
     if (this.rimLight) {
       this.rimLight.color.set(cfg.rimColor);
-      this.rimLight.intensity = cfg.rimIntensity;
+      this.rimLight.intensity = cfg.rimIntensity * (0.55 + env.ambientFillScale * 0.45);
     }
     if (this.plinthMesh) {
       this.plinthMesh.visible = !isLobby;
-      (this.plinthMesh.material as THREE.MeshStandardMaterial).color.set(cfg.plinthHex);
+      const pMat = this.plinthMesh.material as THREE.MeshStandardMaterial;
+      pMat.color.set(cfg.plinthHex);
+      if (env.floorFinish === 'mirror') {
+        pMat.roughness = 0.1;
+        pMat.metalness = 0.58;
+      } else if (env.floorFinish === 'satin') {
+        pMat.roughness = 0.42;
+        pMat.metalness = 0.18;
+      } else {
+        pMat.roughness = 0.9;
+        pMat.metalness = 0.04;
+      }
+      pMat.needsUpdate = true;
     }
     if (this.fortniteLobbyStage) {
       this.fortniteLobbyStage.setVisible(isLobby);
     }
     if (this.contactShadowMesh) {
       const cMat = this.contactShadowMesh.material as THREE.MeshBasicMaterial;
-      cMat.opacity = isLobby ? 0.55 : 0.7;
+      cMat.opacity = isLobby ? 0.55 : env.floorFinish === 'mirror' ? 0.42 : 0.7;
     }
     if (this.garmentWireMaterial) {
-      this.garmentWireMaterial.color.set(preset === 'atelier-daylight' ? '#1C1917' : '#E7E5E4');
+      const lightBg = preset === 'atelier-daylight' || preset === 'concrete-loft';
+      this.garmentWireMaterial.color.set(lightBg ? '#1C1917' : '#E7E5E4');
+    }
+    if (this.controls) {
+      this.controls.autoRotateSpeed = env.turntableSpeed;
+    }
+    if (this.camera && env.cameraLensMm !== this.lastCameraLensMm) {
+      const prevFov = cameraLensMmToVerticalFov(this.lastCameraLensMm);
+      const nextFov = cameraLensMmToVerticalFov(env.cameraLensMm);
+      this.lastCameraLensMm = env.cameraLensMm;
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+      if (this.controls) {
+        // Auto-compensate dolly distance when changing lens focal length so avatar stays framed like a real cinema camera!
+        const ratio = Math.tan((prevFov * Math.PI) / 360) / Math.tan((nextFov * Math.PI) / 360);
+        const offset = this.camera.position.clone().sub(this.controls.target);
+        const newLen = Math.max(0.75, Math.min(5.2, offset.length() * ratio));
+        offset.setLength(newLen);
+        this.camera.position.copy(this.controls.target).add(offset);
+        this.controls.update();
+      }
     }
     this.rebuildStudioGrid(cfg.gridCenterHex, cfg.gridLineHex);
     if (this.studioGrid) {
@@ -2596,10 +3132,17 @@ export class ThreeRendererAdapter implements RendererPort {
     this.requestRender();
   }
 
+  public setStageEnvironment(env: StageEnvironmentConfig): void {
+    this.stageEnv = { ...env };
+    this.applyLightingPreset(this.lightingPreset);
+    this.requestRender();
+  }
+
   public setTurntableEnabled(enabled: boolean): void {
     this.turntableEnabled = enabled;
     if (this.controls) {
       this.controls.autoRotate = enabled;
+      this.controls.autoRotateSpeed = this.stageEnv.turntableSpeed;
     }
     if (enabled) {
       this.requestRender();
@@ -2614,9 +3157,36 @@ export class ThreeRendererAdapter implements RendererPort {
 
   public setWindVisual(wind: WindVectorConfig): void {
     this.windConfig = { ...wind };
+    const mode: WindModeId = wind.mode ?? 'steady';
+    if (mode !== this.lastWindGizmoMode) {
+      this.buildWindStreamlines(mode);
+    }
     if (this.windGroup) {
-      this.windGroup.visible = wind.enabled && wind.speedMps > 0.05;
-      this.windGroup.rotation.y = (wind.azimuthDeg * Math.PI) / 180;
+      const show = wind.showGizmo !== false && wind.enabled && wind.speedMps > 0.05;
+      this.windGroup.visible = show;
+      if (mode === 'updraft' || mode === 'vortex') {
+        this.windGroup.rotation.set(0, (wind.azimuthDeg * Math.PI) / 180, 0);
+      } else {
+        const elRad = -((wind.elevationDeg ?? 0) * Math.PI) / 180;
+        this.windGroup.rotation.order = 'YXZ';
+        this.windGroup.rotation.set(elRad, (wind.azimuthDeg * Math.PI) / 180, 0);
+      }
+    }
+    // Speed-coded aerodynamic color: emerald breeze -> cyan fan -> amber gust -> crimson gale
+    const colorHex =
+      wind.speedMps >= 22
+        ? '#F43F5E'
+        : wind.speedMps >= 14
+          ? '#F59E0B'
+          : wind.speedMps >= 6
+            ? '#38BDF8'
+            : '#10B981';
+    if (this.windLineMat) {
+      this.windLineMat.color.set(colorHex);
+      this.windLineMat.opacity = Math.min(0.9, 0.42 + (wind.speedMps / 35) * 0.48);
+    }
+    if (this.windConeMat) {
+      this.windConeMat.color.set(colorHex);
     }
     this.requestRender();
   }
@@ -4168,6 +4738,14 @@ export class ThreeRendererAdapter implements RendererPort {
     this.compositeTex?.dispose();
     this.dressFormLinenTex?.dispose();
     this.contactShadowTex?.dispose();
+
+    for (const entry of this.garmentLayerMaterials.values()) {
+      entry.outer.dispose();
+      entry.inner.dispose();
+    }
+    this.garmentLayerMaterials.clear();
+    this.windLineMat?.dispose();
+    this.windConeMat?.dispose();
 
     for (const maps of this.fabricTextureCache.values()) {
       maps.albedo.dispose();

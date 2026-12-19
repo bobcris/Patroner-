@@ -23,6 +23,7 @@ import type {
   FabricPhysicsOverride,
   FoldCreaseStroke,
   GarmentConstructionOverride,
+  GarmentLayerPhysicsSpec,
   HemSculptStroke,
   PhysicsEnvironmentConfig,
   PuffInflateStroke,
@@ -193,6 +194,13 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
 
   public updateFabric(fabric: EnhancedFabricProperty, override?: FabricPhysicsOverride): void {
     this.postOneWay({ type: 'UPDATE_FABRIC', fabric, override }, k => k.updateFabric(fabric, override));
+  }
+
+  public setGarmentLayerPhysics(layers: readonly GarmentLayerPhysicsSpec[]): void {
+    this.postOneWay(
+      { type: 'SET_GARMENT_LAYER_PHYSICS', layers },
+      k => k.setGarmentLayerPhysics(layers)
+    );
   }
 
   public updateConstruction(construction: GarmentConstructionOverride): void {

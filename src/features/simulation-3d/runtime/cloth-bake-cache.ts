@@ -18,7 +18,18 @@ import type { ClothSolverParams } from '../ports/simulation-ports';
 
 export type BakeFpsOption = 24 | 30 | 60;
 export type BakePlaybackSpeed = 0.25 | 0.5 | 1 | 1.5 | 2;
+export type BakePlaybackMode = 'loop' | 'once' | 'pingpong';
 export type BakeModeStatus = 'idle' | 'baking' | 'ready';
+
+export const BAKE_MIN_FRAMES = 24;
+/** Up to 3,600 frames = 60s @ 60fps, 120s @ 30fps, or 150s @ 24fps */
+export const BAKE_MAX_FRAMES = 3600;
+export const BAKE_DURATION_PRESETS_SEC: ReadonlyArray<number> = [3, 6, 10, 15, 30, 60];
+
+export function framesForBakeDuration(durationSec: number, fps: BakeFpsOption): number {
+  if (!Number.isFinite(durationSec)) return DEFAULT_BAKE_SETTINGS.frameCount;
+  return Math.max(BAKE_MIN_FRAMES, Math.min(BAKE_MAX_FRAMES, Math.round(durationSec * fps)));
+}
 
 export interface BakeSettings {
   readonly frameCount: number;
@@ -75,7 +86,7 @@ export function clampBakeSettings(
     typeof patch.frameCount === 'number' && Number.isFinite(patch.frameCount)
       ? Math.round(patch.frameCount)
       : fallback.frameCount;
-  const frameCount = Math.max(24, Math.min(300, rawFrames));
+  const frameCount = Math.max(BAKE_MIN_FRAMES, Math.min(BAKE_MAX_FRAMES, rawFrames));
 
   const candidateFps = patch.fps ?? fallback.fps;
   const fps: BakeFpsOption =
@@ -263,7 +274,10 @@ export class ClothBakeCache {
    * Samples the baked cache at an arbitrary continuous frame index `frameFloat`, using exact
    * zero-copy lookup on integer frames and linear vertex/normal interpolation between frames.
    */
-  public sampleAtFrameFloat(frameFloat: number, loop = true): BakedFrameSample | null {
+  public sampleAtFrameFloat(
+    frameFloat: number,
+    loopOrMode: boolean | BakePlaybackMode = true
+  ): BakedFrameSample | null {
     const count = this.frames.length;
     if (count === 0) return null;
 
@@ -279,9 +293,15 @@ export class ClothBakeCache {
       };
     }
 
+    const mode: BakePlaybackMode =
+      typeof loopOrMode === 'boolean' ? (loopOrMode ? 'loop' : 'once') : loopOrMode;
     const maxIdx = count - 1;
     let clamped: number;
-    if (loop) {
+    if (mode === 'pingpong') {
+      const cycle = maxIdx * 2;
+      const posInCycle = ((frameFloat % cycle) + cycle) % cycle;
+      clamped = posInCycle <= maxIdx ? posInCycle : cycle - posInCycle;
+    } else if (mode === 'loop') {
       clamped = ((frameFloat % maxIdx) + maxIdx) % maxIdx;
     } else {
       clamped = Math.max(0, Math.min(maxIdx, frameFloat));

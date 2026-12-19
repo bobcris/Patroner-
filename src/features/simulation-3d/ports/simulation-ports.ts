@@ -154,7 +154,51 @@ export interface EquippedGarmentLayer {
   readonly archetypeId: Exclude<GarmentArchetypeId, 'auto'>;
   readonly label: string;
   readonly layerIndex: number;
+  /** Independent fabric preset ID for this specific garment layer */
+  readonly fabricId?: string;
   readonly colorHex?: string;
+  /** Independent weave/print surface finish for this garment layer */
+  readonly printFinish?: TextilePrintFinishId;
+  /** Independent topstitch thread color */
+  readonly topstitchHex?: string;
+  /** Independent per-garment fabric physics overrides (weight, stretch, bend, friction, thickness, etc.) */
+  readonly physicsOverride?: Partial<FabricPhysicsOverride>;
+  /** Independent per-garment tailoring & pneumatic details (fit ease, hem, flare, pleats, air pressure) */
+  readonly construction?: Partial<
+    Pick<
+      GarmentConstructionOverride,
+      'fitEaseCm' | 'hemDeltaCm' | 'flareScale' | 'pleatDepth' | 'internalPressureKpa'
+    >
+  >;
+  /** Toggle visibility of this specific garment layer without unwearing it */
+  readonly visible?: boolean;
+  /** Freeze/lock this garment layer independently while other layers keep simulating */
+  readonly frozen?: boolean;
+  /** Optional opacity multiplier (0.15..1.0) for custom sheer/translucent styling per garment */
+  readonly opacityScale?: number;
+}
+
+export interface GarmentLayerPhysicsSpec {
+  readonly instanceId: string;
+  readonly layerIndex: number;
+  readonly fabric: EnhancedFabricProperty;
+  readonly physicsOverride?: FabricPhysicsOverride;
+  readonly frozen?: boolean;
+  readonly visible?: boolean;
+  readonly internalPressureKpa?: number;
+}
+
+export interface GarmentLayerRenderStyle {
+  readonly instanceId: string;
+  readonly layerIndex: number;
+  readonly fabric: EnhancedFabricProperty;
+  readonly colorwayHex: string | null;
+  readonly printFinish: TextilePrintFinishId;
+  readonly topstitchHex: string;
+  readonly thicknessMm: number;
+  readonly visible: boolean;
+  readonly frozen: boolean;
+  readonly opacityScale: number;
 }
 
 export type TextilePrintFinishId =
@@ -178,7 +222,46 @@ export type SimulationLightingPreset =
   | 'runway-spot'
   | 'dramatic-rim'
   | 'dark-cyclorama'
-  | 'fortnite-lobby';
+  | 'fortnite-lobby'
+  | 'golden-hour'
+  | 'cyber-neon'
+  | 'concrete-loft';
+
+export type StageFloorFinishId = 'matte' | 'satin' | 'mirror';
+export type CameraLensMm = 24 | 35 | 50 | 85;
+
+export interface StageEnvironmentConfig {
+  /** Global renderer exposure multiplier (0.5..2.0, default 1.0) */
+  readonly exposureScale: number;
+  /** Key light intensity multiplier (0..2.5, default 1.0) */
+  readonly keyIntensityScale: number;
+  /** Key light horizontal orbit angle around avatar in degrees (0..360, default 38) */
+  readonly keyAzimuthDeg: number;
+  /** Key light color temperature in Kelvin (2800 Warm .. 5600 Daylight .. 8500 Cool) */
+  readonly keyTempKelvin: number;
+  /** Hemisphere + fill light intensity multiplier (0..2.0, default 1.0) */
+  readonly ambientFillScale: number;
+  /** Atmospheric horizon haze / fog density (0..1.0, default 0.18) */
+  readonly fogDensity: number;
+  /** Pedestal & studio floor finish (matte / satin / mirror) */
+  readonly floorFinish: StageFloorFinishId;
+  /** Turntable auto-rotate speed (-4..+4, default 1.2) */
+  readonly turntableSpeed: number;
+  /** Virtual camera focal length in mm (24 Wide / 35 Editorial / 50 Portrait / 85 Telephoto) */
+  readonly cameraLensMm: CameraLensMm;
+}
+
+export const DEFAULT_STAGE_ENVIRONMENT: StageEnvironmentConfig = {
+  exposureScale: 1.0,
+  keyIntensityScale: 1.0,
+  keyAzimuthDeg: 38,
+  keyTempKelvin: 5400,
+  ambientFillScale: 1.0,
+  fogDensity: 0.18,
+  floorFinish: 'satin',
+  turntableSpeed: 1.2,
+  cameraLensMm: 50
+};
 
 export type AvatarDisplayStyle =
   | 'linen-form'
@@ -628,11 +711,26 @@ export interface ClothSolverParams {
   readonly datCollision?: boolean;
 }
 
+export type WindModeId = 'steady' | 'gusting' | 'vortex' | 'updraft' | 'crosswind';
+
 export interface WindVectorConfig {
   readonly enabled: boolean;
+  /** Wind speed in m/s (0..35 m/s) */
   readonly speedMps: number;
+  /** Horizontal wind direction in degrees (0..360) */
   readonly azimuthDeg: number;
+  /** Vertical wind pitch in degrees (-45 downdraft .. +45 updraft, default 0) */
+  readonly elevationDeg?: number;
+  /** Spatial curl turbulence (0..1) */
   readonly turbulence: number;
+  /** Rhythmic gust oscillation frequency in Hz (0.1..4.0, default 0.85) */
+  readonly gustFrequencyHz?: number;
+  /** Gust surge amplitude (0..1.0, default 0.45) */
+  readonly gustStrength?: number;
+  /** Aerodynamic flow field mode (default 'gusting') */
+  readonly mode?: WindModeId;
+  /** Toggle 3D viewport wind streamlines/gizmo (default true when wind enabled) */
+  readonly showGizmo?: boolean;
 }
 
 export interface DartPinchStroke {
@@ -794,7 +892,12 @@ export const DEFAULT_WIND_CONFIG: WindVectorConfig = {
   enabled: false,
   speedMps: 3.2,
   azimuthDeg: 35,
-  turbulence: 0.35
+  elevationDeg: 0,
+  turbulence: 0.35,
+  gustFrequencyHz: 0.85,
+  gustStrength: 0.45,
+  mode: 'gusting',
+  showGizmo: true
 };
 
 export const DEFAULT_GARMENT_CONSTRUCTION: GarmentConstructionOverride = {
@@ -900,6 +1003,8 @@ export interface SimulationConfig {
   readonly arrangedExploded?: boolean;
   /** Optional CLO3D-grade 2D Pattern & Sewing document compiled directly via Constrained Delaunay 2D->3D */
   readonly pattern2DDocument?: Pattern2DDocument | null;
+  /** Optional per-garment-layer fabric physics & freeze specifications for multi-garment simulation */
+  readonly garmentLayerPhysics?: readonly GarmentLayerPhysicsSpec[];
 }
 
 export interface SimulationMetrics {
@@ -986,6 +1091,7 @@ export interface ClothSolverPort {
   ): Promise<SimulationFrameOutput | null>;
   setFitMapMode(heatmapActive: boolean, intervalFrames?: number): void;
   updateFabric(fabric: EnhancedFabricProperty, override?: FabricPhysicsOverride): void;
+  setGarmentLayerPhysics?(layers: readonly GarmentLayerPhysicsSpec[]): void;
   updateConstruction(construction: GarmentConstructionOverride): void;
   setPhysicsEnvironment(env: PhysicsEnvironmentConfig): void;
   setSolverParams(params: ClothSolverParams): void;
@@ -1161,6 +1267,8 @@ export interface RendererPort {
   applyRenderSettings(settings: SimulationSettingsConfig): void;
   setVisualizationMode(mode: SimulationVisualizationMode): void;
   setLightingPreset(preset: SimulationLightingPreset): void;
+  setStageEnvironment?(env: StageEnvironmentConfig): void;
+  setGarmentLayerStyles?(styles: Readonly<Record<string, GarmentLayerRenderStyle>>): void;
   setTurntableEnabled(enabled: boolean): void;
   setOrbitEnabled(enabled: boolean): void;
   setWindVisual(wind: WindVectorConfig): void;

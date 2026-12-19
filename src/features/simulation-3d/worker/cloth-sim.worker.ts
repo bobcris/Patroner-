@@ -30,6 +30,7 @@ import type {
   FabricPhysicsOverride,
   FoldCreaseStroke,
   GarmentConstructionOverride,
+  GarmentLayerPhysicsSpec,
   HemSculptStroke,
   PhysicsEnvironmentConfig,
   PuffInflateStroke,
@@ -56,6 +57,7 @@ export type ClothWorkerRequest =
     }
   | { type: 'SET_FIT_MAP_MODE'; heatmapActive: boolean; intervalFrames?: number }
   | { type: 'UPDATE_FABRIC'; fabric: EnhancedFabricProperty; override?: FabricPhysicsOverride }
+  | { type: 'SET_GARMENT_LAYER_PHYSICS'; layers: readonly GarmentLayerPhysicsSpec[] }
   | { type: 'UPDATE_CONSTRUCTION'; construction: GarmentConstructionOverride }
   | { type: 'SET_PHYSICS_ENV'; env: PhysicsEnvironmentConfig }
   | { type: 'SET_SOLVER_PARAMS'; params: ClothSolverParams }
@@ -170,6 +172,10 @@ self.onmessage = (event: MessageEvent<ClothWorkerRequest>) => {
     }
     case 'UPDATE_FABRIC': {
       kernel.updateFabric(msg.fabric, msg.override);
+      break;
+    }
+    case 'SET_GARMENT_LAYER_PHYSICS': {
+      kernel.setGarmentLayerPhysics(msg.layers);
       break;
     }
     case 'UPDATE_CONSTRUCTION': {

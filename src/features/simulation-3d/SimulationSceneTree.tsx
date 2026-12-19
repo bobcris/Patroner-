@@ -4,9 +4,22 @@
  */
 
 import React from 'react';
-import { Eye, EyeOff, Box, User, Pin, Grid3X3, Shield, X, Trash2 } from 'lucide-react';
+import {
+  Eye,
+  EyeOff,
+  Box,
+  User,
+  Pin,
+  Grid3X3,
+  Shield,
+  X,
+  Trash2,
+  Snowflake,
+  Layers
+} from 'lucide-react';
 import { useViewportInteraction } from '../../state/ViewportInteractionContext';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
+import { getSimulationFabricById } from '../../engine/fabric/simulation-fabric-library';
 
 export const SimulationSceneTree: React.FC = React.memo(() => {
   const {
@@ -91,18 +104,23 @@ export const SimulationSceneTree: React.FC = React.memo(() => {
                     data-testid={`sim3d-toggle-${flagKey}`}
                     className="p-1 text-neutral-500 hover:text-neutral-900 cursor-pointer"
                   >
-                    {visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5 text-neutral-300" />}
+                    {visible ? (
+                      <Eye className="w-3.5 h-3.5" />
+                    ) : (
+                      <EyeOff className="w-3.5 h-3.5 text-neutral-300" />
+                    )}
                   </button>
                 </div>
               );
             })}
           </section>
 
-          {/* Garment Panels mapped from PatternPieces */}
+          {/* Worn Garments (Select each garment independently to edit fabric, physics, visibility & freeze) */}
           <section className="space-y-1 pt-2 border-t border-neutral-100">
             <div className="flex items-center justify-between px-1">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
-                Garment Panels ({sim.panels.length})
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 flex items-center gap-1">
+                <Layers className="w-3 h-3" />
+                Worn Garments ({sim.equippedGarments.length})
               </span>
               {(sim.panels.length > 0 || sim.equippedGarments.length > 0) && (
                 <button
@@ -116,11 +134,96 @@ export const SimulationSceneTree: React.FC = React.memo(() => {
                 </button>
               )}
             </div>
-            {sim.panels.length === 0 && (
+            {sim.equippedGarments.length === 0 ? (
               <p className="px-1 text-[11px] text-neutral-400 italic">
                 Bare avatar — no garments worn.
               </p>
+            ) : (
+              <ul className="space-y-1">
+                {sim.equippedGarments.map(layer => {
+                  const isSelected = sim.selectedGarmentLayer?.instanceId === layer.instanceId;
+                  const fab = getSimulationFabricById(layer.fabricId ?? sim.selectedFabricId);
+                  const swatchHex = layer.colorHex ?? fab?.visual.baseHex ?? '#78716C';
+                  const isHidden = layer.visible === false;
+                  return (
+                    <li
+                      key={layer.instanceId}
+                      data-testid={`sim3d-tree-garment-${layer.archetypeId}`}
+                      className={`flex items-center justify-between gap-1 px-1.5 py-1 rounded-xs border transition-colors ${
+                        isSelected
+                          ? 'bg-[#C2593F]/10 border-[#C2593F] text-neutral-950'
+                          : 'bg-neutral-50 border-neutral-200 text-neutral-800 hover:border-neutral-400'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => sim.selectGarmentLayer(layer.instanceId)}
+                        className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+                        title={`Select ${layer.label} to edit its fabric & details`}
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-xs border border-black/20 shrink-0"
+                          style={{ backgroundColor: swatchHex }}
+                        />
+                        <span className="min-w-0 flex flex-col leading-tight">
+                          <span className={`text-[11px] font-medium truncate ${isHidden ? 'line-through opacity-50' : ''}`}>
+                            L{layer.layerIndex} {layer.label}
+                          </span>
+                          <span className="text-[9px] font-mono text-neutral-500 truncate">
+                            {fab?.shortName ?? 'Fabric'}
+                            {layer.frozen ? ' · Frozen' : ''}
+                          </span>
+                        </span>
+                      </button>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          aria-label={`${isHidden ? 'Show' : 'Hide'} ${layer.label}`}
+                          title={isHidden ? 'Show garment' : 'Hide garment'}
+                          onClick={() => sim.toggleGarmentLayerVisibility(layer.instanceId)}
+                          className="p-0.5 text-neutral-500 hover:text-neutral-900 cursor-pointer"
+                        >
+                          {isHidden ? (
+                            <EyeOff className="w-3 h-3 text-neutral-300" />
+                          ) : (
+                            <Eye className="w-3 h-3" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`${layer.frozen ? 'Unfreeze' : 'Freeze'} ${layer.label}`}
+                          title={layer.frozen ? 'Unfreeze cloth' : 'Freeze cloth'}
+                          onClick={() => sim.toggleGarmentLayerFrozen(layer.instanceId)}
+                          className={`p-0.5 cursor-pointer ${
+                            layer.frozen ? 'text-sky-600' : 'text-neutral-400 hover:text-sky-600'
+                          }`}
+                        >
+                          <Snowflake className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${layer.label}`}
+                          title={`Unwear ${layer.label}`}
+                          onClick={() => sim.removeGarmentLayer(layer.instanceId)}
+                          className="p-0.5 text-neutral-400 hover:text-rose-700 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
             )}
+          </section>
+
+          {/* Garment Panels mapped from PatternPieces */}
+          <section className="space-y-1 pt-2 border-t border-neutral-100">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
+                Garment Panels ({sim.panels.length})
+              </span>
+            </div>
             {sim.panels.map(panel => {
               const isSelected = selectedPieceId === panel.pieceId;
               return (
@@ -128,7 +231,8 @@ export const SimulationSceneTree: React.FC = React.memo(() => {
                   key={panel.pieceId}
                   type="button"
                   data-testid={`sim3d-panel-node-${panel.pieceId}`}
-                  onClick={() =>
+                  onClick={() => {
+                    sim.setSelectedPieceId3D(panel.pieceId);
                     selectEntity({
                       kind: 'simulation-panel',
                       id: `sim-panel:${panel.pieceId}`,
@@ -139,8 +243,8 @@ export const SimulationSceneTree: React.FC = React.memo(() => {
                       provenance: {
                         authorityClass: 'prototype-simulation'
                       }
-                    })
-                  }
+                    });
+                  }}
                   className={`w-full px-2 py-1.5 rounded-xs flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
                     isSelected
                       ? 'bg-neutral-900 text-white'
