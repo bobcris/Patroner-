@@ -378,19 +378,21 @@ export class FashionRunwayStage {
       portalGroup.add(mullion);
     }
 
-    // Sculpted pleated velvet backstage curtains framing the glowing slit
+    // Sculpted pleated velvet backstage curtains framing the glowing slit (1 instanced draw call)
     const pleatGeo = this.trackGeo(new THREE.CylinderGeometry(0.11, 0.13, 4.1, 12));
+    const pleatMatrices: THREE.Matrix4[] = [];
     for (const side of [-1, 1] as const) {
       for (let p = 0; p < 4; p++) {
-        const pleat = new THREE.Mesh(pleatGeo, velvetMat);
-        pleat.position.set(
-          side * (0.95 + p * 0.15),
-          1.84,
-          -0.16 + (p % 2 === 0 ? 0.03 : -0.02)
+        pleatMatrices.push(
+          new THREE.Matrix4().makeTranslation(
+            side * (0.95 + p * 0.15),
+            1.84,
+            -0.16 + (p % 2 === 0 ? 0.03 : -0.02)
+          )
         );
-        portalGroup.add(pleat);
       }
     }
+    this.addInstanced(portalGroup, pleatGeo, velvetMat, pleatMatrices, 'runway-portal-pleats');
 
     this.group.add(portalGroup);
   }
@@ -410,65 +412,73 @@ export class FashionRunwayStage {
     const neckRingGeo = this.trackGeo(new THREE.TorusGeometry(0.24, 0.03, 8, 20));
     const capitalGeo = this.trackGeo(new THREE.BoxGeometry(0.66, 0.24, 0.66));
     const washGeo = this.trackGeo(new THREE.PlaneGeometry(1.1, 3.6));
+    const beamGeo = this.trackGeo(new THREE.BoxGeometry(0.76, 0.56, 10.6));
 
     const zPositions = [-5.4, -3.2, -1.0, 1.2, 3.4];
+
+    const plinthMats: THREE.Matrix4[] = [];
+    const torusMats: THREE.Matrix4[] = [];
+    const shaftMats: THREE.Matrix4[] = [];
+    const neckMats: THREE.Matrix4[] = [];
+    const capitalMats: THREE.Matrix4[] = [];
+    const washMats: THREE.Matrix4[] = [];
+    const beamMats: THREE.Matrix4[] = [];
+
+    const dummy = new THREE.Object3D();
 
     for (const side of [-1, 1] as const) {
       const colX = side * 4.7;
       for (let i = 0; i < zPositions.length; i++) {
         const z = zPositions[i];
-        const col = new THREE.Group();
-        col.position.set(colX, floorY, z);
 
-        const plinth = new THREE.Mesh(plinthGeo, limestoneMat);
-        plinth.position.y = 0.16;
-        col.add(plinth);
+        plinthMats.push(new THREE.Matrix4().makeTranslation(colX, floorY + 0.16, z));
 
-        const baseTorus = new THREE.Mesh(torusGeo, brassMat);
-        baseTorus.rotation.x = Math.PI / 2;
-        baseTorus.position.y = 0.34;
-        col.add(baseTorus);
+        dummy.position.set(colX, floorY + 0.34, z);
+        dummy.rotation.set(Math.PI / 2, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        torusMats.push(dummy.matrix.clone());
 
-        const shaft = new THREE.Mesh(shaftGeo, limestoneMat);
-        shaft.position.y = 0.34 + 4.55 / 2;
-        col.add(shaft);
+        shaftMats.push(new THREE.Matrix4().makeTranslation(colX, floorY + 0.34 + 4.55 / 2, z));
 
-        const neck = new THREE.Mesh(neckRingGeo, brassMat);
-        neck.rotation.x = Math.PI / 2;
-        neck.position.y = 4.88;
-        col.add(neck);
+        dummy.position.set(colX, floorY + 4.88, z);
+        dummy.rotation.set(Math.PI / 2, 0, 0);
+        dummy.updateMatrix();
+        neckMats.push(dummy.matrix.clone());
 
-        const capital = new THREE.Mesh(capitalGeo, limestoneMat);
-        capital.position.y = 5.02;
-        col.add(capital);
+        capitalMats.push(new THREE.Matrix4().makeTranslation(colX, floorY + 5.02, z));
 
-        // Warm upward architectural grazing light glow on each column face
-        const washMat = this.trackMat(
-          new THREE.MeshBasicMaterial({
-            map: wallWashTex,
-            color: '#F5D3A3',
-            transparent: true,
-            opacity: 0.22,
-            depthWrite: false,
-            blending: THREE.AdditiveBlending,
-            side: THREE.DoubleSide
-          })
-        );
-        this.uplightMats.push(washMat);
-        const wash = new THREE.Mesh(washGeo, washMat);
-        wash.position.set(-side * 0.28, 2.05, 0);
-        wash.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
-        col.add(wash);
-
-        colonnadeGroup.add(col);
+        dummy.position.set(colX - side * 0.28, floorY + 2.05, z);
+        dummy.rotation.set(0, side > 0 ? -Math.PI / 2 : Math.PI / 2, 0);
+        dummy.updateMatrix();
+        washMats.push(dummy.matrix.clone());
       }
 
       // Continuous overhead stone architrave beam tying all columns together
-      const beamGeo = this.trackGeo(new THREE.BoxGeometry(0.76, 0.56, 10.6));
-      const beam = new THREE.Mesh(beamGeo, limestoneMat);
-      beam.position.set(colX, floorY + 5.42, -1.0);
-      colonnadeGroup.add(beam);
+      beamMats.push(new THREE.Matrix4().makeTranslation(colX, floorY + 5.42, -1.0));
     }
+
+    this.addInstanced(colonnadeGroup, plinthGeo, limestoneMat, plinthMats, 'runway-col-plinths');
+    this.addInstanced(colonnadeGroup, torusGeo, brassMat, torusMats, 'runway-col-torus');
+    this.addInstanced(colonnadeGroup, shaftGeo, limestoneMat, shaftMats, 'runway-col-shafts');
+    this.addInstanced(colonnadeGroup, neckRingGeo, brassMat, neckMats, 'runway-col-necks');
+    this.addInstanced(colonnadeGroup, capitalGeo, limestoneMat, capitalMats, 'runway-col-capitals');
+    this.addInstanced(colonnadeGroup, beamGeo, limestoneMat, beamMats, 'runway-col-beams');
+
+    // Warm upward architectural grazing light glow on all 10 column faces (1 shared instanced draw call)
+    const washMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        map: wallWashTex,
+        color: '#F5D3A3',
+        transparent: true,
+        opacity: 0.22,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide
+      })
+    );
+    this.uplightMats.push(washMat);
+    this.addInstanced(colonnadeGroup, washGeo, washMat, washMats, 'runway-col-washes');
 
     this.group.add(colonnadeGroup);
   }
@@ -482,34 +492,41 @@ export class FashionRunwayStage {
     trussGroup.name = 'runway-lighting-truss';
     const trussY = 4.05;
 
-    // Dual matte-black longitudinal truss rails
+    // Dual matte-black longitudinal truss rails, posts, and crossbars (3 instanced draw calls)
     const chordGeo = this.trackGeo(new THREE.CylinderGeometry(0.024, 0.024, 10.2, 8));
+    const postGeo = this.trackGeo(new THREE.CylinderGeometry(0.015, 0.015, 0.28, 6));
     const crossGeo = this.trackGeo(new THREE.CylinderGeometry(0.022, 0.022, 3.1, 8));
+
+    const chordMats: THREE.Matrix4[] = [];
+    const postMats: THREE.Matrix4[] = [];
+    const crossMats: THREE.Matrix4[] = [];
+    const dummy = new THREE.Object3D();
 
     for (const side of [-1, 1] as const) {
       for (const dy of [-0.14, 0.14] as const) {
-        const chord = new THREE.Mesh(chordGeo, darkMetalMat);
-        chord.rotation.x = Math.PI / 2;
-        chord.position.set(side * 1.55, trussY + dy, -1.4);
-        trussGroup.add(chord);
+        dummy.position.set(side * 1.55, trussY + dy, -1.4);
+        dummy.rotation.set(Math.PI / 2, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        chordMats.push(dummy.matrix.clone());
       }
-      // Vertical truss posts
-      const postGeo = this.trackGeo(new THREE.CylinderGeometry(0.015, 0.015, 0.28, 6));
       for (let z = -6.0; z <= 3.0; z += 1.5) {
-        const post = new THREE.Mesh(postGeo, darkMetalMat);
-        post.position.set(side * 1.55, trussY, z);
-        trussGroup.add(post);
+        postMats.push(new THREE.Matrix4().makeTranslation(side * 1.55, trussY, z));
       }
     }
 
     for (const z of [-4.6, -1.6, 1.4] as const) {
-      const cross = new THREE.Mesh(crossGeo, darkMetalMat);
-      cross.rotation.z = Math.PI / 2;
-      cross.position.set(0, trussY + 0.14, z);
-      trussGroup.add(cross);
+      dummy.position.set(0, trussY + 0.14, z);
+      dummy.rotation.set(0, 0, Math.PI / 2);
+      dummy.updateMatrix();
+      crossMats.push(dummy.matrix.clone());
     }
 
-    // 6 Composite Multi-Part Cinema Fresnel Spotlights (3 per side)
+    this.addInstanced(trussGroup, chordGeo, darkMetalMat, chordMats, 'runway-truss-chords');
+    this.addInstanced(trussGroup, postGeo, darkMetalMat, postMats, 'runway-truss-posts');
+    this.addInstanced(trussGroup, crossGeo, darkMetalMat, crossMats, 'runway-truss-crossbars');
+
+    // 6 Composite Multi-Part Cinema Fresnel Spotlights (instanced yokes, housings, lenses, & 24 barn-doors)
     const housingGeo = this.trackGeo(new THREE.CylinderGeometry(0.11, 0.135, 0.34, 16));
     const yokeGeo = this.trackGeo(new THREE.BoxGeometry(0.03, 0.24, 0.04));
     const barnDoorGeo = this.trackGeo(new THREE.BoxGeometry(0.19, 0.012, 0.12));
@@ -535,53 +552,56 @@ export class FashionRunwayStage {
       { pos: [1.55, trussY - 0.22, -4.45], target: [0, 0.65, -3.5], beamOpacity: 0.034 }
     ];
 
+    const yokeMats: THREE.Matrix4[] = [];
+    const housingMats: THREE.Matrix4[] = [];
+    const lensMats: THREE.Matrix4[] = [];
+    const flapMats: THREE.Matrix4[] = [];
+
+    const flapPositions: ReadonlyArray<readonly [number, number, number, number]> = [
+      [0, 0.125, 0.22, -0.45],
+      [0, -0.125, 0.22, 0.45],
+      [0.125, 0, 0.22, 0.45],
+      [-0.125, 0, 0.22, -0.45]
+    ];
+
     const targetVec = new THREE.Vector3();
+    const childObj = new THREE.Object3D();
     for (const cfg of lampConfigs) {
-      const fixture = new THREE.Group();
-      fixture.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
-
       // U-yoke mount attached to truss
-      const yoke = new THREE.Mesh(yokeGeo, brassMat);
-      yoke.position.set(0, 0.14, 0);
-      fixture.add(yoke);
+      yokeMats.push(new THREE.Matrix4().makeTranslation(cfg.pos[0], cfg.pos[1] + 0.14, cfg.pos[2]));
 
-      // Aimable lamp head oriented toward the runway target
-      const head = new THREE.Group();
+      // Compute exact aimed lamp head transform in trussGroup local space
+      const head = new THREE.Object3D();
+      head.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
       targetVec.set(cfg.target[0], cfg.target[1], cfg.target[2]);
-      head.position.set(0, 0, 0);
-      fixture.add(head);
-      fixture.updateMatrixWorld(true);
       head.lookAt(targetVec);
+      head.updateMatrix();
+      const headMat = head.matrix;
 
-      const housing = new THREE.Mesh(housingGeo, darkMetalMat);
-      housing.rotation.x = Math.PI / 2;
-      head.add(housing);
+      childObj.position.set(0, 0, 0);
+      childObj.rotation.set(Math.PI / 2, 0, 0);
+      childObj.scale.set(1, 1, 1);
+      childObj.updateMatrix();
+      housingMats.push(new THREE.Matrix4().multiplyMatrices(headMat, childObj.matrix));
 
-      const lens = new THREE.Mesh(lensGeo, lensMat);
-      lens.position.set(0, 0, 0.172);
-      head.add(lens);
+      childObj.position.set(0, 0, 0.172);
+      childObj.rotation.set(0, 0, 0);
+      childObj.updateMatrix();
+      lensMats.push(new THREE.Matrix4().multiplyMatrices(headMat, childObj.matrix));
 
-      // 4 angled barn-door flaps around the Fresnel lens
-      const flapPositions: ReadonlyArray<readonly [number, number, number, number]> = [
-        [0, 0.125, 0.22, -0.45],
-        [0, -0.125, 0.22, 0.45],
-        [0.125, 0, 0.22, 0.45],
-        [-0.125, 0, 0.22, -0.45]
-      ];
       for (let f = 0; f < flapPositions.length; f++) {
         const [fx, fy, fz, angle] = flapPositions[f];
-        const flap = new THREE.Mesh(barnDoorGeo, darkMetalMat);
-        flap.position.set(fx, fy, fz);
+        childObj.position.set(fx, fy, fz);
         if (f < 2) {
-          flap.rotation.x = angle;
+          childObj.rotation.set(angle, 0, 0);
         } else {
-          flap.rotation.z = Math.PI / 2;
-          flap.rotation.y = angle;
+          childObj.rotation.set(0, angle, Math.PI / 2);
         }
-        head.add(flap);
+        childObj.updateMatrix();
+        flapMats.push(new THREE.Matrix4().multiplyMatrices(headMat, childObj.matrix));
       }
 
-      // Soft volumetric atmospheric light haze cone
+      // Soft volumetric atmospheric light haze cone (individual material for staggered warmth breath)
       const beamMat = this.trackMat(
         new THREE.MeshBasicMaterial({
           color: '#FBE6C8',
@@ -595,12 +615,17 @@ export class FashionRunwayStage {
       );
       this.beamMats.push(beamMat);
       const cone = new THREE.Mesh(coneGeo, beamMat);
-      cone.rotation.x = -Math.PI / 2;
-      cone.position.set(0, 0, 0.18);
-      head.add(cone);
-
-      trussGroup.add(fixture);
+      childObj.position.set(0, 0, 0.18);
+      childObj.rotation.set(-Math.PI / 2, 0, 0);
+      childObj.updateMatrix();
+      cone.applyMatrix4(new THREE.Matrix4().multiplyMatrices(headMat, childObj.matrix));
+      trussGroup.add(cone);
     }
+
+    this.addInstanced(trussGroup, yokeGeo, brassMat, yokeMats, 'runway-lamp-yokes');
+    this.addInstanced(trussGroup, housingGeo, darkMetalMat, housingMats, 'runway-lamp-housings');
+    this.addInstanced(trussGroup, lensGeo, lensMat, lensMats, 'runway-lamp-lenses');
+    this.addInstanced(trussGroup, barnDoorGeo, darkMetalMat, flapMats, 'runway-lamp-barndoors');
 
     this.group.add(trussGroup);
   }
@@ -621,94 +646,93 @@ export class FashionRunwayStage {
     const frameGeo = this.trackGeo(new THREE.BoxGeometry(0.5, 0.07, benchLength + 0.04));
     const legGeo = this.trackGeo(new THREE.BoxGeometry(0.04, 0.36, 0.04));
     const riserGeo = this.trackGeo(new THREE.BoxGeometry(0.88, 0.22, benchLength + 0.4));
+    const postBaseGeo = this.trackGeo(new THREE.CylinderGeometry(0.11, 0.125, 0.032, 16));
+    const postPoleGeo = this.trackGeo(new THREE.CylinderGeometry(0.017, 0.017, 0.78, 12));
+    const postFinialGeo = this.trackGeo(new THREE.SphereGeometry(0.03, 12, 10));
+
+    // Single canonical catenary rope span (dz = 1.9m) instanced across all 8 stanchion bays
+    const ropeSpanZ = 1.9;
+    const ropeCurve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(0, 0.74, 0),
+      new THREE.Vector3(0, 0.54, ropeSpanZ * 0.5),
+      new THREE.Vector3(0, 0.74, ropeSpanZ)
+    );
+    const ropeGeo = this.trackGeo(new THREE.TubeGeometry(ropeCurve, 14, 0.014, 8, false));
+
+    const frameMats: THREE.Matrix4[] = [];
+    const cushionMats: THREE.Matrix4[] = [];
+    const legMats: THREE.Matrix4[] = [];
+    const riserMats: THREE.Matrix4[] = [];
+    const baseMats: THREE.Matrix4[] = [];
+    const poleMats: THREE.Matrix4[] = [];
+    const finialMats: THREE.Matrix4[] = [];
+    const ropeMats: THREE.Matrix4[] = [];
+
+    const stanchionZ = [-5.2, -3.3, -1.4, 0.5, 2.4];
 
     for (const side of [-1, 1] as const) {
       // Front-row VIP bench (x = ±2.95m)
-      const row1 = new THREE.Group();
-      row1.position.set(side * 2.95, floorY, -1.55);
-
-      const frame1 = new THREE.Mesh(frameGeo, woodMat);
-      frame1.position.y = 0.38;
-      row1.add(frame1);
-
-      const cushion1 = new THREE.Mesh(cushionGeo, leatherMat);
-      cushion1.position.y = 0.455;
-      row1.add(cushion1);
-
+      const r1x = side * 2.95;
+      frameMats.push(new THREE.Matrix4().makeTranslation(r1x, floorY + 0.38, -1.55));
+      cushionMats.push(new THREE.Matrix4().makeTranslation(r1x, floorY + 0.455, -1.55));
       for (let z = -3.8; z <= 3.8; z += 1.9) {
         for (const lx of [-0.18, 0.18] as const) {
-          const leg = new THREE.Mesh(legGeo, brassMat);
-          leg.position.set(lx, 0.18, z);
-          row1.add(leg);
+          legMats.push(new THREE.Matrix4().makeTranslation(r1x + lx, floorY + 0.18, -1.55 + z));
         }
       }
-      seatingGroup.add(row1);
 
       // Second-row tiered riser & bench (x = ±3.82m)
-      const row2 = new THREE.Group();
-      row2.position.set(side * 3.82, floorY, -1.55);
-
-      const riser = new THREE.Mesh(riserGeo, woodMat);
-      riser.position.y = 0.11;
-      row2.add(riser);
-
-      const frame2 = new THREE.Mesh(frameGeo, woodMat);
-      frame2.position.y = 0.6;
-      row2.add(frame2);
-
-      const cushion2 = new THREE.Mesh(cushionGeo, leatherMat);
-      cushion2.position.y = 0.675;
-      row2.add(cushion2);
-
+      const r2x = side * 3.82;
+      riserMats.push(new THREE.Matrix4().makeTranslation(r2x, floorY + 0.11, -1.55));
+      frameMats.push(new THREE.Matrix4().makeTranslation(r2x, floorY + 0.6, -1.55));
+      cushionMats.push(new THREE.Matrix4().makeTranslation(r2x, floorY + 0.675, -1.55));
       for (let z = -3.8; z <= 3.8; z += 1.9) {
         for (const lx of [-0.18, 0.18] as const) {
-          const leg = new THREE.Mesh(legGeo, brassMat);
-          leg.position.set(lx, 0.4, z);
-          row2.add(leg);
+          legMats.push(new THREE.Matrix4().makeTranslation(r2x + lx, floorY + 0.4, -1.55 + z));
         }
       }
-      seatingGroup.add(row2);
 
       // Brushed brass gallery stanchions with draped velvet rope along the seating edge
-      const postBaseGeo = this.trackGeo(new THREE.CylinderGeometry(0.11, 0.125, 0.032, 16));
-      const postPoleGeo = this.trackGeo(new THREE.CylinderGeometry(0.017, 0.017, 0.78, 12));
-      const postFinialGeo = this.trackGeo(new THREE.SphereGeometry(0.03, 12, 10));
-      const stanchionZ = [-5.2, -3.3, -1.4, 0.5, 2.4];
-
+      const sx = side * 2.42;
       for (let idx = 0; idx < stanchionZ.length; idx++) {
         const z = stanchionZ[idx];
-        const post = new THREE.Group();
-        post.position.set(side * 2.42, floorY, z);
-
-        const base = new THREE.Mesh(postBaseGeo, brassMat);
-        base.position.y = 0.016;
-        post.add(base);
-
-        const pole = new THREE.Mesh(postPoleGeo, brassMat);
-        pole.position.y = 0.405;
-        post.add(pole);
-
-        const finial = new THREE.Mesh(postFinialGeo, brassMat);
-        finial.position.y = 0.81;
-        post.add(finial);
-        seatingGroup.add(post);
-
-        // Catenary velvet rope connecting adjacent stanchions
+        baseMats.push(new THREE.Matrix4().makeTranslation(sx, floorY + 0.016, z));
+        poleMats.push(new THREE.Matrix4().makeTranslation(sx, floorY + 0.405, z));
+        finialMats.push(new THREE.Matrix4().makeTranslation(sx, floorY + 0.81, z));
         if (idx < stanchionZ.length - 1) {
-          const zNext = stanchionZ[idx + 1];
-          const curve = new THREE.QuadraticBezierCurve3(
-            new THREE.Vector3(side * 2.42, floorY + 0.74, z),
-            new THREE.Vector3(side * 2.42, floorY + 0.54, (z + zNext) * 0.5),
-            new THREE.Vector3(side * 2.42, floorY + 0.74, zNext)
-          );
-          const ropeGeo = this.trackGeo(new THREE.TubeGeometry(curve, 14, 0.014, 8, false));
-          const rope = new THREE.Mesh(ropeGeo, velvetMat);
-          seatingGroup.add(rope);
+          ropeMats.push(new THREE.Matrix4().makeTranslation(sx, floorY, z));
         }
       }
     }
 
+    this.addInstanced(seatingGroup, frameGeo, woodMat, frameMats, 'runway-bench-frames');
+    this.addInstanced(seatingGroup, cushionGeo, leatherMat, cushionMats, 'runway-bench-cushions');
+    this.addInstanced(seatingGroup, legGeo, brassMat, legMats, 'runway-bench-legs');
+    this.addInstanced(seatingGroup, riserGeo, woodMat, riserMats, 'runway-bench-risers');
+    this.addInstanced(seatingGroup, postBaseGeo, brassMat, baseMats, 'runway-stanchion-bases');
+    this.addInstanced(seatingGroup, postPoleGeo, brassMat, poleMats, 'runway-stanchion-poles');
+    this.addInstanced(seatingGroup, postFinialGeo, brassMat, finialMats, 'runway-stanchion-finials');
+    this.addInstanced(seatingGroup, ropeGeo, velvetMat, ropeMats, 'runway-stanchion-ropes');
+
     this.group.add(seatingGroup);
+  }
+
+  private addInstanced(
+    parent: THREE.Object3D,
+    geometry: THREE.BufferGeometry,
+    material: THREE.Material,
+    matrices: readonly THREE.Matrix4[],
+    name: string
+  ): THREE.InstancedMesh {
+    const inst = new THREE.InstancedMesh(geometry, material, matrices.length);
+    inst.name = name;
+    for (let i = 0; i < matrices.length; i++) {
+      inst.setMatrixAt(i, matrices[i]);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    inst.frustumCulled = false;
+    parent.add(inst);
+    return inst;
   }
 
   public setVisible(visible: boolean): void {

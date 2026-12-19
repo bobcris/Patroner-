@@ -177,6 +177,9 @@ interface CompactSkinnedBodyBatch {
   readonly lastStaticInfluences: Float32Array;
   readonly lastDynamicInfluences: Float32Array;
   morphsDirty: boolean;
+  lastBoneMatrices: Float32Array | null;
+  readonly lastMatrixWorld: Float32Array;
+  hasPoseSnapshot: boolean;
 }
 
 export class AvatarSurfaceBVH {
@@ -202,6 +205,7 @@ export class AvatarSurfaceBVH {
   private prevContactFaces: Int32Array = new Int32Array(0);
   private prevProjectFaces: Int32Array = new Int32Array(0);
   private hasPrevPositions = false;
+  private prevSurfaceWasMoving = true;
   private disposed = false;
 
   /** Cached center axis reference for safe outward normal disambiguation inside recessed joints */
@@ -526,7 +530,10 @@ export class AvatarSurfaceBVH {
             dynamicMorphTargets,
             lastStaticInfluences,
             lastDynamicInfluences,
-            morphsDirty: true
+            morphsDirty: true,
+            lastBoneMatrices: null,
+            lastMatrixWorld: new Float32Array(16),
+            hasPoseSnapshot: false
           };
           this.syncBatchMorphTargets(batch);
           batches.push(batch);
@@ -582,15 +589,16 @@ export class AvatarSurfaceBVH {
   public invalidateMorphCache(): void {
     for (let b = 0; b < this.skinnedBatches.length; b++) {
       this.skinnedBatches[b].morphsDirty = true;
+      this.skinnedBatches[b].hasPoseSnapshot = false;
     }
   }
 
   /**
    * Synchronizes a compact skinned batch's `bindPositions` with the live `mesh.morphTargetInfluences`
    * (both static body-measurement morphs and sparse dynamic soft-tissue bounce morphs).
-   * Guarantees mathematically exact 1:1 visual-to-collision surface parity after any measurement edit or bounce frame.
+   * Returns true if any static or dynamic morph changed.
    */
-  private syncBatchMorphTargets(batch: CompactSkinnedBodyBatch): void {
+  private syncBatchMorphTargets(batch: CompactSkinnedBodyBatch): boolean {
     const morphPositions = batch.mesh.geometry.morphAttributes?.position as
       | THREE.BufferAttribute[]
       | undefined;
@@ -622,7 +630,7 @@ export class AvatarSurfaceBVH {
       }
     }
 
-    if (!staticChanged && !dynChanged) return;
+    if (!staticChanged && !dynChanged) return false;
 
     const { count, rawLocalPositions, staticMorphedLocal, bindPositions, srcVertexIndices, morphRelative } = batch;
 
@@ -698,11 +706,13 @@ export class AvatarSurfaceBVH {
     }
 
     batch.morphsDirty = false;
+    return true;
   }
 
   /**
    * Re-bakes world-space skinned body vertices in-place (with live morph targets + soft-tissue bounce + zero-alloc LBS)
    * and refits the Body-Only & Arm `MeshBVH` trees in <1ms without rebuilding tree topology.
+   * Skips all CPU skinning & BVH refits completely on static-pose frames when bones, world matrix, and morphs are unchanged!
    */
   public updateAnimatedSurface(
     pelvisCenter?: readonly [number, number, number]
@@ -710,18 +720,75 @@ export class AvatarSurfaceBVH {
     if (this.disposed) return;
     const posAttr = this.bakedGeometry.attributes.position as THREE.BufferAttribute;
     const posArr = posAttr.array as Float32Array;
-    if (this.hasPrevPositions && posArr.length === this.prevSkinPositions.length) {
-      this.prevSkinPositions.set(posArr);
-    }
 
     if (this.canUseFastDirectSkinning) {
+      let anyBatchChanged = false;
       for (let b = 0; b < this.skinnedBatches.length; b++) {
         const batch = this.skinnedBatches[b];
-        this.syncBatchMorphTargets(batch);
+        const morphChanged = this.syncBatchMorphTargets(batch);
         const skel = batch.mesh.skeleton;
         skel.update();
         const boneMats = skel.boneMatrices;
         if (!boneMats) continue;
+
+        let poseChanged = morphChanged || !batch.hasPoseSnapshot;
+        const mw = batch.mesh.matrixWorld.elements;
+        if (!poseChanged) {
+          const prevMw = batch.lastMatrixWorld;
+          for (let i = 0; i < 16; i++) {
+            if (Math.abs(mw[i] - prevMw[i]) > 1e-6) {
+              poseChanged = true;
+              break;
+            }
+          }
+        }
+        if (!poseChanged) {
+          const prevBm = batch.lastBoneMatrices;
+          if (!prevBm || prevBm.length !== boneMats.length) {
+            poseChanged = true;
+          } else {
+            for (let i = 0; i < boneMats.length; i++) {
+              if (Math.abs(boneMats[i] - prevBm[i]) > 1e-6) {
+                poseChanged = true;
+                break;
+              }
+            }
+          }
+        }
+        if (poseChanged) {
+          anyBatchChanged = true;
+        }
+      }
+
+      if (!anyBatchChanged && this.hasPrevPositions) {
+        if (this.prevSurfaceWasMoving && posArr.length === this.prevSkinPositions.length) {
+          this.prevSkinPositions.set(posArr);
+          this.prevSurfaceWasMoving = false;
+        }
+        if (pelvisCenter) {
+          this.bodyCenterX = pelvisCenter[0];
+          this.pelvisY = pelvisCenter[1];
+          this.bodyCenterZ = pelvisCenter[2];
+        }
+        return;
+      }
+
+      if (this.hasPrevPositions && posArr.length === this.prevSkinPositions.length) {
+        this.prevSkinPositions.set(posArr);
+      }
+
+      for (let b = 0; b < this.skinnedBatches.length; b++) {
+        const batch = this.skinnedBatches[b];
+        const skel = batch.mesh.skeleton;
+        const boneMats = skel.boneMatrices;
+        if (!boneMats) continue;
+
+        batch.lastMatrixWorld.set(batch.mesh.matrixWorld.elements);
+        if (!batch.lastBoneMatrices || batch.lastBoneMatrices.length !== boneMats.length) {
+          batch.lastBoneMatrices = new Float32Array(boneMats.length);
+        }
+        batch.lastBoneMatrices.set(boneMats);
+        batch.hasPoseSnapshot = true;
 
         _postMat.multiplyMatrices(batch.mesh.matrixWorld, batch.mesh.bindMatrixInverse);
         const pm = _postMat.elements;
@@ -778,9 +845,13 @@ export class AvatarSurfaceBVH {
         }
       }
     } else {
+      if (this.hasPrevPositions && posArr.length === this.prevSkinPositions.length) {
+        this.prevSkinPositions.set(posArr);
+      }
       this.generator.generate(this.bakedGeometry);
     }
 
+    this.prevSurfaceWasMoving = true;
     posAttr.needsUpdate = true;
     this.bvh.refit();
     if (this.armBvh) {

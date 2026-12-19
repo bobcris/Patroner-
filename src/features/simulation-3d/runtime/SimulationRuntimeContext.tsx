@@ -1938,9 +1938,15 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       if (renderer) {
         renderer.updateGarmentMesh(frame, selectedFabricRef.current, appearanceRef.current);
         if (isRunningRef.current) {
-          renderer.afterDraw(() => {
-            scheduleNextStepRef.current();
-          });
+          if (renderer.capabilities.isSoftwareGl) {
+            renderer.afterDraw(() => {
+              scheduleNextStepRef.current();
+            });
+          } else {
+            window.requestAnimationFrame(() => {
+              scheduleNextStepRef.current();
+            });
+          }
         }
       } else if (isRunningRef.current) {
         window.requestAnimationFrame(() => scheduleNextStepRef.current());

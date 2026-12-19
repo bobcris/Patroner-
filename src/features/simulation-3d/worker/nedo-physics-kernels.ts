@@ -27,8 +27,15 @@
  * Prevents stiff contact spikes or extreme strain from destablizing iterative updates.
  */
 export function nedoSoftClip(x: number, limit = 10.0): number {
-  if (!Number.isFinite(x)) return 0;
-  return limit * Math.tanh(x / limit);
+  if (limit <= 0 || !Number.isFinite(x)) return 0;
+  const u = x / limit;
+  const uSq = u * u;
+  if (uSq <= 4.0) {
+    // Padé [5/4] rational approximation of tanh(u): agrees with Math.tanh to < 2.5e-5 across [-2, 2]
+    const u4 = uSq * uSq;
+    return limit * ((u * (945.0 + 105.0 * uSq + u4)) / (945.0 + 420.0 * uSq + 15.0 * u4));
+  }
+  return limit * Math.tanh(u);
 }
 
 /**

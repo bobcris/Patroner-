@@ -492,6 +492,8 @@ export class ThreeRendererAdapter implements RendererPort {
     }
   >();
   private garmentGroupsSig = '';
+  private garmentVisualsDirty = true;
+  private lastAppearanceSig = '';
   private appearance: GarmentAppearanceOptions = {
     colorwayHex: null,
     printFinish: 'solid',
@@ -1585,10 +1587,16 @@ export class ThreeRendererAdapter implements RendererPort {
       this.cachedEaseMap = frame.easeMap;
     }
     if (appearance) {
+      const nextAppSig = `${appearance.colorwayHex ?? ''}|${appearance.printFinish}|${appearance.topstitchHex ?? ''}|${appearance.strengthenActive ? 1 : 0}|${appearance.frozenActive ? 1 : 0}|${appearance.thicknessMm}|${appearance.arrangedExploded ? 1 : 0}`;
+      if (nextAppSig !== this.lastAppearanceSig) {
+        this.lastAppearanceSig = nextAppSig;
+        this.garmentVisualsDirty = true;
+      }
       this.appearance = appearance;
     }
     if (frame.panels) {
       this.panels = frame.panels;
+      this.garmentVisualsDirty = true;
     }
     if (frame.seamEdges) {
       this.seamEdgeIndices = frame.seamEdges;
@@ -1777,12 +1785,37 @@ export class ThreeRendererAdapter implements RendererPort {
         this.garmentBackfaceMaterial.opacity = maps.opacity;
         this.garmentBackfaceMaterial.needsUpdate = true;
       }
+      this.garmentVisualsDirty = true;
     }
 
-    // Apply vertex colors first so inner shell & 3D edge rim can mirror them 1:1
-    this.applyGarmentVisualizationAndColors();
+    // Apply vertex colors & per-garment material groups only when state/topology/heatmap/wetness changed!
+    const isHeatmapMode =
+      this.visualizationMode === 'stress' ||
+      this.visualizationMode === 'strain' ||
+      this.visualizationMode === 'pressure' ||
+      this.visualizationMode === 'ease';
+    let hasWetFrame = false;
+    if (frame.wetnessMap && frame.wetnessMap.length > 0) {
+      const wm = frame.wetnessMap;
+      for (let i = 0; i < wm.length; i++) {
+        if (wm[i] > 0.001) {
+          hasWetFrame = true;
+          break;
+        }
+      }
+    }
+    const needsVisualsUpdate =
+      this.garmentVisualsDirty ||
+      topologyChanged ||
+      isHeatmapMode ||
+      hasWetFrame ||
+      (!this.vertexColorsDryWhite && this.visualizationMode === 'pbr-fabric' && Object.keys(this.garmentLayerStyles).length > 0);
+    if (needsVisualsUpdate) {
+      this.applyGarmentVisualizationAndColors();
+      this.garmentVisualsDirty = false;
+    }
     // Update true reversed-winding inner fabric shell + 3D open-edge rim thickness wall!
-    this.updateThickInnerShell(frame, topologyChanged);
+    this.updateThickInnerShell(frame, topologyChanged, needsVisualsUpdate);
 
     // Rebuild 2D-authored 3D garment hardware (Zippers, Buttons, Snaps, Belt Loops) whenever topology updates
     if (frame.featureAnchors !== undefined) {
@@ -1926,10 +1959,18 @@ export class ThreeRendererAdapter implements RendererPort {
     return new Uint32Array(edgeDirs);
   }
 
-  private updateThickInnerShell(frame: SimulationFrameOutput, topologyChanged = false): void {
+  private updateThickInnerShell(
+    frame: SimulationFrameOutput,
+    topologyChanged = false,
+    colorsUpdated = true
+  ): void {
     if (!this.garmentInnerShellMesh || !this.garmentInnerShellGeo || !this.garmentGeo) return;
     const hasCloth = frame.positions.length > 0;
-    const hasLayerStyles = Object.keys(this.garmentLayerStyles).length > 0;
+    let hasLayerStyles = false;
+    for (const _ in this.garmentLayerStyles) {
+      hasLayerStyles = true;
+      break;
+    }
     const isSheerTransparent =
       !hasLayerStyles &&
       Boolean(this.activeFabricMaps?.transparent && this.activeFabricMaps.opacity < 0.92);
@@ -2047,13 +2088,21 @@ export class ThreeRendererAdapter implements RendererPort {
     if (this.garmentEdgeRimMesh && this.garmentEdgeRimGeo) {
       const bEdges = this.cachedBoundaryEdges;
       const edgeCount = bEdges ? bEdges.length / 2 : 0;
-      const hasHiddenOrSheerLayer =
-        hasLayerStyles &&
-        Object.values(this.garmentLayerStyles).some(st => {
-          if (!st.visible) return true;
+      let hasHiddenOrSheerLayer = false;
+      if (hasLayerStyles) {
+        for (const k in this.garmentLayerStyles) {
+          const st = this.garmentLayerStyles[k];
+          if (!st.visible) {
+            hasHiddenOrSheerLayer = true;
+            break;
+          }
           const entry = this.garmentLayerMaterials.get(st.instanceId);
-          return Boolean(entry?.isSheer);
-        });
+          if (entry?.isSheer) {
+            hasHiddenOrSheerLayer = true;
+            break;
+          }
+        }
+      }
       const showRim =
         edgeCount > 0 &&
         !hasHiddenOrSheerLayer &&
@@ -2067,8 +2116,9 @@ export class ThreeRendererAdapter implements RendererPort {
         let rNorm = this.garmentEdgeRimGeo.getAttribute('normal') as THREE.BufferAttribute | undefined;
         let rUv = this.garmentEdgeRimGeo.getAttribute('uv') as THREE.BufferAttribute | undefined;
         let rCol = this.garmentEdgeRimGeo.getAttribute('color') as THREE.BufferAttribute | undefined;
+        const rimCreated = !rPos || rPos.count !== quadVerts;
 
-        if (!rPos || rPos.count !== quadVerts) {
+        if (rimCreated) {
           rPos = new THREE.BufferAttribute(new Float32Array(quadVerts * 3), 3);
           rNorm = new THREE.BufferAttribute(new Float32Array(quadVerts * 3), 3);
           rUv = new THREE.BufferAttribute(new Float32Array(quadVerts * 2), 2);
@@ -2091,12 +2141,14 @@ export class ThreeRendererAdapter implements RendererPort {
           this.garmentEdgeRimGeo.setIndex(new THREE.BufferAttribute(rIdx, 1));
         }
 
-        const rp = rPos.array as Float32Array;
+        const rp = rPos!.array as Float32Array;
         const rn = rNorm!.array as Float32Array;
-        const ru = rUv!.array as Float32Array;
-        const rc = rCol!.array as Float32Array;
-        const srcUvArr = outerUv ? (outerUv.array as Float32Array) : null;
-        const srcColArr = outerCol ? (outerCol.array as Float32Array) : null;
+        const updateRimUv = rimCreated || topologyChanged;
+        const updateRimCol = rimCreated || topologyChanged || colorsUpdated;
+        const ru = updateRimUv ? (rUv!.array as Float32Array) : null;
+        const rc = updateRimCol ? (rCol!.array as Float32Array) : null;
+        const srcUvArr = updateRimUv && outerUv ? (outerUv.array as Float32Array) : null;
+        const srcColArr = updateRimCol && outerCol ? (outerCol.array as Float32Array) : null;
 
         for (let e = 0; e < edgeCount; e++) {
           const u = bEdges[e * 2];
@@ -2143,24 +2195,32 @@ export class ThreeRendererAdapter implements RendererPort {
           let rnx = ey * tz - ez * ty;
           let rny = ez * tx - ex * tz;
           let rnz = ex * ty - ey * tx;
-          const rLen = Math.hypot(rnx, rny, rnz);
-          if (rLen > 1e-8) {
-            rnx /= rLen;
-            rny /= rLen;
-            rnz /= rLen;
+          const rLenSq = rnx * rnx + rny * rny + rnz * rnz;
+          if (rLenSq > 1e-16) {
+            const invLen = 1 / Math.sqrt(rLenSq);
+            rnx *= invLen;
+            rny *= invLen;
+            rnz *= invLen;
           } else {
             rnx = nSrc[u3];
             rny = nSrc[u3 + 1];
             rnz = nSrc[u3 + 2];
           }
-          for (let k = 0; k < 4; k++) {
-            rn[p0 + k * 3] = rnx;
-            rn[p0 + k * 3 + 1] = rny;
-            rn[p0 + k * 3 + 2] = rnz;
-          }
+          rn[p0] = rnx;
+          rn[p0 + 1] = rny;
+          rn[p0 + 2] = rnz;
+          rn[p0 + 3] = rnx;
+          rn[p0 + 4] = rny;
+          rn[p0 + 5] = rnz;
+          rn[p0 + 6] = rnx;
+          rn[p0 + 7] = rny;
+          rn[p0 + 8] = rnz;
+          rn[p0 + 9] = rnx;
+          rn[p0 + 10] = rny;
+          rn[p0 + 11] = rnz;
 
-          const uvBase = baseV * 2;
-          if (srcUvArr) {
+          if (ru && srcUvArr) {
+            const uvBase = baseV * 2;
             const uu = srcUvArr[u * 2] ?? 0;
             const uv = srcUvArr[u * 2 + 1] ?? 0;
             const vu = srcUvArr[v * 2] ?? 0;
@@ -2174,33 +2234,35 @@ export class ThreeRendererAdapter implements RendererPort {
             ru[uvBase + 6] = uu;
             ru[uvBase + 7] = uv;
           }
-          if (srcColArr) {
-            const r0 = srcColArr[u3] ?? 1;
-            const g0 = srcColArr[u3 + 1] ?? 1;
-            const b0 = srcColArr[u3 + 2] ?? 1;
-            const r1 = srcColArr[v3] ?? 1;
-            const g1 = srcColArr[v3 + 1] ?? 1;
-            const b1 = srcColArr[v3 + 2] ?? 1;
-            rc[p0] = r0;
-            rc[p0 + 1] = g0;
-            rc[p0 + 2] = b0;
-            rc[p0 + 3] = r1;
-            rc[p0 + 4] = g1;
-            rc[p0 + 5] = b1;
-            rc[p0 + 6] = r1;
-            rc[p0 + 7] = g1;
-            rc[p0 + 8] = b1;
-            rc[p0 + 9] = r0;
-            rc[p0 + 10] = g0;
-            rc[p0 + 11] = b0;
-          } else {
-            for (let k = 0; k < 12; k++) rc[p0 + k] = 1;
+          if (rc) {
+            if (srcColArr) {
+              const r0 = srcColArr[u3] ?? 1;
+              const g0 = srcColArr[u3 + 1] ?? 1;
+              const b0 = srcColArr[u3 + 2] ?? 1;
+              const r1 = srcColArr[v3] ?? 1;
+              const g1 = srcColArr[v3 + 1] ?? 1;
+              const b1 = srcColArr[v3 + 2] ?? 1;
+              rc[p0] = r0;
+              rc[p0 + 1] = g0;
+              rc[p0 + 2] = b0;
+              rc[p0 + 3] = r1;
+              rc[p0 + 4] = g1;
+              rc[p0 + 5] = b1;
+              rc[p0 + 6] = r1;
+              rc[p0 + 7] = g1;
+              rc[p0 + 8] = b1;
+              rc[p0 + 9] = r0;
+              rc[p0 + 10] = g0;
+              rc[p0 + 11] = b0;
+            } else {
+              for (let k = 0; k < 12; k++) rc[p0 + k] = 1;
+            }
           }
         }
-        rPos.needsUpdate = true;
+        rPos!.needsUpdate = true;
         rNorm!.needsUpdate = true;
-        rUv!.needsUpdate = true;
-        rCol!.needsUpdate = true;
+        if (updateRimUv) rUv!.needsUpdate = true;
+        if (updateRimCol) rCol!.needsUpdate = true;
       }
     }
   }
@@ -2775,10 +2837,12 @@ export class ThreeRendererAdapter implements RendererPort {
 
   public setVisualizationMode(mode: SimulationVisualizationMode): void {
     this.visualizationMode = mode;
-    if (this.lastFrame) {
-      this.updateThickInnerShell(this.lastFrame);
-    }
+    this.garmentVisualsDirty = true;
     this.applyGarmentVisualizationAndColors();
+    this.garmentVisualsDirty = false;
+    if (this.lastFrame) {
+      this.updateThickInnerShell(this.lastFrame, false, true);
+    }
     this.requestRender();
   }
 
@@ -3022,9 +3086,11 @@ export class ThreeRendererAdapter implements RendererPort {
   public setGarmentLayerStyles(styles: Readonly<Record<string, GarmentLayerRenderStyle>>): void {
     this.garmentLayerStyles = styles;
     this.garmentGroupsSig = '';
+    this.garmentVisualsDirty = true;
     this.applyGarmentVisualizationAndColors();
+    this.garmentVisualsDirty = false;
     if (this.lastFrame) {
-      this.updateThickInnerShell(this.lastFrame, false);
+      this.updateThickInnerShell(this.lastFrame, false, true);
     }
     this.requestRender();
   }
@@ -3803,7 +3869,9 @@ export class ThreeRendererAdapter implements RendererPort {
 
   public setSelectedPieceId(pieceId: string | null): void {
     this.selectedPieceId = pieceId;
+    this.garmentVisualsDirty = true;
     this.applyGarmentVisualizationAndColors();
+    this.garmentVisualsDirty = false;
     this.requestRender();
   }
 
@@ -3818,6 +3886,7 @@ export class ThreeRendererAdapter implements RendererPort {
 
   public setSceneVisibility(flags: SceneVisibilityFlags): void {
     this.visibility = flags;
+    this.garmentVisualsDirty = true;
     this.syncAvatarVisibility();
     const hasCloth = Boolean(this.lastFrame && this.lastFrame.positions.length > 0);
     const showCloth = flags.showGarment && hasCloth;

@@ -99,6 +99,20 @@ import {
   compilePattern2DDocumentTo3DMesh,
   type CompiledBandHoop
 } from './pattern-2d-mesh-builder';
+import {
+  applyCalmSleepDampingPass,
+  evaluateAvatarRadiusInto,
+  integrateVerletSubstepPass,
+  solveDihedralBendingPass,
+  solveEdgeMidpointCapsulesPass,
+  solvePostCollisionStrainAndSeamsPass,
+  solveSewingPairsPass,
+  solveSkeletonCapsulesBatchPass,
+  solveStayTapeHoopsPass,
+  solveWarpTethersPass,
+  solveXpbdSpringIterationPass,
+  type AvatarRadiusScratch
+} from './cloth-sim-step-kernels';
 
 interface SpringConstraint {
   readonly a: number;
@@ -154,6 +168,71 @@ export interface AvatarProfileSample {
   readonly rz: number;
 }
 
+const _evalRadScratch: AvatarRadiusScratch = { rx: 0.14, rz: 0.11 };
+const _evalRadUpScratch: AvatarRadiusScratch = { rx: 0.14, rz: 0.11 };
+const _evalRadDnScratch: AvatarRadiusScratch = { rx: 0.14, rz: 0.11 };
+
+interface PoseOffsetScratch {
+  cx: number;
+  cz: number;
+  zScale: number;
+}
+const _poseOffScratch: PoseOffsetScratch = { cx: 0, cz: 0, zScale: 1 };
+
+function evaluatePoseCenterOffsetInto(
+  y: number,
+  poseId: ExtendedAvatarPoseId,
+  walkPhaseRad: number,
+  out: PoseOffsetScratch
+): PoseOffsetScratch {
+  if (poseId === 'CATWALK_WALK') {
+    const sway = Math.sin(walkPhaseRad);
+    const stride = Math.cos(walkPhaseRad);
+    if (y < 0.96) {
+      const legFactor = Math.min(1, (0.96 - y) / 0.62);
+      out.cx = sway * 0.032 * (1 - legFactor * 0.35);
+      out.cz = stride * 0.085 * legFactor;
+      out.zScale = 1 + Math.abs(stride) * 0.24 * legFactor;
+      return out;
+    }
+    const upperFactor = Math.min(1, (y - 0.96) / 0.45);
+    out.cx = -sway * 0.014 * upperFactor;
+    out.cz = -stride * 0.012 * upperFactor;
+    out.zScale = 1;
+    return out;
+  }
+  if (poseId === 'SEATED_90') {
+    if (y < 0.86) {
+      const t = Math.min(1, (0.86 - y) / 0.44);
+      out.cx = 0;
+      out.cz = t * 0.14;
+      out.zScale = 1 + t * 0.24;
+      return out;
+    }
+    out.cx = 0;
+    out.cz = 0;
+    out.zScale = 1;
+    return out;
+  }
+  if (poseId === 'RUNWAY_STRIDE') {
+    if (y < 0.92) {
+      const t = Math.min(1, (0.92 - y) / 0.5);
+      out.cx = Math.sin(t * 1.4) * 0.025;
+      out.cz = t * 0.045;
+      out.zScale = 1 + t * 0.14;
+      return out;
+    }
+    out.cx = 0.008 * Math.max(0, 1.3 - y);
+    out.cz = 0;
+    out.zScale = 1;
+    return out;
+  }
+  out.cx = 0;
+  out.cz = 0;
+  out.zScale = 1;
+  return out;
+}
+
 /**
  * Computes parametric dress-form cross-section radii (meters) at height y (meters, 0 = floor).
  */
@@ -161,50 +240,8 @@ export function evaluateAvatarRadiusAtY(
   y: number,
   measurements: BodyMeasurements
 ): { readonly rx: number; readonly rz: number } {
-  const bustCircM = Math.max(0.72, (measurements.bust || 90) / 100);
-  const waistCircM = Math.max(0.56, (measurements.waist || 72) / 100);
-  const hipCircM = Math.max(0.78, (measurements.lowHip || 98) / 100);
-
-  const bustRx = (bustCircM / (2 * Math.PI)) * 1.14;
-  const bustRz = (bustCircM / (2 * Math.PI)) * 0.86;
-  const waistRx = (waistCircM / (2 * Math.PI)) * 1.16;
-  const waistRz = (waistCircM / (2 * Math.PI)) * 0.84;
-  const hipRx = (hipCircM / (2 * Math.PI)) * 1.18;
-  const hipRz = (hipCircM / (2 * Math.PI)) * 0.82;
-  const shoulderRx = Math.max(bustRx * 1.12, ((measurements.acrossBack || 37) / 100) * 0.52);
-  const shoulderRz = bustRz * 0.68;
-
-  const stops: AvatarProfileSample[] = [
-    { y: 0.16, rx: hipRx * 0.52, rz: hipRz * 0.52 },
-    { y: 0.42, rx: hipRx * 0.68, rz: hipRz * 0.66 },
-    { y: 0.68, rx: hipRx * 0.88, rz: hipRz * 0.86 },
-    { y: 0.84, rx: hipRx, rz: hipRz },
-    { y: 1.04, rx: waistRx, rz: waistRz },
-    { y: 1.24, rx: bustRx, rz: bustRz },
-    { y: 1.38, rx: shoulderRx, rz: shoulderRz },
-    { y: 1.425, rx: 0.064, rz: 0.060 },
-    { y: 1.46, rx: 0.056, rz: 0.054 }
-  ];
-
-  if (y <= stops[0].y) return { rx: stops[0].rx, rz: stops[0].rz };
-  if (y >= stops[stops.length - 1].y) {
-    const last = stops[stops.length - 1];
-    return { rx: last.rx, rz: last.rz };
-  }
-
-  for (let i = 0; i < stops.length - 1; i++) {
-    const s0 = stops[i];
-    const s1 = stops[i + 1];
-    if (y >= s0.y && y <= s1.y) {
-      const t = (y - s0.y) / Math.max(1e-5, s1.y - s0.y);
-      const st = t * t * (3 - 2 * t);
-      return {
-        rx: s0.rx + (s1.rx - s0.rx) * st,
-        rz: s0.rz + (s1.rz - s0.rz) * st
-      };
-    }
-  }
-  return { rx: waistRx, rz: waistRz };
+  evaluateAvatarRadiusInto(y, measurements, _evalRadScratch);
+  return { rx: _evalRadScratch.rx, rz: _evalRadScratch.rz };
 }
 
 /**
@@ -216,39 +253,8 @@ export function evaluatePoseCenterOffsetAtY(
   poseId: ExtendedAvatarPoseId,
   walkPhaseRad = 0
 ): { readonly cx: number; readonly cz: number; readonly zScale: number } {
-  if (poseId === 'CATWALK_WALK') {
-    const sway = Math.sin(walkPhaseRad);
-    const stride = Math.cos(walkPhaseRad);
-    if (y < 0.96) {
-      const legFactor = Math.min(1, (0.96 - y) / 0.62);
-      return {
-        cx: sway * 0.032 * (1 - legFactor * 0.35),
-        cz: stride * 0.085 * legFactor,
-        zScale: 1 + Math.abs(stride) * 0.24 * legFactor
-      };
-    }
-    const upperFactor = Math.min(1, (y - 0.96) / 0.45);
-    return {
-      cx: -sway * 0.014 * upperFactor,
-      cz: -stride * 0.012 * upperFactor,
-      zScale: 1
-    };
-  }
-  if (poseId === 'SEATED_90') {
-    if (y < 0.86) {
-      const t = Math.min(1, (0.86 - y) / 0.44);
-      return { cx: 0, cz: t * 0.14, zScale: 1 + t * 0.24 };
-    }
-    return { cx: 0, cz: 0, zScale: 1 };
-  }
-  if (poseId === 'RUNWAY_STRIDE') {
-    if (y < 0.92) {
-      const t = Math.min(1, (0.92 - y) / 0.5);
-      return { cx: Math.sin(t * 1.4) * 0.025, cz: t * 0.045, zScale: 1 + t * 0.14 };
-    }
-    return { cx: 0.008 * Math.max(0, 1.3 - y), cz: 0, zScale: 1 };
-  }
-  return { cx: 0, cz: 0, zScale: 1 };
+  evaluatePoseCenterOffsetInto(y, poseId, walkPhaseRad, _poseOffScratch);
+  return { cx: _poseOffScratch.cx, cz: _poseOffScratch.cz, zScale: _poseOffScratch.zScale };
 }
 
 /**
@@ -531,6 +537,7 @@ export class ClothSimKernel {
   // Structure-of-Arrays (SoA) TypedArray mirrors for cache-coherent hot-loop XPBD stepping
   private soaDirty = true;
   private springCount = 0;
+  private stretchSpringCount = 0;
   private springA = new Int32Array(0);
   private springB = new Int32Array(0);
   private springRest = new Float32Array(0);
@@ -551,6 +558,56 @@ export class ClothSimKernel {
   private dihRest = new Float32Array(0);
   private dihComp = new Float32Array(0);
   private dihIsWarp = new Uint8Array(0);
+
+  // Flat SoA TypedArray mirrors for sewingPairs (zero JS object chasing in inner substep loops)
+  private sewCount = 0;
+  private sewA = new Int32Array(0);
+  private sewB = new Int32Array(0);
+  private sewInitGap = new Float32Array(0);
+  private sewStrength = new Float32Array(0);
+  private sewStiffMult = new Float32Array(0);
+  private sewZipOpen = new Float32Array(0);
+  private sewTAlong = new Float32Array(0);
+
+  // Zero-allocation substep collision parameter scratch (replaces 6 nested closures inside step())
+  private subColHasBvh = false;
+  private subColContactStride = 0;
+  private subColBvhClearance = 0.0025;
+  private subColSkelClearance = 0.004;
+  private subColMinClearance = 0.0025;
+  private subColSkelFit = 1.06;
+  private subColPelvisX = 0;
+  private subColPelvisY = 0.94;
+  private subColPelvisZ = 0;
+  private subColChestX = 0;
+  private subColChestZ = 0;
+  private subColHipsYaw = 0;
+  private subColYawDiff = 0;
+  private subColHasYawTwist = false;
+  private subColCosHipsYaw = 1;
+  private subColSinHipsYaw = 0;
+  private subColCosNegHipsYaw = 1;
+  private subColSinNegHipsYaw = 0;
+  private subColHasRestOutDirs = false;
+  private subColActiveCapCount = 0;
+  private subColLegCapCount = 0;
+  private subColMaxLegCapY = -1e9;
+  private subColInvSubsteps = 1;
+  private subColSubDt = 1 / 480;
+  private subColSubDtSq = (1 / 480) * (1 / 480);
+  private subColGravityY = -9.81;
+  private subColEffectiveFriction = 0.45;
+  private subColFrictionRetain = 0.7;
+  private subColStaticFrictionRatio = 1.45;
+  private subColStaticStickThreshold = 0.0042;
+  private subColStaticStickSq = 0.0042 * 0.0042;
+  private subColHasTouchMask = false;
+  private subColHasHoopPress = false;
+  private subColArchId: GarmentArchetypeId = 'midi-skirt';
+  private subColPoseId: ExtendedAvatarPoseId = 'TAILORED_STAND';
+  private subColProfMinY = 0;
+  private subColProfMaxY = 0;
+  private subColProfInvSpanY = 1;
 
   // Reusable per-substep swept-capsule scratch buffers (zero allocations in hot loop)
   private readonly maxSubCaps = 32;
@@ -2652,46 +2709,60 @@ export class ClothSimKernel {
    * with zero object-property chasing or string comparisons.
    */
   private syncSoABuffers(): void {
-    const nSprings = this.springs.length;
-    this.springCount = nSprings;
-    if (this.springA.length < nSprings) {
-      this.springA = new Int32Array(nSprings);
-      this.springB = new Int32Array(nSprings);
-      this.springRest = new Float32Array(nSprings);
-      this.springBaseRest = new Float32Array(nSprings);
-      this.springComp = new Float32Array(nSprings);
-      this.springFlags = new Uint8Array(nSprings);
-      this.structuralSpringIndices = new Int32Array(nSprings);
-      this.stayTapeSpringIndices = new Int32Array(nSprings);
+    const rawCount = this.springs.length;
+    if (this.springA.length < rawCount) {
+      this.springA = new Int32Array(rawCount);
+      this.springB = new Int32Array(rawCount);
+      this.springRest = new Float32Array(rawCount);
+      this.springBaseRest = new Float32Array(rawCount);
+      this.springComp = new Float32Array(rawCount);
+      this.springFlags = new Uint8Array(rawCount);
+      this.structuralSpringIndices = new Int32Array(rawCount);
+      this.stayTapeSpringIndices = new Int32Array(rawCount);
     }
 
+    // Partition active (non-severed) springs into TWO contiguous cache-coherent blocks:
+    //   [0 .. stretchSpringCount)     -> structural / shear / seam springs (solved every XPBD iteration)
+    //   [stretchSpringCount .. count) -> bending springs (solved once per substep)
+    let writeIdx = 0;
     let structCount = 0;
     let stayCount = 0;
-    for (let i = 0; i < nSprings; i++) {
+    for (let i = 0; i < rawCount; i++) {
       const sp = this.springs[i];
-      this.springA[i] = sp.a;
-      this.springB[i] = sp.b;
-      this.springRest[i] = sp.restLength;
-      this.springBaseRest[i] = sp.baseRestLength;
-      this.springComp[i] = sp.compliance;
+      if (sp.severed) continue;
+      if (sp.kind === 'bend-warp' || sp.kind === 'bend-weft') continue;
+      const dst = writeIdx++;
+      this.springA[dst] = sp.a;
+      this.springB[dst] = sp.b;
+      this.springRest[dst] = sp.restLength;
+      this.springBaseRest[dst] = sp.baseRestLength;
+      this.springComp[dst] = sp.compliance;
       const isStruct = sp.kind === 'warp' || sp.kind === 'weft' || sp.kind === 'seam';
       const isWeft = sp.kind === 'weft';
-      const isSevered = Boolean(sp.severed);
-      const isBend = sp.kind === 'bend-warp' || sp.kind === 'bend-weft';
       const isStay = Boolean(sp.isStayTape);
-      this.springFlags[i] =
-        (isStruct ? 1 : 0) |
-        (isWeft ? 2 : 0) |
-        (isSevered ? 4 : 0) |
-        (isBend ? 8 : 0) |
-        (isStay ? 16 : 0);
-      if (isStruct && !isSevered) {
-        this.structuralSpringIndices[structCount++] = i;
+      this.springFlags[dst] = (isStruct ? 1 : 0) | (isWeft ? 2 : 0) | (isStay ? 16 : 0);
+      if (isStruct) {
+        this.structuralSpringIndices[structCount++] = dst;
       }
-      if (isStay && !isSevered) {
-        this.stayTapeSpringIndices[stayCount++] = i;
+      if (isStay) {
+        this.stayTapeSpringIndices[stayCount++] = dst;
       }
     }
+    this.stretchSpringCount = writeIdx;
+
+    for (let i = 0; i < rawCount; i++) {
+      const sp = this.springs[i];
+      if (sp.severed) continue;
+      if (sp.kind !== 'bend-warp' && sp.kind !== 'bend-weft') continue;
+      const dst = writeIdx++;
+      this.springA[dst] = sp.a;
+      this.springB[dst] = sp.b;
+      this.springRest[dst] = sp.restLength;
+      this.springBaseRest[dst] = sp.baseRestLength;
+      this.springComp[dst] = sp.compliance;
+      this.springFlags[dst] = 8;
+    }
+    this.springCount = writeIdx;
     this.structuralSpringCount = structCount;
     this.stayTapeSpringCount = stayCount;
 
@@ -2742,6 +2813,28 @@ export class ClothSimKernel {
     if (this.vertexTouchingSkin.length !== nVerts) {
       this.vertexTouchingSkin = new Uint8Array(nVerts);
     }
+    const nSew = this.sewingPairs.length;
+    this.sewCount = nSew;
+    if (this.sewA.length < nSew) {
+      this.sewA = new Int32Array(nSew);
+      this.sewB = new Int32Array(nSew);
+      this.sewInitGap = new Float32Array(nSew);
+      this.sewStrength = new Float32Array(nSew);
+      this.sewStiffMult = new Float32Array(nSew);
+      this.sewZipOpen = new Float32Array(nSew);
+      this.sewTAlong = new Float32Array(nSew);
+    }
+    for (let k = 0; k < nSew; k++) {
+      const pair = this.sewingPairs[k];
+      this.sewA[k] = pair.a;
+      this.sewB[k] = pair.b;
+      this.sewInitGap[k] = pair.initialGap;
+      this.sewStrength[k] = pair.strength ?? 90;
+      this.sewStiffMult[k] = pair.stiffnessMult ?? 1.0;
+      this.sewZipOpen[k] = pair.zipperOpenRatio ?? 0;
+      this.sewTAlong[k] = pair.tAlongSeam ?? 1;
+    }
+
     if (this.hashCellEntries.length < nVerts) {
       this.hashCellEntries = new Int32Array(nVerts);
       this.hashVertKeys = new Int32Array(nVerts);
@@ -3179,144 +3272,52 @@ export class ClothSimKernel {
         this.prevVelY = new Float32Array(nVerts);
         this.hasPrevVelY = false;
       }
-      const prevVelYArr = this.prevVelY;
-      const invSubDt = 1 / Math.max(1e-6, subDt);
-
-      for (let i = 0; i < nVerts; i++) {
-        if (invM[i] <= 0) continue;
-        const i3 = i * 3;
-        const x = pos[i3];
-        const y = pos[i3 + 1];
-        const z = pos[i3 + 2];
-
-        const wet = Math.min(1, Math.max(this.vertexWetness[i], rainWet));
-        const isTouching = hasTouchMask && touchMask[i] === 1;
-        const baseDamp = wet > 0.05 ? Math.max(0.86, damping - wet * 0.03) : damping;
-        // Touching points adhere strongly to the avatar skin instead of bouncing or creeping down
-        const localDamp = isTouching ? baseDamp * 0.58 : baseDamp;
-
-        const rawStepY = y - prev[i3 + 1];
-        const curVelY = rawStepY * invSubDt;
-        const vxRaw = (x - prev[i3]) * localDamp;
-        const vyRaw = rawStepY * localDamp;
-        const vzRaw = (z - prev[i3 + 2]) * localDamp;
-
-        // CLO3D Aerodynamic Normal Drag: lightweight Silk flutters & catches air; heavy Denim drops straight
-        const nxV = norm[i3];
-        const nyV = norm[i3 + 1];
-        const nzV = norm[i3 + 2];
-        const vDotN = vxRaw * nxV + vyRaw * nyV + vzRaw * nzV;
-        const vx = vxRaw - nxV * vDotN * airNormalDrag;
-        const vy = vyRaw - nyV * vDotN * airNormalDrag;
-        const vz = vzRaw - nzV * vDotN * airNormalDrag;
-
-        prev[i3] = x;
-        prev[i3 + 1] = y;
-        prev[i3 + 2] = z;
-
-        // Wet cloth is up to +65% heavier under gravity; NeDO adaptive warm-start eliminates
-        // downward bounce/sag on skin-supported vertices while preserving full free-fall gravity!
-        let ax = 0;
-        let ay = gravityY * (1 + wet * 0.65);
-        let az = 0;
-        const gravDispY =
-          useAdaptiveInit && isTouching
-            ? computeAdaptiveGravityDeltaY(curVelY, prevVelYArr[i], ay, subDt, this.hasPrevVelY)
-            : ay * (isTouching ? 0.14 : 1.0) * subDtSq;
-        prevVelYArr[i] = curVelY;
-
-        if (windActive) {
-          const vPorosity =
-            this.vertexAirPorosity.length === nVerts ? this.vertexAirPorosity[i] : airPorosity;
-          const vAirDrag =
-            this.vertexAeroDragMult.length === nVerts ? this.vertexAeroDragMult[i] : fProf.airDragMult;
-          const vGsm =
-            this.vertexGsmFactor.length === nVerts ? this.vertexGsmFactor[i] : gsmFactor;
-
-          let lx = windX;
-          let ly = windY;
-          let lz = windZ;
-          if (windMode === 'vortex') {
-            const rXZ = Math.max(0.06, Math.hypot(x, z));
-            const tx = -z / rXZ;
-            const tz = x / rXZ;
-            lx = tx * windMag * 1.15 + (x / rXZ) * windMag * 0.22;
-            lz = tz * windMag * 1.15 + (z / rXZ) * windMag * 0.22;
-            ly = windMag * (0.42 + Math.sin(this.simTimeSec * 2.8 + y * 5.0) * 0.18);
-          } else if (windMode === 'updraft') {
-            const rXZ = Math.max(0.04, Math.hypot(x, z));
-            lx = windX * 0.35 + (x / rXZ) * windMag * 0.32;
-            lz = windZ * 0.35 + (z / rXZ) * windMag * 0.32;
-            ly = Math.max(windMag * 0.88, windY);
-          }
-          // Spatial 3D curl turbulence so folds billow organically rather than as a rigid sheet
-          if (windTurb > 0.02) {
-            const curlAmp = windTurb * windMag * 0.34;
-            lx += Math.sin(this.simTimeSec * 3.9 + y * 5.4 + z * 4.2) * curlAmp;
-            ly += Math.cos(this.simTimeSec * 3.1 + x * 4.8 + z * 3.6) * curlAmp * 0.45;
-            lz += Math.cos(this.simTimeSec * 4.3 + y * 5.1 + x * 4.4) * curlAmp;
-          }
-
-          const dot = lx * nxV + ly * nyV + lz * nzV;
-          const sailCapture = 1.0 - vPorosity * 0.42;
-          const aeroScale =
-            (0.46 * vAirDrag * sailCapture * Math.max(0.15, spParams.airDrag)) /
-            Math.max(0.32, vGsm * (1 + wet * 0.45));
-          // Porous sheer textiles (Chiffon, Voile, Mesh) add delicate high-frequency edge flutter in wind
-          const flutter =
-            vPorosity > 0.45
-              ? Math.sin(this.simTimeSec * 9.2 + x * 17.5 + y * 13.0) *
-                (vPorosity - 0.45) *
-                0.55 *
-                this.wind.speedMps
-              : 0;
-          ax += (lx * 0.30 + nxV * (dot * 0.70 + flutter)) * aeroScale;
-          ay = (ly * 0.42 + nyV * dot * 0.48) * aeroScale;
-          az += (lz * 0.30 + nzV * (dot * 0.70 + flutter)) * aeroScale;
-        } else {
-          ay = 0;
-        }
-
-        // Dreamy floating micro-currents in Zero-G & Underwater modes
-        if (isZeroG) {
-          ax += Math.sin(this.simTimeSec * 1.4 + y * 4.5 + z * 3.0) * 0.55;
-          ay += Math.cos(this.simTimeSec * 1.1 + x * 4.0) * 0.45;
-          az += Math.cos(this.simTimeSec * 1.3 + y * 4.2 + x * 3.0) * 0.55;
-        } else if (isUnderwater) {
-          ax += Math.sin(this.simTimeSec * 1.8 + y * 5.0) * 1.4;
-          ay += Math.sin(this.simTimeSec * 1.2 + x * 5.0 + z * 5.0) * 0.55;
-          az += Math.cos(this.simTimeSec * 1.6 + y * 4.2) * 1.2;
-        }
-
-        // Centrifugal Twirl Spin Physics (F_centrifugal = m * ω² * r + tangential swirl)
-        if (omegaSq > 1e-4) {
-          ax += x * omegaSq * 0.65 - z * omega * 0.9;
-          az += z * omegaSq * 0.65 + x * omega * 0.9;
-          ay += Math.min(4.5, omegaSq * 0.08 * Math.hypot(x, z));
-        }
-
-        // Global + Per-Garment + Per-Vertex Localized Pneumatic Puff Pressure along outward surface normal
-        const layerPuff =
-          this.vertexLayerPressureAccel.length === nVerts
-            ? this.vertexLayerPressureAccel[i]
-            : 0;
-        const localPuffAccel =
-          (layerPuff !== 0 ? layerPuff : globalPressureAccel) + this.vertexPressure[i] * 4.2;
-        if (Math.abs(localPuffAccel) > 1e-4) {
-          ax += nxV * localPuffAccel;
-          ay += nyV * localPuffAccel * 0.25;
-          az += nzV * localPuffAccel;
-        }
-
-        pos[i3] = x + vx + ax * subDtSq;
-        pos[i3 + 1] = y + vy + gravDispY + ay * subDtSq;
-        pos[i3 + 2] = z + vz + az * subDtSq;
-
-        // Keep top-edge suspension anchored vertically during live split-panel sewing
-        if (this.isSplitPanelTopology && this.baseInvMass[i] === 0) {
-          pos[i3 + 1] = this.restPositions[i3 + 1];
-        }
-      }
+      const windModeCode = windMode === 'vortex' ? 1 : windMode === 'updraft' ? 2 : 0;
+      integrateVerletSubstepPass(
+        pos,
+        prev,
+        norm,
+        invM,
+        this.baseInvMass,
+        this.restPositions,
+        this.vertexWetness,
+        this.vertexPressure,
+        this.vertexLayerPressureAccel,
+        this.vertexAirPorosity,
+        this.vertexAeroDragMult,
+        this.vertexGsmFactor,
+        touchMask,
+        this.prevVelY,
+        nVerts,
+        hasTouchMask,
+        useAdaptiveInit,
+        this.hasPrevVelY,
+        this.isSplitPanelTopology,
+        damping,
+        rainWet,
+        gravityY,
+        airNormalDrag,
+        subDt,
+        subDtSq,
+        this.simTimeSec,
+        globalPressureAccel,
+        windActive,
+        windModeCode,
+        windX,
+        windY,
+        windZ,
+        windMag,
+        this.wind.speedMps,
+        windTurb,
+        airPorosity,
+        fProf.airDragMult,
+        spParams.airDrag,
+        gsmFactor,
+        isZeroG,
+        isUnderwater,
+        omega,
+        omegaSq
+      );
       this.hasPrevVelY = true;
 
       // 1b. Fabric-Aware CLO3D Tactile Grab & Pull:
@@ -3405,209 +3406,79 @@ export class ClothSimKernel {
         }
       }
 
-      // 2. Multi-iteration Anisotropic XPBD Gauss-Seidel projection (cache-coherent SoA TypedArrays)
+      // 2. Multi-iteration Anisotropic XPBD Gauss-Seidel projection (TurboFan SoA kernels)
       const invSubDtSq = 1 / Math.max(1e-7, subDtSq);
       const nSprings = this.springCount;
+      const nStretchSprings = this.stretchSpringCount;
       const spA = this.springA;
       const spB = this.springB;
       const spRest = this.springRest;
       const spComp = this.springComp;
       const spFlags = this.springFlags;
+      const nSew = this.sewCount;
+      const solveExplodedSewing = this.isSplitPanelTopology && this.sewingActive && nSew > 0;
+      const solveStitched2DSeams = !this.isSplitPanelTopology && nSew > 0;
+      const openRatioSew = solveExplodedSewing ? Math.max(0, 1 - this.sewingProgress) : 0;
 
       for (let iter = 0; iter < constraintIterations; iter++) {
-        const isFirstIter = iter === 0;
-        for (let c = 0; c < nSprings; c++) {
-          const flags = spFlags[c];
-          if ((flags & 4) !== 0) continue;
-          const idxA = spA[c];
-          const idxB = spB[c];
-          // Soften bending smoothly on skin-touching fabric (0.35x) so stiff Denim/Leather still express authentic stiffness while conforming cleanly
-          const isBendSpring = (flags & 8) !== 0;
-          const bendSkinDamp =
-            isBendSpring && hasTouchMask && (touchMask[idxA] === 1 || touchMask[idxB] === 1) ? 0.35 : 1.0;
-          const wa = invM[idxA];
-          const wb = invM[idxB];
-          const wSum = wa + wb;
-          if (wSum <= 0) continue;
-
-          const a3 = idxA * 3;
-          const b3 = idxB * 3;
-          const dx = pos[b3] - pos[a3];
-          const dy = pos[b3 + 1] - pos[a3 + 1];
-          const dz = pos[b3 + 2] - pos[a3 + 2];
-          const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-          if (dist < 1e-6) continue;
-
-          const diff = dist - spRest[c];
-          const alpha = spComp[c] * invSubDtSq;
-          const invDist = 1 / dist;
-          const nx = dx * invDist;
-          const ny = dy * invDist;
-          const nz = dz * invDist;
-
-          // Anisotropic Rayleigh strain-rate damping along structural warp/weft threads (kills buzz/jitter)
-          let rayleigh = 0;
-          if (isFirstIter && (flags & 1) !== 0) {
-            const relVx = (pos[b3] - prev[b3]) - (pos[a3] - prev[a3]);
-            const relVy = (pos[b3 + 1] - prev[b3 + 1]) - (pos[a3 + 1] - prev[a3 + 1]);
-            const relVz = (pos[b3 + 2] - prev[b3 + 2]) - (pos[a3 + 2] - prev[a3 + 2]);
-            rayleigh = (relVx * nx + relVy * ny + relVz * nz) * 0.065;
-          }
-
-          const lambda = ((diff + rayleigh) / (wSum + alpha)) * bendSkinDamp;
-          const cx = nx * lambda;
-          const cy = ny * lambda;
-          const cz = nz * lambda;
-
-          if (wa > 0) {
-            pos[a3] += cx * wa;
-            pos[a3 + 1] += cy * wa;
-            pos[a3 + 2] += cz * wa;
-          }
-          if (wb > 0) {
-            pos[b3] -= cx * wb;
-            pos[b3 + 1] -= cy * wb;
-            pos[b3 + 2] -= cz * wb;
-          }
-        }
+        solveXpbdSpringIterationPass(
+          pos,
+          prev,
+          invM,
+          spA,
+          spB,
+          spRest,
+          spComp,
+          spFlags,
+          nStretchSprings,
+          nSprings,
+          invSubDtSq,
+          iter === 0,
+          hasTouchMask,
+          touchMask
+        );
 
         // 2s. Live CLO3D Virtual Sewing Seam Springs (honors per-seam strength, seam type, and global seam strength!)
-        const solveExplodedSewing = this.isSplitPanelTopology && this.sewingActive && this.sewingPairs.length > 0;
-        const solveStitched2DSeams = !this.isSplitPanelTopology && this.sewingPairs.length > 0;
         if (solveExplodedSewing || solveStitched2DSeams) {
-          const openRatio = solveExplodedSewing ? Math.max(0, 1 - this.sewingProgress) : 0;
-          // Ultra-stiff lockstitch compliance for stitched 2D seams so heavy fabrics & tight bands never tear apart!
-          const baseSewComp = (solveExplodedSewing ? 0.000014 : 0.00000004) * invSubDtSq;
-          for (let k = 0; k < this.sewingPairs.length; k++) {
-            const pair = this.sewingPairs[k];
-            const rawStr = pair.strength ?? 90;
-            if (rawStr <= 0) continue;
-            // Physical Zipper Unzipping: skip pairs along the unzipped top span [0 .. zipperOpenRatio]
-            const zipOpen = pair.zipperOpenRatio ?? 0;
-            if (zipOpen > 0.02 && (pair.tAlongSeam ?? 1) <= zipOpen) continue;
-            const wa = invM[pair.a];
-            const wb = invM[pair.b];
-            const wSum = wa + wb;
-            if (wSum <= 0) continue;
-            const effStr = Math.max(
-              0.04,
-              Math.min(2.2, (rawStr / 100) * globalSeamStr * (pair.stiffnessMult ?? 1.0))
-            );
-            // Normal/high strength (>= 0.72) locks seams flush like real lockstitch thread;
-            // low strength (< 0.55) behaves like loose basting with real elastic seam gape!
-            const sewCompliance =
-              effStr >= 0.72
-                ? baseSewComp / effStr
-                : (0.0018 / (effStr * effStr * effStr)) * invSubDtSq;
-            const a3 = pair.a * 3;
-            const b3 = pair.b * 3;
-            const dx = pos[b3] - pos[a3];
-            const dy = pos[b3 + 1] - pos[a3 + 1];
-            const dz = pos[b3 + 2] - pos[a3 + 2];
-            const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            const gapeAllowance = !solveExplodedSewing && effStr < 0.55 ? (0.55 - effStr) * 0.036 : 0;
-            const targetGap = solveExplodedSewing
-              ? pair.initialGap * openRatio + 0.0004
-              : 0.00015 + gapeAllowance;
-            if (dist <= targetGap || dist < 1e-6) continue;
-
-            const lambda = (dist - targetGap) / (wSum + sewCompliance);
-            const invDist = 1 / dist;
-            const cx = dx * invDist * lambda;
-            const cy = dy * invDist * lambda;
-            const cz = dz * invDist * lambda;
-            if (wa > 0) {
-              pos[a3] += cx * wa;
-              pos[a3 + 1] += cy * wa;
-              pos[a3 + 2] += cz * wa;
-            }
-            if (wb > 0) {
-              pos[b3] -= cx * wb;
-              pos[b3 + 1] -= cy * wb;
-              pos[b3 + 2] -= cz * wb;
-            }
-          }
+          solveSewingPairsPass(
+            pos,
+            invM,
+            this.sewA,
+            this.sewB,
+            this.sewInitGap,
+            this.sewStrength,
+            this.sewStiffMult,
+            this.sewZipOpen,
+            this.sewTAlong,
+            nSew,
+            solveExplodedSewing,
+            openRatioSew,
+            globalSeamStr,
+            invSubDtSq
+          );
         }
       }
 
-      // 2-hoop. CLO3D Stay-Tape, Interfaced Waistband, Neckband & Cuff Hoop Inextensibility Pass:
-      // Eliminates multi-link Gauss-Seidel chain sag on closed waistbands, cuffs, necklines & stay-taped seams
-      // so a sewn skirt/trouser waistband maintains its TRUE drafted circumference (< hip girth) under heavy gravity,
-      // while unsewn panels (open loops) still fall freely to the floor! (ZERO fake pins, < 0.08ms/substep!)
+      // 2-hoop. CLO3D Stay-Tape, Interfaced Waistband, Neckband & Cuff Hoop Inextensibility Pass
       if (this.stayTapeSpringCount > 0 && !this.isSplitPanelTopology) {
-        const stIdx = this.stayTapeSpringIndices;
-        const stCount = this.stayTapeSpringCount;
-        const hoopPasses = 4;
-        for (let hp = 0; hp < hoopPasses; hp++) {
-          for (let j = 0; j < stCount; j++) {
-            const c = stIdx[j];
-            const idxA = spA[c];
-            const idxB = spB[c];
-            const wa = invM[idxA];
-            const wb = invM[idxB];
-            const wSum = wa + wb;
-            if (wSum <= 0) continue;
-            const a3 = idxA * 3;
-            const b3 = idxB * 3;
-            const dx = pos[b3] - pos[a3];
-            const dy = pos[b3 + 1] - pos[a3 + 1];
-            const dz = pos[b3 + 2] - pos[a3 + 2];
-            const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            const rest = spRest[c];
-            // Only resist tensile elongation (allows authentic natural compression/wrinkling!)
-            if (dist <= rest * 1.002 || dist < 1e-6) continue;
-            const lambda = ((dist - rest) / wSum) * 0.92;
-            const invDist = 1 / dist;
-            const cx = dx * invDist * lambda;
-            const cy = dy * invDist * lambda;
-            const cz = dz * invDist * lambda;
-            if (wa > 0) {
-              pos[a3] += cx * wa;
-              pos[a3 + 1] += cy * wa;
-              pos[a3 + 2] += cz * wa;
-            }
-            if (wb > 0) {
-              pos[b3] -= cx * wb;
-              pos[b3 + 1] -= cy * wb;
-              pos[b3 + 2] -= cz * wb;
-            }
-          }
-          // Couple all structural sewing closures directly with the hoop pass (honoring globalSeamStr & zippers!)
-          for (let k = 0; k < this.sewingPairs.length; k++) {
-            const pair = this.sewingPairs[k];
-            const rawStr = pair.strength ?? 90;
-            const effStr = (rawStr / 100) * globalSeamStr * (pair.stiffnessMult ?? 1.0);
-            const zipOpen = pair.zipperOpenRatio ?? 0;
-            if (zipOpen > 0.02 && (pair.tAlongSeam ?? 1) <= zipOpen) continue;
-            if (effStr < 0.72) continue;
-            const wa = invM[pair.a];
-            const wb = invM[pair.b];
-            const wSum = wa + wb;
-            if (wSum <= 0) continue;
-            const a3 = pair.a * 3;
-            const b3 = pair.b * 3;
-            const dx = pos[b3] - pos[a3];
-            const dy = pos[b3 + 1] - pos[a3 + 1];
-            const dz = pos[b3 + 2] - pos[a3 + 2];
-            const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            if (dist <= 0.00025 || dist < 1e-6) continue;
-            const lambda = ((dist - 0.00015) / wSum) * Math.min(0.98, 0.86 + (effStr - 0.72) * 0.25);
-            const invDist = 1 / dist;
-            const cx = dx * invDist * lambda;
-            const cy = dy * invDist * lambda;
-            const cz = dz * invDist * lambda;
-            if (wa > 0) {
-              pos[a3] += cx * wa;
-              pos[a3 + 1] += cy * wa;
-              pos[a3 + 2] += cz * wa;
-            }
-            if (wb > 0) {
-              pos[b3] -= cx * wb;
-              pos[b3 + 1] -= cy * wb;
-              pos[b3 + 2] -= cz * wb;
-            }
-          }
-        }
+        solveStayTapeHoopsPass(
+          pos,
+          invM,
+          spA,
+          spB,
+          spRest,
+          this.stayTapeSpringIndices,
+          this.stayTapeSpringCount,
+          this.sewA,
+          this.sewB,
+          this.sewStrength,
+          this.sewStiffMult,
+          this.sewZipOpen,
+          this.sewTAlong,
+          nSew,
+          globalSeamStr,
+          4
+        );
       }
 
       const hoopPress = this.vertexHoopPressure;
@@ -3617,44 +3488,32 @@ export class ClothSimKernel {
       }
 
       // 2-grab-limit. Immediate tensile strain-limit enforcement during active Grab/Pull
-      // guarantees Wool Tweed / Denim / rigid textiles NEVER stretch beyond their physical maxStretchLimit!
       if (grab && this.structuralSpringCount > 0) {
-        const structIdx = this.structuralSpringIndices;
-        const structCount = this.structuralSpringCount;
         const grabMaxStrain = Math.max(1.025, Math.min(1.28, fProf.maxStretchLimit));
         for (let gp = 0; gp < 2; gp++) {
-          for (let j = 0; j < structCount; j++) {
-            const c = structIdx[j];
-            const idxA = spA[c];
-            const idxB = spB[c];
-            const wa = invM[idxA];
-            const wb = invM[idxB];
-            const wSum = wa + wb;
-            if (wSum <= 0) continue;
-            const a3 = idxA * 3;
-            const b3 = idxB * 3;
-            const dx = pos[b3] - pos[a3];
-            const dy = pos[b3 + 1] - pos[a3 + 1];
-            const dz = pos[b3 + 2] - pos[a3 + 2];
-            const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            const maxLen = spRest[c] * grabMaxStrain;
-            if (dist <= maxLen || dist < 1e-6) continue;
-            const lambda = ((dist - maxLen) / wSum) * 0.88;
-            const invDist = 1 / dist;
-            const cx = dx * invDist * lambda;
-            const cy = dy * invDist * lambda;
-            const cz = dz * invDist * lambda;
-            if (wa > 0) {
-              pos[a3] += cx * wa;
-              pos[a3 + 1] += cy * wa;
-              pos[a3 + 2] += cz * wa;
-            }
-            if (wb > 0) {
-              pos[b3] -= cx * wb;
-              pos[b3 + 1] -= cy * wb;
-              pos[b3 + 2] -= cz * wb;
-            }
-          }
+          solvePostCollisionStrainAndSeamsPass(
+            pos,
+            invM,
+            spA,
+            spB,
+            spRest,
+            this.structuralSpringIndices,
+            this.structuralSpringCount,
+            grabMaxStrain,
+            this.sewA,
+            this.sewB,
+            this.sewInitGap,
+            this.sewStrength,
+            this.sewStiffMult,
+            this.sewZipOpen,
+            this.sewTAlong,
+            0,
+            this.isSplitPanelTopology,
+            false,
+            this.sewingProgress,
+            globalSeamStr,
+            0.88
+          );
         }
       }
 
@@ -3685,7 +3544,7 @@ export class ClothSimKernel {
         }
       }
 
-      // 2-bend. CLO3D Non-Linear Buckling Dihedral Bending Constraints (SoA TypedArrays)
+      // 2-bend. CLO3D Non-Linear Buckling Dihedral Bending Constraints (TurboFan SoA kernel)
       if (this.dihCount > 0 && (s === 0 || s === (substeps >> 1) || s === substeps - 1)) {
         const thickBendGain = Math.pow(Math.max(0.3, Math.min(4.0, (ov.thicknessMm || 0.6) / 0.6)), 0.72);
         const baseWarpBendGain = Math.min(
@@ -3696,183 +3555,30 @@ export class ClothSimKernel {
           0.46,
           0.22 * Math.pow(Math.max(0.08, fProf.bendWeft * ov.bendingStiffness * (ov.bendWeftScale ?? 1.0) * thickBendGain), 1.25)
         );
-        const nDih = this.dihCount;
-        const dP1 = this.dihP1;
-        const dP2 = this.dihP2;
-        const dP3 = this.dihP3;
-        const dP4 = this.dihP4;
-        const dRest = this.dihRest;
-        const dComp = this.dihComp;
-        const dWarp = this.dihIsWarp;
-
-        for (let k = 0; k < nDih; k++) {
-          const p1 = dP1[k];
-          const p2 = dP2[k];
-          const p3 = dP3[k];
-          const p4 = dP4[k];
-          // Soften bending on skin contact (0.35x) rather than zero-skipping so stiff Denim/Leather maintain crisp structure!
-          const skinBendScale = hasTouchMask && (touchMask[p3] === 1 || touchMask[p4] === 1) ? 0.35 : 1.0;
-          const w1 = invM[p1];
-          const w2 = invM[p2];
-          const w3 = invM[p3];
-          const w4 = invM[p4];
-          const wSum = w3 + w4;
-          if (wSum <= 0) continue;
-
-          const i1 = p1 * 3;
-          const i2 = p2 * 3;
-          const i3 = p3 * 3;
-          const i4 = p4 * 3;
-
-          const ex = pos[i2] - pos[i1];
-          const ey = pos[i2 + 1] - pos[i1 + 1];
-          const ez = pos[i2 + 2] - pos[i1 + 2];
-          const eLen = Math.sqrt(ex * ex + ey * ey + ez * ez);
-          if (eLen < 1e-5) continue;
-
-          const a1x = pos[i3] - pos[i1];
-          const a1y = pos[i3 + 1] - pos[i1 + 1];
-          const a1z = pos[i3 + 2] - pos[i1 + 2];
-          let n1x = a1y * ez - a1z * ey;
-          let n1y = a1z * ex - a1x * ez;
-          let n1z = a1x * ey - a1y * ex;
-          const n1Len = Math.sqrt(n1x * n1x + n1y * n1y + n1z * n1z);
-          if (n1Len < 1e-7) continue;
-          const invN1 = 1 / n1Len;
-          n1x *= invN1;
-          n1y *= invN1;
-          n1z *= invN1;
-
-          const a2x = pos[i4] - pos[i1];
-          const a2y = pos[i4 + 1] - pos[i1 + 1];
-          const a2z = pos[i4 + 2] - pos[i1 + 2];
-          let n2x = ey * a2z - ez * a2y;
-          let n2y = ez * a2x - ex * a2z;
-          let n2z = ex * a2y - ey * a2x;
-          const n2Len = Math.sqrt(n2x * n2x + n2y * n2y + n2z * n2z);
-          if (n2Len < 1e-7) continue;
-          const invN2 = 1 / n2Len;
-          n2x *= invN2;
-          n2y *= invN2;
-          n2z *= invN2;
-
-          const dot = Math.max(-1, Math.min(1, n1x * n2x + n1y * n2y + n1z * n2z));
-          const cx = n1y * n2z - n1z * n2y;
-          const cy = n1z * n2x - n1x * n2z;
-          const cz = n1x * n2y - n1y * n2x;
-          const sinTerm = (cx * ex + cy * ey + cz * ez) / eLen;
-          const phi = Math.atan2(sinTerm, dot);
-          const err = phi - dRest[k];
-          const absErr = Math.abs(err);
-          if (absErr < 0.003) continue;
-
-          const dirBendGain = (dWarp[k] === 1 ? baseWarpBendGain : baseWeftBendGain) * skinBendScale;
-          const localBendGain =
-            absErr > buckleThresholdRad ? dirBendGain * effBucklingStiffness : dirBendGain;
-
-          const alpha = dComp[k] * invSubDtSq;
-          const wTotal = wSum + 0.5 * (w1 + w2);
-          const disp = Math.max(
-            -0.0085,
-            Math.min(0.0085, (err * eLen * localBendGain) / (Math.max(1.0, wTotal) + alpha * 0.22))
-          );
-          const invWSum = 1 / wSum;
-          const s3 = w3 > 0 ? disp * w3 * invWSum : 0;
-          const s4 = w4 > 0 ? disp * w4 * invWSum : 0;
-
-          if (s3 !== 0) {
-            pos[i3] -= n1x * s3;
-            pos[i3 + 1] -= n1y * s3;
-            pos[i3 + 2] -= n1z * s3;
-          }
-          if (s4 !== 0) {
-            pos[i4] -= n2x * s4;
-            pos[i4 + 1] -= n2y * s4;
-            pos[i4 + 2] -= n2z * s4;
-          }
-          // Equal-and-opposite reaction on shared edge (p1, p2) guarantees zero phantom net lift on thick fabrics
-          const wEdge = w1 + w2;
-          if (wEdge > 0) {
-            const rx = n1x * s3 + n2x * s4;
-            const ry = n1y * s3 + n2y * s4;
-            const rz = n1z * s3 + n2z * s4;
-            const invWEdge = 1 / wEdge;
-            if (w1 > 0) {
-              const c1 = w1 * invWEdge;
-              pos[i1] += rx * c1;
-              pos[i1 + 1] += ry * c1;
-              pos[i1 + 2] += rz * c1;
-            }
-            if (w2 > 0) {
-              const c2 = w2 * invWEdge;
-              pos[i2] += rx * c2;
-              pos[i2 + 1] += ry * c2;
-              pos[i2 + 2] += rz * c2;
-            }
-          }
-        }
+        solveDihedralBendingPass(
+          pos,
+          invM,
+          this.dihP1,
+          this.dihP2,
+          this.dihP3,
+          this.dihP4,
+          this.dihRest,
+          this.dihComp,
+          this.dihIsWarp,
+          this.dihCount,
+          baseWarpBendGain,
+          baseWeftBendGain,
+          buckleThresholdRad,
+          effBucklingStiffness,
+          invSubDtSq,
+          hasTouchMask,
+          touchMask
+        );
       }
 
-      // 2-band-hoops. Exact Topological Closed-Loop Band Hoop Conservation & Radial Skin Pressure (POST-FEM & POST-BEND!):
-      // Runs AFTER NeDO FEM & dihedral bending so triangle rest elasticity never loosens a closed elastic waistband before skin contact!
-      // Operates ONLY on verified closed sewn hoops (waistbands, neck ribs, wrist/ankle cuffs; empty if ANY seam is deleted!).
-      // Zero world pins, zero Y-locks: pulls hoop vertices radially inward toward their OWN live centroid when perimeter exceeds
-      // `targetPerimeterM`, recording real radial normal pressure in `vertexHoopPressure` to feed Coulomb static friction on skin contact!
+      // 2-band-hoops. Exact Topological Closed-Loop Band Hoop Conservation & Radial Skin Pressure
       if (this.bandHoops.length > 0 && !this.isSplitPanelTopology && hasHoopPress) {
-        for (let h = 0; h < this.bandHoops.length; h++) {
-          const hoop = this.bandHoops[h];
-          const verts = hoop.vertexIndices;
-          const m = verts.length;
-          if (m < 4) continue;
-
-          // Compute live 3D ring centroid & live closed perimeter
-          let cx = 0;
-          let cy = 0;
-          let cz = 0;
-          let livePerim = 0;
-          for (let k = 0; k < m; k++) {
-            const v0 = verts[k];
-            const v1 = verts[(k + 1) % m];
-            const i0 = v0 * 3;
-            const i1 = v1 * 3;
-            const x0 = pos[i0];
-            const y0 = pos[i0 + 1];
-            const z0 = pos[i0 + 2];
-            cx += x0;
-            cy += y0;
-            cz += z0;
-            livePerim += Math.hypot(pos[i1] - x0, pos[i1 + 1] - y0, pos[i1 + 2] - z0);
-          }
-          cx /= m;
-          cy /= m;
-          cz /= m;
-
-          const excessPerim = livePerim - hoop.targetPerimeterM;
-          if (excessPerim <= 0.0004 || livePerim < 0.04) continue;
-
-          // Exact radial contraction ratio toward the hoop's OWN live centroid (never touches Y for torso/leg hoops!)
-          const rawScale = hoop.targetPerimeterM / livePerim;
-          const radialPull = Math.min(0.42, (1 - rawScale) * hoop.stiffness * 1.25);
-          const isArmHoop = hoop.zone === 'hands';
-
-          for (let k = 0; k < m; k++) {
-            const v = verts[k];
-            if (invM[v] <= 0) continue;
-            const v3 = v * 3;
-            const dx = pos[v3] - cx;
-            const dy = isArmHoop ? pos[v3 + 1] - cy : 0;
-            const dz = pos[v3 + 2] - cz;
-            const sx = dx * radialPull;
-            const sy = dy * radialPull;
-            const sz = dz * radialPull;
-            pos[v3] -= sx;
-            if (isArmHoop) pos[v3 + 1] = Math.max(0.02, pos[v3 + 1] - sy);
-            pos[v3 + 2] -= sz;
-            // Record true radial squeeze magnitude as elastic normal pressure (only activates friction when touching skin!)
-            const squeezeM = Math.sqrt(sx * sx + sy * sy + sz * sz);
-            hoopPress[v] += squeezeM * hoop.contactGrip;
-          }
-        }
+        this.solveBandHoopsSubstep(pos, invM, hoopPress);
       }
 
       // 2a. Long-range warp tether pass driven by genuine fabric maxFabricStretch & warpStretch!
@@ -3885,78 +3591,25 @@ export class ClothSimKernel {
               1.0 + Math.max(0.02, (maxFabricStretch - 1.0) * 0.88) / Math.max(0.35, Math.sqrt(ov.warpStretch))
             )
           );
-      const tetherDrop = this.tetherRestDrop;
-      const tetherSc = this.tetherScale;
-      const hasTetherSc = tetherSc.length >= nVerts;
-      for (let idx = 0; idx < nVerts; idx++) {
-        const topIdx = this.tetherTopVertex[idx];
-        if (topIdx < 0 || invM[idx] <= 0) continue;
-        const top3 = topIdx * 3;
-        const i3 = idx * 3;
-        const maxDist = tetherDrop[idx] * (hasTetherSc ? tetherSc[idx] : 1.0) * maxWarpStretchRatio;
-        const dx = pos[i3] - pos[top3];
-        const dy = pos[i3 + 1] - pos[top3 + 1];
-        const dz = pos[i3 + 2] - pos[top3 + 2];
-        const distSq = dx * dx + dy * dy + dz * dz;
-        if (distSq > maxDist * maxDist && distSq > 1e-12) {
-          const scale = maxDist / Math.sqrt(distSq);
-          pos[i3] = pos[top3] + dx * scale;
-          pos[i3 + 1] = pos[top3 + 1] + dy * scale;
-          pos[i3 + 2] = pos[top3 + 2] + dz * scale;
-        }
-      }
+      solveWarpTethersPass(
+        pos,
+        invM,
+        this.tetherTopVertex,
+        this.tetherRestDrop,
+        this.tetherScale,
+        nVerts,
+        maxWarpStretchRatio
+      );
 
       // 2b. CLO3D Tack / Basting stitch constraints
-      for (let t = 0; t < this.tacks.length; t++) {
-        const tack = this.tacks[t];
-        if (
-          tack.vertexA < 0 ||
-          tack.vertexA >= nVerts ||
-          tack.vertexB < 0 ||
-          tack.vertexB >= nVerts
-        ) {
-          continue;
-        }
-        const wa = invM[tack.vertexA];
-        const wb = invM[tack.vertexB];
-        const wSum = wa + wb;
-        if (wSum <= 0) continue;
-
-        const a3 = tack.vertexA * 3;
-        const b3 = tack.vertexB * 3;
-        const dx = pos[b3] - pos[a3];
-        const dy = pos[b3 + 1] - pos[a3 + 1];
-        const dz = pos[b3 + 2] - pos[a3 + 2];
-        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        if (dist <= tack.restLength || dist < 1e-6) continue;
-
-        const diff = dist - tack.restLength;
-        const alpha = 0.00025 * invSubDtSq;
-        const lambda = diff / (wSum + alpha);
-        const invDist = 1 / dist;
-        const cx = dx * invDist * lambda;
-        const cy = dy * invDist * lambda;
-        const cz = dz * invDist * lambda;
-
-        if (wa > 0) {
-          pos[a3] += cx * wa;
-          pos[a3 + 1] += cy * wa;
-          pos[a3 + 2] += cz * wa;
-        }
-        if (wb > 0) {
-          pos[b3] -= cx * wb;
-          pos[b3 + 1] -= cy * wb;
-          pos[b3 + 2] -= cz * wb;
-        }
+      if (this.tacks.length > 0) {
+        this.solveTacksSubstep(pos, invM, nVerts, invSubDtSq);
       }
 
       // 2c. NeDO Divide and Truncate (DAT) Separating-Plane Self-Collision (or fast vertex hash fallback)
       if (cons.selfCollision && s === substeps - 1 && !this.isSplitPanelTopology) {
         const selfMinDist = spParams.selfCollisionOffsetMm * 0.001 + ov.thicknessMm * 0.0005;
         if (spParams.datCollision !== false) {
-          // `prev` holds the exact start-of-substep positions; `pos` holds proposed positions.
-          // Pass restPositions & vertexLayerOffset so same-layer adjacent rings/seams are excluded in O(1)
-          // while genuine self-folds and multi-layer suit contacts stay crisply separated!
           this.datTruncator.truncateAndSeparate(
             prev,
             pos,
@@ -3975,79 +3628,401 @@ export class ClothSimKernel {
 
       // 2d. Creative 3D Elastic Cinch / Corset Lasso Belts
       if (this.cinchBelts.length > 0) {
-        for (let b = 0; b < this.cinchBelts.length; b++) {
-          const belt = this.cinchBelts[b];
-          const bandHalfH = 0.045;
-          const { rx, rz } = evaluateAvatarRadiusAtY(belt.yLevel, measurements);
-          const poseOff = evaluatePoseCenterOffsetAtY(belt.yLevel, poseId, this.walkPhaseRad);
-          const targetRx = (rx + 0.011) * Math.max(0.85, Math.min(1.25, belt.radiusScale));
-          const targetRz = (rz * poseOff.zScale + 0.011) * Math.max(0.85, Math.min(1.25, belt.radiusScale));
-          for (let i = 0; i < nVerts; i++) {
-            if (invM[i] <= 0) continue;
-            const i3 = i * 3;
-            const dy = Math.abs(pos[i3 + 1] - belt.yLevel);
-            if (dy > bandHalfH) continue;
-            const w = (1 - dy / bandHalfH) * 0.35;
-            const lx = pos[i3] - poseOff.cx;
-            const lz = pos[i3 + 2] - poseOff.cz;
-            const normSq = (lx * lx) / (targetRx * targetRx) + (lz * lz) / (targetRz * targetRz);
-            if (normSq > 1.0 && normSq > 1e-8) {
-              const targetScale = 1.0 / Math.sqrt(normSq);
-              const blend = 1 + (targetScale - 1) * w;
-              pos[i3] = poseOff.cx + lx * blend;
-              pos[i3 + 2] = poseOff.cz + lz * blend;
-            }
-          }
-        }
+        this.solveCinchBeltsSubstep(pos, invM, nVerts, measurements, poseId);
       }
 
       // 3. Paper-Thin Skin-Conforming Collision + Avatar Soft-Tissue Cushion + 3D Coulomb Static Skin Sticking
       const avatarSoftM = Math.max(0, Math.min(0.014, (env.avatarSoftTissueMm ?? 0) * 0.001));
       const collisionThickM = Math.max(0.0015, Math.min(0.022, (ov.collisionThicknessMm ?? 2.5) * 0.001 + avatarSoftM));
-      const minClearanceM = collisionThickM;
-      const surfContacts = skel?.surfaceContacts;
-      const contactStride =
-        surfContacts && surfContacts.length === nVerts * 9
-          ? 9
-          : surfContacts && surfContacts.length === nVerts * 8
-            ? 8
-            : 0;
-      const hasBvhContacts = contactStride > 0;
-      const bvhClearance = collisionThickM;
-      const skelCapsules = skel && skel.capsules.length > 0 ? skel.capsules : null;
-      const prevCapsules =
-        skelCapsules && this.prevFrameCapsules && this.prevFrameCapsules.length === skelCapsules.length
-          ? this.prevFrameCapsules
-          : null;
-      const subAlpha = (s + 1) / substeps;
-      const invSubsteps = 1 / substeps;
-      const skelClearance = hasBvhContacts ? collisionThickM : collisionThickM + 0.0015;
-      const skelFit = skel?.bodyFitScale ?? 1.06;
-      const pelvisX = skel?.pelvisCenter ? skel.pelvisCenter[0] : (skel?.hipsDelta[0] ?? 0);
-      const pelvisY = skel?.pelvisCenter ? skel.pelvisCenter[1] : 0.94;
-      const pelvisZ = skel?.pelvisCenter ? skel.pelvisCenter[2] : (skel?.hipsDelta[2] ?? 0);
-      const chestX = skel?.chestCenter ? skel.chestCenter[0] : pelvisX;
-      const chestZ = skel?.chestCenter ? skel.chestCenter[2] : pelvisZ;
-      const hipsYawNow = skel?.hipsYawRad ?? 0;
-      const chestYawNow = skel?.chestYawRad ?? hipsYawNow;
-      const cosHipsYaw = Math.cos(hipsYawNow);
-      const sinHipsYaw = Math.sin(hipsYawNow);
-      const cosNegHipsYaw = Math.cos(-hipsYawNow);
-      const sinNegHipsYaw = Math.sin(-hipsYawNow);
-      const yawDiff = chestYawNow - hipsYawNow;
-      const hasYawTwist = Math.abs(yawDiff) > 1e-4;
-      const hasRestOutDirs = this.restOutDirs.length >= nVerts * 2;
-      const isCape = this.resolveArchetype(this.config) === 'couture-cape';
-      const allowArmCapsules = isCape || this.isArticulatedTopology || this.isPattern2DTopology;
-      const staticStickThreshold = 0.0042 * (0.65 + effectiveFriction * 0.95);
-      const staticStickSq = staticStickThreshold * staticStickThreshold;
+      this.prepareSubstepCollisionContext(
+        skel,
+        nVerts,
+        s,
+        substeps,
+        subDt,
+        subDtSq,
+        gravityY,
+        collisionThickM,
+        effectiveFriction,
+        frictionRetain,
+        staticFrictionRatio,
+        hasTouchMask,
+        hasHoopPress,
+        poseId
+      );
+      this.solveVertexCollisionsSubstep(
+        pos,
+        prev,
+        invM,
+        nVerts,
+        rainWet,
+        skel,
+        measurements,
+        poseId
+      );
 
-      // Precompute interpolated swept capsules + 3D displacement + Y-AABB bounds ONCE per substep
-      let activeCapCount = 0;
-      if (skelCapsules) {
-        const capLim = Math.min(this.maxSubCaps, skelCapsules.length);
+      // 3b. Substepped Structural Edge-Midpoint Limb Capsule Repulsion (legs + sleeves!)
+      if (this.subColActiveCapCount > 0 && s === substeps - 1) {
+        solveEdgeMidpointCapsulesPass(
+          pos,
+          invM,
+          spA,
+          spB,
+          this.structuralSpringIndices,
+          this.structuralSpringCount,
+          this.restPositions,
+          this.restOutDirs,
+          this.subColHasRestOutDirs,
+          this.isPattern2DTopology,
+          this.isArticulatedTopology,
+          this.vertexRegion,
+          this.subColPelvisY,
+          this.subColCosHipsYaw,
+          this.subColSinHipsYaw,
+          this.subColSkelClearance + 0.003,
+          this.subColActiveCapCount,
+          this.capAx,
+          this.capAy,
+          this.capAz,
+          this.capAbx,
+          this.capAby,
+          this.capAbz,
+          this.capInvAbLenSq,
+          this.capRadA,
+          this.capRadDelta,
+          this.capMinY,
+          this.capMaxY,
+          this.capKindCode,
+          this.capSideCode
+        );
+      }
+
+      // 3c. Post-collision fabric-aware strain limiter + strict zero-poke-through barrier
+      const skelCapsules = skel && skel.capsules.length > 0 ? skel.capsules : null;
+      const postPasses =
+        this.subColHasBvh || skelCapsules
+          ? s === substeps - 1
+            ? 2
+            : s === (substeps >> 1)
+              ? 1
+              : 0
+          : 0;
+      if (postPasses > 0) {
+        this.solvePostCollisionBarrierSubstep(
+          pos,
+          invM,
+          nVerts,
+          postPasses,
+          maxFabricStretch,
+          globalSeamStr,
+          skel,
+          measurements
+        );
+      }
+
+      // Every-substep Post-Collision Tight Seam Lock + Velocity Synchronization Pass
+      if (!this.isSplitPanelTopology && nSew > 0) {
+        this.solvePostCollisionSeamLockSubstep(
+          pos,
+          prev,
+          invM,
+          s === substeps - 1,
+          globalSeamStr,
+          skel,
+          measurements
+        );
+      }
+
+      // 3d. Non-Touching-Only Articulated Safety Leash
+      if (isArticulatedLive && this.vertexMaxDrift.length >= nVerts) {
+        this.solveArticulatedLeashSubstep(pos, prev, invM, nVerts, (s + 1) / substeps);
+      }
+
+      // 4. Enforce user cloth pins strictly
+      for (let p = 0; p < this.pins.length; p++) {
+        const pin = this.pins[p];
+        if (pin.vertexIndex >= 0 && pin.vertexIndex < nVerts) {
+          const i3 = pin.vertexIndex * 3;
+          pos[i3] = pin.position[0];
+          pos[i3 + 1] = pin.position[1];
+          pos[i3 + 2] = pin.position[2];
+        }
+      }
+
+      // 5. Smooth Resting Equilibrium Micro-Jitter Sleep Damping
+      const isCalmRestingEnvironment =
+        !windActive &&
+        !grab &&
+        !isZeroG &&
+        !isUnderwater &&
+        omegaSq < 1e-4 &&
+        Math.abs(globalPressureAccel) < 1e-4 &&
+        !hasInertialDelta &&
+        !this.sewingActive &&
+        !this.walkCycleEnabled &&
+        this.iterationCount > 14;
+      if (isCalmRestingEnvironment) {
+        applyCalmSleepDampingPass(pos, prev, invM, nVerts);
+      }
+    }
+
+    this.iterationCount += 1;
+    this.recomputeNormals();
+    const shouldComputeFitMaps =
+      this.fitMapHeatmapActive ||
+      this.fitMapUpdateInterval <= 1 ||
+      this.iterationCount % this.fitMapUpdateInterval === 0;
+    if (shouldComputeFitMaps) {
+      this.computeFitFieldMaps(true);
+    }
+
+    const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    return this.buildFrameOutput(false, t1 - t0, shouldComputeFitMaps);
+  }
+
+  private solveBandHoopsSubstep(
+    pos: Float32Array,
+    invM: Float32Array,
+    hoopPress: Float32Array
+  ): void {
+    for (let h = 0; h < this.bandHoops.length; h++) {
+      const hoop = this.bandHoops[h];
+      const verts = hoop.vertexIndices;
+      const m = verts.length;
+      if (m < 4) continue;
+
+      let cx = 0;
+      let cy = 0;
+      let cz = 0;
+      let livePerim = 0;
+      for (let k = 0; k < m; k++) {
+        const v0 = verts[k];
+        const v1 = verts[(k + 1) % m];
+        const i0 = v0 * 3;
+        const i1 = v1 * 3;
+        const x0 = pos[i0];
+        const y0 = pos[i0 + 1];
+        const z0 = pos[i0 + 2];
+        cx += x0;
+        cy += y0;
+        cz += z0;
+        const dx = pos[i1] - x0;
+        const dy = pos[i1 + 1] - y0;
+        const dz = pos[i1 + 2] - z0;
+        livePerim += Math.sqrt(dx * dx + dy * dy + dz * dz);
+      }
+      cx /= m;
+      cy /= m;
+      cz /= m;
+
+      const excessPerim = livePerim - hoop.targetPerimeterM;
+      if (excessPerim <= 0.0004 || livePerim < 0.04) continue;
+
+      const rawScale = hoop.targetPerimeterM / livePerim;
+      const radialPull = Math.min(0.42, (1 - rawScale) * hoop.stiffness * 1.25);
+      const isArmHoop = hoop.zone === 'hands';
+
+      for (let k = 0; k < m; k++) {
+        const v = verts[k];
+        if (invM[v] <= 0) continue;
+        const v3 = v * 3;
+        const dx = pos[v3] - cx;
+        const dy = isArmHoop ? pos[v3 + 1] - cy : 0;
+        const dz = pos[v3 + 2] - cz;
+        const sx = dx * radialPull;
+        const sy = dy * radialPull;
+        const sz = dz * radialPull;
+        pos[v3] -= sx;
+        if (isArmHoop) pos[v3 + 1] = Math.max(0.02, pos[v3 + 1] - sy);
+        pos[v3 + 2] -= sz;
+        const squeezeM = Math.sqrt(sx * sx + sy * sy + sz * sz);
+        hoopPress[v] += squeezeM * hoop.contactGrip;
+      }
+    }
+  }
+
+  private solveTacksSubstep(
+    pos: Float32Array,
+    invM: Float32Array,
+    nVerts: number,
+    invSubDtSq: number
+  ): void {
+    const alpha = 0.00025 * invSubDtSq;
+    for (let t = 0; t < this.tacks.length; t++) {
+      const tack = this.tacks[t];
+      if (
+        tack.vertexA < 0 ||
+        tack.vertexA >= nVerts ||
+        tack.vertexB < 0 ||
+        tack.vertexB >= nVerts
+      ) {
+        continue;
+      }
+      const wa = invM[tack.vertexA];
+      const wb = invM[tack.vertexB];
+      const wSum = wa + wb;
+      if (wSum <= 0) continue;
+
+      const a3 = tack.vertexA * 3;
+      const b3 = tack.vertexB * 3;
+      const dx = pos[b3] - pos[a3];
+      const dy = pos[b3 + 1] - pos[a3 + 1];
+      const dz = pos[b3 + 2] - pos[a3 + 2];
+      const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (dist <= tack.restLength || dist < 1e-6) continue;
+
+      const lambda = (dist - tack.restLength) / (wSum + alpha);
+      const invDist = 1 / dist;
+      const cx = dx * invDist * lambda;
+      const cy = dy * invDist * lambda;
+      const cz = dz * invDist * lambda;
+
+      if (wa > 0) {
+        pos[a3] += cx * wa;
+        pos[a3 + 1] += cy * wa;
+        pos[a3 + 2] += cz * wa;
+      }
+      if (wb > 0) {
+        pos[b3] -= cx * wb;
+        pos[b3 + 1] -= cy * wb;
+        pos[b3 + 2] -= cz * wb;
+      }
+    }
+  }
+
+  private solveCinchBeltsSubstep(
+    pos: Float32Array,
+    invM: Float32Array,
+    nVerts: number,
+    measurements: BodyMeasurements,
+    poseId: ExtendedAvatarPoseId
+  ): void {
+    for (let b = 0; b < this.cinchBelts.length; b++) {
+      const belt = this.cinchBelts[b];
+      const bandHalfH = 0.045;
+      evaluateAvatarRadiusInto(belt.yLevel, measurements, _evalRadScratch);
+      evaluatePoseCenterOffsetInto(belt.yLevel, poseId, this.walkPhaseRad, _poseOffScratch);
+      const radScale = Math.max(0.85, Math.min(1.25, belt.radiusScale));
+      const targetRx = (_evalRadScratch.rx + 0.011) * radScale;
+      const targetRz = (_evalRadScratch.rz * _poseOffScratch.zScale + 0.011) * radScale;
+      const invRxSq = 1 / (targetRx * targetRx);
+      const invRzSq = 1 / (targetRz * targetRz);
+      const cx = _poseOffScratch.cx;
+      const cz = _poseOffScratch.cz;
+      for (let i = 0; i < nVerts; i++) {
+        if (invM[i] <= 0) continue;
+        const i3 = i * 3;
+        const dy = Math.abs(pos[i3 + 1] - belt.yLevel);
+        if (dy > bandHalfH) continue;
+        const w = (1 - dy / bandHalfH) * 0.35;
+        const lx = pos[i3] - cx;
+        const lz = pos[i3 + 2] - cz;
+        const normSq = lx * lx * invRxSq + lz * lz * invRzSq;
+        if (normSq > 1.0 && normSq > 1e-8) {
+          const targetScale = 1.0 / Math.sqrt(normSq);
+          const blend = 1 + (targetScale - 1) * w;
+          pos[i3] = cx + lx * blend;
+          pos[i3 + 2] = cz + lz * blend;
+        }
+      }
+    }
+  }
+
+  private prepareSubstepCollisionContext(
+    skel: SkeletonColliderFrame | null,
+    nVerts: number,
+    s: number,
+    substeps: number,
+    subDt: number,
+    subDtSq: number,
+    gravityY: number,
+    collisionThickM: number,
+    effectiveFriction: number,
+    frictionRetain: number,
+    staticFrictionRatio: number,
+    hasTouchMask: boolean,
+    hasHoopPress: boolean,
+    poseId: ExtendedAvatarPoseId
+  ): void {
+    const surfContacts = skel?.surfaceContacts;
+    const contactStride =
+      surfContacts && surfContacts.length === nVerts * 9
+        ? 9
+        : surfContacts && surfContacts.length === nVerts * 8
+          ? 8
+          : 0;
+    const hasBvh = contactStride > 0;
+    const skelCapsules = skel && skel.capsules.length > 0 ? skel.capsules : null;
+    const prevCapsules =
+      skelCapsules && this.prevFrameCapsules && this.prevFrameCapsules.length === skelCapsules.length
+        ? this.prevFrameCapsules
+        : null;
+    const subAlpha = (s + 1) / substeps;
+    const invSubsteps = 1 / substeps;
+    const skelClearance = hasBvh ? collisionThickM : collisionThickM + 0.0015;
+    const pelvisX = skel?.pelvisCenter ? skel.pelvisCenter[0] : (skel?.hipsDelta[0] ?? 0);
+    const pelvisY = skel?.pelvisCenter ? skel.pelvisCenter[1] : 0.94;
+    const pelvisZ = skel?.pelvisCenter ? skel.pelvisCenter[2] : (skel?.hipsDelta[2] ?? 0);
+    const chestX = skel?.chestCenter ? skel.chestCenter[0] : pelvisX;
+    const chestZ = skel?.chestCenter ? skel.chestCenter[2] : pelvisZ;
+    const hipsYawNow = skel?.hipsYawRad ?? 0;
+    const chestYawNow = skel?.chestYawRad ?? hipsYawNow;
+    const yawDiff = chestYawNow - hipsYawNow;
+    const archId = this.resolveArchetype(this.config!);
+    const allowArmCapsules =
+      archId === 'couture-cape' || this.isArticulatedTopology || this.isPattern2DTopology;
+    const staticStickThreshold = 0.0042 * (0.65 + effectiveFriction * 0.95);
+
+    this.subColHasBvh = hasBvh;
+    this.subColContactStride = contactStride;
+    this.subColBvhClearance = collisionThickM;
+    this.subColSkelClearance = skelClearance;
+    this.subColMinClearance = collisionThickM;
+    this.subColSkelFit = skel?.bodyFitScale ?? 1.06;
+    this.subColPelvisX = pelvisX;
+    this.subColPelvisY = pelvisY;
+    this.subColPelvisZ = pelvisZ;
+    this.subColChestX = chestX;
+    this.subColChestZ = chestZ;
+    this.subColHipsYaw = hipsYawNow;
+    this.subColYawDiff = yawDiff;
+    this.subColHasYawTwist = Math.abs(yawDiff) > 1e-4;
+    this.subColCosHipsYaw = Math.cos(hipsYawNow);
+    this.subColSinHipsYaw = Math.sin(hipsYawNow);
+    this.subColCosNegHipsYaw = Math.cos(-hipsYawNow);
+    this.subColSinNegHipsYaw = Math.sin(-hipsYawNow);
+    this.subColHasRestOutDirs = this.restOutDirs.length >= nVerts * 2;
+    this.subColInvSubsteps = invSubsteps;
+    this.subColSubDt = subDt;
+    this.subColSubDtSq = subDtSq;
+    this.subColGravityY = gravityY;
+    this.subColEffectiveFriction = effectiveFriction;
+    this.subColFrictionRetain = frictionRetain;
+    this.subColStaticFrictionRatio = staticFrictionRatio;
+    this.subColStaticStickThreshold = staticStickThreshold;
+    this.subColStaticStickSq = staticStickThreshold * staticStickThreshold;
+    this.subColHasTouchMask = hasTouchMask;
+    this.subColHasHoopPress = hasHoopPress;
+    this.subColArchId = archId;
+    this.subColPoseId = poseId;
+
+    const prof = this.avatarBodyProfile;
+    this.subColProfMinY = prof ? prof.hipY - 0.1 : 0;
+    this.subColProfMaxY = prof ? prof.bustY + 0.14 : 0;
+    this.subColProfInvSpanY = prof ? 1 / Math.max(0.12, prof.bustY - prof.waistY) : 1;
+
+    let activeCapCount = 0;
+    let legCapCount = 0;
+    let maxLegCapY = -1e9;
+    if (skelCapsules) {
+      const capLim = Math.min(this.maxSubCaps, skelCapsules.length);
+      // Pack leg capsules FIRST `[0 .. legCapCount)` so 2D-pattern vertices with valid BVH hits
+      // iterate ONLY leg capsules and skip all torso/arm capsules in O(1)!
+      for (let pass = 0; pass < 2; pass++) {
         for (let c = 0; c < capLim; c++) {
           const cap = skelCapsules[c];
+          const isLeg = cap.kind === 'leg';
+          if ((pass === 0 && !isLeg) || (pass === 1 && isLeg)) continue;
           if (cap.kind === 'arm' && !allowArmCapsules) continue;
           const pCap = prevCapsules ? prevCapsules[c] : null;
           const ax = pCap ? pCap.ax + (cap.ax - pCap.ax) * subAlpha : cap.ax;
@@ -4065,6 +4040,12 @@ export class ClothSimKernel {
           const maxR = Math.max(radA, radB) + skelClearance + 0.008;
 
           const k = activeCapCount++;
+          const maxY = (ay > by ? ay : by) + maxR;
+          const kindCode = isLeg ? 1 : cap.kind === 'arm' ? 2 : 0;
+          if (isLeg) {
+            legCapCount++;
+            if (maxY > maxLegCapY) maxLegCapY = maxY;
+          }
           this.capAx[k] = ax;
           this.capAy[k] = ay;
           this.capAz[k] = az;
@@ -4074,505 +4055,310 @@ export class ClothSimKernel {
           this.capInvAbLenSq[k] = abLenSq > 1e-8 ? 1 / abLenSq : 0;
           this.capRadA[k] = radA;
           this.capRadDelta[k] = radB - radA;
-          this.capSubDx[k] = pCap ? ((cap.ax + cap.bx) - (pCap.ax + pCap.bx)) * 0.5 * invSubsteps : 0;
-          this.capSubDy[k] = pCap ? ((cap.ay + cap.by) - (pCap.ay + pCap.by)) * 0.5 * invSubsteps : 0;
-          this.capSubDz[k] = pCap ? ((cap.az + cap.bz) - (pCap.az + pCap.bz)) * 0.5 * invSubsteps : 0;
+          this.capSubDx[k] = pCap ? (cap.ax + cap.bx - (pCap.ax + pCap.bx)) * 0.5 * invSubsteps : 0;
+          this.capSubDy[k] = pCap ? (cap.ay + cap.by - (pCap.ay + pCap.by)) * 0.5 * invSubsteps : 0;
+          this.capSubDz[k] = pCap ? (cap.az + cap.bz - (pCap.az + pCap.bz)) * 0.5 * invSubsteps : 0;
           this.capMinY[k] = (ay < by ? ay : by) - maxR;
-          this.capMaxY[k] = (ay > by ? ay : by) + maxR;
-          this.capKindCode[k] = cap.kind === 'leg' ? 1 : cap.kind === 'arm' ? 2 : 0;
+          this.capMaxY[k] = maxY;
+          this.capKindCode[k] = kindCode;
           this.capSideCode[k] = cap.side === 'left' ? 1 : cap.side === 'right' ? 2 : 0;
         }
       }
+    }
+    this.subColActiveCapCount = activeCapCount;
+    this.subColLegCapCount = legCapCount;
+    this.subColMaxLegCapY = maxLegCapY;
+  }
 
-      const resolveBvhContactForVertex = (
-        i: number,
-        i3: number,
-        wet: number,
-        applyFriction: boolean
-      ): boolean => {
-        if (!surfContacts) return false;
-        const o = i * contactStride;
-        const nx = surfContacts[o + 3];
-        const ny = surfContacts[o + 4];
-        const nz = surfContacts[o + 5];
-        if (nx * nx + ny * ny + nz * nz < 0.25) return false;
+  private resolveBvhContactForVertex(
+    surfContacts: Float32Array,
+    i: number,
+    i3: number,
+    wet: number,
+    applyFriction: boolean
+  ): boolean {
+    const pos = this.positions;
+    const prev = this.prevPositions;
+    const contactStride = this.subColContactStride;
+    const o = i * contactStride;
+    const nx = surfContacts[o + 3];
+    const ny = surfContacts[o + 4];
+    const nz = surfContacts[o + 5];
+    if (nx * nx + ny * ny + nz * nz < 0.25) return false;
 
-        let x = pos[i3];
-        let y = pos[i3 + 1];
-        let z = pos[i3 + 2];
+    let x = pos[i3];
+    let y = pos[i3 + 1];
+    let z = pos[i3 + 2];
 
-        // Side-awareness guard for legacy single-tube skirts/dresses ONLY (never override 2D patterns or articulated legs!)
-        const isLegVert =
-          this.isArticulatedTopology &&
-          i < this.vertexRegion.length &&
-          (this.vertexRegion[i] === GARMENT_REGION.LEFT_LEG ||
-            this.vertexRegion[i] === GARMENT_REGION.RIGHT_LEG);
-        if (!this.isPattern2DTopology && !isLegVert && y < pelvisY + 0.14 && hasRestOutDirs) {
-          const ox = this.restOutDirs[i * 2];
-          const oz = this.restOutDirs[i * 2 + 1];
-          const liveOutX = ox * cosHipsYaw + oz * sinHipsYaw;
-          const liveOutZ = -ox * sinHipsYaw + oz * cosHipsYaw;
-          if (nx * liveOutX + nz * liveOutZ < -0.15) {
-            return false;
-          }
-        }
-
-        const hx = surfContacts[o];
-        const hy = surfContacts[o + 1];
-        const hz = surfContacts[o + 2];
-
-        // Prevent trouser inseam vertices from ever being blasted across the opposite thigh by an opposite-leg BVH hit!
-        if (this.isPattern2DTopology && y < pelvisY - 0.06) {
-          const archBvh = this.resolveArchetype(this.config!);
-          if (archBvh === 'tailored-pants' || archBvh === 'joggers') {
-            const restX = this.restPositions[i3];
-            if ((restX > 0.012 && hx < -0.012 && nx < -0.15) || (restX < -0.012 && hx > 0.012 && nx > 0.15)) {
-              return false;
-            }
-          }
-        }
-
-        const layerExtra =
-          i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
-        const effectiveBvhClearance = bvhClearance + layerExtra;
-        const signedDist = (x - hx) * nx + (y - hy) * ny + (z - hz) * nz;
-        // Closed-loop elastic band vertices actively squeezing inward get a tight skin-contact friction band
-        // (strictly ZERO Velcro for open/unsewn cloth where `hoopPress[i] === 0`!)
-        const localHoopP = hasHoopPress ? hoopPress[i] : 0;
-        const contactBand = this.isPattern2DTopology
-          ? localHoopP > 1e-5
-            ? effectiveBvhClearance + 0.0045
-            : effectiveBvhClearance
-          : effectiveBvhClearance + 0.0024;
-        if (signedDist < contactBand) {
-          if (hasTouchMask) {
-            touchMask[i] = 1;
-          }
-          let pen = 0;
-          if (signedDist < effectiveBvhClearance) {
-            // Cap single-substep push to 3.5cm so an occluded crease/chin/opposite-limb hit never teleports a vertex into a spike
-            pen = Math.min(0.035, effectiveBvhClearance - signedDist);
-            x += nx * pen;
-            // Full upward normal support on shoulders/hips for pin-free 2D garments
-            y = Math.max(0.02, y + ny * pen * (this.isPattern2DTopology ? 1.0 : 0.78));
-            z += nz * pen;
-          }
-
-          if (applyFriction) {
-            let sdx = surfContacts[o + 6] * invSubsteps;
-            let sdy = contactStride === 9 ? surfContacts[o + 7] * invSubsteps : 0;
-            let sdz = surfContacts[o + (contactStride === 9 ? 8 : 7)] * invSubsteps;
-            if (sdx * sdx + sdy * sdy + sdz * sdz < 0.00024 * 0.00024) {
-              sdx = 0;
-              sdy = 0;
-              sdz = 0;
-            }
-
-            x += sdx;
-            y = Math.max(0.02, y + sdy);
-            z += sdz;
-            pos[i3] = x;
-            pos[i3 + 1] = y;
-            pos[i3 + 2] = z;
-
-            const rvx = (x - prev[i3]) - sdx;
-            const rvy = (y - prev[i3 + 1]) - sdy;
-            const rvz = (z - prev[i3 + 2]) - sdz;
-            if (effectiveFriction <= 1e-4) {
-              // Exact zero-friction ice glide: strip only inward normal velocity, leave 100% tangential velocity untouched!
-              const vn = rvx * nx + rvy * ny + rvz * nz;
-              const adjRvx = vn < 0 ? rvx - nx * vn : rvx;
-              const adjRvy = vn < 0 ? rvy - ny * vn : rvy;
-              const adjRvz = vn < 0 ? rvz - nz * vn : rvz;
-              prev[i3] = x - (sdx + adjRvx);
-              prev[i3 + 1] = y - (sdy + adjRvy);
-              prev[i3 + 2] = z - (sdz + adjRvz);
-            } else {
-              // Genuine normal-impulse Coulomb static/kinetic friction strictly proportional to real contact pressure:
-              // Combines geometric penetration `pen` + inward approach `-v_n` + resting gravitational normal weight
-              // on sloped shoulders/bust/hips + closed-loop elastic band hoop radial pressure!
-              const gripBoost = i < this.vertexContactGrip.length ? this.vertexContactGrip[i] : 1.0;
-              const inwardApproach = -(rvx * nx + rvy * ny + rvz * nz);
-              const hoopNormalLoad = localHoopP > 1e-5 ? localHoopP * 2.6 + 0.0095 : 0;
-              const gravNormalLoad =
-                pen > 0 || signedDist < effectiveBvhClearance + 0.0014
-                  ? Math.max(0, -gravityY * Math.max(0, ny) * subDtSq * 22.0) +
-                    (effectiveFriction > 0.75 ? Math.max(0, (effectiveBvhClearance + 0.0014 - signedDist) * 1.45) : 0)
-                  : 0;
-              const normalImpulse =
-                (pen > 0 ? pen + (inwardApproach > 0 ? inwardApproach : 0) : 0) +
-                hoopNormalLoad +
-                gravNormalLoad;
-              const penLoad = this.isPattern2DTopology
-                ? normalImpulse * (gripBoost > 1.35 ? 1.85 : 1.0)
-                : pen + gravNormalLoad + staticStickThreshold * (1.25 + wet * 0.9);
-              // True Static vs Kinetic Coulomb Stiction:
-              // Below static slip threshold, multiply μ by fabric's staticFrictionBonus (1.12× satin .. 1.92× leather)
-              // and lock sub-threshold tangential creep strictly to 0 so garments hold steady on bust/shoulders/waist!
-              const vnRel = rvx * nx + rvy * ny + rvz * nz;
-              const vtx = rvx - nx * vnRel;
-              const vty = rvy - ny * vnRel;
-              const vtz = rvz - nz * vnRel;
-              const vtMag = Math.hypot(vtx, vty, vtz);
-              const baseMu = Math.min(6.5, effectiveFriction * (1 + wet * 0.45) * gripBoost);
-              const stictionThresh = Math.max(0.00022, 0.016 * subDt) * Math.min(2.2, staticFrictionRatio);
-              if (vtMag < stictionThresh && baseMu * staticFrictionRatio * Math.max(penLoad, 0.00045) >= vtMag * 0.65) {
-                const outVn = vnRel > 0 ? vnRel : 0;
-                prev[i3] = x - (sdx + nx * outVn);
-                prev[i3 + 1] = y - (sdy + ny * outVn);
-                prev[i3 + 2] = z - (sdz + nz * outVn);
-              } else {
-                const effMu = vtMag < stictionThresh * 2.2 ? Math.min(7.5, baseMu * staticFrictionRatio) : baseMu;
-                const cRes = computeSmoothCoulombFriction(
-                  rvx,
-                  rvy,
-                  rvz,
-                  nx,
-                  ny,
-                  nz,
-                  penLoad,
-                  effMu,
-                  Math.max(0.00018, 0.01 * subDt),
-                  this.coulombScratch
-                );
-                prev[i3] = x - (sdx + cRes.rvx);
-                prev[i3 + 1] = y - (sdy + cRes.rvy);
-                prev[i3 + 2] = z - (sdz + cRes.rvz);
-              }
-            }
-          } else {
-            pos[i3] = x;
-            pos[i3 + 1] = y;
-            pos[i3 + 2] = z;
-          }
-          return true;
-        } else if (wet > 0.2 && signedDist < 0.018) {
-          const cling = (signedDist - bvhClearance) * wet * 0.08;
-          pos[i3] = x - nx * cling;
-          pos[i3 + 2] = z - nz * cling;
-        }
+    const isLegVert =
+      this.isArticulatedTopology &&
+      i < this.vertexRegion.length &&
+      (this.vertexRegion[i] === GARMENT_REGION.LEFT_LEG ||
+        this.vertexRegion[i] === GARMENT_REGION.RIGHT_LEG);
+    if (!this.isPattern2DTopology && !isLegVert && y < this.subColPelvisY + 0.14 && this.subColHasRestOutDirs) {
+      const ox = this.restOutDirs[i * 2];
+      const oz = this.restOutDirs[i * 2 + 1];
+      const liveOutX = ox * this.subColCosHipsYaw + oz * this.subColSinHipsYaw;
+      const liveOutZ = -ox * this.subColSinHipsYaw + oz * this.subColCosHipsYaw;
+      if (nx * liveOutX + nz * liveOutZ < -0.15) {
         return false;
-      };
+      }
+    }
 
-      const resolveCoreEnvelopeForVertex = (i3: number, wet: number) => {
-        if (this.avatarBodyProfile) return;
-        let x = pos[i3];
-        const y = pos[i3 + 1];
-        let z = pos[i3 + 2];
-        if (y < pelvisY - 0.16 || y > pelvisY + 0.58) return;
-        const upperBlend = Math.max(0, Math.min(1, (y - (pelvisY + 0.08)) / 0.30));
-        const envCx = pelvisX + (chestX - pelvisX) * upperBlend;
-        const envCz = pelvisZ + (chestZ - pelvisZ) * upperBlend;
-        const localEvalY = Math.max(0.66, Math.min(1.44, y - (skel?.waistOffsetY ?? 0)));
-        const { rx, rz } = evaluateAvatarRadiusAtY(localEvalY, measurements);
-        const fitNow = skelFit + ((skel?.chestFitScale ?? skelFit) - skelFit) * upperBlend;
-        const envRx = rx * fitNow + skelClearance;
-        const envRz = rz * fitNow + skelClearance;
-        const lx = x - envCx;
-        const lz = z - envCz;
-        const normSq = (lx * lx) / (envRx * envRx) + (lz * lz) / (envRz * envRz);
+    const hx = surfContacts[o];
+    const hy = surfContacts[o + 1];
+    const hz = surfContacts[o + 2];
 
-        const cYaw = hasYawTwist ? Math.cos(hipsYawNow + yawDiff * upperBlend) : cosHipsYaw;
-        const sYaw = hasYawTwist ? Math.sin(hipsYawNow + yawDiff * upperBlend) : sinHipsYaw;
+    if (this.isPattern2DTopology && y < this.subColPelvisY - 0.06) {
+      const archBvh = this.subColArchId;
+      if (archBvh === 'tailored-pants' || archBvh === 'joggers') {
         const restX = this.restPositions[i3];
-        const restZ = this.restPositions[i3 + 2];
-        const rotRestX = restX * cYaw + restZ * sYaw;
-        const rotRestZ = -restX * sYaw + restZ * cYaw;
-        const rotRestLen = Math.hypot(rotRestX, rotRestZ);
-        const outDirX = rotRestLen > 1e-4 ? rotRestX / rotRestLen : 0;
-        const outDirZ = rotRestLen > 1e-4 ? rotRestZ / rotRestLen : 1;
-        const sideDot = lx * outDirX + lz * outDirZ;
-
-        if (normSq < 1.0 || sideDot < -0.015) {
-          if (sideDot < 0.02 || normSq < 1e-6) {
-            x = envCx + outDirX * envRx;
-            z = envCz + outDirZ * envRz;
-          } else {
-            const scale = 1.0 / Math.sqrt(normSq);
-            x = envCx + lx * scale;
-            z = envCz + lz * scale;
-          }
-          pos[i3] = x;
-          pos[i3 + 2] = z;
-          const localFric = wet > 0.1 ? frictionRetain * (1 - wet * 0.55) : frictionRetain;
-          prev[i3] = x - (x - prev[i3]) * localFric;
-          prev[i3 + 2] = z - (z - prev[i3 + 2]) * localFric;
+        if ((restX > 0.012 && hx < -0.012 && nx < -0.15) || (restX < -0.012 && hx > 0.012 && nx > 0.15)) {
+          return false;
         }
-      };
+      }
+    }
 
-      const resolveSkeletonCapsulesForVertex = (i: number, i3: number, strictHardPush: boolean) => {
-        if (activeCapCount === 0) return;
-        let x = pos[i3];
-        let py = pos[i3 + 1];
-        let z = pos[i3 + 2];
+    const layerExtra = i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
+    const effectiveBvhClearance = this.subColBvhClearance + layerExtra;
+    const signedDist = (x - hx) * nx + (y - hy) * ny + (z - hz) * nz;
+    const localHoopP = this.subColHasHoopPress ? this.vertexHoopPressure[i] : 0;
+    const contactBand = this.isPattern2DTopology
+      ? localHoopP > 1e-5
+        ? effectiveBvhClearance + 0.0045
+        : effectiveBvhClearance
+      : effectiveBvhClearance + 0.0024;
 
-        let outDirX = 0;
-        let outDirZ = 1;
-        let outDirComputed = false;
+    if (signedDist < contactBand) {
+      if (this.subColHasTouchMask) {
+        this.vertexTouchingSkin[i] = 1;
+      }
+      let pen = 0;
+      if (signedDist < effectiveBvhClearance) {
+        pen = Math.min(0.035, effectiveBvhClearance - signedDist);
+        x += nx * pen;
+        y = Math.max(0.02, y + ny * pen * (this.isPattern2DTopology ? 1.0 : 0.78));
+        z += nz * pen;
+      }
 
-        const hasArticulatedMeta = this.isArticulatedTopology && i < this.vertexRegion.length;
-        const vRegion = hasArticulatedMeta ? this.vertexRegion[i] : 0;
-        const vLayerOff = i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
-        const raw2DOx = this.isPattern2DTopology && hasRestOutDirs ? this.restOutDirs[i * 2] : 1;
-        const raw2DOz = this.isPattern2DTopology && hasRestOutDirs ? this.restOutDirs[i * 2 + 1] : 0;
-        const raw2DLenSq = raw2DOx * raw2DOx + raw2DOz * raw2DOz;
-        const is2DSleeveVert = this.isPattern2DTopology && hasRestOutDirs && raw2DLenSq < 0.04;
-        const is2DLegVert = this.isPattern2DTopology && hasRestOutDirs && raw2DLenSq >= 0.04 && raw2DLenSq < 0.55;
-        const vertRestX = is2DLegVert ? this.restPositions[i3] : 0;
+      if (applyFriction) {
+        const invSubsteps = this.subColInvSubsteps;
+        let sdx = surfContacts[o + 6] * invSubsteps;
+        let sdy = contactStride === 9 ? surfContacts[o + 7] * invSubsteps : 0;
+        let sdz = surfContacts[o + (contactStride === 9 ? 8 : 7)] * invSubsteps;
+        if (sdx * sdx + sdy * sdy + sdz * sdz < 0.00024 * 0.00024) {
+          sdx = 0;
+          sdy = 0;
+          sdz = 0;
+        }
 
-        for (let c = 0; c < activeCapCount; c++) {
-          const kindCode = this.capKindCode[c];
-          // Per-region anatomical collision masking (left leg ignores right leg, sleeves ignore torso/legs, torso ignores arms!)
-          if (hasArticulatedMeta && !canRegionCollideWithCapsule(vRegion, kindCode, this.capSideCode[c])) {
-            continue;
-          }
-          if (this.isPattern2DTopology) {
-            if (kindCode === 0) {
-              // When exact 1:1 avatar body triangle mesh (bodyBvh) contact is available for this vertex,
-              // bypass the coarse inner spine/torso capsule so cloth drapes 1:1 against the concave lumbar back,
-              // waist, and chest with ZERO invisible back-collider interference!
-              if (hasBvhContacts && surfContacts) {
-                const so = i * contactStride;
-                const snx = surfContacts[so + 3];
-                const sny = surfContacts[so + 4];
-                const snz = surfContacts[so + 5];
-                if (snx * snx + sny * sny + snz * snz >= 0.25) continue;
-              }
-            }
-            if (kindCode === 2) {
-              if (!is2DSleeveVert) continue;
-              // When exact 1:1 avatar arm triangle mesh (armBvh) contact is available for this sleeve vertex,
-              // bypass the coarse arm capsule so sleeves conform directly to the real avatar shoulder/arm mesh!
-              if (hasBvhContacts && surfContacts) {
-                const so = i * contactStride;
-                const snx = surfContacts[so + 3];
-                const sny = surfContacts[so + 4];
-                const snz = surfContacts[so + 5];
-                if (snx * snx + sny * sny + snz * snz >= 0.25) continue;
-              }
-            }
-            if (kindCode === 1) {
-              if (is2DSleeveVert) continue;
-              if (is2DLegVert) {
-                if ((vertRestX > 0.006 && this.capSideCode[c] === 2) || (vertRestX < -0.006 && this.capSideCode[c] === 1)) {
-                  continue;
-                }
-              }
-            }
-          }
-          // Fast Y-AABB rejection skips ~75% of body capsules per vertex!
-          if (py < this.capMinY[c] || py > this.capMaxY[c]) continue;
+        x += sdx;
+        y = Math.max(0.02, y + sdy);
+        z += sdz;
+        pos[i3] = x;
+        pos[i3 + 1] = y;
+        pos[i3 + 2] = z;
 
-          const ax = this.capAx[c];
-          const ay = this.capAy[c];
-          const az = this.capAz[c];
-          const abx = this.capAbx[c];
-          const aby = this.capAby[c];
-          const abz = this.capAbz[c];
-          const invAbLenSq = this.capInvAbLenSq[c];
-          let t = 0;
-          if (invAbLenSq > 0) {
-            t = ((x - ax) * abx + (py - ay) * aby + (z - az) * abz) * invAbLenSq;
-            if (t < 0) t = 0;
-            else if (t > 1) t = 1;
-          }
-          const qx = ax + abx * t;
-          const qy = ay + aby * t;
-          const qz = az + abz * t;
-          const dx = x - qx;
-          const dy = py - qy;
-          const dz = z - qz;
-          const distSq = dx * dx + dy * dy + dz * dz;
-          const taperedRadius = this.capRadA[c] + this.capRadDelta[c] * t;
-          const armMuscleBoost = this.isPattern2DTopology && kindCode === 2 ? 0.0085 : 0;
-          // Never inflate inner spine/torso safety-core capsules by multi-layer vLayerOff (exact BVH handles layer spacing!)
-          const capLayerOff = kindCode === 0 ? 0 : vLayerOff;
-          const minR = taperedRadius + skelClearance + armMuscleBoost + capLayerOff;
-          // ZERO Velcro suction band on 2D pattern physics (only collide on true geometric penetration!)
-          const contactStickBand = this.isPattern2DTopology ? 0 : 0.0022;
-          const barrierR = minR + contactStickBand;
-
-          if (distSq >= barrierR * barrierR) continue;
-          if (strictHardPush && distSq >= minR * minR) continue;
-
-          // Lazy outward panel direction computation (legacy non-2D topologies only)
-          if (!this.isPattern2DTopology && !outDirComputed) {
-            outDirComputed = true;
-            let skelCosYaw = cosHipsYaw;
-            let skelSinYaw = sinHipsYaw;
-            if (hasYawTwist && py > pelvisY + 0.08) {
-              const upperBlend = Math.min(1, (py - (pelvisY + 0.08)) / 0.30);
-              const yawHere = hipsYawNow + yawDiff * upperBlend;
-              skelCosYaw = Math.cos(yawHere);
-              skelSinYaw = Math.sin(yawHere);
-            }
-            if (hasRestOutDirs) {
-              const ox = this.restOutDirs[i * 2];
-              const oz = this.restOutDirs[i * 2 + 1];
-              outDirX = ox * skelCosYaw + oz * skelSinYaw;
-              outDirZ = -ox * skelSinYaw + oz * skelCosYaw;
-            } else {
-              const restX = this.restPositions[i3];
-              const restZ = this.restPositions[i3 + 2];
-              const rotRestX = restX * skelCosYaw + restZ * skelSinYaw;
-              const rotRestZ = -restX * skelSinYaw + restZ * skelCosYaw;
-              const rotRestLen = Math.hypot(rotRestX, rotRestZ);
-              outDirX = rotRestLen > 1e-4 ? rotRestX / rotRestLen : 0;
-              outDirZ = rotRestLen > 1e-4 ? rotRestZ / rotRestLen : 1;
-            }
-          }
-
-          const capSubDx = this.capSubDx[c];
-          const capSubDy = this.capSubDy[c];
-          const capSubDz = this.capSubDz[c];
-          if (hasTouchMask) {
-            touchMask[i] = 1;
-          }
-
-          if (distSq < minR * minR) {
-            const dist = Math.sqrt(Math.max(1e-10, distSq));
-            let nx = dx / dist;
-            let ny = dy / dist;
-            let nz = dz / dist;
-
-            const isLegRegion =
-              vRegion === GARMENT_REGION.LEFT_LEG || vRegion === GARMENT_REGION.RIGHT_LEG;
-            const sideDot = nx * outDirX + nz * outDirZ;
-            if (!this.isPattern2DTopology && kindCode !== 2 && !isLegRegion && sideDot < 0.16) {
-              if (strictHardPush || sideDot < -0.02) {
-                const pushR = minR + 0.0012;
-                x = qx + outDirX * pushR;
-                z = qz + outDirZ * pushR;
-                pos[i3] = x;
-                pos[i3 + 2] = z;
-                prev[i3] = x - capSubDx;
-                prev[i3 + 1] = py - capSubDy;
-                prev[i3 + 2] = z - capSubDz;
-                continue;
-              }
-              nx = nx * 0.18 + outDirX * 0.82;
-              ny *= 0.18;
-              nz = nz * 0.18 + outDirZ * 0.82;
-              const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
-              if (nLen > 1e-5) {
-                nx /= nLen;
-                ny /= nLen;
-                nz /= nLen;
-              }
-            }
-
-            const pen = minR - dist;
-            x += nx * pen + capSubDx;
-            // Full vertical support on shoulder/clavicle capsules for pin-free 2D garments
-            py = Math.max(0.02, py + ny * pen * (this.isPattern2DTopology ? 1.0 : 0.42) + capSubDy);
-            z += nz * pen + capSubDz;
-            pos[i3] = x;
-            pos[i3 + 1] = py;
-            pos[i3 + 2] = z;
-
-            const relVx = (x - prev[i3]) - capSubDx;
-            const relVy = (py - prev[i3 + 1]) - capSubDy;
-            const relVz = (z - prev[i3 + 2]) - capSubDz;
-            // Genuine Coulomb friction proportional to normal penetration + closed-loop cuff/band hoop pressure (zero fake glue!)
-            const gripBoost = i < this.vertexContactGrip.length ? this.vertexContactGrip[i] : 1.0;
-            const capHoopP = hasHoopPress ? hoopPress[i] : 0;
-            const capHoopLoad = capHoopP > 1e-5 ? capHoopP * 1.4 + 0.0035 : 0;
-            const penLoad = this.isPattern2DTopology ? pen + capHoopLoad : pen + staticStickThreshold * 1.15;
+        const rvx = x - prev[i3] - sdx;
+        const rvy = y - prev[i3 + 1] - sdy;
+        const rvz = z - prev[i3 + 2] - sdz;
+        const effectiveFriction = this.subColEffectiveFriction;
+        if (effectiveFriction <= 1e-4) {
+          const vn = rvx * nx + rvy * ny + rvz * nz;
+          const adjRvx = vn < 0 ? rvx - nx * vn : rvx;
+          const adjRvy = vn < 0 ? rvy - ny * vn : rvy;
+          const adjRvz = vn < 0 ? rvz - nz * vn : rvz;
+          prev[i3] = x - (sdx + adjRvx);
+          prev[i3 + 1] = y - (sdy + adjRvy);
+          prev[i3 + 2] = z - (sdz + adjRvz);
+        } else {
+          const gripBoost = i < this.vertexContactGrip.length ? this.vertexContactGrip[i] : 1.0;
+          const inwardApproach = -(rvx * nx + rvy * ny + rvz * nz);
+          const hoopNormalLoad = localHoopP > 1e-5 ? localHoopP * 2.6 + 0.0095 : 0;
+          const gravNormalLoad =
+            pen > 0 || signedDist < effectiveBvhClearance + 0.0014
+              ? Math.max(0, -this.subColGravityY * Math.max(0, ny) * this.subColSubDtSq * 22.0) +
+                (effectiveFriction > 0.75 ? Math.max(0, (effectiveBvhClearance + 0.0014 - signedDist) * 1.45) : 0)
+              : 0;
+          const normalImpulse =
+            (pen > 0 ? pen + (inwardApproach > 0 ? inwardApproach : 0) : 0) +
+            hoopNormalLoad +
+            gravNormalLoad;
+          const penLoad = this.isPattern2DTopology
+            ? normalImpulse * (gripBoost > 1.35 ? 1.85 : 1.0)
+            : pen + gravNormalLoad + this.subColStaticStickThreshold * (1.25 + wet * 0.9);
+          const vnRel = rvx * nx + rvy * ny + rvz * nz;
+          const vtx = rvx - nx * vnRel;
+          const vty = rvy - ny * vnRel;
+          const vtz = rvz - nz * vnRel;
+          const vtMag = Math.sqrt(vtx * vtx + vty * vty + vtz * vtz);
+          const baseMu = Math.min(6.5, effectiveFriction * (1 + wet * 0.45) * gripBoost);
+          const staticFrictionRatio = this.subColStaticFrictionRatio;
+          const stictionThresh = Math.max(0.00022, 0.016 * this.subColSubDt) * Math.min(2.2, staticFrictionRatio);
+          if (vtMag < stictionThresh && baseMu * staticFrictionRatio * Math.max(penLoad, 0.00045) >= vtMag * 0.65) {
+            const outVn = vnRel > 0 ? vnRel : 0;
+            prev[i3] = x - (sdx + nx * outVn);
+            prev[i3 + 1] = y - (sdy + ny * outVn);
+            prev[i3 + 2] = z - (sdz + nz * outVn);
+          } else {
+            const effMu = vtMag < stictionThresh * 2.2 ? Math.min(7.5, baseMu * staticFrictionRatio) : baseMu;
             const cRes = computeSmoothCoulombFriction(
-              relVx,
-              relVy,
-              relVz,
+              rvx,
+              rvy,
+              rvz,
               nx,
               ny,
               nz,
               penLoad,
-              Math.min(2.5, effectiveFriction * gripBoost),
-              Math.max(0.00018, 0.01 * subDt),
+              effMu,
+              Math.max(0.00018, 0.01 * this.subColSubDt),
               this.coulombScratch
             );
-            prev[i3] = x - (capSubDx + cRes.rvx);
-            prev[i3 + 1] = py - (capSubDy + cRes.rvy);
-            prev[i3 + 2] = z - (capSubDz + cRes.rvz);
-          } else if (!this.isPattern2DTopology) {
-            // Legacy microscopic 2.2mm skin-touching zone for articulated topologies
-            x += capSubDx;
-            py = Math.max(0.02, py + capSubDy);
-            z += capSubDz;
-            pos[i3] = x;
-            pos[i3 + 1] = py;
-            pos[i3 + 2] = z;
-            const relVx = (x - prev[i3]) - capSubDx;
-            const relVy = (py - prev[i3 + 1]) - capSubDy;
-            const relVz = (z - prev[i3 + 2]) - capSubDz;
-            const stickBlend = relVx * relVx + relVy * relVy + relVz * relVz < staticStickSq ? 0.0 : 0.28;
-            prev[i3] = x - (capSubDx + relVx * stickBlend);
-            prev[i3 + 1] = py - (capSubDy + relVy * stickBlend);
-            prev[i3 + 2] = z - (capSubDz + relVz * stickBlend);
+            prev[i3] = x - (sdx + cRes.rvx);
+            prev[i3 + 1] = y - (sdy + cRes.rvy);
+            prev[i3 + 2] = z - (sdz + cRes.rvz);
           }
         }
-      };
-
-      // Fallback Torso Backstop ONLY when real BVH contacts are unavailable (never overrides real avatar mesh!)
-      const prof = this.avatarBodyProfile;
-      const profMinY = prof ? prof.hipY - 0.1 : 0;
-      const profMaxY = prof ? prof.bustY + 0.14 : 0;
-      const profInvSpanY = prof ? 1 / Math.max(0.12, prof.bustY - prof.waistY) : 1;
-      const torsoBackstopClearance = bvhClearance;
-
-      const resolveTorsoBackstopForVertex = (i: number, i3: number) => {
-        if (!prof || !skel || hasBvhContacts) return;
-        const py = pos[i3 + 1];
-        if (py < profMinY || py > profMaxY) return;
-        const upperBlend = Math.max(0, Math.min(1, (py - prof.waistY) * profInvSpanY));
-        const cx = pelvisX + (chestX - pelvisX) * upperBlend;
-        const cz = pelvisZ + (chestZ - pelvisZ) * upperBlend;
-        const lx = pos[i3] - cx;
-        const lz = pos[i3 + 2] - cz;
-        let cY = cosNegHipsYaw;
-        let sY = sinNegHipsYaw;
-        if (hasYawTwist && upperBlend > 0) {
-          const negYaw = -(hipsYawNow + yawDiff * upperBlend);
-          cY = Math.cos(negYaw);
-          sY = Math.sin(negYaw);
-        }
-        const localX = lx * cY + lz * sY;
-        const localZ = -lx * sY + lz * cY;
-        const theta = Math.atan2(localX, localZ);
-        const layerExtra =
-          this.isArticulatedTopology && i < this.vertexLayerOffset.length
-            ? this.vertexLayerOffset[i]
-            : 0;
-        const minR = sampleAvatarBodyProfileRadius(prof, py, theta) + torsoBackstopClearance + layerExtra;
-        const rSq = lx * lx + lz * lz;
-        if (rSq < minR * minR && rSq > 1e-10) {
-          if (hasTouchMask) {
-            touchMask[i] = 1;
-          }
-          const sc = minR / Math.sqrt(rSq);
-          pos[i3] = cx + lx * sc;
-          pos[i3 + 2] = cz + lz * sc;
-          prev[i3] = pos[i3] - (pos[i3] - prev[i3]) * 0.22;
-          prev[i3 + 2] = pos[i3 + 2] - (pos[i3 + 2] - prev[i3 + 2]) * 0.22;
-        }
-      };
-
-      if (hasTouchMask) {
-        touchMask.fill(0);
+      } else {
+        pos[i3] = x;
+        pos[i3 + 1] = y;
+        pos[i3 + 2] = z;
       }
+      return true;
+    } else if (wet > 0.2 && signedDist < 0.018) {
+      const cling = (signedDist - this.subColBvhClearance) * wet * 0.08;
+      pos[i3] = x - nx * cling;
+      pos[i3 + 2] = z - nz * cling;
+    }
+    return false;
+  }
 
+  private resolveCoreEnvelopeForVertex(
+    i3: number,
+    wet: number,
+    skel: SkeletonColliderFrame | null,
+    measurements: BodyMeasurements
+  ): void {
+    if (this.avatarBodyProfile) return;
+    const pos = this.positions;
+    const prev = this.prevPositions;
+    let x = pos[i3];
+    const y = pos[i3 + 1];
+    let z = pos[i3 + 2];
+    const pelvisY = this.subColPelvisY;
+    if (y < pelvisY - 0.16 || y > pelvisY + 0.58) return;
+    const upperBlend = Math.max(0, Math.min(1, (y - (pelvisY + 0.08)) / 0.3));
+    const envCx = this.subColPelvisX + (this.subColChestX - this.subColPelvisX) * upperBlend;
+    const envCz = this.subColPelvisZ + (this.subColChestZ - this.subColPelvisZ) * upperBlend;
+    const localEvalY = Math.max(0.66, Math.min(1.44, y - (skel?.waistOffsetY ?? 0)));
+    evaluateAvatarRadiusInto(localEvalY, measurements, _evalRadScratch);
+    const fitNow = this.subColSkelFit + ((skel?.chestFitScale ?? this.subColSkelFit) - this.subColSkelFit) * upperBlend;
+    const envRx = _evalRadScratch.rx * fitNow + this.subColSkelClearance;
+    const envRz = _evalRadScratch.rz * fitNow + this.subColSkelClearance;
+    const lx = x - envCx;
+    const lz = z - envCz;
+    const normSq = (lx * lx) / (envRx * envRx) + (lz * lz) / (envRz * envRz);
+
+    const cYaw = this.subColHasYawTwist ? Math.cos(this.subColHipsYaw + this.subColYawDiff * upperBlend) : this.subColCosHipsYaw;
+    const sYaw = this.subColHasYawTwist ? Math.sin(this.subColHipsYaw + this.subColYawDiff * upperBlend) : this.subColSinHipsYaw;
+    const restX = this.restPositions[i3];
+    const restZ = this.restPositions[i3 + 2];
+    const rotRestX = restX * cYaw + restZ * sYaw;
+    const rotRestZ = -restX * sYaw + restZ * cYaw;
+    const rotRestLen = Math.sqrt(rotRestX * rotRestX + rotRestZ * rotRestZ);
+    const outDirX = rotRestLen > 1e-4 ? rotRestX / rotRestLen : 0;
+    const outDirZ = rotRestLen > 1e-4 ? rotRestZ / rotRestLen : 1;
+    const sideDot = lx * outDirX + lz * outDirZ;
+
+    if (normSq < 1.0 || sideDot < -0.015) {
+      if (sideDot < 0.02 || normSq < 1e-6) {
+        x = envCx + outDirX * envRx;
+        z = envCz + outDirZ * envRz;
+      } else {
+        const scale = 1.0 / Math.sqrt(normSq);
+        x = envCx + lx * scale;
+        z = envCz + lz * scale;
+      }
+      pos[i3] = x;
+      pos[i3 + 2] = z;
+      const localFric = wet > 0.1 ? this.subColFrictionRetain * (1 - wet * 0.55) : this.subColFrictionRetain;
+      prev[i3] = x - (x - prev[i3]) * localFric;
+      prev[i3 + 2] = z - (z - prev[i3 + 2]) * localFric;
+    }
+  }
+
+
+  private resolveTorsoBackstopForVertex(i: number, i3: number): void {
+    const prof = this.avatarBodyProfile;
+    if (!prof || !this.skeletonColliders || this.subColHasBvh) return;
+    const pos = this.positions;
+    const prev = this.prevPositions;
+    const py = pos[i3 + 1];
+    if (py < this.subColProfMinY || py > this.subColProfMaxY) return;
+    const upperBlend = Math.max(0, Math.min(1, (py - prof.waistY) * this.subColProfInvSpanY));
+    const cx = this.subColPelvisX + (this.subColChestX - this.subColPelvisX) * upperBlend;
+    const cz = this.subColPelvisZ + (this.subColChestZ - this.subColPelvisZ) * upperBlend;
+    const lx = pos[i3] - cx;
+    const lz = pos[i3 + 2] - cz;
+    let cY = this.subColCosNegHipsYaw;
+    let sY = this.subColSinNegHipsYaw;
+    if (this.subColHasYawTwist && upperBlend > 0) {
+      const negYaw = -(this.subColHipsYaw + this.subColYawDiff * upperBlend);
+      cY = Math.cos(negYaw);
+      sY = Math.sin(negYaw);
+    }
+    const localX = lx * cY + lz * sY;
+    const localZ = -lx * sY + lz * cY;
+    const theta = Math.atan2(localX, localZ);
+    const layerExtra =
+      this.isArticulatedTopology && i < this.vertexLayerOffset.length
+        ? this.vertexLayerOffset[i]
+        : 0;
+    const minR = sampleAvatarBodyProfileRadius(prof, py, theta) + this.subColBvhClearance + layerExtra;
+    const rSq = lx * lx + lz * lz;
+    if (rSq < minR * minR && rSq > 1e-10) {
+      if (this.subColHasTouchMask) {
+        this.vertexTouchingSkin[i] = 1;
+      }
+      const sc = minR / Math.sqrt(rSq);
+      pos[i3] = cx + lx * sc;
+      pos[i3 + 2] = cz + lz * sc;
+      prev[i3] = pos[i3] - (pos[i3] - prev[i3]) * 0.22;
+      prev[i3 + 2] = pos[i3 + 2] - (pos[i3 + 2] - prev[i3 + 2]) * 0.22;
+    }
+  }
+
+  private solveVertexCollisionsSubstep(
+    pos: Float32Array,
+    prev: Float32Array,
+    invM: Float32Array,
+    nVerts: number,
+    rainWet: number,
+    skel: SkeletonColliderFrame | null,
+    measurements: BodyMeasurements,
+    poseId: ExtendedAvatarPoseId
+  ): void {
+    if (this.subColHasTouchMask) {
+      this.vertexTouchingSkin.fill(0);
+    }
+    const hasBvh = this.subColHasBvh;
+    const surfContacts = skel?.surfaceContacts;
+    const hasSkelCaps = Boolean(skel && skel.capsules.length > 0);
+    const hasRestOutDirs = this.subColHasRestOutDirs;
+    const activeCapCount = this.subColActiveCapCount;
+    const minClearanceM = this.subColMinClearance;
+    const isTrouserArch = this.subColArchId === 'tailored-pants' || this.subColArchId === 'joggers';
+    const crotchSplitY = 0.805;
+
+    if (hasBvh || hasSkelCaps) {
+      const contactStride = this.subColContactStride;
       for (let i = 0; i < nVerts; i++) {
         if (invM[i] <= 0) continue;
         const i3 = i * 3;
-        let x = pos[i3];
-        const y = pos[i3 + 1];
-        let z = pos[i3 + 2];
-
-        if (y < 0.02) {
+        if (pos[i3 + 1] < 0.02) {
           pos[i3 + 1] = 0.02;
         }
-
         const wet = Math.min(1, Math.max(this.vertexWetness[i], rainWet));
-
         const isArticulatedSleeve =
           (this.isArticulatedTopology &&
             i < this.vertexRegion.length &&
@@ -4583,682 +4369,610 @@ export class ClothSimKernel {
             this.restOutDirs[i * 2] === 0 &&
             this.restOutDirs[i * 2 + 1] === 0);
 
-        if (hasBvhContacts || skelCapsules) {
-          if (hasBvhContacts && (!isArticulatedSleeve || this.isPattern2DTopology)) {
-            resolveBvhContactForVertex(i, i3, wet, true);
+        if (hasBvh && surfContacts && (!isArticulatedSleeve || this.isPattern2DTopology)) {
+          const so = i * contactStride;
+          const snx = surfContacts[so + 3];
+          const sny = surfContacts[so + 4];
+          const snz = surfContacts[so + 5];
+          if (snx * snx + sny * sny + snz * snz >= 0.25) {
+            this.resolveBvhContactForVertex(surfContacts, i, i3, wet, true);
           }
-          if (!isArticulatedSleeve && !hasBvhContacts) {
-            if (prof) {
-              resolveTorsoBackstopForVertex(i, i3);
-            } else {
-              resolveCoreEnvelopeForVertex(i3, wet);
-            }
+        }
+        if (!isArticulatedSleeve && !hasBvh) {
+          if (this.avatarBodyProfile) {
+            this.resolveTorsoBackstopForVertex(i, i3);
+          } else {
+            this.resolveCoreEnvelopeForVertex(i3, wet, skel, measurements);
           }
-          if (activeCapCount > 0) {
-            resolveSkeletonCapsulesForVertex(i, i3, false);
-          }
-        } else if (this.isPattern2DTopology) {
-          // Parametric Dress Form true 3D sloped-normal collision (ZERO Velcro! Unsewn panels fall freely,
-          // while sewn waistbands rest genuinely on hips and sewn dresses rest genuinely on sloped shoulders!)
-          const archNow = this.resolveArchetype(this.config);
-          const isTrouserArch = archNow === 'tailored-pants' || archNow === 'joggers';
-          const crotchSplitY = 0.805;
+        }
+      }
+      if (activeCapCount > 0) {
+        solveSkeletonCapsulesBatchPass(
+          pos,
+          prev,
+          invM,
+          nVerts,
+          surfContacts,
+          hasBvh,
+          contactStride,
+          this.isPattern2DTopology,
+          this.isArticulatedTopology,
+          this.vertexRegion,
+          this.vertexLayerOffset,
+          this.restOutDirs,
+          hasRestOutDirs,
+          this.restPositions,
+          this.vertexTouchingSkin,
+          this.subColHasTouchMask,
+          this.vertexContactGrip,
+          this.vertexHoopPressure,
+          this.subColHasHoopPress,
+          activeCapCount,
+          this.subColLegCapCount,
+          this.subColMaxLegCapY,
+          this.subColSkelClearance,
+          this.subColPelvisY,
+          this.subColHipsYaw,
+          this.subColYawDiff,
+          this.subColHasYawTwist,
+          this.subColCosHipsYaw,
+          this.subColSinHipsYaw,
+          this.subColEffectiveFriction,
+          this.subColStaticStickThreshold,
+          this.subColStaticStickSq,
+          this.subColSubDt,
+          false,
+          this.capAx,
+          this.capAy,
+          this.capAz,
+          this.capAbx,
+          this.capAby,
+          this.capAbz,
+          this.capInvAbLenSq,
+          this.capRadA,
+          this.capRadDelta,
+          this.capSubDx,
+          this.capSubDy,
+          this.capSubDz,
+          this.capMinY,
+          this.capMaxY,
+          this.capKindCode,
+          this.capSideCode,
+          this.coulombScratch
+        );
+      }
+      return;
+    }
 
-          if (isTrouserArch && y < crotchSplitY) {
-            // Dual-leg anatomical cylinder collider below crotch so trouser crotch & inseams never explode outward!
-            const sideSign = x >= 0 ? 1 : -1;
-            const legT = Math.max(0, Math.min(1, (crotchSplitY - y) / Math.max(0.25, crotchSplitY - 0.10)));
-            const legCx = sideSign * (0.088 + (0.075 - 0.088) * legT);
-            const legR = 0.080 + (0.048 - 0.080) * legT + minClearanceM;
-            const dlx = x - legCx;
-            const dlz = z;
-            const dSq = dlx * dlx + dlz * dlz;
-            if (dSq < legR * legR && dSq > 1e-8) {
-              if (hasTouchMask) touchMask[i] = 1;
-              const d = Math.sqrt(dSq);
-              const invD = 1 / d;
-              const nx = dlx * invD;
-              const nz = dlz * invD;
-              const pen = legR - d;
-              x = legCx + nx * legR;
-              z = nz * legR;
-              pos[i3] = x;
-              pos[i3 + 2] = z;
-              const rvx = x - prev[i3];
-              const rvy = pos[i3 + 1] - prev[i3 + 1];
-              const rvz = z - prev[i3 + 2];
-              const gripBoost = i < this.vertexContactGrip.length ? this.vertexContactGrip[i] : 1.0;
-              const cRes = computeSmoothCoulombFriction(
-                rvx,
-                rvy,
-                rvz,
-                nx,
-                0,
-                nz,
-                pen + (hasHoopPress ? hoopPress[i] * 2.0 : 0),
-                Math.min(3.2, effectiveFriction * (1 + wet * 0.4) * gripBoost),
-                Math.max(0.00018, 0.01 * subDt),
-                this.coulombScratch
-              );
-              prev[i3] = x - cRes.rvx;
-              prev[i3 + 1] = pos[i3 + 1] - cRes.rvy;
-              prev[i3 + 2] = z - cRes.rvz;
-            }
-          } else if (y <= 1.485) {
-            const { rx, rz } = evaluateAvatarRadiusAtY(y, measurements);
-            const poseOff = evaluatePoseCenterOffsetAtY(y, poseId, this.walkPhaseRad);
-            const cx = poseOff.cx;
-            const cz = poseOff.cz;
-            const lx = x - cx;
-            const lz = z - cz;
-            const localLayerOff = i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
-            const targetRx = rx + minClearanceM + localLayerOff;
-            const targetRz = rz * poseOff.zScale + minClearanceM + localLayerOff;
-            const normSq = (lx * lx) / (targetRx * targetRx) + (lz * lz) / (targetRz * targetRz);
-            const localHoopP = hasHoopPress ? hoopPress[i] : 0;
-            const hitLimit = localHoopP > 1e-5 ? 1.055 : 1.0;
+    for (let i = 0; i < nVerts; i++) {
+      if (invM[i] <= 0) continue;
+      const i3 = i * 3;
+      let x = pos[i3];
+      const y = pos[i3 + 1];
+      let z = pos[i3 + 2];
 
-            if (normSq < hitLimit && normSq > 1e-8) {
-              if (hasTouchMask) {
-                touchMask[i] = 1;
-              }
-              const rNorm = Math.sqrt(normSq);
-              // Compute true 3D surface slope dR/dy so hips & shoulders provide authentic upward normal support!
-              const up = evaluateAvatarRadiusAtY(Math.min(1.46, y + 0.015), measurements);
-              const dn = evaluateAvatarRadiusAtY(Math.max(0.02, y - 0.015), measurements);
-              const dRdy = ((up.rx - dn.rx) + (up.rz - dn.rz)) * 0.5 / 0.03;
-              let nx = lx / (targetRx * targetRx);
-              let nz = lz / (targetRz * targetRz);
-              const hLen = Math.max(1e-5, Math.hypot(nx, nz));
-              nx /= hLen;
-              nz /= hLen;
-              let ny = Math.max(-0.45, Math.min(0.85, -dRdy));
-              const n3Len = Math.max(1e-5, Math.hypot(nx, ny, nz));
-              nx /= n3Len;
-              ny /= n3Len;
-              nz /= n3Len;
+      if (y < 0.02) {
+        pos[i3 + 1] = 0.02;
+      }
 
-              let radPen = 0;
-              let nextY = pos[i3 + 1];
-              if (normSq < 1.0) {
-                const scale = 1.0 / rNorm;
-                const pushedX = cx + lx * scale;
-                const pushedZ = cz + lz * scale;
-                radPen = Math.hypot(pushedX - x, pushedZ - z);
-                x = pushedX;
-                z = pushedZ;
-                // Upward shelf support whenever radius shrinks upward (waist->hip shelf & shoulder slope!)
-                nextY = ny > 0.04 ? Math.max(0.02, y + ny * radPen) : pos[i3 + 1];
-                pos[i3] = x;
-                pos[i3 + 1] = nextY;
-                pos[i3 + 2] = z;
-              }
+      const wet = Math.min(1, Math.max(this.vertexWetness[i], rainWet));
 
-              const rvx = x - prev[i3];
-              const rvy = nextY - prev[i3 + 1];
-              const rvz = z - prev[i3 + 2];
-              const gripBoost = i < this.vertexContactGrip.length ? this.vertexContactGrip[i] : 1.0;
-              const inwardApproach = -(rvx * nx + rvy * ny + rvz * nz);
-              const hoopNormalLoad = localHoopP > 1e-5 ? localHoopP * 2.6 + 0.0095 : 0;
-              const normalLoad =
-                (radPen + (inwardApproach > 0 ? inwardApproach : 0) + hoopNormalLoad) *
-                (gripBoost > 1.35 ? 1.85 : 1.0);
-              const cRes = computeSmoothCoulombFriction(
-                rvx,
-                rvy,
-                rvz,
-                nx,
-                ny,
-                nz,
-                normalLoad,
-                Math.min(3.2, effectiveFriction * (1 + wet * 0.4) * gripBoost),
-                Math.max(0.00018, 0.01 * subDt),
-                this.coulombScratch
-              );
-              prev[i3] = x - cRes.rvx;
-              prev[i3 + 1] = nextY - cRes.rvy;
-              prev[i3 + 2] = z - cRes.rvz;
-            }
-          }
-        } else {
-          // Legacy Parametric Dress Form analytical elliptical collision
-          const { rx, rz } = evaluateAvatarRadiusAtY(y, measurements);
-          const poseOff = evaluatePoseCenterOffsetAtY(y, poseId, this.walkPhaseRad);
-          const cx = poseOff.cx;
-          const cz = poseOff.cz;
-          const lx = x - cx;
-          const lz = z - cz;
-          const targetRx = rx + minClearanceM;
-          const targetRz = rz * poseOff.zScale + minClearanceM;
-          const normSq = (lx * lx) / (targetRx * targetRx) + (lz * lz) / (targetRz * targetRz);
-
-          if (normSq < 1.015 && normSq > 1e-8) {
-            if (hasTouchMask) {
-              touchMask[i] = 1;
-            }
-            if (normSq < 1.0) {
-              const scale = 1.0 / Math.sqrt(normSq);
-              x = cx + lx * scale;
-              z = cz + lz * scale;
-              pos[i3] = x;
-              pos[i3 + 2] = z;
-            }
+      if (this.isPattern2DTopology) {
+        if (isTrouserArch && y < crotchSplitY) {
+          const sideSign = x >= 0 ? 1 : -1;
+          const legT = Math.max(0, Math.min(1, (crotchSplitY - y) / Math.max(0.25, crotchSplitY - 0.1)));
+          const legCx = sideSign * (0.088 + (0.075 - 0.088) * legT);
+          const legR = 0.08 + (0.048 - 0.08) * legT + minClearanceM;
+          const dlx = x - legCx;
+          const dlz = z;
+          const dSq = dlx * dlx + dlz * dlz;
+          if (dSq < legR * legR && dSq > 1e-8) {
+            if (this.subColHasTouchMask) this.vertexTouchingSkin[i] = 1;
+            const d = Math.sqrt(dSq);
+            const invD = 1 / d;
+            const nx = dlx * invD;
+            const nz = dlz * invD;
+            const pen = legR - d;
+            x = legCx + nx * legR;
+            z = nz * legR;
+            pos[i3] = x;
+            pos[i3 + 2] = z;
             const rvx = x - prev[i3];
             const rvy = pos[i3 + 1] - prev[i3 + 1];
             const rvz = z - prev[i3 + 2];
-            if (rvx * rvx + rvy * rvy + rvz * rvz < staticStickSq) {
-              prev[i3] = x;
-              prev[i3 + 1] = pos[i3 + 1];
-              prev[i3 + 2] = z;
-            } else {
-              const localFric = wet > 0.1 ? frictionRetain * 0.16 * (1 - wet * 0.5) : frictionRetain * 0.22;
-              prev[i3] = x - rvx * localFric;
-              prev[i3 + 1] = pos[i3 + 1] - rvy * localFric;
-              prev[i3 + 2] = z - rvz * localFric;
+            const gripBoost = i < this.vertexContactGrip.length ? this.vertexContactGrip[i] : 1.0;
+            const cRes = computeSmoothCoulombFriction(
+              rvx,
+              rvy,
+              rvz,
+              nx,
+              0,
+              nz,
+              pen + (this.subColHasHoopPress ? this.vertexHoopPressure[i] * 2.0 : 0),
+              Math.min(3.2, this.subColEffectiveFriction * (1 + wet * 0.4) * gripBoost),
+              Math.max(0.00018, 0.01 * this.subColSubDt),
+              this.coulombScratch
+            );
+            prev[i3] = x - cRes.rvx;
+            prev[i3 + 1] = pos[i3 + 1] - cRes.rvy;
+            prev[i3 + 2] = z - cRes.rvz;
+          }
+        } else if (y <= 1.485) {
+          evaluateAvatarRadiusInto(y, measurements, _evalRadScratch);
+          evaluatePoseCenterOffsetInto(y, poseId, this.walkPhaseRad, _poseOffScratch);
+          const cx = _poseOffScratch.cx;
+          const cz = _poseOffScratch.cz;
+          const lx = x - cx;
+          const lz = z - cz;
+          const localLayerOff = i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
+          const targetRx = _evalRadScratch.rx + minClearanceM + localLayerOff;
+          const targetRz = _evalRadScratch.rz * _poseOffScratch.zScale + minClearanceM + localLayerOff;
+          const normSq = (lx * lx) / (targetRx * targetRx) + (lz * lz) / (targetRz * targetRz);
+          const localHoopP = this.subColHasHoopPress ? this.vertexHoopPressure[i] : 0;
+          const hitLimit = localHoopP > 1e-5 ? 1.055 : 1.0;
+
+          if (normSq < hitLimit && normSq > 1e-8) {
+            if (this.subColHasTouchMask) {
+              this.vertexTouchingSkin[i] = 1;
             }
-          } else if (wet > 0.2 && normSq < 1.35) {
-            const cling = wet * 0.045;
-            x = cx + lx * (1 - cling);
-            z = cz + lz * (1 - cling);
+            const rNorm = Math.sqrt(normSq);
+            evaluateAvatarRadiusInto(Math.min(1.46, y + 0.015), measurements, _evalRadUpScratch);
+            evaluateAvatarRadiusInto(Math.max(0.02, y - 0.015), measurements, _evalRadDnScratch);
+            const dRdy =
+              (_evalRadUpScratch.rx - _evalRadDnScratch.rx + (_evalRadUpScratch.rz - _evalRadDnScratch.rz)) *
+              0.5 /
+              0.03;
+            let nx = lx / (targetRx * targetRx);
+            let nz = lz / (targetRz * targetRz);
+            const hLen = Math.max(1e-5, Math.sqrt(nx * nx + nz * nz));
+            nx /= hLen;
+            nz /= hLen;
+            let ny = Math.max(-0.45, Math.min(0.85, -dRdy));
+            const n3Len = Math.max(1e-5, Math.sqrt(nx * nx + ny * ny + nz * nz));
+            nx /= n3Len;
+            ny /= n3Len;
+            nz /= n3Len;
+
+            let radPen = 0;
+            let nextY = pos[i3 + 1];
+            if (normSq < 1.0) {
+              const scale = 1.0 / rNorm;
+              const pushedX = cx + lx * scale;
+              const pushedZ = cz + lz * scale;
+              const pdx = pushedX - x;
+              const pdz = pushedZ - z;
+              radPen = Math.sqrt(pdx * pdx + pdz * pdz);
+              x = pushedX;
+              z = pushedZ;
+              nextY = ny > 0.04 ? Math.max(0.02, y + ny * radPen) : pos[i3 + 1];
+              pos[i3] = x;
+              pos[i3 + 1] = nextY;
+              pos[i3 + 2] = z;
+            }
+
+            const rvx = x - prev[i3];
+            const rvy = nextY - prev[i3 + 1];
+            const rvz = z - prev[i3 + 2];
+            const gripBoost = i < this.vertexContactGrip.length ? this.vertexContactGrip[i] : 1.0;
+            const inwardApproach = -(rvx * nx + rvy * ny + rvz * nz);
+            const hoopNormalLoad = localHoopP > 1e-5 ? localHoopP * 2.6 + 0.0095 : 0;
+            const normalLoad =
+              (radPen + (inwardApproach > 0 ? inwardApproach : 0) + hoopNormalLoad) *
+              (gripBoost > 1.35 ? 1.85 : 1.0);
+            const cRes = computeSmoothCoulombFriction(
+              rvx,
+              rvy,
+              rvz,
+              nx,
+              ny,
+              nz,
+              normalLoad,
+              Math.min(3.2, this.subColEffectiveFriction * (1 + wet * 0.4) * gripBoost),
+              Math.max(0.00018, 0.01 * this.subColSubDt),
+              this.coulombScratch
+            );
+            prev[i3] = x - cRes.rvx;
+            prev[i3 + 1] = nextY - cRes.rvy;
+            prev[i3 + 2] = z - cRes.rvz;
+          }
+        }
+      } else {
+        evaluateAvatarRadiusInto(y, measurements, _evalRadScratch);
+        evaluatePoseCenterOffsetInto(y, poseId, this.walkPhaseRad, _poseOffScratch);
+        const cx = _poseOffScratch.cx;
+        const cz = _poseOffScratch.cz;
+        const lx = x - cx;
+        const lz = z - cz;
+        const targetRx = _evalRadScratch.rx + minClearanceM;
+        const targetRz = _evalRadScratch.rz * _poseOffScratch.zScale + minClearanceM;
+        const normSq = (lx * lx) / (targetRx * targetRx) + (lz * lz) / (targetRz * targetRz);
+
+        if (normSq < 1.015 && normSq > 1e-8) {
+          if (this.subColHasTouchMask) {
+            this.vertexTouchingSkin[i] = 1;
+          }
+          if (normSq < 1.0) {
+            const scale = 1.0 / Math.sqrt(normSq);
+            x = cx + lx * scale;
+            z = cz + lz * scale;
             pos[i3] = x;
             pos[i3 + 2] = z;
           }
-        }
-      }
-
-      // 3b. Substepped Structural Edge-Midpoint Limb Capsule Repulsion (legs + sleeves!)
-      if (activeCapCount > 0 && s === substeps - 1) {
-        const edgeClearance = skelClearance + 0.003;
-        const nStruct = this.structuralSpringCount;
-        const structIdx = this.structuralSpringIndices;
-        for (let e = 0; e < nStruct; e++) {
-          const spIdx = structIdx[e];
-          const idxA = spA[spIdx];
-          const idxB = spB[spIdx];
-          const wa = invM[idxA];
-          const wb = invM[idxB];
-          if (wa <= 0 && wb <= 0) continue;
-          const a3 = idxA * 3;
-          const b3 = idxB * 3;
-          const my = (pos[a3 + 1] + pos[b3 + 1]) * 0.5;
-
-          const edgeRegion =
-            this.isArticulatedTopology && idxA < this.vertexRegion.length
-              ? this.vertexRegion[idxA]
-              : -1;
-          const isSleeveEdge =
-            edgeRegion === GARMENT_REGION.LEFT_ARM || edgeRegion === GARMENT_REGION.RIGHT_ARM;
-          if (!isSleeveEdge && my > pelvisY + 0.04) continue;
-
-          const mx = (pos[a3] + pos[b3]) * 0.5;
-          const mz = (pos[a3 + 2] + pos[b3 + 2]) * 0.5;
-
-          const is2DLegEdge =
-            this.isPattern2DTopology &&
-            hasRestOutDirs &&
-            !isSleeveEdge &&
-            (() => {
-              const la = this.restOutDirs[idxA * 2] * this.restOutDirs[idxA * 2] + this.restOutDirs[idxA * 2 + 1] * this.restOutDirs[idxA * 2 + 1];
-              const lb = this.restOutDirs[idxB * 2] * this.restOutDirs[idxB * 2] + this.restOutDirs[idxB * 2 + 1] * this.restOutDirs[idxB * 2 + 1];
-              return (la >= 0.04 && la < 0.55) || (lb >= 0.04 && lb < 0.55);
-            })();
-          const edgeRestMx = is2DLegEdge ? (this.restPositions[a3] + this.restPositions[b3]) * 0.5 : 0;
-
-          for (let c = 0; c < activeCapCount; c++) {
-            const capKind = this.capKindCode[c];
-            if (isSleeveEdge ? capKind !== 2 : capKind !== 1) continue;
-            if (edgeRegion >= 0 && !canRegionCollideWithCapsule(edgeRegion, capKind, this.capSideCode[c])) {
-              continue;
-            }
-            if (is2DLegEdge && capKind === 1) {
-              if ((edgeRestMx > 0.006 && this.capSideCode[c] === 2) || (edgeRestMx < -0.006 && this.capSideCode[c] === 1)) {
-                continue;
-              }
-            }
-            if (my < this.capMinY[c] || my > this.capMaxY[c]) continue;
-            const ax = this.capAx[c];
-            const ay = this.capAy[c];
-            const az = this.capAz[c];
-            const abx = this.capAbx[c];
-            const aby = this.capAby[c];
-            const abz = this.capAbz[c];
-            const invAbLenSq = this.capInvAbLenSq[c];
-            let t = 0;
-            if (invAbLenSq > 0) {
-              t = ((mx - ax) * abx + (my - ay) * aby + (mz - az) * abz) * invAbLenSq;
-              if (t < 0) t = 0;
-              else if (t > 1) t = 1;
-            }
-            const qx = ax + abx * t;
-            const qy = ay + aby * t;
-            const qz = az + abz * t;
-            const dx = mx - qx;
-            const dy = my - qy;
-            const dz = mz - qz;
-            const distSq = dx * dx + dy * dy + dz * dz;
-            const minR = this.capRadA[c] + this.capRadDelta[c] * t + edgeClearance;
-            if (distSq < minR * minR) {
-              const dist = Math.sqrt(Math.max(1e-10, distSq));
-              let nx = dx / dist;
-              let ny = isSleeveEdge ? dy / dist : 0;
-              let nz = dz / dist;
-              if (!this.isPattern2DTopology && !isSleeveEdge && hasRestOutDirs) {
-                const ox = (this.restOutDirs[idxA * 2] + this.restOutDirs[idxB * 2]) * 0.5;
-                const oz = (this.restOutDirs[idxA * 2 + 1] + this.restOutDirs[idxB * 2 + 1]) * 0.5;
-                const liveOutX = ox * cosHipsYaw + oz * sinHipsYaw;
-                const liveOutZ = -ox * sinHipsYaw + oz * cosHipsYaw;
-                const oLen = Math.sqrt(liveOutX * liveOutX + liveOutZ * liveOutZ);
-                if (oLen > 1e-4 && nx * liveOutX + nz * liveOutZ < 0.25) {
-                  nx = liveOutX / oLen;
-                  nz = liveOutZ / oLen;
-                }
-              }
-              const lift = minR - dist;
-              const lx = nx * lift;
-              const ly = ny * lift;
-              const lz = nz * lift;
-              if (wa > 0) {
-                pos[a3] += lx;
-                if (isSleeveEdge) pos[a3 + 1] = Math.max(0.02, pos[a3 + 1] + ly);
-                pos[a3 + 2] += lz;
-              }
-              if (wb > 0) {
-                pos[b3] += lx;
-                if (isSleeveEdge) pos[b3 + 1] = Math.max(0.02, pos[b3 + 1] + ly);
-                pos[b3 + 2] += lz;
-              }
-            }
-          }
-        }
-      }
-
-      // 3c. Post-collision fabric-aware strain limiter + strict zero-poke-through barrier
-      // Runs 1 crisp pass on the midpoint substep + 2 strict passes on the final substep (eliminates 24x redundant inner passes!)
-      const postPasses =
-        hasBvhContacts || skelCapsules
-          ? s === substeps - 1
-            ? 2
-            : s === (substeps >> 1)
-              ? 1
-              : 0
-          : 0;
-      if (postPasses > 0) {
-        const nStruct = this.structuralSpringCount;
-        const structIdx = this.structuralSpringIndices;
-        for (let pass = 0; pass < postPasses; pass++) {
-          for (let e = 0; e < nStruct; e++) {
-            const spIdx = structIdx[e];
-            const idxA = spA[spIdx];
-            const idxB = spB[spIdx];
-            const wa = invM[idxA];
-            const wb = invM[idxB];
-            const wSum = wa + wb;
-            if (wSum <= 0) continue;
-            const a3 = idxA * 3;
-            const b3 = idxB * 3;
-            const dx = pos[b3] - pos[a3];
-            const dy = pos[b3 + 1] - pos[a3 + 1];
-            const dz = pos[b3 + 2] - pos[a3 + 2];
-            const distSq = dx * dx + dy * dy + dz * dz;
-            const maxLen = spRest[spIdx] * maxFabricStretch;
-            if (distSq <= maxLen * maxLen || distSq < 1e-12) continue;
-            const dist = Math.sqrt(distSq);
-            const lambda = ((dist - maxLen) / wSum) * 0.68;
-            const invDist = 1 / dist;
-            const cx = dx * invDist * lambda;
-            const cy = dy * invDist * lambda;
-            const cz = dz * invDist * lambda;
-            if (wa > 0) {
-              pos[a3] += cx * wa;
-              pos[a3 + 1] += cy * wa;
-              pos[a3 + 2] += cz * wa;
-            }
-            if (wb > 0) {
-              pos[b3] -= cx * wb;
-              pos[b3 + 1] -= cy * wb;
-              pos[b3 + 2] -= cz * wb;
-            }
-          }
-          // Keep stitched 2D sewing loops tightly closed post-collision, scaled by per-seam & global strength
-          if (
-            this.sewingPairs.length > 0 &&
-            (!this.isSplitPanelTopology || this.sewingActive)
-          ) {
-            const openRatioPost = this.isSplitPanelTopology ? Math.max(0, 1 - this.sewingProgress) : 0;
-            for (let k = 0; k < this.sewingPairs.length; k++) {
-              const pair = this.sewingPairs[k];
-              const rawStr = pair.strength ?? 90;
-              if (rawStr <= 0) continue;
-              const zipOpen = pair.zipperOpenRatio ?? 0;
-              if (zipOpen > 0.02 && (pair.tAlongSeam ?? 1) <= zipOpen) continue;
-              const wa = invM[pair.a];
-              const wb = invM[pair.b];
-              const wSum = wa + wb;
-              if (wSum <= 0) continue;
-              const effStr = Math.max(
-                0.04,
-                Math.min(2.2, (rawStr / 100) * globalSeamStr * (pair.stiffnessMult ?? 1.0))
-              );
-              const postGain =
-                effStr >= 0.85
-                  ? Math.min(0.97, 0.82 + effStr * 0.14)
-                  : effStr >= 0.55
-                    ? 0.24 + (effStr - 0.55) * 1.65
-                    : Math.min(0.14, effStr * effStr * 0.25);
-              const a3 = pair.a * 3;
-              const b3 = pair.b * 3;
-              const dx = pos[b3] - pos[a3];
-              const dy = pos[b3 + 1] - pos[a3 + 1];
-              const dz = pos[b3 + 2] - pos[a3 + 2];
-              const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-              const gapeAllowance = !this.isSplitPanelTopology && effStr < 0.55 ? (0.55 - effStr) * 0.036 : 0;
-              const targetGap = this.isSplitPanelTopology
-                ? pair.initialGap * openRatioPost + 0.0004
-                : 0.00025 + gapeAllowance;
-              if (dist <= targetGap || dist < 1e-6) continue;
-              const lambda = ((dist - targetGap) / wSum) * postGain;
-              const invDist = 1 / dist;
-              const cx = dx * invDist * lambda;
-              const cy = dy * invDist * lambda;
-              const cz = dz * invDist * lambda;
-              if (wa > 0) {
-                pos[a3] += cx * wa;
-                pos[a3 + 1] += cy * wa;
-                pos[a3 + 2] += cz * wa;
-              }
-              if (wb > 0) {
-                pos[b3] -= cx * wb;
-                pos[b3 + 1] -= cy * wb;
-                pos[b3 + 2] -= cz * wb;
-              }
-            }
-          }
-          for (let i = 0; i < nVerts; i++) {
-            if (invM[i] > 0) {
-              const i3 = i * 3;
-              const isArtSleeve =
-                (this.isArticulatedTopology &&
-                  i < this.vertexRegion.length &&
-                  (this.vertexRegion[i] === GARMENT_REGION.LEFT_ARM ||
-                    this.vertexRegion[i] === GARMENT_REGION.RIGHT_ARM)) ||
-                (this.isPattern2DTopology &&
-                  hasRestOutDirs &&
-                  this.restOutDirs[i * 2] === 0 &&
-                  this.restOutDirs[i * 2 + 1] === 0);
-              if (activeCapCount > 0) {
-                resolveSkeletonCapsulesForVertex(i, i3, true);
-              }
-              if (!isArtSleeve && !hasBvhContacts) {
-                if (prof) {
-                  resolveTorsoBackstopForVertex(i, i3);
-                } else {
-                  resolveCoreEnvelopeForVertex(i3, 0);
-                }
-              }
-              if (hasBvhContacts && (!isArtSleeve || this.isPattern2DTopology)) {
-                resolveBvhContactForVertex(i, i3, 0, false);
-              }
-            }
-          }
-        }
-      }
-
-      // Every-substep Post-Collision Tight Seam Lock + Velocity Synchronization Pass:
-      // Runs on EVERY substep (and 2 passes on final substep) for all structural seams (effStr >= 0.72)
-      // so avatar collision, armhole torso-vs-arm transitions, gravity, and pulling NEVER split seams apart!
-      if (!this.isSplitPanelTopology && this.sewingPairs.length > 0) {
-        const isFinalSubstep = s === substeps - 1;
-        const seamLockPasses = isFinalSubstep ? 2 : 1;
-        const archS = this.resolveArchetype(this.config!);
-        for (let slp = 0; slp < seamLockPasses; slp++) {
-          for (let k = 0; k < this.sewingPairs.length; k++) {
-            const pair = this.sewingPairs[k];
-            const zipOpen = pair.zipperOpenRatio ?? 0;
-            if (zipOpen > 0.02 && (pair.tAlongSeam ?? 1) <= zipOpen) continue;
-            const rawStr = pair.strength ?? 90;
-            const effStr = (rawStr / 100) * globalSeamStr * (pair.stiffnessMult ?? 1.0);
-            if (effStr < 0.72) continue;
-            const wa = invM[pair.a];
-            const wb = invM[pair.b];
-            const wSum = wa + wb;
-            if (wSum <= 0) continue;
-            const a3 = pair.a * 3;
-            const b3 = pair.b * 3;
-            const dx = pos[b3] - pos[a3];
-            const dy = pos[b3 + 1] - pos[a3 + 1];
-            const dz = pos[b3 + 2] - pos[a3 + 2];
-            const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            if (dist > 0.00025 && dist >= 1e-6) {
-              const lockGain = isFinalSubstep
-                ? Math.min(0.995, 0.94 + (effStr - 0.72) * 0.22)
-                : Math.min(0.96, 0.84 + (effStr - 0.72) * 0.30);
-              const lambda = ((dist - 0.0001) / wSum) * lockGain;
-              const invDist = 1 / dist;
-              const cx = dx * invDist * lambda;
-              const cy = dy * invDist * lambda;
-              const cz = dz * invDist * lambda;
-              if (wa > 0) {
-                pos[a3] += cx * wa;
-                pos[a3 + 1] += cy * wa;
-                pos[a3 + 2] += cz * wa;
-              }
-              if (wb > 0) {
-                pos[b3] -= cx * wb;
-                pos[b3 + 1] -= cy * wb;
-                pos[b3 + 2] -= cz * wb;
-              }
-            }
-
-            if (!isFinalSubstep) {
-              // Dampen relative velocity divergence across welded seam vertices so opposite panels never jitter apart
-              if (wa > 0 && wb > 0) {
-                const vax = pos[a3] - prev[a3], vay = pos[a3 + 1] - prev[a3 + 1], vaz = pos[a3 + 2] - prev[a3 + 2];
-                const vbx = pos[b3] - prev[b3], vby = pos[b3 + 1] - prev[b3 + 1], vbz = pos[b3 + 2] - prev[b3 + 2];
-                const avgVx = (vax + vbx) * 0.5;
-                const avgVy = (vay + vby) * 0.5;
-                const avgVz = (vaz + vbz) * 0.5;
-                prev[a3] = pos[a3] - (vax * 0.35 + avgVx * 0.65);
-                prev[a3 + 1] = pos[a3 + 1] - (vay * 0.35 + avgVy * 0.65);
-                prev[a3 + 2] = pos[a3 + 2] - (vaz * 0.35 + avgVz * 0.65);
-                prev[b3] = pos[b3] - (vbx * 0.35 + avgVx * 0.65);
-                prev[b3 + 1] = pos[b3 + 1] - (vby * 0.35 + avgVy * 0.65);
-                prev[b3 + 2] = pos[b3 + 2] - (vbz * 0.35 + avgVz * 0.65);
-              }
-              continue;
-            }
-
-            // Final substep: project both joined seam vertices outside the exact body surface, then share the
-            // outer-crest welded point so shoulder/armhole/back/waist/inseam edges sit 100% flush with zero visual gap!
-            const projectParametricSeamVert = (vIdx: number, v3: number) => {
-              const py = pos[v3 + 1];
-              if (py > 1.485 || py < 0.04) return;
-              if ((archS === 'tailored-pants' || archS === 'joggers') && py < 0.805) return;
-              const { rx, rz } = evaluateAvatarRadiusAtY(py, measurements);
-              const poseOff = evaluatePoseCenterOffsetAtY(py, poseId, this.walkPhaseRad);
-              const lOff = vIdx < this.vertexLayerOffset.length ? this.vertexLayerOffset[vIdx] : 0;
-              const tRx = rx + minClearanceM + lOff;
-              const tRz = rz * poseOff.zScale + minClearanceM + lOff;
-              const lx = pos[v3] - poseOff.cx;
-              const lz = pos[v3 + 2] - poseOff.cz;
-              const nSq = (lx * lx) / (tRx * tRx) + (lz * lz) / (tRz * tRz);
-              if (nSq < 1.0 && nSq > 1e-8) {
-                const sc = 1.0 / Math.sqrt(nSq);
-                pos[v3] = poseOff.cx + lx * sc;
-                pos[v3 + 2] = poseOff.cz + lz * sc;
-              }
-            };
-
-            const aOutLen = hasRestOutDirs ? Math.hypot(this.restOutDirs[pair.a * 2], this.restOutDirs[pair.a * 2 + 1]) : 1;
-            const bOutLen = hasRestOutDirs ? Math.hypot(this.restOutDirs[pair.b * 2], this.restOutDirs[pair.b * 2 + 1]) : 1;
-            const isArmholeJoin =
-              this.isPattern2DTopology &&
-              hasRestOutDirs &&
-              ((aOutLen >= 0.74 && bOutLen < 0.04) || (bOutLen >= 0.74 && aOutLen < 0.04));
-
-            if (hasBvhContacts) {
-              resolveBvhContactForVertex(pair.a, a3, 0, false);
-              resolveBvhContactForVertex(pair.b, b3, 0, false);
-            } else if (prof) {
-              const isSleevePair = this.isPattern2DTopology && hasRestOutDirs && aOutLen < 0.04 && bOutLen < 0.04;
-              if (!isSleevePair) {
-                resolveTorsoBackstopForVertex(pair.a, a3);
-                resolveTorsoBackstopForVertex(pair.b, b3);
-              }
-            } else if (this.isPattern2DTopology) {
-              projectParametricSeamVert(pair.a, a3);
-              projectParametricSeamVert(pair.b, b3);
-            } else {
-              resolveCoreEnvelopeForVertex(a3, 0);
-              resolveCoreEnvelopeForVertex(b3, 0);
-            }
-            if (wa > 0 && wb > 0) {
-              const armLift = isArmholeJoin ? 0.0028 : 0;
-              const mx = (pos[a3] + pos[b3]) * 0.5;
-              const my = (pos[a3 + 1] + pos[b3 + 1]) * 0.5;
-              const mz = (pos[a3 + 2] + pos[b3 + 2]) * 0.5;
-              pos[a3] = mx;
-              pos[a3 + 1] = my;
-              pos[a3 + 2] = mz;
-              pos[b3] = mx;
-              pos[b3 + 1] = my;
-              pos[b3 + 2] = mz;
-              if (armLift > 0) {
-                const rx = mx - chestX;
-                const rz = mz - chestZ;
-                const rLen = Math.max(1e-4, Math.hypot(rx, rz));
-                pos[a3] += (rx / rLen) * armLift;
-                pos[a3 + 2] += (rz / rLen) * armLift;
-                pos[b3] = pos[a3];
-                pos[b3 + 1] = pos[a3 + 1];
-                pos[b3 + 2] = pos[a3 + 2];
-              } else if (hasBvhContacts) {
-                resolveBvhContactForVertex(pair.a, a3, 0, false);
-                pos[b3] = pos[a3];
-                pos[b3 + 1] = pos[a3 + 1];
-                pos[b3 + 2] = pos[a3 + 2];
-              } else if (!prof && this.isPattern2DTopology) {
-                projectParametricSeamVert(pair.a, a3);
-                pos[b3] = pos[a3];
-                pos[b3 + 1] = pos[a3 + 1];
-                pos[b3 + 2] = pos[a3 + 2];
-              }
-              // Sync welded velocity smoothly so next frame starts with zero inter-seam impulse
-              const avgPx = (prev[a3] + prev[b3]) * 0.5;
-              const avgPy = (prev[a3 + 1] + prev[b3 + 1]) * 0.5;
-              const avgPz = (prev[a3 + 2] + prev[b3 + 2]) * 0.5;
-              prev[a3] = avgPx;
-              prev[a3 + 1] = avgPy;
-              prev[a3 + 2] = avgPz;
-              prev[b3] = avgPx;
-              prev[b3 + 1] = avgPy;
-              prev[b3 + 2] = avgPz;
-            }
-          }
-        }
-      }
-
-      // 3d. Non-Touching-Only Articulated Safety Leash (NEVER imposes predefined form on skin-touching points!)
-      if (isArticulatedLive && this.vertexMaxDrift.length >= nVerts) {
-        const subAlphaLeash = (s + 1) / substeps;
-        const prevTargets = this.prevSkinTargetPos;
-        const currTargets = this.skinTargetPos;
-        const maxDrifts = this.vertexMaxDrift;
-        for (let i = 0; i < nVerts; i++) {
-          if (invM[i] <= 0) continue;
-          // Strictly skip touching points so skin-adhered cloth NEVER pulls toward a predefined tube!
-          if (hasTouchMask && touchMask[i] === 1) continue;
-          const maxD = maxDrifts[i];
-          if (maxD <= 0) continue;
-          const i3 = i * 3;
-          const tx = prevTargets[i3] + (currTargets[i3] - prevTargets[i3]) * subAlphaLeash;
-          const ty = prevTargets[i3 + 1] + (currTargets[i3 + 1] - prevTargets[i3 + 1]) * subAlphaLeash;
-          const tz = prevTargets[i3 + 2] + (currTargets[i3 + 2] - prevTargets[i3 + 2]) * subAlphaLeash;
-          const dx = pos[i3] - tx;
-          const dy = pos[i3 + 1] - ty;
-          const dz = pos[i3 + 2] - tz;
-          const distSq = dx * dx + dy * dy + dz * dz;
-          if (distSq > maxD * maxD) {
-            const dist = Math.sqrt(distSq);
-            const clampedD = maxD + (dist - maxD) * 0.45;
-            const sc = clampedD / dist;
-            const nx = tx + dx * sc;
-            const ny = Math.max(0.02, ty + dy * sc);
-            const nz = tz + dz * sc;
-            pos[i3] = nx;
-            pos[i3 + 1] = ny;
-            pos[i3 + 2] = nz;
-            prev[i3] = nx - (nx - prev[i3]) * 0.82;
-            prev[i3 + 1] = ny - (ny - prev[i3 + 1]) * 0.82;
-            prev[i3 + 2] = nz - (nz - prev[i3 + 2]) * 0.82;
-          }
-        }
-      }
-
-      // 4. Enforce user cloth pins strictly
-      for (let p = 0; p < this.pins.length; p++) {
-        const pin = this.pins[p];
-        if (pin.vertexIndex >= 0 && pin.vertexIndex < nVerts) {
-          const i3 = pin.vertexIndex * 3;
-          pos[i3] = pin.position[0];
-          pos[i3 + 1] = pin.position[1];
-          pos[i3 + 2] = pin.position[2];
-        }
-      }
-
-      // 5. Smooth Resting Equilibrium Micro-Jitter Sleep Damping:
-      // Eliminates endless sub-millimeter XPBD constraint micro-tremor when wind is off and avatar is idling,
-      // while waking instantaneously whenever wind, grab, twirl, walk, bounce, or slider edits disturb equilibrium!
-      const isCalmRestingEnvironment =
-        !windActive &&
-        !grab &&
-        !isZeroG &&
-        !isUnderwater &&
-        omegaSq < 1e-4 &&
-        Math.abs(globalPressureAccel) < 1e-4 &&
-        !hasInertialDelta &&
-        !this.sewingActive &&
-        !this.walkCycleEnabled &&
-        this.iterationCount > 14;
-      if (isCalmRestingEnvironment) {
-        const sleepStopSq = 0.00022 * 0.00022;
-        const sleepRampHi = 0.00085;
-        const sleepRampLo = 0.00022;
-        const invSpan = 1 / (sleepRampHi - sleepRampLo);
-        for (let i = 0; i < nVerts; i++) {
-          if (invM[i] <= 0) continue;
-          const i3 = i * 3;
-          const dvx = pos[i3] - prev[i3];
-          const dvy = pos[i3 + 1] - prev[i3 + 1];
-          const dvz = pos[i3 + 2] - prev[i3 + 2];
-          const speedSq = dvx * dvx + dvy * dvy + dvz * dvz;
-          if (speedSq <= sleepStopSq) {
-            prev[i3] = pos[i3];
+          const rvx = x - prev[i3];
+          const rvy = pos[i3 + 1] - prev[i3 + 1];
+          const rvz = z - prev[i3 + 2];
+          if (rvx * rvx + rvy * rvy + rvz * rvz < this.subColStaticStickSq) {
+            prev[i3] = x;
             prev[i3 + 1] = pos[i3 + 1];
-            prev[i3 + 2] = pos[i3 + 2];
-          } else if (speedSq < sleepRampHi * sleepRampHi) {
-            const spd = Math.sqrt(speedSq);
-            const t = (spd - sleepRampLo) * invSpan;
-            const retain = t * t;
-            prev[i3] = pos[i3] - dvx * retain;
-            prev[i3 + 1] = pos[i3 + 1] - dvy * retain;
-            prev[i3 + 2] = pos[i3 + 2] - dvz * retain;
+            prev[i3 + 2] = z;
+          } else {
+            const localFric =
+              wet > 0.1
+                ? this.subColFrictionRetain * 0.16 * (1 - wet * 0.5)
+                : this.subColFrictionRetain * 0.22;
+            prev[i3] = x - rvx * localFric;
+            prev[i3 + 1] = pos[i3 + 1] - rvy * localFric;
+            prev[i3 + 2] = z - rvz * localFric;
+          }
+        } else if (wet > 0.2 && normSq < 1.35) {
+          const cling = wet * 0.045;
+          x = cx + lx * (1 - cling);
+          z = cz + lz * (1 - cling);
+          pos[i3] = x;
+          pos[i3 + 2] = z;
+        }
+      }
+    }
+  }
+
+  private solvePostCollisionBarrierSubstep(
+    pos: Float32Array,
+    invM: Float32Array,
+    nVerts: number,
+    postPasses: number,
+    maxFabricStretch: number,
+    globalSeamStr: number,
+    skel: SkeletonColliderFrame | null,
+    measurements: BodyMeasurements
+  ): void {
+    const surfContacts = skel?.surfaceContacts;
+    const hasBvh = this.subColHasBvh;
+    const activeCapCount = this.subColActiveCapCount;
+    const hasRestOutDirs = this.subColHasRestOutDirs;
+    for (let pass = 0; pass < postPasses; pass++) {
+      solvePostCollisionStrainAndSeamsPass(
+        pos,
+        invM,
+        this.springA,
+        this.springB,
+        this.springRest,
+        this.structuralSpringIndices,
+        this.structuralSpringCount,
+        maxFabricStretch,
+        this.sewA,
+        this.sewB,
+        this.sewInitGap,
+        this.sewStrength,
+        this.sewStiffMult,
+        this.sewZipOpen,
+        this.sewTAlong,
+        this.sewCount,
+        this.isSplitPanelTopology,
+        this.sewingActive,
+        this.sewingProgress,
+        globalSeamStr,
+        0.68
+      );
+      if (activeCapCount > 0) {
+        solveSkeletonCapsulesBatchPass(
+          pos,
+          this.prevPositions,
+          invM,
+          nVerts,
+          surfContacts,
+          hasBvh,
+          this.subColContactStride,
+          this.isPattern2DTopology,
+          this.isArticulatedTopology,
+          this.vertexRegion,
+          this.vertexLayerOffset,
+          this.restOutDirs,
+          hasRestOutDirs,
+          this.restPositions,
+          this.vertexTouchingSkin,
+          this.subColHasTouchMask,
+          this.vertexContactGrip,
+          this.vertexHoopPressure,
+          this.subColHasHoopPress,
+          activeCapCount,
+          this.subColLegCapCount,
+          this.subColMaxLegCapY,
+          this.subColSkelClearance,
+          this.subColPelvisY,
+          this.subColHipsYaw,
+          this.subColYawDiff,
+          this.subColHasYawTwist,
+          this.subColCosHipsYaw,
+          this.subColSinHipsYaw,
+          this.subColEffectiveFriction,
+          this.subColStaticStickThreshold,
+          this.subColStaticStickSq,
+          this.subColSubDt,
+          true,
+          this.capAx,
+          this.capAy,
+          this.capAz,
+          this.capAbx,
+          this.capAby,
+          this.capAbz,
+          this.capInvAbLenSq,
+          this.capRadA,
+          this.capRadDelta,
+          this.capSubDx,
+          this.capSubDy,
+          this.capSubDz,
+          this.capMinY,
+          this.capMaxY,
+          this.capKindCode,
+          this.capSideCode,
+          this.coulombScratch
+        );
+      }
+      const contactStride = this.subColContactStride;
+      for (let i = 0; i < nVerts; i++) {
+        if (invM[i] > 0) {
+          const i3 = i * 3;
+          const isArtSleeve =
+            (this.isArticulatedTopology &&
+              i < this.vertexRegion.length &&
+              (this.vertexRegion[i] === GARMENT_REGION.LEFT_ARM ||
+                this.vertexRegion[i] === GARMENT_REGION.RIGHT_ARM)) ||
+            (this.isPattern2DTopology &&
+              hasRestOutDirs &&
+              this.restOutDirs[i * 2] === 0 &&
+              this.restOutDirs[i * 2 + 1] === 0);
+          if (!isArtSleeve && !hasBvh) {
+            if (this.avatarBodyProfile) {
+              this.resolveTorsoBackstopForVertex(i, i3);
+            } else {
+              this.resolveCoreEnvelopeForVertex(i3, 0, skel, measurements);
+            }
+          }
+          if (hasBvh && surfContacts && (!isArtSleeve || this.isPattern2DTopology)) {
+            const so = i * contactStride;
+            const snx = surfContacts[so + 3];
+            const sny = surfContacts[so + 4];
+            const snz = surfContacts[so + 5];
+            if (snx * snx + sny * sny + snz * snz >= 0.25) {
+              this.resolveBvhContactForVertex(surfContacts, i, i3, 0, false);
+            }
           }
         }
       }
     }
+  }
 
-    this.iterationCount += 1;
-    this.recomputeNormals();
-    const shouldComputeFitMaps =
-      this.fitMapHeatmapActive ||
-      this.fitMapUpdateInterval <= 1 ||
-      this.iterationCount % this.fitMapUpdateInterval === 0;
-    if (shouldComputeFitMaps) {
-      this.computeFitFieldMaps(true);
+  private projectParametricSeamVert(
+    vIdx: number,
+    v3: number,
+    measurements: BodyMeasurements
+  ): void {
+    const pos = this.positions;
+    const py = pos[v3 + 1];
+    if (py > 1.485 || py < 0.04) return;
+    if ((this.subColArchId === 'tailored-pants' || this.subColArchId === 'joggers') && py < 0.805) return;
+    evaluateAvatarRadiusInto(py, measurements, _evalRadScratch);
+    evaluatePoseCenterOffsetInto(py, this.subColPoseId, this.walkPhaseRad, _poseOffScratch);
+    const lOff = vIdx < this.vertexLayerOffset.length ? this.vertexLayerOffset[vIdx] : 0;
+    const tRx = _evalRadScratch.rx + this.subColMinClearance + lOff;
+    const tRz = _evalRadScratch.rz * _poseOffScratch.zScale + this.subColMinClearance + lOff;
+    const lx = pos[v3] - _poseOffScratch.cx;
+    const lz = pos[v3 + 2] - _poseOffScratch.cz;
+    const nSq = (lx * lx) / (tRx * tRx) + (lz * lz) / (tRz * tRz);
+    if (nSq < 1.0 && nSq > 1e-8) {
+      const sc = 1.0 / Math.sqrt(nSq);
+      pos[v3] = _poseOffScratch.cx + lx * sc;
+      pos[v3 + 2] = _poseOffScratch.cz + lz * sc;
     }
+  }
 
-    const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    return this.buildFrameOutput(false, t1 - t0, shouldComputeFitMaps);
+  private solvePostCollisionSeamLockSubstep(
+    pos: Float32Array,
+    prev: Float32Array,
+    invM: Float32Array,
+    isFinalSubstep: boolean,
+    globalSeamStr: number,
+    skel: SkeletonColliderFrame | null,
+    measurements: BodyMeasurements
+  ): void {
+    const nSew = this.sewCount;
+    const seamLockPasses = isFinalSubstep ? 2 : 1;
+    const hasBvh = this.subColHasBvh;
+    const surfContacts = skel?.surfaceContacts;
+    const hasRestOutDirs = this.subColHasRestOutDirs;
+    const prof = this.avatarBodyProfile;
+    const chestX = this.subColChestX;
+    const chestZ = this.subColChestZ;
+
+    for (let slp = 0; slp < seamLockPasses; slp++) {
+      for (let k = 0; k < nSew; k++) {
+        const zipOpen = this.sewZipOpen[k];
+        if (zipOpen > 0.02 && this.sewTAlong[k] <= zipOpen) continue;
+        const effStr = (this.sewStrength[k] * 0.01) * globalSeamStr * this.sewStiffMult[k];
+        if (effStr < 0.72) continue;
+        const a = this.sewA[k];
+        const b = this.sewB[k];
+        const wa = invM[a];
+        const wb = invM[b];
+        const wSum = wa + wb;
+        if (wSum <= 0) continue;
+        const a3 = a * 3;
+        const b3 = b * 3;
+        const dx = pos[b3] - pos[a3];
+        const dy = pos[b3 + 1] - pos[a3 + 1];
+        const dz = pos[b3 + 2] - pos[a3 + 2];
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist > 0.00025 && dist >= 1e-6) {
+          const lockGain = isFinalSubstep
+            ? Math.min(0.995, 0.94 + (effStr - 0.72) * 0.22)
+            : Math.min(0.96, 0.84 + (effStr - 0.72) * 0.3);
+          const lambda = ((dist - 0.0001) / wSum) * lockGain;
+          const invDist = 1 / dist;
+          const cx = dx * invDist * lambda;
+          const cy = dy * invDist * lambda;
+          const cz = dz * invDist * lambda;
+          if (wa > 0) {
+            pos[a3] += cx * wa;
+            pos[a3 + 1] += cy * wa;
+            pos[a3 + 2] += cz * wa;
+          }
+          if (wb > 0) {
+            pos[b3] -= cx * wb;
+            pos[b3 + 1] -= cy * wb;
+            pos[b3 + 2] -= cz * wb;
+          }
+        }
+
+        if (!isFinalSubstep) {
+          if (wa > 0 && wb > 0) {
+            const vax = pos[a3] - prev[a3];
+            const vay = pos[a3 + 1] - prev[a3 + 1];
+            const vaz = pos[a3 + 2] - prev[a3 + 2];
+            const vbx = pos[b3] - prev[b3];
+            const vby = pos[b3 + 1] - prev[b3 + 1];
+            const vbz = pos[b3 + 2] - prev[b3 + 2];
+            const avgVx = (vax + vbx) * 0.5;
+            const avgVy = (vay + vby) * 0.5;
+            const avgVz = (vaz + vbz) * 0.5;
+            prev[a3] = pos[a3] - (vax * 0.35 + avgVx * 0.65);
+            prev[a3 + 1] = pos[a3 + 1] - (vay * 0.35 + avgVy * 0.65);
+            prev[a3 + 2] = pos[a3 + 2] - (vaz * 0.35 + avgVz * 0.65);
+            prev[b3] = pos[b3] - (vbx * 0.35 + avgVx * 0.65);
+            prev[b3 + 1] = pos[b3 + 1] - (vby * 0.35 + avgVy * 0.65);
+            prev[b3 + 2] = pos[b3 + 2] - (vbz * 0.35 + avgVz * 0.65);
+          }
+          continue;
+        }
+
+        const aOutLen = hasRestOutDirs
+          ? Math.sqrt(
+              this.restOutDirs[a * 2] * this.restOutDirs[a * 2] +
+                this.restOutDirs[a * 2 + 1] * this.restOutDirs[a * 2 + 1]
+            )
+          : 1;
+        const bOutLen = hasRestOutDirs
+          ? Math.sqrt(
+              this.restOutDirs[b * 2] * this.restOutDirs[b * 2] +
+                this.restOutDirs[b * 2 + 1] * this.restOutDirs[b * 2 + 1]
+            )
+          : 1;
+        const isArmholeJoin =
+          this.isPattern2DTopology &&
+          hasRestOutDirs &&
+          ((aOutLen >= 0.74 && bOutLen < 0.04) || (bOutLen >= 0.74 && aOutLen < 0.04));
+
+        if (hasBvh && surfContacts) {
+          this.resolveBvhContactForVertex(surfContacts, a, a3, 0, false);
+          this.resolveBvhContactForVertex(surfContacts, b, b3, 0, false);
+        } else if (prof) {
+          const isSleevePair = this.isPattern2DTopology && hasRestOutDirs && aOutLen < 0.04 && bOutLen < 0.04;
+          if (!isSleevePair) {
+            this.resolveTorsoBackstopForVertex(a, a3);
+            this.resolveTorsoBackstopForVertex(b, b3);
+          }
+        } else if (this.isPattern2DTopology) {
+          this.projectParametricSeamVert(a, a3, measurements);
+          this.projectParametricSeamVert(b, b3, measurements);
+        } else {
+          this.resolveCoreEnvelopeForVertex(a3, 0, skel, measurements);
+          this.resolveCoreEnvelopeForVertex(b3, 0, skel, measurements);
+        }
+
+        if (wa > 0 && wb > 0) {
+          const armLift = isArmholeJoin ? 0.0028 : 0;
+          const mx = (pos[a3] + pos[b3]) * 0.5;
+          const my = (pos[a3 + 1] + pos[b3 + 1]) * 0.5;
+          const mz = (pos[a3 + 2] + pos[b3 + 2]) * 0.5;
+          pos[a3] = mx;
+          pos[a3 + 1] = my;
+          pos[a3 + 2] = mz;
+          pos[b3] = mx;
+          pos[b3 + 1] = my;
+          pos[b3 + 2] = mz;
+          if (armLift > 0) {
+            const rx = mx - chestX;
+            const rz = mz - chestZ;
+            const rLen = Math.max(1e-4, Math.sqrt(rx * rx + rz * rz));
+            pos[a3] += (rx / rLen) * armLift;
+            pos[a3 + 2] += (rz / rLen) * armLift;
+            pos[b3] = pos[a3];
+            pos[b3 + 1] = pos[a3 + 1];
+            pos[b3 + 2] = pos[a3 + 2];
+          } else if (hasBvh && surfContacts) {
+            this.resolveBvhContactForVertex(surfContacts, a, a3, 0, false);
+            pos[b3] = pos[a3];
+            pos[b3 + 1] = pos[a3 + 1];
+            pos[b3 + 2] = pos[a3 + 2];
+          } else if (!prof && this.isPattern2DTopology) {
+            this.projectParametricSeamVert(a, a3, measurements);
+            pos[b3] = pos[a3];
+            pos[b3 + 1] = pos[a3 + 1];
+            pos[b3 + 2] = pos[a3 + 2];
+          }
+          const avgPx = (prev[a3] + prev[b3]) * 0.5;
+          const avgPy = (prev[a3 + 1] + prev[b3 + 1]) * 0.5;
+          const avgPz = (prev[a3 + 2] + prev[b3 + 2]) * 0.5;
+          prev[a3] = avgPx;
+          prev[a3 + 1] = avgPy;
+          prev[a3 + 2] = avgPz;
+          prev[b3] = avgPx;
+          prev[b3 + 1] = avgPy;
+          prev[b3 + 2] = avgPz;
+        }
+      }
+    }
+  }
+
+  private solveArticulatedLeashSubstep(
+    pos: Float32Array,
+    prev: Float32Array,
+    invM: Float32Array,
+    nVerts: number,
+    subAlphaLeash: number
+  ): void {
+    const prevTargets = this.prevSkinTargetPos;
+    const currTargets = this.skinTargetPos;
+    const maxDrifts = this.vertexMaxDrift;
+    const hasTouchMask = this.subColHasTouchMask;
+    const touchMask = this.vertexTouchingSkin;
+    for (let i = 0; i < nVerts; i++) {
+      if (invM[i] <= 0) continue;
+      if (hasTouchMask && touchMask[i] === 1) continue;
+      const maxD = maxDrifts[i];
+      if (maxD <= 0) continue;
+      const i3 = i * 3;
+      const tx = prevTargets[i3] + (currTargets[i3] - prevTargets[i3]) * subAlphaLeash;
+      const ty = prevTargets[i3 + 1] + (currTargets[i3 + 1] - prevTargets[i3 + 1]) * subAlphaLeash;
+      const tz = prevTargets[i3 + 2] + (currTargets[i3 + 2] - prevTargets[i3 + 2]) * subAlphaLeash;
+      const dx = pos[i3] - tx;
+      const dy = pos[i3 + 1] - ty;
+      const dz = pos[i3 + 2] - tz;
+      const distSq = dx * dx + dy * dy + dz * dz;
+      if (distSq > maxD * maxD) {
+        const dist = Math.sqrt(distSq);
+        const clampedD = maxD + (dist - maxD) * 0.45;
+        const sc = clampedD / dist;
+        const nx = tx + dx * sc;
+        const ny = Math.max(0.02, ty + dy * sc);
+        const nz = tz + dz * sc;
+        pos[i3] = nx;
+        pos[i3 + 1] = ny;
+        pos[i3 + 2] = nz;
+        prev[i3] = nx - (nx - prev[i3]) * 0.82;
+        prev[i3 + 1] = ny - (ny - prev[i3 + 1]) * 0.82;
+        prev[i3 + 2] = nz - (nz - prev[i3 + 2]) * 0.82;
+      }
+    }
   }
 
   /**

@@ -2176,7 +2176,11 @@ export class RiggedAvatarEngine {
     this.applyJointOverrides();
 
     // Step 3-zone soft-tissue bounce physics (Bust, Hips, Lower Hips) & sync GPU + BVH morph targets 1:1
-    if (dtSec > 0 && this.softTissueMeshes.length > 0) {
+    const shouldStepSoftTissue =
+      dtSec > 0 &&
+      this.softTissueMeshes.length > 0 &&
+      (this.motionPlaying || this.surfaceDirty || this.softTissueActiveTimerSec > 0);
+    if (shouldStepSoftTissue) {
       if (this.softTissueActiveTimerSec > 0) {
         this.softTissueActiveTimerSec = Math.max(0, this.softTissueActiveTimerSec - clampedDt);
       }
@@ -2252,6 +2256,9 @@ export class RiggedAvatarEngine {
         }
         if (anyMorphChanged) {
           this.surfaceDirty = true;
+          if (this.softTissueActiveTimerSec < 0.2) {
+            this.softTissueActiveTimerSec = 0.2;
+          }
         }
       }
     }
