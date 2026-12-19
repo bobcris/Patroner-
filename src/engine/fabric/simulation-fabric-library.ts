@@ -9,6 +9,7 @@ import type { EnhancedFabricProperty, FabricPropertyProvenanceRecord } from './f
 
 export type FabricLibraryCategoryId =
   | 'silk-sheer'
+  | 'heritage-couture'
   | 'cotton-linen'
   | 'wool-tailoring'
   | 'denim-canvas'
@@ -24,6 +25,7 @@ export interface FabricLibraryCategoryMeta {
 
 export const FABRIC_LIBRARY_CATEGORIES: ReadonlyArray<FabricLibraryCategoryMeta> = [
   { id: 'silk-sheer', label: 'Silk & Sheer', shortLabel: 'Silk' },
+  { id: 'heritage-couture', label: 'Algerian & Haute Couture', shortLabel: 'Couture' },
   { id: 'cotton-linen', label: 'Cotton & Linen', shortLabel: 'Cotton' },
   { id: 'wool-tailoring', label: 'Wool & Tailoring', shortLabel: 'Wool' },
   { id: 'denim-canvas', label: 'Denim & Canvas', shortLabel: 'Denim' },
@@ -284,6 +286,52 @@ export const FABRIC_CHARACTERISTICS_DNA: Readonly<Record<string, FabricCharacter
     kesShearGfCmDeg: 0.62,
     creaseMemory: 0.34,
     idealGarments: 'Draped evening dresses, operas, plush blazers'
+  },
+
+  // --- ALGERIAN & HAUTE COUTURE ---
+  'velvet-qatifa': {
+    weaveStructure: 'Royal Algerian Dense Silk-Pile Qatifa Velvet',
+    handFeel: 'Regal · Deep Pile · Sculpted Couture',
+    drapeClass: 'structured',
+    airPermeability: 0.22,
+    staticFrictionBonus: 1.86,
+    kesBendingGfCm: 0.265,
+    kesShearGfCmDeg: 1.18,
+    creaseMemory: 0.44,
+    idealGarments: 'Algerian Karakou, Caftan El Kadi, royal ceremonial outerwear'
+  },
+  'fetla-medjboud-velvet': {
+    weaveStructure: '24k Gold Fetla & Medjboud Couched Qatifa Velvet',
+    handFeel: 'Opulent · Heavy Embossed Gold · Architectural',
+    drapeClass: 'structured',
+    airPermeability: 0.14,
+    staticFrictionBonus: 1.88,
+    kesBendingGfCm: 0.58,
+    kesShearGfCmDeg: 2.05,
+    creaseMemory: 0.62,
+    idealGarments: 'Karakou Algérois, Caftan El Kadi, ceremonial embroidered jackets'
+  },
+  'brocade-silk-damask': {
+    weaveStructure: 'Woven Gold-Weft Silk Jacquard Damask',
+    handFeel: 'Luminous · Crisp Relief · Ceremonial',
+    drapeClass: 'crisp',
+    airPermeability: 0.24,
+    staticFrictionBonus: 1.28,
+    kesBendingGfCm: 0.34,
+    kesShearGfCmDeg: 1.56,
+    creaseMemory: 0.66,
+    idealGarments: 'Caftans, Karakou vests, formal skirts, ceremonial sashes'
+  },
+  'kheyt-silk-satin': {
+    weaveStructure: 'Pure Mulberry 8-End Liquid Chelka Silk Satin',
+    handFeel: 'Molten · Luminous Champagne · Flowing',
+    drapeClass: 'liquid',
+    airPermeability: 0.34,
+    staticFrictionBonus: 1.14,
+    kesBendingGfCm: 0.028,
+    kesShearGfCmDeg: 0.36,
+    creaseMemory: 0.24,
+    idealGarments: 'Seroual Chelka, Caftan under-dresses, draped sashes'
   },
 
   // --- COTTON & LINEN ---
@@ -1788,6 +1836,192 @@ const ADDITIONAL_SIMULATION_FABRICS: SimulationFabricPreset[] = [
       sheenRoughness: 0.52,
       bumpScale: 0.0032,
       pattern: 'knit'
+    }
+  }),
+
+  // --- ALGERIAN & HAUTE COUTURE HERITAGE TEXTILES ---
+  makeFabricPreset({
+    id: 'fetla-medjboud-velvet',
+    shortName: 'Fetla Velvet',
+    name: 'Algerian Fetla / Medjboud Gold Velvet',
+    category: 'heritage-couture',
+    composition: '72% Silk-Pile Qatifa Velvet / 28% 24k Gold Fetla Metallic Thread (415 g/m²)',
+    weight: 'heavy',
+    stretch: 'none',
+    gsm: 415,
+    thicknessMm: 1.48,
+    recommendedEaseCm: { waist: 3.0, hip: 4.5, bust: 5.0 },
+    drapeDescription: 'Opulent royal velvet heavily couched with raised 24k gold Fetla & Medjboud arabesque scrollwork; holds majestic Karakou and Caftan silhouettes.',
+    warp: { shrink: 0.8, stretch: 1.2, modulusN: 720, recovery: 86 },
+    weft: { shrink: 0.8, stretch: 1.6, modulusN: 680, recovery: 86 },
+    bias: { stretch: 12.0, drapeCoeff: 0.78 },
+    moldingFactor: 1.12,
+    handlingNotes: [
+      'Traditional Algiers Fetla and Constantine Medjboud couched gold-thread embroidery over plush Qatifa velvet.',
+      'Structured drape supports sculpted mandarin collars, Sfifa gold braiding, and tailored Karakou bodices.'
+    ],
+    cloPhysics: {
+      stretchWarp: 1.78,
+      stretchWeft: 1.66,
+      shearStiffness: 1.74,
+      bendWarp: 1.92,
+      bendWeft: 1.80,
+      bucklingRatio: 0.72,
+      bucklingStiffness: 0.74,
+      internalDamping: 1.36,
+      skinFriction: 0.76,
+      airDragMult: 0.56,
+      maxStretchLimit: 1.06,
+      elasticRecovery: 0.86,
+      grabFlexibility: 0.62
+    },
+    visual: {
+      baseHex: '#0F3D2E',
+      weaveHex: '#D8B154',
+      roughness: 0.74,
+      metalness: 0.35,
+      sheen: 1.0,
+      sheenRoughness: 0.24,
+      bumpScale: 0.0115,
+      pattern: 'plain'
+    }
+  }),
+  makeFabricPreset({
+    id: 'velvet-qatifa',
+    shortName: 'Qatifa Velvet',
+    name: 'Royal Algerian Qatifa Silk Velvet',
+    category: 'heritage-couture',
+    composition: '82% Mulberry Silk Pile / 18% Silk Satin Backing (340 g/m²)',
+    weight: 'heavy',
+    stretch: 'none',
+    gsm: 340,
+    thicknessMm: 1.18,
+    recommendedEaseCm: { waist: 3.5, hip: 5.0, bust: 5.5 },
+    drapeDescription: 'Deep jewel-toned cut-pile velvet with sumptuous directional light sheen and poised regal drape.',
+    warp: { shrink: 1.0, stretch: 1.8, modulusN: 540, recovery: 88 },
+    weft: { shrink: 1.0, stretch: 2.6, modulusN: 490, recovery: 88 },
+    bias: { stretch: 18.0, drapeCoeff: 0.62 },
+    moldingFactor: 1.24,
+    handlingNotes: [
+      'Cut all pattern pieces on uniform nap direction for rich depth of color under runway spotlights.',
+      'Signature textile for Algerian Karakou jackets and ceremonial Caftan El Kadi robes.'
+    ],
+    cloPhysics: {
+      stretchWarp: 1.42,
+      stretchWeft: 1.28,
+      shearStiffness: 1.24,
+      bendWarp: 1.38,
+      bendWeft: 1.28,
+      bucklingRatio: 0.62,
+      bucklingStiffness: 0.64,
+      internalDamping: 1.28,
+      skinFriction: 0.74,
+      airDragMult: 0.68,
+      maxStretchLimit: 1.09,
+      elasticRecovery: 0.88,
+      grabFlexibility: 0.78
+    },
+    visual: {
+      baseHex: '#5A1328',
+      weaveHex: '#8E2945',
+      roughness: 0.76,
+      metalness: 0.02,
+      sheen: 1.0,
+      sheenRoughness: 0.22,
+      bumpScale: 0.0076,
+      pattern: 'plain'
+    }
+  }),
+  makeFabricPreset({
+    id: 'brocade-silk-damask',
+    shortName: 'Silk Brocade',
+    name: 'Algerian Royal Gold Silk Brocade',
+    category: 'heritage-couture',
+    composition: '85% Mulberry Silk / 15% Metallic Gold Lurex Jacquard (225 g/m²)',
+    weight: 'medium',
+    stretch: 'none',
+    gsm: 225,
+    thicknessMm: 0.58,
+    recommendedEaseCm: { waist: 3.0, hip: 5.0, bust: 4.5 },
+    drapeDescription: 'Crisp ceremonial silk damask jacquard woven with luminous golden botanical medallions and structured volume.',
+    warp: { shrink: 1.2, stretch: 1.6, modulusN: 610, recovery: 84 },
+    weft: { shrink: 1.2, stretch: 2.0, modulusN: 580, recovery: 84 },
+    bias: { stretch: 16.0, drapeCoeff: 0.68 },
+    moldingFactor: 1.05,
+    handlingNotes: [
+      'Woven jacquard gold motif catches specular highlights across flared Caftan skirts and Karakou cuffs.',
+      'Finish seams with French or bound couture seam allowance to prevent metallic weft fray.'
+    ],
+    cloPhysics: {
+      stretchWarp: 1.56,
+      stretchWeft: 1.48,
+      shearStiffness: 1.46,
+      bendWarp: 1.52,
+      bendWeft: 1.42,
+      bucklingRatio: 0.68,
+      bucklingStiffness: 0.62,
+      internalDamping: 1.14,
+      skinFriction: 0.42,
+      airDragMult: 0.86,
+      maxStretchLimit: 1.07,
+      elasticRecovery: 0.84,
+      grabFlexibility: 0.76
+    },
+    visual: {
+      baseHex: '#18354A',
+      weaveHex: '#DFBE70',
+      roughness: 0.42,
+      metalness: 0.26,
+      sheen: 0.82,
+      sheenRoughness: 0.28,
+      bumpScale: 0.0068,
+      pattern: 'satin'
+    }
+  }),
+  makeFabricPreset({
+    id: 'kheyt-silk-satin',
+    shortName: 'Chelka Satin',
+    name: 'Algerian Chelka Liquid Silk Satin',
+    category: 'heritage-couture',
+    composition: '100% 30-Momme Pure Mulberry Silk Satin (138 g/m²)',
+    weight: 'lightweight',
+    stretch: 'mechanical',
+    gsm: 138,
+    thicknessMm: 0.26,
+    recommendedEaseCm: { waist: 2.5, hip: 6.5, bust: 4.0 },
+    drapeDescription: 'Fluid champagne-ivory mulberry silk satin that pours in luminous molten folds across wide-leg Seroual Chelka and Caftan hems.',
+    warp: { shrink: 1.5, stretch: 2.4, modulusN: 340, recovery: 82 },
+    weft: { shrink: 1.5, stretch: 4.5, modulusN: 295, recovery: 82 },
+    bias: { stretch: 34.0, drapeCoeff: 0.28 },
+    moldingFactor: 1.18,
+    handlingNotes: [
+      'Classic Algiers companion silk for Seroual Chelka draped trousers worn beneath embroidered velvet Karakou.',
+      'Low friction lets wide split-leg panels glide fluidly with every runway stride.'
+    ],
+    cloPhysics: {
+      stretchWarp: 0.96,
+      stretchWeft: 0.82,
+      shearStiffness: 0.46,
+      bendWarp: 0.34,
+      bendWeft: 0.28,
+      bucklingRatio: 0.24,
+      bucklingStiffness: 0.22,
+      internalDamping: 0.76,
+      skinFriction: 0.20,
+      airDragMult: 1.48,
+      maxStretchLimit: 1.14,
+      elasticRecovery: 0.82,
+      grabFlexibility: 1.32
+    },
+    visual: {
+      baseHex: '#EFE4CE',
+      weaveHex: '#FFF6E3',
+      roughness: 0.22,
+      metalness: 0.06,
+      sheen: 0.94,
+      sheenRoughness: 0.20,
+      bumpScale: 0.0020,
+      pattern: 'satin'
     }
   })
 ];

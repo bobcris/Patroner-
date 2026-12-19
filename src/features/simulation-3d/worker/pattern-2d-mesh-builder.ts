@@ -758,11 +758,12 @@ function map2DPointToAvatar3D(
       : -Math.PI * 0.5 + uRow * Math.PI;
     const sinT = Math.sin(theta);
     const cosT = Math.cos(theta);
-    const neckBaseR = Math.max(0.064, (rowWidthM / Math.PI) * 0.94);
+    const neckBaseR = Math.max(0.056, Math.min(0.068, (rowWidthM / Math.PI) * 0.92));
     const r = neckBaseR + layerEaseM + explodeRadialM;
-    // Gently dip front center neck to match front crew scoop
-    const frontScoopDip = !isBackNeck ? Math.max(0, cosT) * 0.022 : Math.max(0, -cosT) * 0.005;
-    const y = shoulderTopY + 0.034 - yDropM - frontScoopDip;
+    const collarHeightM = Math.max(0.022, bounds.height / 100);
+    // Gently dip front center neck to match front crew/Mandarin scoop, with bottom edge landing flush on bodice neckline!
+    const frontScoopDip = !isBackNeck ? Math.max(0, cosT) * 0.020 : Math.max(0, -cosT) * 0.004;
+    const y = shoulderTopY + 0.008 + collarHeightM - yDropM - frontScoopDip;
     return {
       x: neckCx + sinT * r,
       y,
@@ -1226,16 +1227,20 @@ function map2DPointToAvatar3D(
     let y = arm.cy + oy * r;
     let z = arm.cz + oz * r;
 
-    // Smoothly seat the sleeve cap right onto the bodice armhole ring with rounded deltoid contour (zero boxy shoulder corners!)
-    if (capBlend < 1) {
-      const capWeight = (1 - smoothCapCurve) * (1 - smoothCapCurve * 0.4);
-      const shoulderTopY = Math.max(collarY - 0.014, p0y + radShoulder * 0.78) + layerEaseM * 0.35;
-      const underarmTargetY = shoulderTopY - 0.19;
+    // Smoothly seat the sleeve cap right onto the bodice armhole ring (crown AND underarm!) so initial armhole seam gap stays tight (< 35mm!)
+    const armholeBlendZoneM = capZoneM * 1.28;
+    if (yDropM < armholeBlendZoneM) {
+      const capFracExt = Math.max(0, Math.min(1, yDropM / Math.max(0.04, armholeBlendZoneM)));
+      const capWeight = Math.pow(1 - capFracExt, 1.35);
+      // Match the exact bodice shoulderTopY formula used in bodice-front/back!
+      const bodiceShoulderTopY = Math.max(collarY - 0.006, p0y + radShoulder * 0.90) + 0.008 + layerEaseM * 0.35;
+      const bodiceUnderarmY = bodiceShoulderTopY - 0.196;
       const deltoidRound = 0.5 + 0.5 * Math.sign(cosP) * Math.pow(Math.abs(cosP), 0.85);
-      const targetCapY = underarmTargetY + (shoulderTopY - underarmTargetY) * deltoidRound;
-      y += (targetCapY - y) * capWeight * 0.82;
-      // Gently round the shoulder cap inward toward the bodice armhole seam so front armpit & shoulder crown sit flush
-      const sideChestX = outwardSign * (Math.abs(p0x) + (cosP < 0 ? -0.014 : -0.024));
+      const targetCapY = bodiceUnderarmY + (bodiceShoulderTopY - bodiceUnderarmY) * deltoidRound;
+      // Strong underarm pull-down when cosP < 0 (bottom of armhole) so sleeve underarm meets bodice underarm flush!
+      const underarmBoost = cosP < 0 ? 0.55 + 0.45 * Math.min(1, -cosP) : 0.78;
+      y += (targetCapY - y) * Math.min(0.92, capWeight * 0.95 + (cosP < -0.25 ? (1 - capFracExt * 0.65) * 0.58 * underarmBoost : 0));
+      const sideChestX = outwardSign * (Math.abs(p0x) + (cosP < 0 ? -0.018 : -0.024));
       x += (sideChestX - x) * capWeight * 0.82;
     }
 
@@ -1260,8 +1265,10 @@ function map2DPointToAvatar3D(
     const az0 = shin ? shin.b[2] : thigh ? thigh.b[2] : 0;
     const ankleBaseR = shin ? shin.radiusB : 0.045;
     const cuffH = Math.max(0.04, bounds.height / 100);
-    const topAnkleY = ankleY + 0.02 + cuffH;
-    const y = Math.max(ankleY + 0.015, topAnkleY - yDropM);
+    // Align ankle cuff top directly with the full-length jogger leg hem (`waistY - 0.025 - legLenM`) so cuff joins flush at ankle!
+    const expectedJoggerHemY = waistY - 0.025 - Math.max(0.66, (measurements.height || 168) * 0.00562 - 0.046 - cuffH);
+    const topAnkleY = Math.max(ankleY + 0.02 + cuffH, Math.min(ankleY + 0.14 + cuffH, expectedJoggerHemY));
+    const y = Math.max(ankleY + 0.012, topAnkleY - yDropM);
     const r = Math.max(ankleBaseR + 0.008, (rowWidthM / (2 * Math.PI)) * 0.94) + layerEaseM + explodeRadialM;
     // Matches Front/Back jogger leg hem winding (-π/2 .. +1.5π) cleanly with zero twist!
     const anklePhi = -Math.PI * 0.5 + uRow * Math.PI * 2;

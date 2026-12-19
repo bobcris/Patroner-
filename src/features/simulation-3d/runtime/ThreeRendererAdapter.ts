@@ -1740,7 +1740,15 @@ export class ThreeRendererAdapter implements RendererPort {
               ? maps.bumpScale * 1.65
               : maps.bumpScale;
         mat.roughness = isInner ? Math.min(0.95, maps.roughness + 0.10) : maps.roughness;
-        mat.metalness = isInner ? maps.metalness * 0.65 : isFastMatte ? maps.metalness * 0.5 : maps.metalness;
+        const useMetalMap = !isInner && !isFastMatte && Boolean(maps.metalnessMap);
+        mat.metalnessMap = useMetalMap ? maps.metalnessMap! : null;
+        mat.metalness = useMetalMap
+          ? maps.metalness
+          : isInner
+            ? maps.metalness * 0.25
+            : isFastMatte
+              ? maps.metalness * 0.4
+              : maps.metalness;
         mat.sheen = isInner ? Math.min(0.55, maps.sheen * 0.75) : isFastMatte ? Math.min(0.75, maps.sheen) : maps.sheen;
         mat.sheenRoughness = maps.sheenRoughness;
         mat.sheenColor.set(maps.sheenColorHex);
@@ -2039,32 +2047,49 @@ export class ThreeRendererAdapter implements RendererPort {
     const nSrc = frame.normals;
     const panels = this.panels;
     if (hasLayerStyles && panels.length > 0) {
-      for (let i = 0; i < nVerts; i++) {
+      let coveredEnd = 0;
+      for (let p = 0; p < panels.length; p++) {
+        const panel = panels[p];
+        const gId = panel.garmentInstanceId;
+        const st = gId ? this.garmentLayerStyles[gId] : undefined;
+        const pThickM = st
+          ? Math.max(0.00055, Math.max(0.1, st.thicknessMm) * 0.001 * visualScale)
+          : defaultThickOffsetM;
+        const start = Math.max(0, panel.vertexStart);
+        const end = Math.min(nVerts, panel.vertexStart + panel.vertexCount);
+        if (start > coveredEnd) {
+          for (let i = coveredEnd; i < start; i++) {
+            const i3 = i * 3;
+            const nx = nSrc[i3], ny = nSrc[i3 + 1], nz = nSrc[i3 + 2];
+            posOut[i3] = pSrc[i3] - nx * defaultThickOffsetM;
+            posOut[i3 + 1] = pSrc[i3 + 1] - ny * defaultThickOffsetM;
+            posOut[i3 + 2] = pSrc[i3 + 2] - nz * defaultThickOffsetM;
+            normOut[i3] = -nx;
+            normOut[i3 + 1] = -ny;
+            normOut[i3 + 2] = -nz;
+          }
+        }
+        for (let i = start; i < end; i++) {
+          const i3 = i * 3;
+          const nx = nSrc[i3], ny = nSrc[i3 + 1], nz = nSrc[i3 + 2];
+          posOut[i3] = pSrc[i3] - nx * pThickM;
+          posOut[i3 + 1] = pSrc[i3 + 1] - ny * pThickM;
+          posOut[i3 + 2] = pSrc[i3 + 2] - nz * pThickM;
+          normOut[i3] = -nx;
+          normOut[i3 + 1] = -ny;
+          normOut[i3 + 2] = -nz;
+        }
+        if (end > coveredEnd) coveredEnd = end;
+      }
+      for (let i = coveredEnd; i < nVerts; i++) {
         const i3 = i * 3;
-        const nx = nSrc[i3];
-        const ny = nSrc[i3 + 1];
-        const nz = nSrc[i3 + 2];
+        const nx = nSrc[i3], ny = nSrc[i3 + 1], nz = nSrc[i3 + 2];
         posOut[i3] = pSrc[i3] - nx * defaultThickOffsetM;
         posOut[i3 + 1] = pSrc[i3 + 1] - ny * defaultThickOffsetM;
         posOut[i3 + 2] = pSrc[i3 + 2] - nz * defaultThickOffsetM;
         normOut[i3] = -nx;
         normOut[i3 + 1] = -ny;
         normOut[i3 + 2] = -nz;
-      }
-      for (let p = 0; p < panels.length; p++) {
-        const panel = panels[p];
-        const gId = panel.garmentInstanceId;
-        const st = gId ? this.garmentLayerStyles[gId] : undefined;
-        if (!st) continue;
-        const pThickM = Math.max(0.00055, Math.max(0.1, st.thicknessMm) * 0.001 * visualScale);
-        const start = Math.max(0, panel.vertexStart);
-        const end = Math.min(nVerts, panel.vertexStart + panel.vertexCount);
-        for (let i = start; i < end; i++) {
-          const i3 = i * 3;
-          posOut[i3] = pSrc[i3] - nSrc[i3] * pThickM;
-          posOut[i3 + 1] = pSrc[i3 + 1] - nSrc[i3 + 1] * pThickM;
-          posOut[i3 + 2] = pSrc[i3 + 2] - nSrc[i3 + 2] * pThickM;
-        }
       }
     } else {
       for (let i = 0; i < nVerts; i++) {
@@ -2914,11 +2939,15 @@ export class ThreeRendererAdapter implements RendererPort {
       m.bumpScale =
         isFastMatte || isInner ? 0 : thickMode ? maps!.bumpScale * 1.65 : maps!.bumpScale;
       m.roughness = isInner ? Math.min(0.95, maps!.roughness + 0.1) : maps!.roughness;
-      m.metalness = isInner
-        ? maps!.metalness * 0.65
-        : isFastMatte
-          ? maps!.metalness * 0.5
-          : maps!.metalness;
+      const useMetalMap = !isInner && !isFastMatte && Boolean(maps!.metalnessMap);
+      m.metalnessMap = useMetalMap ? maps!.metalnessMap! : null;
+      m.metalness = useMetalMap
+        ? maps!.metalness
+        : isInner
+          ? maps!.metalness * 0.25
+          : isFastMatte
+            ? maps!.metalness * 0.4
+            : maps!.metalness;
       m.sheen = isInner
         ? Math.min(0.55, maps!.sheen * 0.75)
         : isFastMatte

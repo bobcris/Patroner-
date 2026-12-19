@@ -147,7 +147,10 @@ export type GarmentArchetypeId =
   | 'bralette-briefs'
   | 'sports-bra-shorts'
   | 'boxer-briefs'
-  | 'bodysuit-base';
+  | 'bodysuit-base'
+  | 'algerian-caftan'
+  | 'algerian-karakou'
+  | 'seroual-chelka';
 
 export interface EquippedGarmentLayer {
   readonly instanceId: string;
@@ -209,7 +212,9 @@ export type TextilePrintFinishId =
   | 'velvet'
   | 'metallic-lame'
   | 'silk-organza'
-  | 'quilted-puffer';
+  | 'quilted-puffer'
+  | 'algerian-fetla'
+  | 'royal-brocade';
 
 export type TrimHardwareKind =
   | 'brass-button'

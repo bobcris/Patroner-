@@ -174,7 +174,10 @@ const GARMENT_ARCHETYPES: ReadonlyArray<{
   { id: 'draped-tunic', label: 'Tunic', svgPath: 'M10 6l11 4-1 7 4 8H8l3-9z' },
   { id: 'couture-cape', label: 'Cape', svgPath: 'M13 5h6l9 18c-5 2-19 2-24 0z' },
   { id: 'wrap-gown', label: 'Gown', svgPath: 'M12 4h8l1 8 6 15H5l6-15zM13 12l8 11' },
-  { id: 'ballgown', label: 'Ball', svgPath: 'M12 6c2 2 6 2 8 0l-1 6c7 4 9 10 9 15H4c0-5 2-11 9-15z' }
+  { id: 'ballgown', label: 'Ball', svgPath: 'M12 6c2 2 6 2 8 0l-1 6c7 4 9 10 9 15H4c0-5 2-11 9-15z' },
+  { id: 'algerian-caftan', label: 'Caftan', svgPath: 'M13 4h6l1 3 6 4-2 9-3-1-1-6v3l5 12H7l5-12v-3l-1 6-3 1-2-9 6-4zM16 7v14M11 14h10' },
+  { id: 'algerian-karakou', label: 'Karakou', svgPath: 'M13 5h6l1 2 6 4-1.5 11h-3.5l-.5-8v7H11.5v-7L11 22H7.5L6 11l6-4zM16 7v14' },
+  { id: 'seroual-chelka', label: 'Chelka', svgPath: 'M10 6h12v3H10zM10 9h12l4 18h-7l-3-11-3 11H6zM8 19l-2 8M24 19l2 8' }
 ];
 
 const FABRIC_SWATCH_META: Readonly<
@@ -247,6 +250,24 @@ const PRINT_FINISH_TILES: ReadonlyArray<{
       backgroundColor: '#2B313B',
       backgroundImage:
         'repeating-linear-gradient(45deg, transparent 0 6px, rgba(255,255,255,0.22) 6px 7px), repeating-linear-gradient(-45deg, transparent 0 6px, rgba(255,255,255,0.22) 6px 7px)'
+    }
+  },
+  {
+    id: 'algerian-fetla',
+    label: 'Fetla',
+    style: {
+      backgroundColor: '#0E3B2C',
+      backgroundImage:
+        'radial-gradient(circle at 50% 50%, #F5D57A 0 2px, transparent 2.5px), linear-gradient(90deg, #E3BC5A 0 2px, transparent 2px, transparent 12px, #E3BC5A 12px)'
+    }
+  },
+  {
+    id: 'royal-brocade',
+    label: 'Brocade',
+    style: {
+      backgroundColor: '#1A344B',
+      backgroundImage:
+        'repeating-linear-gradient(45deg, transparent 0 4px, rgba(235,198,110,0.68) 4px 5px), repeating-linear-gradient(-45deg, transparent 0 4px, rgba(235,198,110,0.68) 4px 5px)'
     }
   }
 ];

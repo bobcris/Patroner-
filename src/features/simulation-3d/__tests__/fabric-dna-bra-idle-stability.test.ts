@@ -34,8 +34,8 @@ const BASE_MEASUREMENTS: BodyMeasurements = {
   skirtLength: 64
 };
 
-test('All 28 fabrics have deeply researched KES-F DNA, porosity, and static stiction with wide mechanical spread', () => {
-  assert.equal(EXTENDED_SIMULATION_FABRICS.length, 28);
+test('All 32 fabrics have deeply researched KES-F DNA, porosity, and static stiction with wide mechanical spread', () => {
+  assert.equal(EXTENDED_SIMULATION_FABRICS.length, 32);
   const drapeClasses = new Set<string>();
 
   for (const fab of EXTENDED_SIMULATION_FABRICS) {

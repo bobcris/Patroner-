@@ -30,6 +30,7 @@ export interface ProceduralTextileTextures {
   readonly bump: THREE.CanvasTexture;
   readonly normal: THREE.CanvasTexture;
   readonly roughnessMap: THREE.CanvasTexture;
+  readonly metalnessMap?: THREE.CanvasTexture;
   readonly roughness: number;
   readonly metalness: number;
   readonly sheen: number;
@@ -169,6 +170,9 @@ export function createCoutureTextileMaps(
   bumpCanvas.width = size;
   bumpCanvas.height = size;
   const bCtx = bumpCanvas.getContext('2d');
+
+  let metalCanvas: HTMLCanvasElement | null = null;
+  let mCtx: CanvasRenderingContext2D | null = null;
 
   const archetype = inferTextileArchetype(style, fabricId);
 
@@ -725,6 +729,384 @@ export function createCoutureTextileMaps(
       bumpScale = 0.015;
       normalStrength = 4.2;
     }
+
+    // Authentic Algerian Haute Couture Embroidery & Brocade PBR Synthesis
+    // Automatically triggers on `fetla-medjboud-velvet` / `brocade-silk-damask` OR when user selects the printFinish tile!
+    const useAlgerianFetla =
+      printFinish === 'algerian-fetla' ||
+      (printFinish === 'solid' && idLower.includes('fetla'));
+    const useRoyalBrocade =
+      printFinish === 'royal-brocade' ||
+      (printFinish === 'solid' && idLower.includes('brocade'));
+
+    if (useAlgerianFetla) {
+      repeat = 3;
+      metalCanvas = document.createElement('canvas');
+      metalCanvas.width = size;
+      metalCanvas.height = size;
+      mCtx = metalCanvas.getContext('2d');
+
+      // Deep plush royal Qatifa velvet ground (emerald if default/fetla, otherwise respect selected textile's base hue!)
+      const velvetBase = printFinish === 'algerian-fetla' && !idLower.includes('qatifa') && !idLower.includes('velvet')
+        ? '#0E3B2C'
+        : style.baseHex;
+      ctx.fillStyle = velvetBase;
+      ctx.fillRect(0, 0, size, size);
+      bCtx.fillStyle = '#565656';
+      bCtx.fillRect(0, 0, size, size);
+      if (mCtx) {
+        mCtx.fillStyle = '#050505'; // Matte velvet base = 0.02 metalness
+        mCtx.fillRect(0, 0, size, size);
+      }
+
+      // Plush directional velvet pile grain
+      for (let i = 0; i < 4200; i++) {
+        const px = (i * 89) % size;
+        const py = (i * 193) % size;
+        const hi = (i & 1) === 0;
+        ctx.fillStyle = hi ? 'rgba(255, 245, 220, 0.045)' : 'rgba(0, 0, 0, 0.14)';
+        ctx.fillRect(px, py, 2, 4);
+        bCtx.fillStyle = hi ? '#6C6C6C' : '#444444';
+        bCtx.fillRect(px, py, 2, 3);
+      }
+
+      // Helper to stroke simultaneously onto Albedo (24k Gold), Bump (raised couched thread), and Metalness (0.94 gold)
+      const strokeGold = (
+        drawPath: (c: CanvasRenderingContext2D) => void,
+        width: number,
+        albedoColor = '#E7C46A',
+        bumpVal = '#F2F2F2',
+        metalVal = '#EEEEE0'
+      ) => {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(24, 14, 4, 0.58)';
+        ctx.lineWidth = width + 2.4;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        drawPath(ctx);
+        ctx.stroke();
+
+        ctx.strokeStyle = albedoColor;
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        drawPath(ctx);
+        ctx.stroke();
+
+        // Fine bright highlight along crown of twisted Fetla gold cord
+        ctx.strokeStyle = '#FFF0B8';
+        ctx.lineWidth = Math.max(1.0, width * 0.34);
+        ctx.beginPath();
+        drawPath(ctx);
+        ctx.stroke();
+        ctx.restore();
+
+        bCtx.save();
+        bCtx.strokeStyle = bumpVal;
+        bCtx.lineWidth = width + 1.5;
+        bCtx.lineCap = 'round';
+        bCtx.lineJoin = 'round';
+        bCtx.beginPath();
+        drawPath(bCtx);
+        bCtx.stroke();
+        bCtx.restore();
+
+        if (mCtx) {
+          mCtx.save();
+          mCtx.strokeStyle = metalVal;
+          mCtx.lineWidth = width + 1.0;
+          mCtx.lineCap = 'round';
+          mCtx.lineJoin = 'round';
+          mCtx.beginPath();
+          drawPath(mCtx);
+          mCtx.stroke();
+          mCtx.restore();
+        }
+      };
+
+      const fillGoldLeaf = (
+        cx: number,
+        cy: number,
+        rx: number,
+        ry: number,
+        angle: number,
+        col = '#DFB654'
+      ) => {
+        const drawOn = (c: CanvasRenderingContext2D, fill: string) => {
+          c.save();
+          c.translate(cx, cy);
+          c.rotate(angle);
+          c.fillStyle = fill;
+          c.beginPath();
+          c.moveTo(0, -ry);
+          c.bezierCurveTo(rx * 1.15, -ry * 0.45, rx * 1.15, ry * 0.45, 0, ry);
+          c.bezierCurveTo(-rx * 1.15, ry * 0.45, -rx * 1.15, -ry * 0.45, 0, -ry);
+          c.closePath();
+          c.fill();
+          c.restore();
+        };
+        drawOn(ctx, col);
+        drawOn(bCtx, '#ECECEC');
+        if (mCtx) drawOn(mCtx, '#EAEAEA');
+        // Central gold rib highlight
+        strokeGold(c => {
+          c.moveTo(cx - Math.sin(angle) * ry * 0.65, cy + Math.cos(angle) * ry * 0.65);
+          c.lineTo(cx + Math.sin(angle) * ry * 0.65, cy - Math.cos(angle) * ry * 0.65);
+        }, 1.4, '#FFF2C2', '#FFFFFF', '#FFFFFF');
+      };
+
+      // 1. Vertical Sfifa braided gold couture bands (seamless tile at x=22 and x=490)
+      for (const sx of [22, size - 22]) {
+        strokeGold(c => {
+          c.moveTo(sx - 6, 0);
+          c.lineTo(sx - 6, size);
+          c.moveTo(sx + 6, 0);
+          c.lineTo(sx + 6, size);
+        }, 2.4, '#D9AF4E');
+        // Zig-zag braided Sfifa chevron weave inside the band
+        strokeGold(c => {
+          for (let y = 0; y < size; y += 16) {
+            c.moveTo(sx - 5, y);
+            c.lineTo(sx + 5, y + 8);
+            c.lineTo(sx - 5, y + 16);
+          }
+        }, 2.0, '#F1D07A');
+      }
+
+      // 2. Seamless Maghrebi Ogee Vine Lattice (classic Fetla / Medjboud scrollwork)
+      strokeGold(c => {
+        for (let row = 0; row < 2; row++) {
+          const y0 = row * 256;
+          c.moveTo(256, y0);
+          c.bezierCurveTo(148, y0 + 54, 96, y0 + 96, 96, y0 + 128);
+          c.bezierCurveTo(96, y0 + 160, 148, y0 + 202, 256, y0 + 256);
+          c.moveTo(256, y0);
+          c.bezierCurveTo(364, y0 + 54, 416, y0 + 96, 416, y0 + 128);
+          c.bezierCurveTo(416, y0 + 160, 364, y0 + 202, 256, y0 + 256);
+        }
+      }, 4.2, '#E5BD5C');
+
+      // Secondary inner delicate arabesque curls
+      strokeGold(c => {
+        for (const cy of [128, 384]) {
+          // Symmetrical S-scroll tendrils flanking each central floral medallion
+          for (const dir of [-1, 1]) {
+            c.moveTo(256 + dir * 24, cy - 64);
+            c.bezierCurveTo(256 + dir * 92, cy - 82, 256 + dir * 116, cy - 22, 256 + dir * 74, cy - 6);
+            c.bezierCurveTo(256 + dir * 48, cy + 4, 256 + dir * 56, cy - 28, 256 + dir * 72, cy - 24);
+
+            c.moveTo(256 + dir * 24, cy + 64);
+            c.bezierCurveTo(256 + dir * 92, cy + 82, 256 + dir * 116, cy + 22, 256 + dir * 74, cy + 6);
+            c.bezierCurveTo(256 + dir * 48, cy - 4, 256 + dir * 56, cy + 28, 256 + dir * 72, cy + 24);
+          }
+        }
+      }, 2.8, '#ECC96E');
+
+      // 3. Central 8-Petal Algerian Floral Medallions + Paisley Leaves (Chajara motifs)
+      const medallions: ReadonlyArray<readonly [number, number, number]> = [
+        [256, 128, 1.0],
+        [256, 384, 1.0],
+        [96, 256, 0.72],
+        [416, 256, 0.72],
+        [96, 0, 0.72],
+        [416, 0, 0.72],
+        [96, 512, 0.72],
+        [416, 512, 0.72]
+      ];
+      for (const [mx, my, sc] of medallions) {
+        for (let p = 0; p < 8; p++) {
+          const ang = (p / 8) * Math.PI * 2;
+          const dist = 26 * sc;
+          fillGoldLeaf(
+            mx + Math.sin(ang) * dist,
+            my - Math.cos(ang) * dist,
+            9.5 * sc,
+            19.5 * sc,
+            ang,
+            p % 2 === 0 ? '#E4BC5A' : '#CFA241'
+          );
+        }
+        // Raised gold Medjboud central rosette boss
+        ctx.fillStyle = '#F7DA84';
+        ctx.beginPath();
+        ctx.arc(mx, my, 10.5 * sc, 0, Math.PI * 2);
+        ctx.fill();
+        bCtx.fillStyle = '#FFFFFF';
+        bCtx.beginPath();
+        bCtx.arc(mx, my, 11 * sc, 0, Math.PI * 2);
+        bCtx.fill();
+        if (mCtx) {
+          mCtx.fillStyle = '#FFFFFF';
+          mCtx.beginPath();
+          mCtx.arc(mx, my, 11 * sc, 0, Math.PI * 2);
+          mCtx.fill();
+        }
+        strokeGold(c => {
+          c.arc(mx, my, 14.5 * sc, 0, Math.PI * 2);
+        }, 1.8 * sc, '#FCE39B');
+      }
+
+      // 4. Fine couched gold bead-dots along the ogee curves
+      for (let i = 0; i < 36; i++) {
+        const t = i / 36;
+        const by = t * size;
+        const bxOff = 48 + Math.sin(t * Math.PI * 4) * 34;
+        for (const bx of [256 - bxOff, 256 + bxOff]) {
+          ctx.fillStyle = '#F7DC88';
+          ctx.beginPath();
+          ctx.arc(bx, by, 2.3, 0, Math.PI * 2);
+          ctx.fill();
+          bCtx.fillStyle = '#F0F0F0';
+          bCtx.beginPath();
+          bCtx.arc(bx, by, 2.6, 0, Math.PI * 2);
+          bCtx.fill();
+          if (mCtx) {
+            mCtx.fillStyle = '#F4F4F4';
+            mCtx.beginPath();
+            mCtx.arc(bx, by, 2.6, 0, Math.PI * 2);
+            mCtx.fill();
+          }
+        }
+      }
+
+      roughness = 0.72;
+      metalness = 0.92; // Modulated per-pixel by metalnessMap: 0.02 on plush velvet, 0.92 on 24k gold thread!
+      sheen = 1.0;
+      sheenRoughness = 0.24;
+      sheenColorHex = '#DFC070';
+      clearcoat = 0.22;
+      clearcoatRoughness = 0.28;
+      envMapIntensity = 1.38;
+      bumpScale = 0.014;
+      normalStrength = 4.6;
+    } else if (useRoyalBrocade) {
+      repeat = 4;
+      metalCanvas = document.createElement('canvas');
+      metalCanvas.width = size;
+      metalCanvas.height = size;
+      mCtx = metalCanvas.getContext('2d');
+
+      const silkBase = printFinish === 'royal-brocade' && !idLower.includes('brocade')
+        ? '#1A344B'
+        : style.baseHex;
+      ctx.fillStyle = silkBase;
+      ctx.fillRect(0, 0, size, size);
+      bCtx.fillStyle = '#6C6C6C';
+      bCtx.fillRect(0, 0, size, size);
+      if (mCtx) {
+        mCtx.fillStyle = '#101010';
+        mCtx.fillRect(0, 0, size, size);
+      }
+
+      // Fine lustrous silk warp striae
+      ctx.strokeStyle = 'rgba(255, 244, 212, 0.08)';
+      ctx.lineWidth = 1;
+      for (let x = 0; x < size; x += 3) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, size);
+        ctx.stroke();
+      }
+
+      // Woven gold damask diamond-ogee lattice + Moroccan/Algerian geometric star medallions
+      const drawDamaskDiamond = (cx: number, cy: number, r: number) => {
+        const strokeAll = (lw: number, col: string, bCol: string, mCol: string) => {
+          const path = (c: CanvasRenderingContext2D) => {
+            c.beginPath();
+            c.moveTo(cx, cy - r);
+            c.quadraticCurveTo(cx + r * 0.52, cy - r * 0.52, cx + r, cy);
+            c.quadraticCurveTo(cx + r * 0.52, cy + r * 0.52, cx, cy + r);
+            c.quadraticCurveTo(cx - r * 0.52, cy + r * 0.52, cx - r, cy);
+            c.quadraticCurveTo(cx - r * 0.52, cy - r * 0.52, cx, cy - r);
+            c.closePath();
+            c.stroke();
+          };
+          ctx.strokeStyle = col;
+          ctx.lineWidth = lw;
+          path(ctx);
+          bCtx.strokeStyle = bCol;
+          bCtx.lineWidth = lw + 1;
+          path(bCtx);
+          if (mCtx) {
+            mCtx.strokeStyle = mCol;
+            mCtx.lineWidth = lw + 0.5;
+            path(mCtx);
+          }
+        };
+        strokeAll(3.2, '#DFBE6F', '#DCDCDC', '#A8A8A8');
+        strokeAll(1.4, '#F8E3A3', '#F4F4F4', '#D4D4D4');
+
+        // 8-point Khatam geometric star rosette inside each damask cell
+        for (let k = 0; k < 8; k++) {
+          const ang = (k / 8) * Math.PI * 2;
+          const x1 = cx + Math.cos(ang) * r * 0.44;
+          const y1 = cy + Math.sin(ang) * r * 0.44;
+          const drawPetal = (c: CanvasRenderingContext2D, fill: string) => {
+            c.save();
+            c.translate(x1, y1);
+            c.rotate(ang);
+            c.fillStyle = fill;
+            c.beginPath();
+            c.ellipse(0, 0, r * 0.22, r * 0.085, 0, 0, Math.PI * 2);
+            c.fill();
+            c.restore();
+          };
+          drawPetal(ctx, k % 2 === 0 ? '#D9B55F' : '#C69D48');
+          drawPetal(bCtx, '#D8D8D8');
+          if (mCtx) drawPetal(mCtx, '#9A9A9A');
+        }
+        ctx.fillStyle = '#F2D686';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 0.14, 0, Math.PI * 2);
+        ctx.fill();
+        bCtx.fillStyle = '#EFEFEF';
+        bCtx.beginPath();
+        bCtx.arc(cx, cy, r * 0.15, 0, Math.PI * 2);
+        bCtx.fill();
+        if (mCtx) {
+          mCtx.fillStyle = '#C8C8C8';
+          mCtx.beginPath();
+          mCtx.arc(cx, cy, r * 0.15, 0, Math.PI * 2);
+          mCtx.fill();
+        }
+      };
+
+      const step = 128;
+      for (let gy = 0; gy <= size; gy += step) {
+        for (let gx = 0; gx <= size; gx += step) {
+          drawDamaskDiamond(gx, gy, 56);
+          drawDamaskDiamond(gx + step * 0.5, gy + step * 0.5, 56);
+        }
+      }
+
+      roughness = 0.44;
+      metalness = 0.72;
+      sheen = 0.88;
+      sheenRoughness = 0.24;
+      sheenColorHex = '#F2D791';
+      iridescence = 0.36;
+      clearcoat = 0.38;
+      clearcoatRoughness = 0.22;
+      envMapIntensity = 1.32;
+      bumpScale = 0.0095;
+      normalStrength = 3.8;
+    } else if (printFinish === 'solid' && idLower.includes('qatifa')) {
+      sheen = 1.0;
+      sheenRoughness = 0.20;
+      sheenColorHex = '#D26E8A';
+      envMapIntensity = 1.18;
+      bumpScale = 0.0085;
+      normalStrength = 3.4;
+    } else if (printFinish === 'solid' && idLower.includes('kheyt-silk-satin')) {
+      roughness = 0.22;
+      sheen = 0.96;
+      sheenRoughness = 0.18;
+      sheenColorHex = '#FFF7E4';
+      iridescence = 0.40;
+      clearcoat = 0.48;
+      clearcoatRoughness = 0.16;
+      envMapIntensity = 1.28;
+    }
   }
 
   const { normalCanvas, roughCanvas } = synthesizeNormalAndRoughnessCanvases(
@@ -732,6 +1114,31 @@ export function createCoutureTextileMaps(
     normalStrength,
     roughness
   );
+
+  // If metalCanvas exists (gold Fetla embroidery or Brocade), sharpen glossy metallic roughness on gold threads
+  // so 24k gold gleams sharply against lush matte Qatifa velvet!
+  if (metalCanvas) {
+    const rCtx = roughCanvas.getContext('2d');
+    const mRead = metalCanvas.getContext('2d');
+    if (rCtx && mRead) {
+      const rImg = rCtx.getImageData(0, 0, size, size);
+      const mData = mRead.getImageData(0, 0, size, size).data;
+      const rd = rImg.data;
+      for (let p = 0; p < rd.length; p += 4) {
+        const met = mData[p] / 255;
+        if (met > 0.25) {
+          // Gold threads get crisp specular roughness (~0.20..0.30) while velvet stays matte (~0.78)
+          const goldRough = Math.round((0.19 + (1 - met) * 0.22) * 255);
+          const blend = Math.min(1, (met - 0.2) * 1.4);
+          const v = Math.round(rd[p] * (1 - blend) + goldRough * blend);
+          rd[p] = v;
+          rd[p + 1] = v;
+          rd[p + 2] = v;
+        }
+      }
+      rCtx.putImageData(rImg, 0, 0);
+    }
+  }
 
   const aniso = Math.min(8, Math.max(1, maxAnisotropy));
 
@@ -767,11 +1174,23 @@ export function createCoutureTextileMaps(
   roughnessMap.anisotropy = aniso;
   roughnessMap.needsUpdate = true;
 
+  let metalnessMap: THREE.CanvasTexture | undefined;
+  if (metalCanvas) {
+    metalnessMap = new THREE.CanvasTexture(metalCanvas);
+    metalnessMap.colorSpace = THREE.NoColorSpace;
+    metalnessMap.wrapS = THREE.RepeatWrapping;
+    metalnessMap.wrapT = THREE.RepeatWrapping;
+    metalnessMap.repeat.set(repeat, repeat);
+    metalnessMap.anisotropy = aniso;
+    metalnessMap.needsUpdate = true;
+  }
+
   return {
     albedo,
     bump,
     normal,
     roughnessMap,
+    metalnessMap,
     roughness,
     metalness,
     sheen,

@@ -171,7 +171,8 @@ const UNDERWEAR_ARCHETYPES = new Set<Exclude<GarmentArchetypeId, 'auto'>>([
 const OUTERWEAR_ARCHETYPES = new Set<Exclude<GarmentArchetypeId, 'auto'>>([
   'tailored-suit',
   'couture-cape',
-  'sweatshirt'
+  'sweatshirt',
+  'algerian-karakou'
 ]);
 
 function inferDefaultLayerIndex(archetypeId: Exclude<GarmentArchetypeId, 'auto'>): number {
@@ -1867,6 +1868,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       }
     }
 
+    const stepDispatchMs = performance.now();
     void solver.step(revId, dtSec, skelFrame).then(frame => {
       stepInFlightRef.current = false;
       if (!frame || activeRevisionRef.current !== revId) {
@@ -1942,6 +1944,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
             renderer.afterDraw(() => {
               scheduleNextStepRef.current();
             });
+          } else if (tDone - stepDispatchMs >= 9.5) {
+            // Overlap Web Worker physics with Three.js GPU rasterization instead of idling until the next vsync!
+            window.setTimeout(() => {
+              scheduleNextStepRef.current();
+            }, 0);
           } else {
             window.requestAnimationFrame(() => {
               scheduleNextStepRef.current();
@@ -2637,13 +2644,15 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       focusInstanceId?: string | null
     ) => {
       const normalized = nextLayers.map((layer, idx) => {
+        const meta = GARMENT_ARCHETYPE_CATALOG.find(item => item.id === layer.archetypeId);
         const defaultFabId = UNDERWEAR_ARCHETYPES.has(layer.archetypeId)
           ? 'rib-knit-2x2'
-          : selectedFabricRef.current.id;
+          : (meta?.defaultFabricId ?? selectedFabricRef.current.id);
         return {
           ...layer,
           layerIndex: Number.isFinite(layer.layerIndex) ? layer.layerIndex : idx,
           fabricId: layer.fabricId ?? defaultFabId,
+          printFinish: layer.printFinish ?? meta?.defaultPrintFinish,
           visible: layer.visible ?? true,
           frozen: layer.frozen ?? false,
           opacityScale: layer.opacityScale ?? 1
@@ -2660,9 +2669,16 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       selectedGarmentInstanceIdRef.current = validSel;
       setSelectedGarmentInstanceIdState(validSel);
 
-      const primary = normalized[normalized.length - 1];
+      const primary = normalized.find(l => l.instanceId === validSel) ?? normalized[normalized.length - 1];
       if (primary) {
         setConstruction(prev => ({ ...prev, archetype: primary.archetypeId }));
+        if (primary.fabricId) {
+          const matchedFab = EXTENDED_SIMULATION_FABRICS.find(f => f.id === primary.fabricId);
+          if (matchedFab) {
+            selectedFabricRef.current = matchedFab;
+            setSelectedFabricIdState(matchedFab.id);
+          }
+        }
       }
       const measForDraft = latestFittedMeasurementsRef.current ?? effectiveMeasurementsRef.current;
       const doc = buildDocumentForLayers(normalized, measForDraft, construction);

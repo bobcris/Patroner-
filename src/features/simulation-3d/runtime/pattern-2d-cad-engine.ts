@@ -2253,6 +2253,7 @@ export function buildTailored2DPatternDocument(
   const heightCm = Math.max(148, Math.min(204, measurements.height || 170));
   const waistToHipCm = Math.max(15, Math.min(27, measurements.waistToHip || 20));
   const acrossBackCm = Math.max(32, Math.min(56, measurements.acrossBack || 37));
+  const backWaistCm = Math.max(36, Math.min(48, measurements.backWaistLength || 41));
   const skirtLenCm = Math.max(
     34,
     Math.min(96, (measurements.skirtLength || 60) + (construction.hemDeltaCm || 0))
@@ -3423,7 +3424,9 @@ export function buildTailored2DPatternDocument(
     const shoulderHalf = Math.max(chestHalf * 0.84, 18.4);
     const neckHalf = 8.0;
     const ribWaistH = isSweat ? 6.2 : 0;
-    const bodyLen = Math.max(44, (isSweat ? 55 : 57) + (construction.hemDeltaCm || 0) * 0.6 - ribWaistH);
+    const baseTorsoLen = isSweat ? Math.max(48, Math.min(62, heightCm * 0.335)) : Math.max(52, Math.min(66, heightCm * 0.345));
+    const bodyLen = Math.max(43, baseTorsoLen + (construction.hemDeltaCm || 0) * 0.6 - ribWaistH);
+    const sweatWbTopM = Number((heightCm * 0.00852 - bodyLen / 100).toFixed(3));
     // True anatomical armscye depth (~18.5-19.5cm) aligns sleeve cap directly onto avatar deltoid/armpit!
     const armholeDrop = isSweat ? 19.5 : 18.5;
     const cx = chestHalf + 2;
@@ -3780,12 +3783,12 @@ export function buildTailored2DPatternDocument(
         ]),
         edgeCurves: {},
         arrangementZone: 'waistband-front',
-        customHeightM: 0.94,
+        customHeightM: sweatWbTopM,
         layerIndex: 0,
         anchorEdgeIndices: [0],
         edgeFinishes: {
-          0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 90, elasticStrength: 90, contactGrip: 86 },
-          2: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 85, elasticStrength: 94, contactGrip: 92 }
+          0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 92, elasticStrength: 90, contactGrip: 86 },
+          2: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 88, elasticStrength: 94, contactGrip: 92 }
         }
       };
       const hemBandB: Pattern2DPiece = {
@@ -3803,12 +3806,12 @@ export function buildTailored2DPatternDocument(
         ]),
         edgeCurves: {},
         arrangementZone: 'waistband-back',
-        customHeightM: 0.94,
+        customHeightM: sweatWbTopM,
         layerIndex: 0,
         anchorEdgeIndices: [0],
         edgeFinishes: {
-          0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 90, elasticStrength: 90, contactGrip: 86 },
-          2: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 85, elasticStrength: 94, contactGrip: 92 }
+          0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 92, elasticStrength: 90, contactGrip: 86 },
+          2: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 88, elasticStrength: 94, contactGrip: 92 }
         }
       };
 
@@ -4000,13 +4003,14 @@ export function buildTailored2DPatternDocument(
   if (archetype === 'tailored-pants' || archetype === 'joggers') {
     const isJoggers = archetype === 'joggers';
     const waistQuarter = (waistCm * 0.96 + easeCm * 0.5) * 0.25;
-    const hipQuarter = (hipCm + (isJoggers ? 8 : 4) + easeCm) * 0.25;
+    const hipQuarter = (hipCm + (isJoggers ? 10 : 4.5) + easeCm) * 0.25;
     const wbHeightCm = 4.6;
-    const ankleCuffH = isJoggers ? 6.0 : 0;
+    const ankleCuffH = isJoggers ? 6.2 : 0;
     const crotchDrop = Math.max(20.5, Math.min(28.0, waistToHipCm * 1.18));
-    const baseOutseamCm = Math.max(74, Math.min(106, heightCm * 0.52));
-    const legLen = Math.max(58, baseOutseamCm - wbHeightCm - ankleCuffH + (construction.hemDeltaCm || 0));
-    const hemHalf = isJoggers ? 12.2 : 17.8;
+    // Authentic full ankle-length outseam: tailored pants break cleanly at shoe-top, joggers pool softly right atop the ankle cuff!
+    const baseOutseamCm = Math.max(82, Math.min(116, heightCm * (isJoggers ? 0.578 : 0.562)));
+    const legLen = Math.max(66, baseOutseamCm - wbHeightCm - ankleCuffH + (construction.hemDeltaCm || 0));
+    const hemHalf = isJoggers ? 13.0 : 18.4;
     const kneeY = crotchDrop + (legLen - crotchDrop) * 0.45;
     const frontExt = 4.2;
     const backExt = 6.8;
@@ -4061,21 +4065,21 @@ export function buildTailored2DPatternDocument(
       const ox = isAvatarLeft ? 4 : hipQuarter + backExt + 4;
       const verts = isAvatarLeft
         ? makeVerts([
-            [ox, 0.5],                                                // 0: Outseam Waist (2D Left)
-            [ox + waistQuarter + 1.2, -1.0],                          // 1: CB Waist (2D Right)
+            [ox, 0.2],                                                // 0: Outseam Waist (2D Left)
+            [ox + waistQuarter + 1.1, 0.0],                           // 1: CB Waist (2D Right — bounds.minY=0 matches front!)
             [ox + hipQuarter + 1.2, crotchDrop * 0.72],               // 2: CB Rise
-            [ox + hipQuarter + backExt, crotchDrop + 0.8],            // 3: Back Crotch Point
+            [ox + hipQuarter + backExt, crotchDrop + 0.4],            // 3: Back Crotch Point
             [ox + hipQuarter * 0.75 + (hemHalf + 1.2) * 0.5, legLen], // 4: Inseam Hem
             [ox + hipQuarter * 0.75 - (hemHalf + 1.2) * 0.5, legLen], // 5: Outseam Hem
             [ox - 1.5, crotchDrop]                                    // 6: Outseam Hip
           ])
         : makeVerts([
-            [ox - waistQuarter - 1.2, -1.0],                          // 0: CB Waist (2D Left)
-            [ox, 0.5],                                                // 1: Outseam Waist (2D Right)
+            [ox - waistQuarter - 1.1, 0.0],                           // 0: CB Waist (2D Left — bounds.minY=0 matches front!)
+            [ox, 0.2],                                                // 1: Outseam Waist (2D Right)
             [ox + 1.5, crotchDrop],                                   // 2: Outseam Hip
             [ox - hipQuarter * 0.75 + (hemHalf + 1.2) * 0.5, legLen], // 3: Outseam Hem
             [ox - hipQuarter * 0.75 - (hemHalf + 1.2) * 0.5, legLen], // 4: Inseam Hem
-            [ox - hipQuarter - backExt, crotchDrop + 0.8],            // 5: Back Crotch Point
+            [ox - hipQuarter - backExt, crotchDrop + 0.4],            // 5: Back Crotch Point
             [ox - hipQuarter - 1.2, crotchDrop * 0.72]                // 6: CB Rise
           ]);
       return {
@@ -4429,8 +4433,8 @@ export function buildTailored2DPatternDocument(
         layerIndex: 0,
         anchorEdgeIndices: [0],
         edgeFinishes: {
-          0: { ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish, elasticRatioPct: 80, elasticStrength: 94, contactGrip: 94 },
-          2: { ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish, elasticRatioPct: 74, elasticStrength: 96, contactGrip: 96 }
+          0: { ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish, elasticRatioPct: 88, elasticStrength: 92, contactGrip: 92 },
+          2: { ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish, elasticRatioPct: 84, elasticStrength: 95, contactGrip: 94 }
         }
       });
       const ankleL = makeAnkleCuff('pat-ak-l', 'Left Ankle Cuff', 'AK-L', 46, 'ankle-left');
@@ -4933,6 +4937,1345 @@ export function buildTailored2DPatternDocument(
       version: 1,
       archetypeId: archetype,
       pieces: [innerFront, innerBack, jkFrontL, jkFrontR, jkBack, suitSlL, suitSlR],
+      sewingLines
+    };
+  }
+
+  // 3b-ii. ALGERIAN KARAKOU ALGÉROIS — Sculpted Embroidered Velvet Couture Jacket
+  // Tailored waist-to-high-hip silhouette with Mandarin Stand Collar, edge-to-edge Sfifa/Aakad Center Front closure,
+  // structured Back, and fitted Long Sleeves (designed to layer cleanly at L2 over Seroual Chelka, skirts, or pants!)
+  if (archetype === 'algerian-karakou') {
+    const karHalf = (bustCm * 0.51 + easeCm * 0.45) * 0.5;
+    const karWaistHalf = Math.max(15.2, (waistCm * 0.50 + easeCm * 0.40) * 0.5);
+    const karHemHalf = Math.max(karWaistHalf * 1.08, (hipCm * 0.49 + easeCm * 0.42) * 0.5);
+    const karShoulder = Math.max(karHalf * 0.86, 18.8);
+    const karLen = Math.max(44, Math.min(62, backWaistCm + 11.0 + (construction.hemDeltaCm || 0) * 0.45));
+    const karArmDrop = 19.6;
+    const neckHalfW = 7.4;
+    const cfNeckDrop = 5.2;
+
+    // Front Left (+X side): u=0 Center Front, u=1 Left Shoulder/Side
+    const karFrontL: Pattern2DPiece = {
+      id: 'pat-kar-fl',
+      name: 'Karakou Front Left (Sfifa)',
+      code: 'KR-FL',
+      fillHex: '#0F3D2E',
+      boardX: 8,
+      boardY: 16,
+      vertices: makeVerts([
+        [0, cfNeckDrop],              // 0: CF Neck base
+        [neckHalfW, 0],               // 1: Left Neck-Shoulder
+        [karShoulder, 2.8],           // 2: Left Shoulder
+        [karHalf, karArmDrop],        // 3: Left Underarm
+        [karHemHalf, karLen],         // 4: Left Side Hem
+        [0, karLen]                   // 5: CF Hem
+      ]),
+      edgeCurves: {
+        0: { cpX: neckHalfW * 0.44, cpY: cfNeckDrop * 0.84 },
+        2: { cpX: karShoulder * 0.85, cpY: karArmDrop * 0.72 },
+        3: { cpX: karWaistHalf * 0.98, cpY: karLen * 0.74 }
+      },
+      arrangementZone: 'jacket-front-left',
+      layerIndex: 0,
+      anchorEdgeIndices: [1],
+      edgeFinishes: {
+        4: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 90 },
+        5: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 94 }
+      }
+    };
+
+    // Front Right (-X side): u=0 Right Shoulder/Side, u=1 Center Front
+    const karOxR = Math.max(karHalf, karHemHalf, karShoulder) + 2;
+    const karFrontR: Pattern2DPiece = {
+      id: 'pat-kar-fr',
+      name: 'Karakou Front Right (Aakad)',
+      code: 'KR-FR',
+      fillHex: '#0F3D2E',
+      boardX: Number((12 + karOxR + 6).toFixed(1)),
+      boardY: 16,
+      vertices: makeVerts([
+        [karOxR - neckHalfW, 0],      // 0: Right Neck-Shoulder
+        [karOxR, cfNeckDrop],         // 1: CF Neck base
+        [karOxR, karLen],             // 2: CF Hem
+        [karOxR - karHemHalf, karLen],// 3: Right Side Hem
+        [karOxR - karHalf, karArmDrop], // 4: Right Underarm
+        [karOxR - karShoulder, 2.8]   // 5: Right Shoulder
+      ]),
+      edgeCurves: {
+        0: { cpX: karOxR - neckHalfW * 0.44, cpY: cfNeckDrop * 0.84 },
+        3: { cpX: karOxR - karWaistHalf * 0.98, cpY: karLen * 0.74 },
+        4: { cpX: karOxR - karShoulder * 0.85, cpY: karArmDrop * 0.72 }
+      },
+      arrangementZone: 'jacket-front-right',
+      layerIndex: 0,
+      anchorEdgeIndices: [5],
+      edgeFinishes: {
+        1: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 94 },
+        2: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 90 }
+      }
+    };
+
+    const cxKar = Math.max(karHalf, karHemHalf, karShoulder) + 2;
+    const karBack: Pattern2DPiece = {
+      id: 'pat-kar-b',
+      name: 'Karakou Back',
+      code: 'KR-B',
+      fillHex: '#0C3326',
+      boardX: Number((12 + karOxR * 2 + 14).toFixed(1)),
+      boardY: 16,
+      vertices: makeVerts([
+        [cxKar - neckHalfW, 0],       // 0: Left Back Neck
+        [cxKar + neckHalfW, 0],       // 1: Right Back Neck
+        [cxKar + karShoulder, 2.8],   // 2: Right Shoulder
+        [cxKar + karHalf, karArmDrop],// 3: Right Underarm
+        [cxKar + karHemHalf, karLen], // 4: Right Hem
+        [cxKar - karHemHalf, karLen], // 5: Left Hem
+        [cxKar - karHalf, karArmDrop],// 6: Left Underarm
+        [cxKar - karShoulder, 2.8]    // 7: Left Shoulder
+      ]),
+      edgeCurves: {
+        0: { cpX: cxKar, cpY: 1.8 },
+        2: { cpX: cxKar + karShoulder * 0.85, cpY: karArmDrop * 0.72 },
+        3: { cpX: cxKar + karWaistHalf * 0.98, cpY: karLen * 0.74 },
+        5: { cpX: cxKar - karWaistHalf * 0.98, cpY: karLen * 0.74 },
+        6: { cpX: cxKar - karShoulder * 0.85, cpY: karArmDrop * 0.72 }
+      },
+      arrangementZone: 'jacket-back',
+      layerIndex: 0,
+      anchorEdgeIndices: [1, 7],
+      edgeFinishes: {
+        4: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 90 }
+      }
+    };
+
+    // Sculpted Mandarin Stand Collar (Front + Back halves meeting cleanly at shoulder seams)
+    const collarH = 3.8;
+    const frontCollarW = 19.6;
+    const backCollarW = 16.4;
+    const karNeckF: Pattern2DPiece = {
+      id: 'pat-kar-nk-f',
+      name: 'Mandarin Collar Front',
+      code: 'CL-F',
+      fillHex: '#154B39',
+      boardX: 12,
+      boardY: 6,
+      vertices: makeVerts([
+        [0, 0],
+        [frontCollarW, 0],
+        [frontCollarW, collarH],
+        [0, collarH]
+      ]),
+      edgeCurves: {},
+      arrangementZone: 'neck-band',
+      customAzimuthDeg: 0,
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 95 }
+      }
+    };
+    const karNeckB: Pattern2DPiece = {
+      id: 'pat-kar-nk-b',
+      name: 'Mandarin Collar Back',
+      code: 'CL-B',
+      fillHex: '#154B39',
+      boardX: Number((12 + frontCollarW + 8).toFixed(1)),
+      boardY: 6,
+      vertices: makeVerts([
+        [0, 0],
+        [backCollarW, 0],
+        [backCollarW, collarH],
+        [0, collarH]
+      ]),
+      edgeCurves: {},
+      arrangementZone: 'neck-band',
+      customAzimuthDeg: 180,
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 95 }
+      }
+    };
+
+    // Tailored Long Karakou Sleeves with gold Sfifa wrist trim
+    const kSlCapH = 11.4;
+    const kSlLen = 47.5;
+    const kSlBicep = 16.8;
+    const kSlCuff = 11.4;
+    const kSlCx = kSlBicep + 1;
+    const makeKarSleeve = (id: string, name: string, code: string, boardX: number, zone: 'sleeve-left' | 'sleeve-right'): Pattern2DPiece => ({
+      id,
+      name,
+      code,
+      fillHex: '#124635',
+      boardX,
+      boardY: Number((22 + karLen + 8).toFixed(1)),
+      vertices: makeVerts([
+        [kSlCx, 0],
+        [kSlCx + kSlBicep, kSlCapH],
+        [kSlCx + kSlCuff, kSlCapH + kSlLen],
+        [kSlCx - kSlCuff, kSlCapH + kSlLen],
+        [kSlCx - kSlBicep, kSlCapH]
+      ]),
+      edgeCurves: {
+        0: { cpX: kSlCx + kSlBicep * 0.56, cpY: kSlCapH * 0.14 },
+        4: { cpX: kSlCx - kSlBicep * 0.56, cpY: kSlCapH * 0.14 }
+      },
+      arrangementZone: zone,
+      layerIndex: 0,
+      anchorEdgeIndices: [0, 4],
+      edgeFinishes: {
+        2: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 92 }
+      }
+    });
+    const karSlL = makeKarSleeve('pat-kar-sl-l', 'Karakou Left Sleeve', 'SL-L', 10, 'sleeve-left');
+    const karSlR = makeKarSleeve('pat-kar-sl-r', 'Karakou Right Sleeve', 'SL-R', Number((10 + kSlCx * 2 + 12).toFixed(1)), 'sleeve-right');
+
+    const sewingLines: Pattern2DSewingLine[] = [
+      // Traditional Aakad Center-Front Closure (closed top 86%, leaving delicate hem notch)
+      {
+        id: 'sew-kar-cf',
+        label: 'Karakou Sfifa Center Front',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: karFrontL.id, edgeIndex: 5, tStart: 0.14, tEnd: 1.0 },
+        b: { pieceId: karFrontR.id, edgeIndex: 1, tStart: 0.0, tEnd: 0.86 },
+        reversed: true,
+        seamType: 'piped',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      // Shoulders
+      {
+        id: 'sew-kar-sh-l',
+        label: 'Karakou Left Shoulder',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: karFrontL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: karBack.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'turned',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-kar-sh-r',
+        label: 'Karakou Right Shoulder',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: karFrontR.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        b: { pieceId: karBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'turned',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      // Tailored Side Seams
+      {
+        id: 'sew-kar-side-l',
+        label: 'Karakou Left Side',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[2],
+        a: { pieceId: karFrontL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: karBack.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 97,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-kar-side-r',
+        label: 'Karakou Right Side',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: karFrontR.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: karBack.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 97,
+        seamPress: 'flat'
+      },
+      // Mandarin Collar seams
+      {
+        id: 'sew-kar-nk-fl',
+        label: 'Mandarin Collar Front Left',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[4],
+        a: { pieceId: karNeckF.id, edgeIndex: 2, tStart: 0, tEnd: 0.5 },
+        b: { pieceId: karFrontL.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'piped',
+        foldAngleDeg: 175,
+        strength: 98,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-kar-nk-fr',
+        label: 'Mandarin Collar Front Right',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[4],
+        a: { pieceId: karNeckF.id, edgeIndex: 2, tStart: 0.5, tEnd: 1.0 },
+        b: { pieceId: karFrontR.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'piped',
+        foldAngleDeg: 175,
+        strength: 98,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-kar-nk-b',
+        label: 'Mandarin Collar Back',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[5],
+        a: { pieceId: karNeckB.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: karBack.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'piped',
+        foldAngleDeg: 175,
+        strength: 98,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-kar-nk-sh-l',
+        label: 'Collar Left Join',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[5],
+        a: { pieceId: karNeckF.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: karNeckB.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 98,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-kar-nk-sh-r',
+        label: 'Collar Right Join',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[5],
+        a: { pieceId: karNeckF.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: karNeckB.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 98,
+        seamPress: 'flat'
+      },
+      // Sleeves & Armholes
+      {
+        id: 'sew-kar-sl-l-under',
+        label: 'Karakou Left Sleeve Underarm',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[6],
+        a: { pieceId: karSlL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: karSlL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 97,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-kar-sl-r-under',
+        label: 'Karakou Right Sleeve Underarm',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[7],
+        a: { pieceId: karSlR.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: karSlR.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 97,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-kar-arm-l-f',
+        label: 'Karakou Left Front Armhole',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[6],
+        a: { pieceId: karFrontL.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: karSlL.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-kar-arm-l-b',
+        label: 'Karakou Left Back Armhole',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[6],
+        a: { pieceId: karBack.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        b: { pieceId: karSlL.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-kar-arm-r-f',
+        label: 'Karakou Right Front Armhole',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[7],
+        a: { pieceId: karFrontR.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        b: { pieceId: karSlR.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-kar-arm-r-b',
+        label: 'Karakou Right Back Armhole',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[7],
+        a: { pieceId: karBack.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: karSlR.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      }
+    ];
+
+    return {
+      version: 1,
+      archetypeId: archetype,
+      pieces: [karNeckF, karNeckB, karFrontL, karFrontR, karBack, karSlL, karSlR],
+      sewingLines
+    };
+  }
+
+  // 3b-iii. ALGERIAN CAFTAN EL KADI — Royal Full-Length Ceremonial Robe with Mandarin Collar,
+  // Sfifa/Aakad Center Front Placket + Walking Slit, Side Hem Vents, Flared Trumpet Sleeves & Cinched Hzam Sash!
+  if (archetype === 'algerian-caftan') {
+    const cafBustHalf = (bustCm * 0.52 + easeCm * 0.5) * 0.5;
+    const cafWaistHalf = Math.max(15.6, (waistCm * 0.51 + easeCm * 0.45) * 0.5);
+    const cafHemHalf = Math.max(cafBustHalf * 1.48, (hipCm * 0.56 + 14) * 0.5) * flare;
+    const cafShoulder = Math.max(cafBustHalf * 0.86, 19.0);
+    const cafLen = Math.max(114, Math.min(144, heightCm * 0.77 + (construction.hemDeltaCm || 0) * 0.6));
+    const cafArmDrop = 19.8;
+    const neckHalfW = 7.5;
+    const cfNeckDrop = 5.4;
+
+    const cafFrontL: Pattern2DPiece = {
+      id: 'pat-caf-fl',
+      name: 'Caftan Front Left (Sfifa)',
+      code: 'CF-FL',
+      fillHex: '#0F3D2E',
+      boardX: 8,
+      boardY: 16,
+      vertices: makeVerts([
+        [0, cfNeckDrop],              // 0: CF Neck
+        [neckHalfW, 0],               // 1: Left Neck-Shoulder
+        [cafShoulder, 2.8],           // 2: Left Shoulder
+        [cafBustHalf, cafArmDrop],    // 3: Left Underarm
+        [cafHemHalf, cafLen],         // 4: Left Flared Hem
+        [0, cafLen]                   // 5: CF Hem
+      ]),
+      edgeCurves: {
+        0: { cpX: neckHalfW * 0.45, cpY: cfNeckDrop * 0.85 },
+        2: { cpX: cafShoulder * 0.85, cpY: cafArmDrop * 0.72 },
+        3: { cpX: cafWaistHalf * 0.96, cpY: backWaistCm * 1.02 }
+      },
+      arrangementZone: 'jacket-front-left',
+      layerIndex: 0,
+      anchorEdgeIndices: [1],
+      edgeFinishes: {
+        4: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 90 },
+        5: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 94 }
+      }
+    };
+
+    const cafOxR = Math.max(cafBustHalf, cafHemHalf, cafShoulder) + 2;
+    const cafFrontR: Pattern2DPiece = {
+      id: 'pat-caf-fr',
+      name: 'Caftan Front Right (Aakad)',
+      code: 'CF-FR',
+      fillHex: '#0F3D2E',
+      boardX: Number((12 + cafOxR + 6).toFixed(1)),
+      boardY: 16,
+      vertices: makeVerts([
+        [cafOxR - neckHalfW, 0],        // 0: Right Neck-Shoulder
+        [cafOxR, cfNeckDrop],           // 1: CF Neck
+        [cafOxR, cafLen],               // 2: CF Hem
+        [cafOxR - cafHemHalf, cafLen],  // 3: Right Flared Hem
+        [cafOxR - cafBustHalf, cafArmDrop], // 4: Right Underarm
+        [cafOxR - cafShoulder, 2.8]     // 5: Right Shoulder
+      ]),
+      edgeCurves: {
+        0: { cpX: cafOxR - neckHalfW * 0.45, cpY: cfNeckDrop * 0.85 },
+        3: { cpX: cafOxR - cafWaistHalf * 0.96, cpY: backWaistCm * 1.02 },
+        4: { cpX: cafOxR - cafShoulder * 0.85, cpY: cafArmDrop * 0.72 }
+      },
+      arrangementZone: 'jacket-front-right',
+      layerIndex: 0,
+      anchorEdgeIndices: [5],
+      edgeFinishes: {
+        1: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 94 },
+        2: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 90 }
+      }
+    };
+
+    const cxCaf = Math.max(cafBustHalf, cafHemHalf, cafShoulder) + 2;
+    const cafBack: Pattern2DPiece = {
+      id: 'pat-caf-b',
+      name: 'Caftan Back Robe',
+      code: 'CF-B',
+      fillHex: '#0C3326',
+      boardX: Number((12 + cafOxR * 2 + 14).toFixed(1)),
+      boardY: 16,
+      vertices: makeVerts([
+        [cxCaf - neckHalfW, 0],
+        [cxCaf + neckHalfW, 0],
+        [cxCaf + cafShoulder, 2.8],
+        [cxCaf + cafBustHalf, cafArmDrop],
+        [cxCaf + cafHemHalf, cafLen],
+        [cxCaf - cafHemHalf, cafLen],
+        [cxCaf - cafBustHalf, cafArmDrop],
+        [cxCaf - cafShoulder, 2.8]
+      ]),
+      edgeCurves: {
+        0: { cpX: cxCaf, cpY: 1.8 },
+        2: { cpX: cxCaf + cafShoulder * 0.85, cpY: cafArmDrop * 0.72 },
+        3: { cpX: cxCaf + cafWaistHalf * 0.96, cpY: backWaistCm * 1.02 },
+        5: { cpX: cxCaf - cafWaistHalf * 0.96, cpY: backWaistCm * 1.02 },
+        6: { cpX: cxCaf - cafShoulder * 0.85, cpY: cafArmDrop * 0.72 }
+      },
+      arrangementZone: 'jacket-back',
+      layerIndex: 0,
+      anchorEdgeIndices: [1, 7],
+      edgeFinishes: {
+        4: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 90 }
+      }
+    };
+
+    // Sculpted Mandarin Collar (Front + Back)
+    const collarH = 3.8;
+    const frontCollarW = 19.6;
+    const backCollarW = 16.4;
+    const cafNeckF: Pattern2DPiece = {
+      id: 'pat-caf-nk-f',
+      name: 'Caftan Collar Front',
+      code: 'CL-F',
+      fillHex: '#154B39',
+      boardX: 12,
+      boardY: 6,
+      vertices: makeVerts([
+        [0, 0],
+        [frontCollarW, 0],
+        [frontCollarW, collarH],
+        [0, collarH]
+      ]),
+      edgeCurves: {},
+      arrangementZone: 'neck-band',
+      customAzimuthDeg: 0,
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 95 }
+      }
+    };
+    const cafNeckB: Pattern2DPiece = {
+      id: 'pat-caf-nk-b',
+      name: 'Caftan Collar Back',
+      code: 'CL-B',
+      fillHex: '#154B39',
+      boardX: Number((12 + frontCollarW + 8).toFixed(1)),
+      boardY: 6,
+      vertices: makeVerts([
+        [0, 0],
+        [backCollarW, 0],
+        [backCollarW, collarH],
+        [0, collarH]
+      ]),
+      edgeCurves: {},
+      arrangementZone: 'neck-band',
+      customAzimuthDeg: 180,
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 95 }
+      }
+    };
+
+    // Iconic Algerian Caftan Flared Bell/Trumpet Long Sleeves
+    const cSlCapH = 11.4;
+    const cSlLen = 46.5;
+    const cSlBicep = 17.6;
+    const cSlCuff = 19.2; // Flared ceremonial bell cuff!
+    const cSlCx = Math.max(cSlBicep, cSlCuff) + 1;
+    const makeCafSleeve = (id: string, name: string, code: string, boardX: number, zone: 'sleeve-left' | 'sleeve-right'): Pattern2DPiece => ({
+      id,
+      name,
+      code,
+      fillHex: '#124635',
+      boardX,
+      boardY: Number((22 + cafLen + 8).toFixed(1)),
+      vertices: makeVerts([
+        [cSlCx, 0],
+        [cSlCx + cSlBicep, cSlCapH],
+        [cSlCx + cSlCuff, cSlCapH + cSlLen],
+        [cSlCx - cSlCuff, cSlCapH + cSlLen],
+        [cSlCx - cSlBicep, cSlCapH]
+      ]),
+      edgeCurves: {
+        0: { cpX: cSlCx + cSlBicep * 0.56, cpY: cSlCapH * 0.14 },
+        4: { cpX: cSlCx - cSlBicep * 0.56, cpY: cSlCapH * 0.14 }
+      },
+      arrangementZone: zone,
+      layerIndex: 0,
+      anchorEdgeIndices: [0, 4],
+      edgeFinishes: {
+        2: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 92 }
+      }
+    });
+    const cafSlL = makeCafSleeve('pat-caf-sl-l', 'Caftan Left Bell Sleeve', 'SL-L', 10, 'sleeve-left');
+    const cafSlR = makeCafSleeve('pat-caf-sl-r', 'Caftan Right Bell Sleeve', 'SL-R', Number((10 + cSlCx * 2 + 12).toFixed(1)), 'sleeve-right');
+
+    // Traditional Gold-Embroidered Hzam Waist Sash (cinched cleanly at Layer 1 right around the Caftan waist!)
+    const hzamHalfW = Math.max(16.8, (waistCm * 0.505) * 0.5);
+    const hzamH = 6.8;
+    const cafHzamF: Pattern2DPiece = {
+      id: 'pat-caf-hzam-f',
+      name: 'Hzam Waist Sash Front',
+      code: 'HZ-F',
+      fillHex: '#C9A246',
+      boardX: Number((12 + frontCollarW + backCollarW + 18).toFixed(1)),
+      boardY: 6,
+      vertices: makeVerts([
+        [0, 0],
+        [hzamHalfW * 2, 0],
+        [hzamHalfW * 2, hzamH],
+        [0, hzamH]
+      ]),
+      arrangementZone: 'waistband-front',
+      layerIndex: 1,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 92, foldStrength: 94 },
+        2: { ...EDGE_FINISH_PRESETS['waist-elastic'].finish, elasticRatioPct: 92, foldStrength: 94 }
+      }
+    };
+    const cafHzamB: Pattern2DPiece = {
+      id: 'pat-caf-hzam-b',
+      name: 'Hzam Waist Sash Back',
+      code: 'HZ-B',
+      fillHex: '#B8913A',
+      boardX: Number((12 + frontCollarW + backCollarW + 18 + hzamHalfW * 2 + 6).toFixed(1)),
+      boardY: 6,
+      vertices: makeVerts([
+        [0, 0],
+        [hzamHalfW * 2, 0],
+        [hzamHalfW * 2, hzamH],
+        [0, hzamH]
+      ]),
+      arrangementZone: 'waistband-back',
+      layerIndex: 1,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['waist-elastic'].finish, elasticRatioPct: 92, foldStrength: 94 },
+        2: { ...EDGE_FINISH_PRESETS['waist-elastic'].finish, elasticRatioPct: 92, foldStrength: 94 }
+      }
+    };
+
+    const sewingLines: Pattern2DSewingLine[] = [
+      // Traditional Sfifa/Aakad Center Front Placket (closed from collar to mid-thigh = top 62%, open lower front slit!)
+      {
+        id: 'sew-caf-cf',
+        label: 'Caftan Sfifa Center Front Placket',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: cafFrontL.id, edgeIndex: 5, tStart: 0.38, tEnd: 1.0 },
+        b: { pieceId: cafFrontR.id, edgeIndex: 1, tStart: 0.0, tEnd: 0.62 },
+        reversed: true,
+        seamType: 'piped',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      // Shoulders
+      {
+        id: 'sew-caf-sh-l',
+        label: 'Caftan Left Shoulder',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: cafFrontL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: cafBack.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'turned',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-caf-sh-r',
+        label: 'Caftan Right Shoulder',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: cafFrontR.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        b: { pieceId: cafBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'turned',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      // Side seams with graceful lower Caftan side vents (top 82% sewn, bottom 18% open vent!)
+      {
+        id: 'sew-caf-side-l',
+        label: 'Caftan Left Side (with Vent)',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[2],
+        a: { pieceId: cafFrontL.id, edgeIndex: 3, tStart: 0, tEnd: 0.82 },
+        b: { pieceId: cafBack.id, edgeIndex: 5, tStart: 0.18, tEnd: 1.0 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 97,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-caf-side-r',
+        label: 'Caftan Right Side (with Vent)',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: cafFrontR.id, edgeIndex: 3, tStart: 0.18, tEnd: 1.0 },
+        b: { pieceId: cafBack.id, edgeIndex: 3, tStart: 0, tEnd: 0.82 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 97,
+        seamPress: 'flat'
+      },
+      // Mandarin Stand Collar seams
+      {
+        id: 'sew-caf-nk-fl',
+        label: 'Caftan Collar Front Left',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[4],
+        a: { pieceId: cafNeckF.id, edgeIndex: 2, tStart: 0, tEnd: 0.5 },
+        b: { pieceId: cafFrontL.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'piped',
+        foldAngleDeg: 175,
+        strength: 98,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-caf-nk-fr',
+        label: 'Caftan Collar Front Right',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[4],
+        a: { pieceId: cafNeckF.id, edgeIndex: 2, tStart: 0.5, tEnd: 1.0 },
+        b: { pieceId: cafFrontR.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'piped',
+        foldAngleDeg: 175,
+        strength: 98,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-caf-nk-b',
+        label: 'Caftan Collar Back',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[5],
+        a: { pieceId: cafNeckB.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: cafBack.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'piped',
+        foldAngleDeg: 175,
+        strength: 98,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-caf-nk-sh-l',
+        label: 'Caftan Collar Left Join',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[5],
+        a: { pieceId: cafNeckF.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: cafNeckB.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 98,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-caf-nk-sh-r',
+        label: 'Caftan Collar Right Join',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[5],
+        a: { pieceId: cafNeckF.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: cafNeckB.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 98,
+        seamPress: 'flat'
+      },
+      // Hzam Waist Sash side joins
+      {
+        id: 'sew-caf-hzam-l',
+        label: 'Hzam Sash Left Side',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: cafHzamF.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: cafHzamB.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'piped',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-caf-hzam-r',
+        label: 'Hzam Sash Right Side',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: cafHzamF.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: cafHzamB.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'piped',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      // Bell Sleeves & Armholes
+      {
+        id: 'sew-caf-sl-l-under',
+        label: 'Caftan Left Sleeve Underarm',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[6],
+        a: { pieceId: cafSlL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: cafSlL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 97,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-caf-sl-r-under',
+        label: 'Caftan Right Sleeve Underarm',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[7],
+        a: { pieceId: cafSlR.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: cafSlR.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 97,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-caf-arm-l-f',
+        label: 'Caftan Left Front Armhole',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[6],
+        a: { pieceId: cafFrontL.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: cafSlL.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-caf-arm-l-b',
+        label: 'Caftan Left Back Armhole',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[6],
+        a: { pieceId: cafBack.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        b: { pieceId: cafSlL.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-caf-arm-r-f',
+        label: 'Caftan Right Front Armhole',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[7],
+        a: { pieceId: cafFrontR.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        b: { pieceId: cafSlR.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-caf-arm-r-b',
+        label: 'Caftan Right Back Armhole',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[7],
+        a: { pieceId: cafBack.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: cafSlR.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      }
+    ];
+
+    return {
+      version: 1,
+      archetypeId: archetype,
+      pieces: [cafNeckF, cafNeckB, cafFrontL, cafFrontR, cafBack, cafSlL, cafSlR, cafHzamF, cafHzamB],
+      sewingLines
+    };
+  }
+
+  // 3b-iv. ALGERIAN SEROUAL CHELKA — Fluid Draped Silk Split Palazzo Trousers (Companion to Karakou!)
+  if (archetype === 'seroual-chelka') {
+    const wbH = 5.4;
+    const baseOutseamCm = Math.max(88, Math.min(108, heightCm * 0.562));
+    const legLen = Math.max(76, Math.min(104, baseOutseamCm - wbH + (construction.hemDeltaCm || 0) * 0.65));
+    const waistQuarter = Math.max(15.2, (waistCm * 0.99 + easeCm * 0.35) / 4);
+    const hipQuarter = Math.max(waistQuarter + 3.2, (hipCm * 1.06 + easeCm * 0.65) / 4);
+    const crotchDrop = Math.max(24.5, Math.min(31.5, waistToHipCm * 1.18 + 3.8));
+    const frontExt = 4.2;
+    const backExt = 6.2;
+    // Wide draped palazzo Chelka legs!
+    const hemHalf = Math.max(hipQuarter * 1.12, 26.5) * flare;
+
+    const wbFront: Pattern2DPiece = {
+      id: 'pat-ch-wb-f',
+      name: 'Chelka Silk Waistband Front',
+      code: 'WB-F',
+      fillHex: '#EFE4CE',
+      boardX: 10,
+      boardY: 8,
+      vertices: makeVerts([
+        [0, 0],
+        [waistQuarter * 2, 0],
+        [waistQuarter * 2, wbH],
+        [0, wbH]
+      ]),
+      arrangementZone: 'waistband-front',
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['waist-elastic'].finish, elasticRatioPct: 95, foldStrength: 92 }
+      }
+    };
+    const wbBack: Pattern2DPiece = {
+      id: 'pat-ch-wb-b',
+      name: 'Chelka Silk Waistband Back',
+      code: 'WB-B',
+      fillHex: '#E7DAC0',
+      boardX: Number((10 + waistQuarter * 2 + 8).toFixed(1)),
+      boardY: 8,
+      vertices: makeVerts([
+        [0, 0],
+        [waistQuarter * 2, 0],
+        [waistQuarter * 2, wbH],
+        [0, wbH]
+      ]),
+      arrangementZone: 'waistband-back',
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        0: { ...EDGE_FINISH_PRESETS['waist-elastic'].finish, elasticRatioPct: 95, foldStrength: 92 }
+      }
+    };
+
+    const legY0 = Number((8 + wbH + 8).toFixed(1));
+    const fColW = Math.max(hipQuarter + frontExt, hemHalf) + 4;
+    const bColW = Math.max(hipQuarter + backExt, hemHalf) + 4;
+    const outerHemShiftF = Math.max(0, hemHalf - hipQuarter) * 0.55;
+    const innerHemShiftF = Math.max(0, hemHalf - (hipQuarter + frontExt)) * 0.45;
+    const outerHemShiftB = Math.max(0, hemHalf - hipQuarter) * 0.55;
+    const innerHemShiftB = Math.max(0, hemHalf - (hipQuarter + backExt)) * 0.45;
+
+    // Front Right Leg: u=0 Outer Split Edge (-X), u=1 Center-Front Fly / Inseam
+    const frontR: Pattern2DPiece = {
+      id: 'pat-ch-fr',
+      name: 'Chelka Front Right Leg',
+      code: 'CH-FR',
+      fillHex: '#EFE4CE',
+      boardX: 10,
+      boardY: legY0,
+      vertices: makeVerts([
+        [outerHemShiftF + (hipQuarter - waistQuarter) * 0.6, 0],
+        [outerHemShiftF + hipQuarter, 0],
+        [outerHemShiftF + hipQuarter, crotchDrop * 0.68],
+        [outerHemShiftF + hipQuarter + frontExt, crotchDrop],
+        [outerHemShiftF + hipQuarter + frontExt + innerHemShiftF, legLen],
+        [0, legLen],
+        [outerHemShiftF, crotchDrop]
+      ]),
+      edgeCurves: {
+        2: { cpX: outerHemShiftF + hipQuarter + frontExt * 0.16, cpY: crotchDrop * 0.96 },
+        6: { cpX: outerHemShiftF + (hipQuarter - waistQuarter) * 0.08, cpY: crotchDrop * 0.45 }
+      },
+      arrangementZone: 'leg-front-right',
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        4: { ...EDGE_FINISH_PRESETS['folded-hem'].finish },
+        5: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 88 }
+      }
+    };
+
+    // Front Left Leg: u=0 Center-Front Fly / Inseam, u=1 Outer Split Edge (+X)
+    const oxFL = outerHemShiftF + hipQuarter + frontExt + innerHemShiftF;
+    const frontL: Pattern2DPiece = {
+      id: 'pat-ch-fl',
+      name: 'Chelka Front Left Leg',
+      code: 'CH-FL',
+      fillHex: '#EFE4CE',
+      boardX: Number((10 + fColW + 6).toFixed(1)),
+      boardY: legY0,
+      vertices: makeVerts([
+        [frontExt + innerHemShiftF, 0],
+        [frontExt + innerHemShiftF + waistQuarter, 0],
+        [oxFL - outerHemShiftF, crotchDrop],
+        [oxFL, legLen],
+        [0, legLen],
+        [innerHemShiftF, crotchDrop],
+        [frontExt + innerHemShiftF, crotchDrop * 0.68]
+      ]),
+      edgeCurves: {
+        1: { cpX: oxFL - outerHemShiftF * 0.6, cpY: crotchDrop * 0.45 },
+        5: { cpX: innerHemShiftF + frontExt * 0.84, cpY: crotchDrop * 0.96 }
+      },
+      arrangementZone: 'leg-front-left',
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        2: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 88 },
+        3: { ...EDGE_FINISH_PRESETS['folded-hem'].finish }
+      }
+    };
+
+    // Back Left Leg: u=0 Outer Split Edge (+X), u=1 Center-Back Seat / Inseam
+    const backL: Pattern2DPiece = {
+      id: 'pat-ch-bl',
+      name: 'Chelka Back Left Leg',
+      code: 'CH-BL',
+      fillHex: '#E7DAC0',
+      boardX: Number((10 + fColW * 2 + 14).toFixed(1)),
+      boardY: legY0,
+      vertices: makeVerts([
+        [outerHemShiftB + (hipQuarter - waistQuarter) * 0.6, 0],
+        [outerHemShiftB + hipQuarter, 0],
+        [outerHemShiftB + hipQuarter, crotchDrop * 0.64],
+        [outerHemShiftB + hipQuarter + backExt, crotchDrop],
+        [outerHemShiftB + hipQuarter + backExt + innerHemShiftB, legLen],
+        [0, legLen],
+        [outerHemShiftB, crotchDrop]
+      ]),
+      edgeCurves: {
+        2: { cpX: outerHemShiftB + hipQuarter + backExt * 0.20, cpY: crotchDrop * 0.96 },
+        6: { cpX: outerHemShiftB + (hipQuarter - waistQuarter) * 0.08, cpY: crotchDrop * 0.45 }
+      },
+      arrangementZone: 'leg-back-left',
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        4: { ...EDGE_FINISH_PRESETS['folded-hem'].finish },
+        5: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 88 }
+      }
+    };
+
+    // Back Right Leg: u=0 Center-Back Seat / Inseam, u=1 Outer Split Edge (-X)
+    const oxBR = outerHemShiftB + hipQuarter + backExt + innerHemShiftB;
+    const backR: Pattern2DPiece = {
+      id: 'pat-ch-br',
+      name: 'Chelka Back Right Leg',
+      code: 'CH-BR',
+      fillHex: '#E7DAC0',
+      boardX: Number((10 + fColW * 2 + bColW + 20).toFixed(1)),
+      boardY: legY0,
+      vertices: makeVerts([
+        [backExt + innerHemShiftB, 0],
+        [backExt + innerHemShiftB + waistQuarter, 0],
+        [oxBR - outerHemShiftB, crotchDrop],
+        [oxBR, legLen],
+        [0, legLen],
+        [innerHemShiftB, crotchDrop],
+        [backExt + innerHemShiftB, crotchDrop * 0.64]
+      ]),
+      edgeCurves: {
+        1: { cpX: oxBR - outerHemShiftB * 0.6, cpY: crotchDrop * 0.45 },
+        5: { cpX: innerHemShiftB + backExt * 0.80, cpY: crotchDrop * 0.96 }
+      },
+      arrangementZone: 'leg-back-right',
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        2: { ...EDGE_FINISH_PRESETS['piping'].finish, foldStrength: 88 },
+        3: { ...EDGE_FINISH_PRESETS['folded-hem'].finish }
+      }
+    };
+
+    const sewingLines: Pattern2DSewingLine[] = [
+      // Waistband side seams
+      {
+        id: 'sew-ch-wb-l',
+        label: 'Chelka WB Left Side',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: wbFront.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: wbBack.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-ch-wb-r',
+        label: 'Chelka WB Right Side',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: wbFront.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: wbBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      // Waistband to 4 legs
+      {
+        id: 'sew-ch-wb-fr',
+        label: 'WB to Front Right',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[2],
+        a: { pieceId: wbFront.id, edgeIndex: 2, tStart: 0.5, tEnd: 1 },
+        b: { pieceId: frontR.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-ch-wb-fl',
+        label: 'WB to Front Left',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[2],
+        a: { pieceId: wbFront.id, edgeIndex: 2, tStart: 0, tEnd: 0.5 },
+        b: { pieceId: frontL.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-ch-wb-bl',
+        label: 'WB to Back Left',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: wbBack.id, edgeIndex: 2, tStart: 0.5, tEnd: 1 },
+        b: { pieceId: backL.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-ch-wb-br',
+        label: 'WB to Back Right',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: wbBack.id, edgeIndex: 2, tStart: 0, tEnd: 0.5 },
+        b: { pieceId: backR.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      // Center Front Fly & Center Back Seat
+      {
+        id: 'sew-ch-fly-hi',
+        label: 'Center Front Upper',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[4],
+        a: { pieceId: frontR.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: frontL.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-ch-fly-lo',
+        label: 'Center Front Crotch',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[4],
+        a: { pieceId: frontR.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: frontL.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-ch-seat-hi',
+        label: 'Center Back Upper',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[5],
+        a: { pieceId: backL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: backR.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-ch-seat-lo',
+        label: 'Center Back Crotch',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[5],
+        a: { pieceId: backL.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: backR.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 99,
+        stayTape: true,
+        seamPress: 'flat'
+      },
+      // Outer Hip Seams (closed down to upper thigh — lower outer edges stay OPEN for iconic Seroual Chelka split drape!)
+      {
+        id: 'sew-ch-hip-r',
+        label: 'Chelka Right Hip (Above Split)',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[6],
+        a: { pieceId: frontR.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        b: { pieceId: backR.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 98,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-ch-hip-l',
+        label: 'Chelka Left Hip (Above Split)',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[7],
+        a: { pieceId: frontL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: backL.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 98,
+        seamPress: 'flat'
+      },
+      // Upper outer thigh stitched 26% below hip, then open Chelka split all the way to ankle!
+      {
+        id: 'sew-ch-split-r',
+        label: 'Chelka Right Upper Thigh (Split Below)',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[6],
+        a: { pieceId: frontR.id, edgeIndex: 5, tStart: 0.74, tEnd: 1.0 },
+        b: { pieceId: backR.id, edgeIndex: 2, tStart: 0.0, tEnd: 0.26 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 96,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-ch-split-l',
+        label: 'Chelka Left Upper Thigh (Split Below)',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[7],
+        a: { pieceId: frontL.id, edgeIndex: 2, tStart: 0.0, tEnd: 0.26 },
+        b: { pieceId: backL.id, edgeIndex: 5, tStart: 0.74, tEnd: 1.0 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 96,
+        seamPress: 'flat'
+      },
+      // Full Inner Leg Inseams (crotch to ankle)
+      {
+        id: 'sew-ch-in-r',
+        label: 'Chelka Right Inseam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: frontR.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: backR.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 98,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-ch-in-l',
+        label: 'Chelka Left Inseam',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: frontL.id, edgeIndex: 4, tStart: 0, tEnd: 1 },
+        b: { pieceId: backL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'standard',
+        foldAngleDeg: 180,
+        strength: 98,
+        seamPress: 'flat'
+      }
+    ];
+
+    return {
+      version: 1,
+      archetypeId: archetype,
+      pieces: [wbFront, wbBack, frontR, frontL, backL, backR],
       sewingLines
     };
   }
@@ -6268,6 +7611,10 @@ export interface GarmentArchetypeCatalogMeta {
   readonly defaultLayerIndex: number;
   /** Realistic default colorway hex used when wearing multiple layered garments together */
   readonly defaultColorHex: string;
+  /** Optional authentic signature fabric ID auto-paired when equipping this garment */
+  readonly defaultFabricId?: string;
+  /** Optional signature procedural finish (e.g. algerian-fetla embroidery) */
+  readonly defaultPrintFinish?: TextilePrintFinishId;
   readonly svgPath: string;
 }
 
@@ -6345,6 +7692,7 @@ export const GARMENT_ARCHETYPE_CATALOG: readonly GarmentArchetypeCatalogMeta[] =
     category: 'bottoms',
     defaultLayerIndex: 1,
     defaultColorHex: '#343C4A',
+    defaultFabricId: 'wool-gabardine',
     svgPath: 'M10 6h12l2 21h-6l-2-13-2 13H8z'
   },
   {
@@ -6353,7 +7701,17 @@ export const GARMENT_ARCHETYPE_CATALOG: readonly GarmentArchetypeCatalogMeta[] =
     category: 'bottoms',
     defaultLayerIndex: 1,
     defaultColorHex: '#4B5563',
+    defaultFabricId: 'cotton-french-terry',
     svgPath: 'M10 6h12l2.5 14-1.5 7h-5l-2-13-2 13H9l-1.5-7zM10 24h4M18 24h4'
+  },
+  {
+    id: 'seroual-chelka',
+    label: 'Chelka',
+    category: 'bottoms',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#EFE4CE',
+    defaultFabricId: 'kheyt-silk-satin',
+    svgPath: 'M10 6h12v3H10zM10 9h12l4 18h-7l-3-11-3 11H6zM8 19l-2 8M24 19l2 8'
   },
   {
     id: 'midi-skirt',
@@ -6389,6 +7747,16 @@ export const GARMENT_ARCHETYPE_CATALOG: readonly GarmentArchetypeCatalogMeta[] =
     svgPath: 'M12 5h8l2 6-2 4 5 11H7l5-11-2-4z'
   },
   {
+    id: 'algerian-caftan',
+    label: 'Caftan',
+    category: 'dresses',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#0F3D2E',
+    defaultFabricId: 'fetla-medjboud-velvet',
+    defaultPrintFinish: 'algerian-fetla',
+    svgPath: 'M13 4h6l1 3 6 4-2 9-3-1-1-6v3l5 12H7l5-12v-3l-1 6-3 1-2-9 6-4zM16 7v14M11 14h10'
+  },
+  {
     id: 'wrap-gown',
     label: 'Gown',
     category: 'dresses',
@@ -6411,7 +7779,18 @@ export const GARMENT_ARCHETYPE_CATALOG: readonly GarmentArchetypeCatalogMeta[] =
     category: 'outerwear',
     defaultLayerIndex: 2,
     defaultColorHex: '#3E5649',
+    defaultFabricId: 'cotton-french-terry',
     svgPath: 'M12 6c2 2 6 2 8 0l7 5-2 15h-4l-.5-11v11h-9V15L11 26H7L5 11z'
+  },
+  {
+    id: 'algerian-karakou',
+    label: 'Karakou',
+    category: 'outerwear',
+    defaultLayerIndex: 2,
+    defaultColorHex: '#0F3D2E',
+    defaultFabricId: 'fetla-medjboud-velvet',
+    defaultPrintFinish: 'algerian-fetla',
+    svgPath: 'M13 5h6l1 2 6 4-1.5 11h-3.5l-.5-8v7H11.5v-7L11 22H7.5L6 11l6-4zM16 7v14'
   },
   {
     id: 'tailored-suit',
@@ -6419,6 +7798,7 @@ export const GARMENT_ARCHETYPE_CATALOG: readonly GarmentArchetypeCatalogMeta[] =
     category: 'outerwear',
     defaultLayerIndex: 2,
     defaultColorHex: '#593A34',
+    defaultFabricId: 'wool-gabardine',
     svgPath: 'M12 5l4 6 4-6 6 4-2 10h-3l-.5-7v5l1.5 10h-5l-1-9-1 9h-5l1.5-10v-5L11 19H8L6 9z'
   },
   {
@@ -6476,7 +7856,24 @@ export const MULTI_GARMENT_OUTFIT_PRESETS: readonly MultiGarmentOutfitPreset[] =
     label: 'Sport Set + Sweat',
     layers: [
       { instanceId: 'g-uw', archetypeId: 'sports-bra-shorts', label: 'Sport Set', layerIndex: 0, colorHex: '#334155' },
-      { instanceId: 'g-out', archetypeId: 'sweatshirt', label: 'Sweat', layerIndex: 1, colorHex: '#D8CFC2' }
+      { instanceId: 'g-out', archetypeId: 'sweatshirt', label: 'Sweat', layerIndex: 1, colorHex: '#D8CFC2', fabricId: 'cotton-french-terry' }
+    ]
+  },
+  {
+    id: 'algerian-karakou-ensemble',
+    label: 'Karakou + Chelka',
+    layers: [
+      { instanceId: 'g-uw', archetypeId: 'bralette-briefs', label: 'Bralette', layerIndex: 0, colorHex: '#2C2A32', fabricId: 'rib-knit-2x2' },
+      { instanceId: 'g-chelka', archetypeId: 'seroual-chelka', label: 'Chelka', layerIndex: 1, fabricId: 'kheyt-silk-satin', printFinish: 'solid' },
+      { instanceId: 'g-karakou', archetypeId: 'algerian-karakou', label: 'Karakou', layerIndex: 2, fabricId: 'fetla-medjboud-velvet', printFinish: 'algerian-fetla' }
+    ]
+  },
+  {
+    id: 'algerian-caftan-royal',
+    label: 'Royal Caftan El Kadi',
+    layers: [
+      { instanceId: 'g-uw', archetypeId: 'bralette-briefs', label: 'Bralette', layerIndex: 0, colorHex: '#2C2A32', fabricId: 'rib-knit-2x2' },
+      { instanceId: 'g-caftan', archetypeId: 'algerian-caftan', label: 'Caftan', layerIndex: 1, fabricId: 'fetla-medjboud-velvet', printFinish: 'algerian-fetla' }
     ]
   }
 ];
