@@ -325,8 +325,8 @@ const LIGHTING_SPHERES: ReadonlyArray<{
 }> = [
   {
     id: 'fortnite-lobby',
-    label: 'Lobby',
-    sphereGrad: 'radial-gradient(circle at 38% 26%, #7BE4FF 0%, #1F63C9 48%, #0B193B 100%)'
+    label: 'Paris Runway',
+    sphereGrad: 'radial-gradient(circle at 38% 24%, #F7DFBE 0%, #7C664C 42%, #171516 100%)'
   },
   {
     id: 'atelier-daylight',
@@ -2530,19 +2530,17 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                     )}
                   </div>
 
-                  {/* Row 2A: 18-Clip Categorized Human Mocap Library */}
+                  {/* Row 2A: Curated Haute Couture Fashion Modeling & Fitting Motion Library */}
                   {sim.riggedAvatarPreset !== 'dress-form' ? (
                     <div className="flex flex-col gap-2 pt-1.5 border-t border-neutral-200/20">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1" role="tablist" aria-label="Animation categories">
+                        <div className="flex items-center gap-1" role="tablist" aria-label="Fashion modeling motion categories">
                           {(
                             [
                               ['all', `All (${AVATAR_MOTION_CATALOG.length})`],
                               ['runway', 'Runway'],
-                              ['pose', 'Poses'],
-                              ['dance', 'Dance'],
-                              ['motion', 'Motion'],
-                              ['fit', 'Fit']
+                              ['editorial', 'Editorial'],
+                              ['fit', 'Fitting']
                             ] as const
                           ).map(([catId, label]) => {
                             const active = motionCategory === catId;

@@ -63,7 +63,7 @@ import {
   type ProceduralTextileTextures
 } from './CoutureMaterialsFactory';
 import { RiggedAvatarEngine } from './RiggedAvatarEngine';
-import { FortniteLobbyStage } from './FortniteLobbyStage';
+import { FashionRunwayStage } from './FashionRunwayStage';
 import {
   DEFAULT_SIMULATION_SETTINGS,
   computeRollingFps,
@@ -239,22 +239,23 @@ interface LightingConfig {
 
 const LIGHTING_PRESETS: Readonly<Record<SimulationLightingPreset, LightingConfig>> = {
   'fortnite-lobby': {
-    bgHex: '#0E2C6C',
-    plinthHex: '#182A4D',
-    gridCenterHex: '#2563EB',
-    gridLineHex: '#1D4ED8',
-    hemiSky: '#D6EBFF',
-    hemiGround: '#152F68',
-    hemiIntensity: 0.74,
-    // Neutral-warm hero key light keeps realistic human skin tones & fabric colors 100% authentic
-    keyColor: '#FFF9F0',
-    keyIntensity: 1.72,
-    keyPos: [2.1, 3.3, 2.6],
-    fillColor: '#A5D4FF',
-    fillIntensity: 0.66,
-    rimColor: '#38BDF8',
-    rimIntensity: 1.24,
-    exposure: 1.08
+    // Photorealistic Paris Haute Couture Fashion Week Runway Hall (rich editorial contrast, zero washed-out paleness)
+    bgHex: '#131112',
+    plinthHex: '#1B1A1C',
+    gridCenterHex: '#524940',
+    gridLineHex: '#2C2825',
+    hemiSky: '#C4BCB2',
+    hemiGround: '#1B1614',
+    hemiIntensity: 0.34,
+    // Sculptural warm-daylight Fresnel key spotlight for lifelike skin undertones & deep fabric fold modeling
+    keyColor: '#FFEED8',
+    keyIntensity: 1.48,
+    keyPos: [2.15, 3.45, 2.25],
+    fillColor: '#8FA5C2',
+    fillIntensity: 0.28,
+    rimColor: '#F3CFA0',
+    rimIntensity: 0.92,
+    exposure: 0.92
   },
   'atelier-daylight': {
     bgHex: '#EAE6DE',
@@ -427,7 +428,7 @@ export class ThreeRendererAdapter implements RendererPort {
   private contactShadowMesh: THREE.Mesh | null = null;
   private contactShadowTex: THREE.CanvasTexture | null = null;
   private studioGrid: THREE.GridHelper | null = null;
-  private fortniteLobbyStage: FortniteLobbyStage | null = null;
+  private fashionRunwayStage: FashionRunwayStage | null = null;
 
   private avatarGroup: THREE.Group | null = null;
   private avatarTorsoMesh: THREE.Mesh | null = null;
@@ -809,10 +810,10 @@ export class ThreeRendererAdapter implements RendererPort {
 
     this.rebuildStudioGrid('#B8B0A0', '#CFC8BA');
 
-    // Fortnite Character Lobby Showcase Stage (toggled cleanly by 'fortnite-lobby' preset)
-    this.fortniteLobbyStage = new FortniteLobbyStage(isSoftwareGl);
-    this.fortniteLobbyStage.setVisible(this.lightingPreset === 'fortnite-lobby');
-    scene.add(this.fortniteLobbyStage.group);
+    // Paris Haute Couture Fashion Runway Stage (active hero stage for the primary runway preset)
+    this.fashionRunwayStage = new FashionRunwayStage(isSoftwareGl);
+    this.fashionRunwayStage.setVisible(this.lightingPreset === 'fortnite-lobby');
+    scene.add(this.fashionRunwayStage.group);
 
     // Default dress form + arrangement points
     const defaultMeas: BodyMeasurements = {
@@ -3032,15 +3033,15 @@ export class ThreeRendererAdapter implements RendererPort {
     const cfg = LIGHTING_PRESETS[preset];
     if (!cfg || !this.scene || !this.renderer) return;
     const env = this.stageEnv;
-    const isLobby = preset === 'fortnite-lobby';
+    const isParisRunway = preset === 'fortnite-lobby';
     this.scene.background = new THREE.Color(cfg.bgHex);
 
-    const fogBaseHex = isLobby ? '#1B4EA6' : cfg.bgHex;
+    const fogBaseHex = isParisRunway ? '#151314' : cfg.bgHex;
     if (env.fogDensity > 0.01) {
-      this.scene.fog = new THREE.FogExp2(fogBaseHex, env.fogDensity * 0.14);
+      this.scene.fog = new THREE.FogExp2(fogBaseHex, env.fogDensity * (isParisRunway ? 0.085 : 0.14));
     } else {
-      this.scene.fog = isLobby
-        ? new THREE.Fog('#1B4EA6', 9.5, 22.0)
+      this.scene.fog = isParisRunway
+        ? new THREE.Fog('#151314', 10.5, 24.0)
         : new THREE.Fog(cfg.bgHex, 7.5, 18.0);
     }
 
@@ -3075,7 +3076,7 @@ export class ThreeRendererAdapter implements RendererPort {
       this.rimLight.intensity = cfg.rimIntensity * (0.55 + env.ambientFillScale * 0.45);
     }
     if (this.plinthMesh) {
-      this.plinthMesh.visible = !isLobby;
+      this.plinthMesh.visible = !isParisRunway;
       const pMat = this.plinthMesh.material as THREE.MeshStandardMaterial;
       pMat.color.set(cfg.plinthHex);
       if (env.floorFinish === 'mirror') {
@@ -3090,12 +3091,19 @@ export class ThreeRendererAdapter implements RendererPort {
       }
       pMat.needsUpdate = true;
     }
-    if (this.fortniteLobbyStage) {
-      this.fortniteLobbyStage.setVisible(isLobby);
+    if (this.fashionRunwayStage) {
+      this.fashionRunwayStage.setVisible(isParisRunway);
+      this.fashionRunwayStage.setFloorFinish(env.floorFinish);
     }
     if (this.contactShadowMesh) {
       const cMat = this.contactShadowMesh.material as THREE.MeshBasicMaterial;
-      cMat.opacity = isLobby ? 0.55 : env.floorFinish === 'mirror' ? 0.42 : 0.7;
+      cMat.opacity = isParisRunway
+        ? env.floorFinish === 'mirror'
+          ? 0.48
+          : 0.68
+        : env.floorFinish === 'mirror'
+          ? 0.42
+          : 0.7;
     }
     if (this.garmentWireMaterial) {
       const lightBg = preset === 'atelier-daylight' || preset === 'concrete-loft';
@@ -3122,7 +3130,7 @@ export class ThreeRendererAdapter implements RendererPort {
     }
     this.rebuildStudioGrid(cfg.gridCenterHex, cfg.gridLineHex);
     if (this.studioGrid) {
-      this.studioGrid.visible = !isLobby && this.visibility.showStudioGrid;
+      this.studioGrid.visible = !isParisRunway && this.visibility.showStudioGrid;
     }
   }
 
@@ -4592,9 +4600,9 @@ export class ThreeRendererAdapter implements RendererPort {
         }
       }
 
-      if (this.fortniteLobbyStage && this.lightingPreset === 'fortnite-lobby') {
+      if (this.fashionRunwayStage && this.lightingPreset === 'fortnite-lobby') {
         const stageDt = Math.min(0.05, Math.max(0.008, rawElapsedMs / 1000));
-        this.fortniteLobbyStage.update(stageDt);
+        this.fashionRunwayStage.update(stageDt);
       }
 
       this.controls?.update();
@@ -4705,8 +4713,8 @@ export class ThreeRendererAdapter implements RendererPort {
     this.collisionCoreCapMat?.dispose();
     this.collisionArmCapMat?.dispose();
     this.riggedAvatar.dispose();
-    this.fortniteLobbyStage?.dispose();
-    this.fortniteLobbyStage = null;
+    this.fashionRunwayStage?.dispose();
+    this.fashionRunwayStage = null;
     this.controls?.dispose();
     this.controls = null;
 

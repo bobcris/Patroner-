@@ -3681,14 +3681,25 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const setAvatarMotionClip = useCallback(
     (clipId: AvatarMotionClipId) => {
       setAvatarMotionClipState(clipId);
-      setWalkCycleActive(clipId === 'walk' || clipId === 'run' || clipId === 'samba' || clipId === 'runway-turn');
+      const isRunwayMotion =
+        clipId === 'walk' ||
+        clipId === 'strut' ||
+        clipId === 'runway-turn' ||
+        clipId === 'runway-stop-pose' ||
+        clipId === 'atelier-turn';
+      setWalkCycleActive(isRunwayMotion);
       setAvatarMotionPlaying(true);
       rendererRef.current?.setAvatarMotionPlaying(true);
       rendererRef.current?.setAvatarMotionClip(clipId);
       setRiggedAvatarStatus(prev => ({ ...prev, activeClip: clipId, motionPlaying: true }));
-      // Auto-start live cloth drape physics on dynamic body motions
+      // Auto-start live cloth drape physics on dynamic runway/editorial/fitting motions
       if (
-        (clipId === 'walk' || clipId === 'run' || clipId === 'samba' || clipId === 'runway-turn' || clipId === 'walk-back') &&
+        (isRunwayMotion ||
+          clipId === 'over-shoulder' ||
+          clipId === 'hand-on-hip' ||
+          clipId === 'hem-sway-check' ||
+          clipId === 'arm-stretch' ||
+          clipId === 'seated') &&
         !isRunningRef.current
       ) {
         setIsRunning(true);

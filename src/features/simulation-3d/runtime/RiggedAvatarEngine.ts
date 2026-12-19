@@ -25,10 +25,14 @@ import {
   HUMANOID_COLLIDER_BONE_PAIRS,
   RIGGED_AVATAR_PRESETS,
   buildProceduralArmStretchClip,
-  buildProceduralDanceClip,
+  buildProceduralAtelierTurnClip,
+  buildProceduralCoatDrapeStanceClip,
+  buildProceduralHandOnHipClip,
+  buildProceduralHemSwayCheckClip,
+  buildProceduralOverShoulderClip,
+  buildProceduralRunwayStopPoseClip,
   buildProceduralRunwayTurnClip,
   buildProceduralSeatedClip,
-  buildProceduralTwirlSpinClip,
   buildRestPoseClip,
   canonicalizeBoneName,
   computeAvatarNormalizationTransform,
@@ -683,17 +687,17 @@ export class RiggedAvatarEngine {
       ),
       roughnessMap: useTex ? origMaps?.roughnessMap ?? dermal.roughnessMap : null,
       roughness: useTex
-        ? Math.max(0.62, spec.roughness)
+        ? Math.max(0.68, spec.roughness + 0.12)
         : isJoint
           ? Math.max(0.28, spec.roughness - 0.08)
           : spec.roughness,
       metalness: useTex ? 0.0 : isJoint ? Math.min(0.6, spec.metalness + 0.25) : spec.metalness,
       clearcoat: useTex ? 0.0 : spec.clearcoat,
-      clearcoatRoughness: useTex ? 0.65 : 0.42,
-      sheen: useTex ? 0.24 : spec.sheen,
-      sheenColor: new THREE.Color(useTex ? '#F2B8A0' : '#FFFFFF'),
-      sheenRoughness: useTex ? 0.72 : 0.72,
-      envMapIntensity: useTex ? 0.44 : 0.88
+      clearcoatRoughness: useTex ? 0.72 : 0.42,
+      sheen: useTex ? 0.14 : spec.sheen,
+      sheenColor: new THREE.Color(useTex ? '#C97A5E' : '#FFFFFF'),
+      sheenRoughness: useTex ? 0.82 : 0.72,
+      envMapIntensity: useTex ? 0.22 : 0.82
     });
   }
 
@@ -1029,55 +1033,36 @@ export class RiggedAvatarEngine {
       this.mixer = new THREE.AnimationMixer(model);
       const nativeClips = gltf.animations ?? [];
 
+      const proceduralClipBuilders: Readonly<
+        Partial<
+          Record<
+            AvatarMotionClipId,
+            (
+              boneMap: ReadonlyMap<string, string>,
+              restFrames?: ReadonlyMap<string, BoneRestFrame>
+            ) => THREE.AnimationClip | null
+          >
+        >
+      > = {
+        'runway-turn': buildProceduralRunwayTurnClip,
+        'runway-stop-pose': buildProceduralRunwayStopPoseClip,
+        'atelier-turn': buildProceduralAtelierTurnClip,
+        'hand-on-hip': buildProceduralHandOnHipClip,
+        'over-shoulder': buildProceduralOverShoulderClip,
+        'coat-drape-stance': buildProceduralCoatDrapeStanceClip,
+        'hem-sway-check': buildProceduralHemSwayCheckClip,
+        seated: buildProceduralSeatedClip,
+        'arm-stretch': buildProceduralArmStretchClip
+      };
+
       for (const motion of AVATAR_MOTION_CATALOG) {
-        if (motion.id === 'runway-turn') {
-          const turnClip = buildProceduralRunwayTurnClip(
-            canonicalToBoneName,
-            this.targetTPoseFrames
-          );
-          if (turnClip) {
-            const action = this.mixer.clipAction(turnClip);
+        const procBuilder = proceduralClipBuilders[motion.id];
+        if (procBuilder) {
+          const procClip = procBuilder(canonicalToBoneName, this.targetTPoseFrames);
+          if (procClip) {
+            const action = this.mixer.clipAction(procClip);
             action.loop = THREE.LoopRepeat;
-            this.actions.set('runway-turn', action);
-          }
-          continue;
-        }
-
-        if (motion.id === 'seated') {
-          const seatedClip = buildProceduralSeatedClip(
-            canonicalToBoneName,
-            this.targetTPoseFrames
-          );
-          if (seatedClip) {
-            const action = this.mixer.clipAction(seatedClip);
-            action.loop = THREE.LoopRepeat;
-            this.actions.set('seated', action);
-          }
-          continue;
-        }
-
-        if (motion.id === 'twirl-spin') {
-          const twirlClip = buildProceduralTwirlSpinClip(
-            canonicalToBoneName,
-            this.targetTPoseFrames
-          );
-          if (twirlClip) {
-            const action = this.mixer.clipAction(twirlClip);
-            action.loop = THREE.LoopRepeat;
-            this.actions.set('twirl-spin', action);
-          }
-          continue;
-        }
-
-        if (motion.id === 'arm-stretch') {
-          const armClip = buildProceduralArmStretchClip(
-            canonicalToBoneName,
-            this.targetTPoseFrames
-          );
-          if (armClip) {
-            const action = this.mixer.clipAction(armClip);
-            action.loop = THREE.LoopRepeat;
-            this.actions.set('arm-stretch', action);
+            this.actions.set(motion.id, action);
           }
           continue;
         }
@@ -1126,7 +1111,7 @@ export class RiggedAvatarEngine {
           continue;
         }
 
-        // Priority 3: Xbot Mixamo donor fallback or procedural Dance fallback
+        // Priority 3: Xbot Mixamo donor fallback
         const donor = this.mixamoBank?.clips.get(motion.id);
         if (donor) {
           const retargeted = retargetAnimationClipForSkeleton(
@@ -1144,18 +1129,6 @@ export class RiggedAvatarEngine {
             action.loop = THREE.LoopRepeat;
             this.actions.set(motion.id, action);
             continue;
-          }
-        }
-
-        if (motion.id === 'samba') {
-          const danceClip = buildProceduralDanceClip(
-            canonicalToBoneName,
-            this.targetTPoseFrames
-          );
-          if (danceClip) {
-            const action = this.mixer.clipAction(danceClip);
-            action.loop = THREE.LoopRepeat;
-            this.actions.set('samba', action);
           }
         }
       }

@@ -10,10 +10,14 @@ import {
   AVATAR_MOTION_CATALOG,
   RIGGED_AVATAR_PRESETS,
   buildProceduralArmStretchClip,
-  buildProceduralDanceClip,
+  buildProceduralAtelierTurnClip,
+  buildProceduralCoatDrapeStanceClip,
+  buildProceduralHandOnHipClip,
+  buildProceduralHemSwayCheckClip,
+  buildProceduralOverShoulderClip,
+  buildProceduralRunwayStopPoseClip,
   buildProceduralRunwayTurnClip,
   buildProceduralSeatedClip,
-  buildProceduralTwirlSpinClip,
   canonicalizeBoneName,
   computeAvatarNormalizationTransform,
   retargetAnimationClipForSkeleton
@@ -132,15 +136,20 @@ test('retargetAnimationClipForSkeleton remaps Mixamo quaternion tracks onto Read
   assert.ok(Math.abs(outQ.angleTo(qTgtRest)) < 1e-4, 'Rest-pose conjugation must keep Y-up avatar strictly upright');
 });
 
-test('buildProcedural clips generate finite tracks and catalog covers realistic human avatars + 18 categorized motions', () => {
-  assert.equal(RIGGED_AVATAR_PRESETS.length, 5);
-  assert.equal(AVATAR_MOTION_CATALOG.length, 18);
+test('buildProcedural fashion clips generate finite unit-quaternion tracks and catalog covers only serious fashion modeling motions', () => {
+  assert.equal(RIGGED_AVATAR_PRESETS.length, 8);
+  assert.equal(AVATAR_MOTION_CATALOG.length, 16);
 
-  // All 18 motion clip IDs must be unique and categorized
+  // All 16 serious fashion motion IDs must be unique and strictly categorized into runway / editorial / fit
   const uniqueIds = new Set(AVATAR_MOTION_CATALOG.map(m => m.id));
-  assert.equal(uniqueIds.size, 18);
+  assert.equal(uniqueIds.size, 16);
   const categories = new Set(AVATAR_MOTION_CATALOG.map(m => m.category));
-  assert.ok(categories.has('runway') && categories.has('pose') && categories.has('dance') && categories.has('motion') && categories.has('fit'));
+  assert.deepEqual(Array.from(categories).sort(), ['editorial', 'fit', 'runway']);
+
+  // Confirm no crazy/dance/arcade clips remain in the fashion modeling library
+  for (const forbidden of ['samba', 'dance-groove', 'twirl-spin', 'jog', 'run', 'strafe', 'walk-back', 'agree']) {
+    assert.equal(uniqueIds.has(forbidden as never), false, `Non-fashion clip ${forbidden} must be removed`);
+  }
 
   // Primary rigged human presets must point to realistic unclothed human_base.glb
   const aria = RIGGED_AVATAR_PRESETS.find(p => p.id === 'rpm-female');
@@ -167,18 +176,42 @@ test('buildProcedural clips generate finite tracks and catalog covers realistic 
 
   const turnClip = buildProceduralRunwayTurnClip(boneMap);
   assert.ok(turnClip);
-  assert.equal(turnClip.duration, 6.0);
-  assert.ok(turnClip.tracks.length >= 7);
+  assert.equal(turnClip.duration, 7.2);
+  assert.ok(turnClip.tracks.length >= 8);
 
-  const danceClip = buildProceduralDanceClip(boneMap);
+  const stopPoseClip = buildProceduralRunwayStopPoseClip(boneMap);
+  const atelierTurnClip = buildProceduralAtelierTurnClip(boneMap);
+  const handOnHipClip = buildProceduralHandOnHipClip(boneMap);
+  const overShoulderClip = buildProceduralOverShoulderClip(boneMap);
+  const coatStanceClip = buildProceduralCoatDrapeStanceClip(boneMap);
+  const hemSwayClip = buildProceduralHemSwayCheckClip(boneMap);
   const seatedClip = buildProceduralSeatedClip(boneMap);
-  const twirlClip = buildProceduralTwirlSpinClip(boneMap);
   const armClip = buildProceduralArmStretchClip(boneMap);
-  for (const clip of [turnClip, danceClip, seatedClip, twirlClip, armClip]) {
-    assert.ok(clip && clip.tracks.length >= 4);
+
+  for (const clip of [
+    turnClip,
+    stopPoseClip,
+    atelierTurnClip,
+    handOnHipClip,
+    overShoulderClip,
+    coatStanceClip,
+    hemSwayClip,
+    seatedClip,
+    armClip
+  ]) {
+    assert.ok(clip && clip.tracks.length >= 5, `Clip ${clip?.name} should have full-body tracks`);
     for (const track of clip.tracks) {
-      for (let i = 0; i < track.values.length; i++) {
-        assert.ok(Number.isFinite(track.values[i]), `Non-finite keyframe value in ${clip.name}:${track.name}`);
+      for (let i = 0; i < track.values.length; i += 4) {
+        const qx = track.values[i];
+        const qy = track.values[i + 1];
+        const qz = track.values[i + 2];
+        const qw = track.values[i + 3];
+        assert.ok(
+          Number.isFinite(qx) && Number.isFinite(qy) && Number.isFinite(qz) && Number.isFinite(qw),
+          `Non-finite quaternion in ${clip.name}:${track.name}`
+        );
+        const norm = Math.hypot(qx, qy, qz, qw);
+        assert.ok(Math.abs(norm - 1) < 1e-4, `Quaternion in ${clip.name}:${track.name} must be unit-length`);
       }
     }
   }
