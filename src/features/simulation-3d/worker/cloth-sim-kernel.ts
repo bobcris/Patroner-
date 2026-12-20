@@ -644,6 +644,7 @@ export class ClothSimKernel {
   private skinTargetPos = new Float32Array(0);
   private prevSkinTargetPos = new Float32Array(0);
   private hasSkinTargetHistory = false;
+  private needsSkeletonAlign = true;
 
   // Zero-alloc Müller counting-sort spatial hash tables for cloth self-collision
   private readonly hashTableSize = 4096;
@@ -652,6 +653,10 @@ export class ClothSimKernel {
   private hashCellFill = new Int32Array(4096);
   private hashCellEntries = new Int32Array(0);
   private hashVertKeys = new Int32Array(0);
+  // Per-vertex panel ID & CSR cross-panel 1-ring seam exclusion graph so self-collision never explodes sewn seams
+  private vertexPanelIndex = new Int16Array(0);
+  private seamExcludeStart = new Int32Array(0);
+  private seamExcludeList = new Int32Array(0);
 
   // Reusable per-vertex accumulator for computeFitFieldMaps
   private fitCounts = new Uint16Array(0);
@@ -960,11 +965,16 @@ export class ClothSimKernel {
 
   public setPattern2DDocument(
     doc: Pattern2DDocument | null,
-    arrangedExploded?: boolean
+    arrangedExploded?: boolean,
+    revisionId?: number
   ): SimulationFrameOutput | null {
     if (!this.config) return null;
+    if (revisionId !== undefined) {
+      this.revisionId = revisionId;
+    }
     this.config = {
       ...this.config,
+      revisionId: this.revisionId,
       pattern2DDocument: doc,
       arrangedExploded: arrangedExploded !== undefined ? arrangedExploded : this.arrangedExploded
     };
@@ -976,13 +986,20 @@ export class ClothSimKernel {
     this.iterationCount = 0;
     this.grabHandle = null;
     this.prevFrameCapsules = null;
+    this.needsSkeletonAlign = true;
+
+    if (!doc || doc.pieces.length === 0) {
+      this.skeletonColliders = null;
+    }
 
     if (this.arrangedExploded) {
       this.buildSplitPanelGarmentMesh(this.config);
     } else {
       this.buildGarmentMesh(this.config);
     }
-    if (this.skeletonColliders && !this.isSplitPanelTopology) {
+    if (this.skeletonColliders && !this.isSplitPanelTopology && this.positions.length > 0) {
+      // Preliminary align to last known skeleton for immediate render frame;
+      // keep needsSkeletonAlign=true so the next fresh live skeleton frame performs authoritative LBS alignment.
       this.alignMeshToSkeletonFrame(this.skeletonColliders);
     }
     this.applyPins();
@@ -1030,8 +1047,16 @@ export class ClothSimKernel {
     } else {
       this.skeletonColliders = frame;
     }
-    if (frame && !hadPrev && this.iterationCount === 0 && !this.isSplitPanelTopology && this.positions.length > 0) {
+    if (
+      frame &&
+      (this.needsSkeletonAlign || !hadPrev) &&
+      this.iterationCount === 0 &&
+      !this.isSplitPanelTopology &&
+      this.positions.length > 0
+    ) {
       this.alignMeshToSkeletonFrame(frame);
+      this.prevFrameCapsules = null;
+      this.needsSkeletonAlign = false;
       this.recomputeNormals();
       this.computeFitFieldMaps();
     }
@@ -2516,8 +2541,10 @@ export class ClothSimKernel {
     this.sewingProgress = this.isSplitPanelTopology ? 0.0 : 1.0;
     this.grabHandle = null;
     this.prevFrameCapsules = null;
+    this.needsSkeletonAlign = true;
     if (this.skeletonColliders && !this.isSplitPanelTopology) {
       this.alignMeshToSkeletonFrame(this.skeletonColliders);
+      this.needsSkeletonAlign = false;
     }
     if (
       !this.isSplitPanelTopology &&
@@ -2593,7 +2620,7 @@ export class ClothSimKernel {
         seamTension: Math.max(0.60, Math.min(1.40, ov.seamTension)),
         airPorosity: Math.max(0.01, Math.min(0.95, fProf.airPermeability ?? 0.35)),
         airDragMult: fProf.airDragMult,
-        gsmFactor: Math.max(0.14, Math.min(4.0, Math.pow(effectiveGsm / 220, 0.68))),
+        gsmFactor: Math.max(0.14, Math.min(4.5, Math.pow(effectiveGsm / 220, 0.90))),
         frozen,
         extraPressureAccel: Math.max(-5, Math.min(25, extraPressureKpa)) * 6.2
       };
@@ -3038,7 +3065,10 @@ export class ClothSimKernel {
 
     // Precompute live 2-bone LBS skin targets ONCE per frame for articulated garments
     const isArticulatedLive =
-      this.isArticulatedTopology && Boolean(skel) && this.vertexBoneA.length >= nVerts;
+      !this.isSplitPanelTopology &&
+      this.isArticulatedTopology &&
+      Boolean(skel && (skel.waistAnchor || skel.bustAnchor)) &&
+      this.vertexBoneA.length >= nVerts;
     if (isArticulatedLive && skel) {
       if (this.skinTargetPos.length < nVerts * 3) {
         this.skinTargetPos = new Float32Array(nVerts * 3);
@@ -3134,15 +3164,24 @@ export class ClothSimKernel {
             prev[i3] = tx;
             prev[i3 + 1] = ty;
             prev[i3 + 2] = tz;
-          } else if (jumpSq > 1e-9) {
-            // Limb-coupled inertial follow-through: sleeves & pant legs ride smoothly with fast limbs
+          } else if (jumpSq > 0.00042 * 0.00042) {
+            // Limb-coupled inertial follow-through (with 0.42mm idle-breathing deadzone so idle garments stay rock-still!):
+            // Sleeves & trouser legs ride coaxially with fast limbs; free-hanging skirt/caftan hems decay smoothly to sway with gravity!
             const reg = regions[i];
-            const followW =
-              reg === GARMENT_REGION.LEFT_ARM || reg === GARMENT_REGION.RIGHT_ARM
-                ? 0.90
-                : reg === GARMENT_REGION.LEFT_LEG || reg === GARMENT_REGION.RIGHT_LEG
-                  ? 0.84
-                  : 0.58;
+            let followW = 0.68;
+            if (reg === GARMENT_REGION.LEFT_ARM || reg === GARMENT_REGION.RIGHT_ARM) {
+              followW = 0.96;
+            } else if (reg === GARMENT_REGION.LEFT_LEG || reg === GARMENT_REGION.RIGHT_LEG) {
+              followW = 0.94;
+            } else if (reg === GARMENT_REGION.TORSO || reg === GARMENT_REGION.JACKET_TORSO) {
+              followW = 0.78;
+            } else {
+              const pyHere = pos[i3 + 1];
+              if (pyHere < advHipY) {
+                const tHem = Math.max(0, Math.min(1, (advHipY - pyHere) / Math.max(0.15, advHipY - advKneeY)));
+                followW = 0.68 - tHem * 0.54; // 0.68 at hips -> 0.14 at/below knees for fluid skirt/caftan drape!
+              }
+            }
             const sdx = dFrameX * invSub * followW;
             const sdy = dFrameY * invSub * followW;
             const sdz = dFrameZ * invSub * followW;
@@ -3517,8 +3556,8 @@ export class ClothSimKernel {
         }
       }
 
-      // 2-fem. NeDO C^1 Neo-Hookean Continuum Triangle FEM Membrane (uses exact 2D planar rest geometry when available!)
-      if (spParams.femMembrane !== false && s === substeps - 1) {
+      // 2-fem. NeDO C^1 Neo-Hookean Continuum Triangle FEM Membrane (2x/frame for crisp diagonal drape & area fidelity!)
+      if (spParams.femMembrane !== false && (s === (substeps >> 1) || s === substeps - 1)) {
         if (this.femDirty || !this.femRestData) {
           this.femRestData = buildTriangleFemRestData(
             this.planarRestPositions ?? this.restPositions,
@@ -3544,16 +3583,16 @@ export class ClothSimKernel {
         }
       }
 
-      // 2-bend. CLO3D Non-Linear Buckling Dihedral Bending Constraints (TurboFan SoA kernel)
-      if (this.dihCount > 0 && (s === 0 || s === (substeps >> 1) || s === substeps - 1)) {
-        const thickBendGain = Math.pow(Math.max(0.3, Math.min(4.0, (ov.thicknessMm || 0.6) / 0.6)), 0.72);
+      // 2-bend. CLO3D Non-Linear Buckling Dihedral Bending Constraints (every substep with true thickness^0.92 rigidity!)
+      if (this.dihCount > 0) {
+        const thickBendGain = Math.pow(Math.max(0.25, Math.min(8.0, (ov.thicknessMm || 0.6) / 0.6)), 0.92);
         const baseWarpBendGain = Math.min(
-          0.46,
-          0.22 * Math.pow(Math.max(0.08, fProf.bendWarp * ov.bendingStiffness * (ov.bendWarpScale ?? 1.0) * thickBendGain), 1.25)
+          0.68,
+          0.22 * Math.pow(Math.max(0.06, fProf.bendWarp * ov.bendingStiffness * (ov.bendWarpScale ?? 1.0) * thickBendGain), 1.25)
         );
         const baseWeftBendGain = Math.min(
-          0.46,
-          0.22 * Math.pow(Math.max(0.08, fProf.bendWeft * ov.bendingStiffness * (ov.bendWeftScale ?? 1.0) * thickBendGain), 1.25)
+          0.68,
+          0.22 * Math.pow(Math.max(0.06, fProf.bendWeft * ov.bendingStiffness * (ov.bendWeftScale ?? 1.0) * thickBendGain), 1.25)
         );
         solveDihedralBendingPass(
           pos,
@@ -3578,7 +3617,8 @@ export class ClothSimKernel {
 
       // 2-band-hoops. Exact Topological Closed-Loop Band Hoop Conservation & Radial Skin Pressure
       if (this.bandHoops.length > 0 && !this.isSplitPanelTopology && hasHoopPress) {
-        this.solveBandHoopsSubstep(pos, invM, hoopPress);
+        const hoopShrink = Math.max(0.70, Math.min(1.30, 1 - (ov.shrinkagePct ?? 0) / 100));
+        this.solveBandHoopsSubstep(pos, invM, hoopPress, elasticRecScale, hoopShrink);
       }
 
       // 2a. Long-range warp tether pass driven by genuine fabric maxFabricStretch & warpStretch!
@@ -3606,9 +3646,9 @@ export class ClothSimKernel {
         this.solveTacksSubstep(pos, invM, nVerts, invSubDtSq);
       }
 
-      // 2c. NeDO Divide and Truncate (DAT) Separating-Plane Self-Collision (or fast vertex hash fallback)
+      // 2c. NeDO Divide and Truncate (DAT) Separating-Plane Self-Collision (honors fabric physical thickness!)
       if (cons.selfCollision && s === substeps - 1 && !this.isSplitPanelTopology) {
-        const selfMinDist = spParams.selfCollisionOffsetMm * 0.001 + ov.thicknessMm * 0.0005;
+        const selfMinDist = spParams.selfCollisionOffsetMm * 0.001 + (ov.thicknessMm || 0.6) * 0.0012;
         if (spParams.datCollision !== false) {
           this.datTruncator.truncateAndSeparate(
             prev,
@@ -3631,9 +3671,13 @@ export class ClothSimKernel {
         this.solveCinchBeltsSubstep(pos, invM, nVerts, measurements, poseId);
       }
 
-      // 3. Paper-Thin Skin-Conforming Collision + Avatar Soft-Tissue Cushion + 3D Coulomb Static Skin Sticking
+      // 3. Paper-Thin Skin-Conforming Collision + Real Fabric Thickness Loft + Avatar Soft-Tissue Cushion + 3D Coulomb Sticking
       const avatarSoftM = Math.max(0, Math.min(0.014, (env.avatarSoftTissueMm ?? 0) * 0.001));
-      const collisionThickM = Math.max(0.0015, Math.min(0.022, (ov.collisionThicknessMm ?? 2.5) * 0.001 + avatarSoftM));
+      const fabricThicknessExtraM = Math.max(0, ((ov.thicknessMm || 0.6) - 0.6) * 0.00045);
+      const collisionThickM = Math.max(
+        0.0015,
+        Math.min(0.024, (ov.collisionThicknessMm ?? 2.5) * 0.001 + fabricThicknessExtraM + avatarSoftM)
+      );
       this.prepareSubstepCollisionContext(
         skel,
         nVerts,
@@ -3661,8 +3705,8 @@ export class ClothSimKernel {
         poseId
       );
 
-      // 3b. Substepped Structural Edge-Midpoint Limb Capsule Repulsion (legs + sleeves!)
-      if (this.subColActiveCapCount > 0 && s === substeps - 1) {
+      // 3b. Substepped Structural Edge-Midpoint Limb Capsule Repulsion (mid + final substeps stop knee/thigh slicing during walking!)
+      if (this.subColActiveCapCount > 0 && (s === (substeps >> 1) || s === substeps - 1)) {
         solveEdgeMidpointCapsulesPass(
           pos,
           invM,
@@ -3720,6 +3764,11 @@ export class ClothSimKernel {
         );
       }
 
+      // 3d. Non-Touching-Only Articulated Safety Leash (runs BEFORE final seam lock so welded seams never reopen!)
+      if (isArticulatedLive && this.vertexMaxDrift.length >= nVerts) {
+        this.solveArticulatedLeashSubstep(pos, prev, invM, nVerts, (s + 1) / substeps);
+      }
+
       // Every-substep Post-Collision Tight Seam Lock + Velocity Synchronization Pass
       if (!this.isSplitPanelTopology && nSew > 0) {
         this.solvePostCollisionSeamLockSubstep(
@@ -3731,11 +3780,6 @@ export class ClothSimKernel {
           skel,
           measurements
         );
-      }
-
-      // 3d. Non-Touching-Only Articulated Safety Leash
-      if (isArticulatedLive && this.vertexMaxDrift.length >= nVerts) {
-        this.solveArticulatedLeashSubstep(pos, prev, invM, nVerts, (s + 1) / substeps);
       }
 
       // 4. Enforce user cloth pins strictly
@@ -3783,8 +3827,11 @@ export class ClothSimKernel {
   private solveBandHoopsSubstep(
     pos: Float32Array,
     invM: Float32Array,
-    hoopPress: Float32Array
+    hoopPress: Float32Array,
+    elasticRecScale = 1.0,
+    shrinkFactor = 1.0
   ): void {
+    const stiffMult = Math.max(0.25, Math.min(1.65, 0.65 + 0.35 * elasticRecScale));
     for (let h = 0; h < this.bandHoops.length; h++) {
       const hoop = this.bandHoops[h];
       const verts = hoop.vertexIndices;
@@ -3815,13 +3862,47 @@ export class ClothSimKernel {
       cy /= m;
       cz /= m;
 
-      const excessPerim = livePerim - hoop.targetPerimeterM;
-      if (excessPerim <= 0.0004 || livePerim < 0.04) continue;
+      const targetPerim = Math.max(0.06, hoop.targetPerimeterM * shrinkFactor);
+      const excessPerim = livePerim - targetPerim;
+      if (excessPerim <= 0.0003 || livePerim < 0.04) continue;
 
-      const rawScale = hoop.targetPerimeterM / livePerim;
-      const radialPull = Math.min(0.42, (1 - rawScale) * hoop.stiffness * 1.25);
+      const rawScale = targetPerim / livePerim;
+      const effStiff = Math.min(0.97, hoop.stiffness * stiffMult);
+      const radialPull = Math.min(0.32, (1 - rawScale) * effStiff * 1.05);
       const isArmHoop = hoop.zone === 'hands';
 
+      // 1. Direct circumferential elastic-band tension along consecutive loop segments
+      // Keeps waistbands, underbust bra bands, and boxer thigh bands from over-stretching past hip/rib contours during walking!
+      const edgeTightGain = Math.min(0.28, effStiff * 0.25);
+      for (let k = 0; k < m; k++) {
+        const v0 = verts[k];
+        const v1 = verts[(k + 1) % m];
+        const w0 = invM[v0];
+        const w1 = invM[v1];
+        const wSum = w0 + w1;
+        if (wSum <= 0) continue;
+        const i0 = v0 * 3;
+        const i1 = v1 * 3;
+        const dx = pos[i1] - pos[i0];
+        const dy = pos[i1 + 1] - pos[i0 + 1];
+        const dz = pos[i1 + 2] - pos[i0 + 2];
+        const segLen = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        const desiredSegLen = segLen * rawScale;
+        if (segLen > 1e-5 && segLen > desiredSegLen) {
+          const corr = ((segLen - desiredSegLen) / segLen) * edgeTightGain;
+          const f0 = (w0 / wSum) * corr;
+          const f1 = (w1 / wSum) * corr;
+          pos[i0] += dx * f0;
+          pos[i0 + 1] = Math.max(0.02, pos[i0 + 1] + dy * f0);
+          pos[i0 + 2] += dz * f0;
+          pos[i1] -= dx * f1;
+          pos[i1 + 1] = Math.max(0.02, pos[i1 + 1] - dy * f1);
+          pos[i1 + 2] -= dz * f1;
+        }
+      }
+
+      // 2. Smooth radial skin-hugging inward pressure + Coulomb stiction load
+      const perVertExcess = excessPerim / m;
       for (let k = 0; k < m; k++) {
         const v = verts[k];
         if (invM[v] <= 0) continue;
@@ -3835,7 +3916,7 @@ export class ClothSimKernel {
         pos[v3] -= sx;
         if (isArmHoop) pos[v3 + 1] = Math.max(0.02, pos[v3 + 1] - sy);
         pos[v3 + 2] -= sz;
-        const squeezeM = Math.sqrt(sx * sx + sy * sy + sz * sz);
+        const squeezeM = Math.sqrt(sx * sx + sy * sy + sz * sz) + perVertExcess * 0.45;
         hoopPress[v] += squeezeM * hoop.contactGrip;
       }
     }
@@ -4037,7 +4118,7 @@ export class ClothSimKernel {
           const abLenSq = abx * abx + aby * aby + abz * abz;
           const radA = cap.radius;
           const radB = cap.radiusB ?? cap.radius;
-          const maxR = Math.max(radA, radB) + skelClearance + 0.008;
+          const maxR = Math.max(radA, radB) + skelClearance + 0.028;
 
           const k = activeCapCount++;
           const maxY = (ay > by ? ay : by) + maxR;
@@ -4109,11 +4190,17 @@ export class ClothSimKernel {
     const hy = surfContacts[o + 1];
     const hz = surfContacts[o + 2];
 
-    if (this.isPattern2DTopology && y < this.subColPelvisY - 0.06) {
-      const archBvh = this.subColArchId;
-      if (archBvh === 'tailored-pants' || archBvh === 'joggers') {
+    if (this.isPattern2DTopology && y < this.subColPelvisY - 0.05 && this.subColHasRestOutDirs) {
+      // Universal per-vertex bifurcated leg-tube check (works for tailored-pants, joggers, boxer-briefs, seroual-chelka, AND multi-garment outfits!)
+      const rawOx = this.restOutDirs[i * 2];
+      const rawOz = this.restOutDirs[i * 2 + 1];
+      const outLenSq = rawOx * rawOx + rawOz * rawOz;
+      if (outLenSq >= 0.04 && outLenSq < 0.55) {
         const restX = this.restPositions[i3];
-        if ((restX > 0.012 && hx < -0.012 && nx < -0.15) || (restX < -0.012 && hx > 0.012 && nx > 0.15)) {
+        const localHitX = (hx - this.subColPelvisX) * this.subColCosHipsYaw - (hz - this.subColPelvisZ) * this.subColSinHipsYaw;
+        const localNx = nx * this.subColCosHipsYaw - nz * this.subColSinHipsYaw;
+        // Allow catwalk crossover legs up to 6.5cm past centerline while blocking far opposite-leg hits
+        if ((restX > 0.025 && localHitX < -0.065 && localNx < -0.15) || (restX < -0.025 && localHitX > 0.065 && localNx > 0.15)) {
           return false;
         }
       }
@@ -5035,6 +5122,16 @@ export class ClothSimKernel {
 
     // Pass 4: resolve pairwise repulsion inside non-empty cells (capped at 10 per cell)
     const cols = this.gridCols;
+    const layerOffsets = this.vertexLayerOffset;
+    const hasLayerOffsets = layerOffsets.length >= nVerts;
+    const norms = this.normals;
+    const hasNorms = norms.length >= nVerts * 3;
+    const panelIds = this.vertexPanelIndex;
+    const hasPanelIds = panelIds.length >= nVerts;
+    const seamExStart = this.seamExcludeStart;
+    const seamExList = this.seamExcludeList;
+    const hasSeamEx = seamExStart.length > nVerts && seamExList.length > 0;
+    const samePanelSkipDistSq = Math.max(minDistSq * 4.2, 0.024 * 0.024);
     for (let h = 0; h < tableSize; h++) {
       const cnt = cellCount[h];
       if (cnt < 2) continue;
@@ -5043,17 +5140,43 @@ export class ClothSimKernel {
       for (let aIdx = 0; aIdx < len; aIdx++) {
         const a = entries[start + aIdx];
         const a3 = a * 3;
+        const layA = hasLayerOffsets ? layerOffsets[a] : 0;
+        const panA = hasPanelIds ? panelIds[a] : -1;
+        const exStartA = hasSeamEx ? seamExStart[a] : 0;
+        const exEndA = hasSeamEx ? seamExStart[a + 1] : 0;
         for (let bIdx = aIdx + 1; bIdx < len; bIdx++) {
           const b = entries[start + bIdx];
-          if (this.isPattern2DTopology) {
-            const b3r = b * 3;
-            const rdx = this.restPositions[b3r] - this.restPositions[a3];
-            const rdy = this.restPositions[b3r + 1] - this.restPositions[a3 + 1];
-            const rdz = this.restPositions[b3r + 2] - this.restPositions[a3 + 2];
-            if (rdx * rdx + rdy * rdy + rdz * rdz < minDistSq * 2.5) continue;
-          } else {
-            const diffIdx = a > b ? a - b : b - a;
-            if (diffIdx <= 2 || Math.abs(diffIdx - cols) <= 2) continue;
+          const layB = hasLayerOffsets ? layerOffsets[b] : 0;
+          const layerDiff = Math.abs(layA - layB);
+          const isInterLayer = layerDiff > 0.001;
+
+          if (!isInterLayer) {
+            if (this.isPattern2DTopology) {
+              const b3r = b * 3;
+              const rdx = this.restPositions[b3r] - this.restPositions[a3];
+              const rdy = this.restPositions[b3r + 1] - this.restPositions[a3 + 1];
+              const rdz = this.restPositions[b3r + 2] - this.restPositions[a3 + 2];
+              const restDistSq = rdx * rdx + rdy * rdy + rdz * rdz;
+              const panB = hasPanelIds ? panelIds[b] : -1;
+              if (panA >= 0 && panA === panB) {
+                if (restDistSq < samePanelSkipDistSq) continue;
+              } else {
+                if (restDistSq < minDistSq * 2.5) continue;
+                if (exStartA < exEndA) {
+                  let isSeamExcluded = false;
+                  for (let ex = exStartA; ex < exEndA; ex++) {
+                    if (seamExList[ex] === b) {
+                      isSeamExcluded = true;
+                      break;
+                    }
+                  }
+                  if (isSeamExcluded) continue;
+                }
+              }
+            } else {
+              const diffIdx = a > b ? a - b : b - a;
+              if (diffIdx <= 2 || Math.abs(diffIdx - cols) <= 2) continue;
+            }
           }
 
           const b3 = b * 3;
@@ -5061,9 +5184,55 @@ export class ClothSimKernel {
           const dy = pos[b3 + 1] - pos[a3 + 1];
           const dz = pos[b3 + 2] - pos[a3 + 2];
           const distSq = dx * dx + dy * dy + dz * dz;
-          if (distSq < minDistSq && distSq > 1e-9) {
+
+          if (isInterLayer) {
+            // Layer-ordered inter-garment separation: push OUTER layer cleanly outward along its
+            // surface normal so inner underwear (L0) can NEVER poke sideways or outward through L1/L2!
+            const pairMinDist = Math.min(minDist, Math.max(0.0045, layerDiff * 1.15));
+            if (distSq < pairMinDist * pairMinDist && distSq > 1e-10) {
+              const outerIdx = layA > layB ? a : b;
+              const innerIdx = layA > layB ? b : a;
+              const o3 = outerIdx * 3;
+              const in3 = innerIdx * 3;
+              let nx = pos[o3] - pos[in3];
+              let ny = pos[o3 + 1] - pos[in3 + 1];
+              let nz = pos[o3 + 2] - pos[in3 + 2];
+              const dist = Math.sqrt(distSq);
+              if (hasNorms) {
+                const onx = norms[o3];
+                const ony = norms[o3 + 1];
+                const onz = norms[o3 + 2];
+                const onLenSq = onx * onx + ony * ony + onz * onz;
+                if (onLenSq > 0.25) {
+                  // Align separation direction strictly with outer layer's outward normal
+                  const dot = nx * onx + ny * ony + nz * onz;
+                  if (dot < 0) {
+                    nx = onx;
+                    ny = ony * 0.25;
+                    nz = onz;
+                  } else {
+                    const invD = 1 / dist;
+                    nx = nx * invD * 0.45 + onx * 0.55;
+                    ny = (ny * invD * 0.45 + ony * 0.55) * 0.25;
+                    nz = nz * invD * 0.45 + onz * 0.55;
+                  }
+                }
+              }
+              const nLen = Math.hypot(nx, ny, nz);
+              if (nLen > 1e-6) {
+                const mag = Math.min(0.0042, (pairMinDist - dist) * 0.45);
+                const invN = mag / nLen;
+                pos[o3] += nx * invN * 0.88;
+                pos[o3 + 1] = Math.max(0.02, pos[o3 + 1] + ny * invN * 0.88);
+                pos[o3 + 2] += nz * invN * 0.88;
+                pos[in3] -= nx * invN * 0.12;
+                pos[in3 + 1] = Math.max(0.02, pos[in3 + 1] - ny * invN * 0.12);
+                pos[in3 + 2] -= nz * invN * 0.12;
+              }
+            }
+          } else if (distSq < minDistSq && distSq > 1e-9) {
             const dist = Math.sqrt(distSq);
-            const push = ((minDist - dist) * 0.35) / dist;
+            const push = Math.min(0.0032, (minDist - dist) * 0.25) / dist;
             const px = dx * push;
             const py = dy * push;
             const pz = dz * push;
@@ -5565,18 +5734,18 @@ export class ClothSimKernel {
     const vCount = compiled.vertexCount;
     this.isSplitPanelTopology = arrangedExploded;
     this.isPattern2DTopology = true;
-    this.isArticulatedTopology = false;
+    this.isArticulatedTopology = !arrangedExploded && compiled.vertexBoneA.length === vCount;
     this.planarRestPositions = compiled.planarRestPositions;
     this.hasSkinTargetHistory = false;
     this.femDirty = true;
     this.hasPrevVelY = false;
     this.datTruncator.invalidate();
 
-    this.vertexRegion = new Uint8Array(0);
-    this.vertexBoneA = new Uint8Array(0);
-    this.vertexBoneB = new Uint8Array(0);
-    this.vertexBoneWeightA = new Float32Array(0);
-    this.vertexMaxDrift = new Float32Array(0);
+    this.vertexRegion = compiled.vertexRegion;
+    this.vertexBoneA = compiled.vertexBoneA;
+    this.vertexBoneB = compiled.vertexBoneB;
+    this.vertexBoneWeightA = compiled.vertexBoneWeightA;
+    this.vertexMaxDrift = compiled.vertexMaxDrift;
     this.vertexLayerOffset = compiled.vertexLayerOffset;
     this.bandHoops = compiled.bandHoops;
     this.featureAnchors = compiled.featureAnchors;
@@ -5646,8 +5815,112 @@ export class ClothSimKernel {
     }));
     this.sewingThreadEdges = arrangedExploded ? compiled.sewingThreadEdges : new Uint32Array(0);
     this.panels = [...compiled.panels];
+    this.rebuildSelfCollisionExclusionGraph();
     this.soaDirty = true;
     this.recomputeSpringCompliances();
+  }
+
+  private rebuildSelfCollisionExclusionGraph(): void {
+    const nVerts = this.positions.length / 3;
+    const panelIds = new Int16Array(nVerts);
+    panelIds.fill(-1);
+    for (let p = 0; p < this.panels.length; p++) {
+      const panel = this.panels[p];
+      const start = Math.max(0, panel.vertexStart);
+      const end = Math.min(nVerts, panel.vertexStart + panel.vertexCount);
+      for (let v = start; v < end; v++) {
+        panelIds[v] = p;
+      }
+    }
+    this.vertexPanelIndex = panelIds;
+
+    const starts = new Int32Array(nVerts + 1);
+    if (nVerts === 0 || this.sewingPairs.length === 0) {
+      this.seamExcludeStart = starts;
+      this.seamExcludeList = new Int32Array(0);
+      return;
+    }
+
+    const isSeamVert = new Uint8Array(nVerts);
+    for (let k = 0; k < this.sewingPairs.length; k++) {
+      const pair = this.sewingPairs[k];
+      if (pair.a < nVerts) isSeamVert[pair.a] = 1;
+      if (pair.b < nVerts) isSeamVert[pair.b] = 1;
+    }
+
+    // Collect 1-ring mesh neighbors for seam vertices only (fast O(T))
+    const ring1 = new Map<number, number[]>();
+    const addRing = (u: number, v: number) => {
+      let arr = ring1.get(u);
+      if (!arr) {
+        arr = [u];
+        ring1.set(u, arr);
+      }
+      if (arr.length < 12 && !arr.includes(v)) {
+        arr.push(v);
+      }
+    };
+    const idx = this.indices;
+    for (let t = 0; t < idx.length; t += 3) {
+      const a = idx[t];
+      const b = idx[t + 1];
+      const c = idx[t + 2];
+      if (isSeamVert[a]) {
+        addRing(a, b);
+        addRing(a, c);
+      }
+      if (isSeamVert[b]) {
+        addRing(b, a);
+        addRing(b, c);
+      }
+      if (isSeamVert[c]) {
+        addRing(c, a);
+        addRing(c, b);
+      }
+    }
+
+    const exSets = new Map<number, Set<number>>();
+    const addEx = (u: number, v: number) => {
+      if (u === v) return;
+      let s = exSets.get(u);
+      if (!s) {
+        s = new Set<number>();
+        exSets.set(u, s);
+      }
+      s.add(v);
+    };
+    for (let k = 0; k < this.sewingPairs.length; k++) {
+      const pair = this.sewingPairs[k];
+      const grpA = ring1.get(pair.a) ?? [pair.a];
+      const grpB = ring1.get(pair.b) ?? [pair.b];
+      for (let i = 0; i < grpA.length; i++) {
+        const u = grpA[i];
+        for (let j = 0; j < grpB.length; j++) {
+          const v = grpB[j];
+          addEx(u, v);
+          addEx(v, u);
+        }
+      }
+    }
+
+    let total = 0;
+    for (let v = 0; v < nVerts; v++) {
+      starts[v] = total;
+      const s = exSets.get(v);
+      if (s) total += s.size;
+    }
+    starts[nVerts] = total;
+    const list = new Int32Array(total);
+    let cursor = 0;
+    for (let v = 0; v < nVerts; v++) {
+      const s = exSets.get(v);
+      if (!s) continue;
+      for (const other of s) {
+        list[cursor++] = other;
+      }
+    }
+    this.seamExcludeStart = starts;
+    this.seamExcludeList = list;
   }
 
   private buildGarmentMesh(config: SimulationConfig): void {
@@ -5690,6 +5963,9 @@ export class ClothSimKernel {
       this.dihedralConstraints = [];
       this.sewingPairs = [];
       this.panels = [];
+      this.vertexPanelIndex = new Int16Array(0);
+      this.seamExcludeStart = new Int32Array(0);
+      this.seamExcludeList = new Int32Array(0);
       this.soaDirty = true;
       this.femDirty = true;
       this.syncSoABuffers();

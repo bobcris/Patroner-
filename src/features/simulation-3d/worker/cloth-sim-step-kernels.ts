@@ -1244,8 +1244,12 @@ export function solveSkeletonCapsulesBatchPass(
       const snz = surfContacts![so + 5];
       if (snx * snx + sny * sny + snz * snz >= 0.25) {
         bvhHasValidHit = true;
-        if (is2DSleeveVert || py > maxLegCapY || legCapCount === 0) continue;
-        cLoopEnd = legCapCount;
+        // Keep arm capsules active as an anti-tunneling core backstop on fast-swinging sleeves,
+        // and keep leg capsules active on lower-body vertices!
+        if (!is2DSleeveVert) {
+          if (py > maxLegCapY || legCapCount === 0) continue;
+          cLoopEnd = legCapCount;
+        }
       }
     }
 
@@ -1265,7 +1269,7 @@ export function solveSkeletonCapsulesBatchPass(
       }
       if (isPattern2D) {
         if (kindCode === 2) {
-          if (!is2DSleeveVert || bvhHasValidHit) continue;
+          if (!is2DSleeveVert) continue;
         } else if (kindCode === 1) {
           if (is2DSleeveVert) continue;
           if (is2DLegVert) {
@@ -1300,8 +1304,9 @@ export function solveSkeletonCapsulesBatchPass(
       const dz = z - qz;
       const distSq = dx * dx + dy * dy + dz * dz;
       const taperedRadius = capRadA[c] + capRadDelta[c] * t;
-      const armMuscleBoost = isPattern2D && kindCode === 2 ? 0.0085 : 0;
-      const capLayerOff = kindCode === 0 ? 0 : vLayerOff;
+      // When arm BVH already provides exact surface contact, arm capsule acts strictly as an inner anti-tunneling core (no extra ballooning!)
+      const armMuscleBoost = isPattern2D && kindCode === 2 && !bvhHasValidHit ? 0.0065 : 0;
+      const capLayerOff = kindCode === 0 ? vLayerOff * 0.72 : vLayerOff;
       const minR = taperedRadius + skelClearance + armMuscleBoost + capLayerOff;
       const barrierR = minR + contactStickBand;
 
@@ -1346,9 +1351,57 @@ export function solveSkeletonCapsulesBatchPass(
         let nx = dx / dist;
         let ny = dy / dist;
         let nz = dz / dist;
+        // Exact analytical frustum surface normal for tapered capsules (e.g. pelvis/hip flare below waist!):
+        // A capsule whose radius narrows from A->B (capRadDelta < 0) slopes UPWARD along AB, supporting waistbands!
+        const radDelta = capRadDelta[c];
+        if (t > 0.02 && t < 0.98 && invAbLenSq > 0 && Math.abs(radDelta) > 0.002) {
+          const slopeScale = -radDelta * invAbLenSq;
+          nx += abx * slopeScale;
+          ny += aby * slopeScale;
+          nz += abz * slopeScale;
+          const fnLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
+          if (fnLen > 1e-5) {
+            nx /= fnLen;
+            ny /= fnLen;
+            nz /= fnLen;
+          }
+        }
 
         const isLegRegion =
           vRegion === GARMENT_REGION.LEFT_LEG || vRegion === GARMENT_REGION.RIGHT_LEG;
+        if (
+          isPattern2D &&
+          is2DLegVert &&
+          kindCode === 1 &&
+          hasRestOutDirs &&
+          py < pelvisY - 0.14
+        ) {
+          const rawLOx = restOutDirs[i * 2];
+          const rawLOz = restOutDirs[i * 2 + 1];
+          const rawLLen = Math.sqrt(rawLOx * rawLOx + rawLOz * rawLOz);
+          if (rawLLen > 0.15) {
+            const invL = 1 / rawLLen;
+            const lOx = rawLOx * invL;
+            const lOz = rawLOz * invL;
+            const legOutX = lOx * cosHipsYaw + lOz * sinHipsYaw;
+            const legOutZ = -lOx * sinHipsYaw + lOz * cosHipsYaw;
+            const legSideDot = nx * legOutX + nz * legOutZ;
+            const sideC = capSideCode[c];
+            const sameSideCap =
+              sideC === 1
+                ? vertRestX >= -0.01
+                : sideC === 2
+                  ? vertRestX <= 0.01
+                  : (vertRestX >= -0.01 && qx > -0.075) || (vertRestX <= 0.01 && qx < 0.075);
+            // If a front or back pant vertex tunneled past the thigh/shin centerline during a fast stride,
+            // steer its push normal cleanly toward its OWN side of the leg (unit normal, zero energy spike!)
+            if (sameSideCap && Math.abs(legOutZ) > 0.65 && legSideDot < -0.35) {
+              nx = legOutX;
+              ny = 0;
+              nz = legOutZ;
+            }
+          }
+        }
         const sideDot = nx * outDirX + nz * outDirZ;
         if (!isPattern2D && kindCode !== 2 && !isLegRegion && sideDot < 0.16) {
           if (strictHardPush || sideDot < -0.02) {

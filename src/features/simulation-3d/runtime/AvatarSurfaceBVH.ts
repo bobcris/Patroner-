@@ -584,6 +584,11 @@ export class AvatarSurfaceBVH {
     return this.hasSkinWeightMask;
   }
 
+  /** True when the avatar skin moved on the latest pose update (walking, turning, morphing). */
+  public get isSurfaceMoving(): boolean {
+    return this.lastFrameSkinDispM > 0.00015 || this.prevSurfaceWasMoving;
+  }
+
   /**
    * Returns the body-only (torso + legs) BufferGeometry queried by `this.bvh` for torso/skirt/pant collision.
    */
@@ -1609,8 +1614,8 @@ export class AvatarSurfaceBVH {
       const vertSearchR = isSleeveVert ? Math.min(searchRadiusM, 0.075) : searchRadiusM;
 
       // Lossless triangle-inequality + static-skin exact contact cache:
-      // 1) If cached distance minus (clothMove + skinMove) > vertSearchR, vertex is mathematically proven out of range!
-      // 2) On static-skin frames, if vertex moved < 0.35mm since last contact query, reuse exact cached contact plane!
+      // 1) On static-skin frames, if vertex moved < 0.25mm since last contact query, reuse exact cached contact plane!
+      // 2) Only prune proven far-out-of-range vertices when cached distance minus (clothMove + skinMove) safely clears vertSearchR + margin!
       const cachedD = cDist[i];
       if (cachedD >= 0) {
         const skinMove = curSkinDisp - cSkinDisp[i];
@@ -1618,7 +1623,7 @@ export class AvatarSurfaceBVH {
         const cdy = vy - cPos[i3 + 1];
         const cdz = vz - cPos[i3 + 2];
         const clothMoveSq = cdx * cdx + cdy * cdy + cdz * cdz;
-        if (staticSkin && skinMove < 1e-6 && clothMoveSq < 0.00035 * 0.00035) {
+        if (staticSkin && skinMove < 1e-6 && clothMoveSq < 0.00025 * 0.00025) {
           if (cValid[i]) {
             const o = i * 9;
             const p6 = i * 6;
@@ -1633,7 +1638,8 @@ export class AvatarSurfaceBVH {
         }
         if (cachedD > vertSearchR) {
           const clothMove = Math.sqrt(clothMoveSq);
-          if (cachedD - clothMove - skinMove > vertSearchR + 0.001) {
+          const safetyMargin = staticSkin ? 0.002 : 0.014;
+          if (cachedD - clothMove - skinMove > vertSearchR + safetyMargin) {
             continue;
           }
         }
@@ -1675,8 +1681,17 @@ export class AvatarSurfaceBVH {
       const localVx = (vx - this.bodyCenterX) * cosYaw - (vz - this.bodyCenterZ) * sinYaw;
       const localHitX = (hit.point.x - this.bodyCenterX) * cosYaw - (hit.point.z - this.bodyCenterZ) * sinYaw;
 
-      // Bifurcated trouser legs & sleeves MUST NEVER collide with skin triangles on the opposite side!
-      if ((isLegTube || isSleeveVert) && Math.abs(localVx) > 0.006 && localVx * localHitX < -0.00005) {
+      // Bifurcated trouser legs & sleeves must not collide with the far opposite limb,
+      // while STILL allowing catwalk crossover strides where a leg crosses near x = 0!
+      if (isSleeveVert && Math.abs(localVx) > 0.03 && localVx * localHitX < -0.001) {
+        continue;
+      }
+      if (
+        isLegTube &&
+        Math.abs(localVx) > 0.025 &&
+        localVx * localHitX < -0.0006 &&
+        Math.abs(localVx - localHitX) > 0.045
+      ) {
         continue;
       }
 
@@ -1796,7 +1811,7 @@ export class AvatarSurfaceBVH {
       }
 
       const o = i * 9;
-      const layerShellM = hasLayers ? Math.max(0, vertexLayers![i]) * 0.0048 : 0;
+      const layerShellM = hasLayers ? Math.max(0, vertexLayers![i]) * 0.0082 : 0;
       const pm = this.proxySurfaceMarginM + layerShellM;
       const cxOut = hitX + _faceN.x * pm;
       const cyOut = hitY + _faceN.y * pm;
@@ -1913,9 +1928,9 @@ export class AvatarSurfaceBVH {
     let projBvhQueries = 0;
     const effClearanceM = clearanceM + this.proxySurfaceMarginM;
     const searchRadius = Math.max(0.095, effClearanceM * 9.5);
-    // Geometric sagitta proof: on any limb R >= 4cm, a 2cm triangle edge chord has max sagitta <= 1.25mm.
-    // Tightening nearSkinRadius from 4.4cm -> 1.75cm prunes ~75% of wasted Pass-2 BVH queries with ZERO poke-through!
-    const nearSkinRadius = Math.max(0.0175, effClearanceM * 2.2);
+    // Generous near-skin band ensures moving knees, thighs, glutes, bust, and shoulders
+    // ALWAYS enter Pass-2 triangle anti-slice protection during walking!
+    const nearSkinRadius = Math.max(fastMode ? 0.028 : 0.042, effClearanceM * 4.6);
 
     const triCount = this.triangleCount;
     if (this.nearVertMask.length < nVerts) {
@@ -2009,7 +2024,7 @@ export class AvatarSurfaceBVH {
       const vx = clothPositions[i3];
       const vy = clothPositions[i3 + 1];
       const vz = clothPositions[i3 + 2];
-      const layerShellM = hasLayers ? Math.max(0, vertexLayers![i]) * 0.0048 : 0;
+      const layerShellM = hasLayers ? Math.max(0, vertexLayers![i]) * 0.0082 : 0;
       const vertClearanceM = effClearanceM + layerShellM + (isSleeveVert ? 0.0014 : 0);
 
       // Lossless triangle-inequality early-out: if previously verified outward distance minus
@@ -2055,13 +2070,13 @@ export class AvatarSurfaceBVH {
         pCacheSkin[i] = curSkinDisp;
         if (!hitArm || hitArm.faceIndex < 0) {
           prevProjFaces[i] = -1;
-          pCacheDist[i] = armSearch;
+          pCacheDist[i] = tightenedArmR;
           return;
         }
         prevProjFaces[i] = hitArm.faceIndex;
         const localVxA = (vx - this.bodyCenterX) * cosYaw - (vz - this.bodyCenterZ) * sinYaw;
         const localHitXA = (hitArm.point.x - this.bodyCenterX) * cosYaw - (hitArm.point.z - this.bodyCenterZ) * sinYaw;
-        if (Math.abs(localVxA) > 0.012 && localVxA * localHitXA < -0.0002) {
+        if (Math.abs(localVxA) > 0.03 && localVxA * localHitXA < -0.001) {
           pCacheDist[i] = -1;
           return;
         }
@@ -2091,7 +2106,7 @@ export class AvatarSurfaceBVH {
           nearMask[i] = 1;
         }
         if (signedDistArm < armClearance) {
-          const push = Math.min(0.048, armClearance - signedDistArm);
+          const push = Math.min(0.068, armClearance - signedDistArm);
           clothPositions[i3] = vx + _faceN.x * push;
           clothPositions[i3 + 1] = Math.max(0.02, vy + _faceN.y * push);
           clothPositions[i3 + 2] = vz + _faceN.z * push;
@@ -2123,7 +2138,7 @@ export class AvatarSurfaceBVH {
       pCacheSkin[i] = curSkinDisp;
       if (!hit || hit.faceIndex < 0) {
         prevProjFaces[i] = -1;
-        pCacheDist[i] = searchRadius;
+        pCacheDist[i] = tightenedSearchR;
         return;
       }
       prevProjFaces[i] = hit.faceIndex;
@@ -2131,8 +2146,13 @@ export class AvatarSurfaceBVH {
       const localVx = (vx - this.bodyCenterX) * cosYaw - (vz - this.bodyCenterZ) * sinYaw;
       const localHitX = (hit.point.x - this.bodyCenterX) * cosYaw - (hit.point.z - this.bodyCenterZ) * sinYaw;
 
-      // Bifurcated pant legs MUST NEVER project onto the opposite avatar leg!
-      if (isLegTube && Math.abs(localVx) > 0.006 && localVx * localHitX < -0.00005) {
+      // Bifurcated pant legs must not project onto the opposite leg while STILL resolving catwalk crossover strides!
+      if (
+        isLegTube &&
+        Math.abs(localVx) > 0.025 &&
+        localVx * localHitX < -0.0006 &&
+        Math.abs(localVx - localHitX) > 0.045
+      ) {
         pCacheDist[i] = -1;
         return;
       }
@@ -2174,11 +2194,13 @@ export class AvatarSurfaceBVH {
         (vy - hit.point.y) * _faceN.y +
         (vz - hit.point.z) * _faceN.z;
 
-      // Skirt/dress knee-crossing raycast ONLY below crotch/upper-thigh and ONLY on genuine penetration or opposing limb normal!
+      // Skirt/dress knee-crossing raycast ONLY for single-tube skirts/dresses (NEVER bifurcated trouser legs,
+      // whose radial outDir can point medially across to the opposite thigh!)
       const isLowerLimbZone = hasOutDirs && !isLegTube && vy < this.pelvisY - 0.10 && vy > 0.14;
-      const normalOpposesPanel = _faceN.x * outX + _faceN.z * outZ < -0.05;
+      const outDotN = _faceN.x * outX + _faceN.z * outZ;
+      const normalOpposesPanel = outDotN < -0.05;
 
-      // Side-aware knee/thigh crossing raycast ONLY when vertex is actually deeply penetrating or facing the wrong limb side!
+      // Side-aware knee/thigh crossing raycast ONLY when a skirt/dress vertex is actually penetrating or facing the wrong limb side!
       if (isLowerLimbZone && (normalOpposesPanel || signedDist < -0.003)) {
         const exitAhead = this.findOutwardLimbExitPoint(vx, vy, vz, outX, outZ, cosYaw, sinYaw);
         if (exitAhead) {
@@ -2229,7 +2251,7 @@ export class AvatarSurfaceBVH {
         return;
       }
 
-      if (signedDist < vertClearanceM) {
+      if (signedDist < vertClearanceM - 0.00005) {
         const push = Math.min(0.052, vertClearanceM - signedDist);
         const yGain = _faceN.y > 0 ? 1.0 : 0.65;
         clothPositions[i3] = vx + _faceN.x * push;
@@ -2392,7 +2414,7 @@ export class AvatarSurfaceBVH {
         (my - hit.point.y) * _faceN.y +
         (mz - hit.point.z) * _faceN.z;
 
-      if (signedDist < midClearance) {
+      if (signedDist < midClearance - 0.00005) {
         const lift = Math.min(0.036, midClearance - signedDist);
         const yGain = _faceN.y > 0 ? 1.0 : 0.55;
         const lx = _faceN.x * lift;
@@ -2430,16 +2452,18 @@ export class AvatarSurfaceBVH {
     // Pass 2: Near-Surface Triangle Anti-Slice Pass (only inspects triangles touching near-skin vertices
     // whose skin or cloth vertices actually moved since the last verified Pass-2 sweep!)
     if (indices && indices.length >= 3) {
-      const midClearance = Math.max(effClearanceM + 0.0014, effClearanceM * 1.28);
-      const midSearch = Math.max(0.021, effClearanceM * 2.5);
-      // Centroid check already covers normal 12-20mm triangles with +1.4mm midClearance margin;
-      // edge-midpoint queries are only geometrically required on stretched chords > 2.6cm!
-      const longEdgeSq = fastMode ? 0.00090 : 0.00068;
+      const midClearance = Math.max(effClearanceM + 0.0016, effClearanceM * 1.32);
+      const midSearch = Math.max(fastMode ? 0.028 : 0.036, effClearanceM * 4.0);
+      // Exact mode checks every edge chord > 16.7mm so curved knees, thighs, bust & shoulders NEVER slice triangles!
+      const longEdgeSq = fastMode ? 0.00052 : 0.00028;
       let anyLifted = false;
       const beforePass2 = projectedCount;
       const p2Prev = this.pass2PrevPos;
-      const skinStaticSinceP2 = this.pass2PrevSkinDisp === curSkinDisp && this.lastFrameSkinDispM === 0;
-      const staticTriEpsSq = 0.00035 * 0.00035;
+      const skinStaticSinceP2 =
+        this.pass2PrevSkinDisp === curSkinDisp &&
+        this.lastFrameSkinDispM === 0 &&
+        !this.prevSurfaceWasMoving;
+      const staticTriEpsSq = 0.00025 * 0.00025;
 
       for (let t = 0; t < indices.length; t += 3) {
         const ia = indices[t];
@@ -2459,7 +2483,7 @@ export class AvatarSurfaceBVH {
         const bx = clothPositions[b3], by = clothPositions[b3 + 1], bz = clothPositions[b3 + 2];
         const cx = clothPositions[c3], cy = clothPositions[c3 + 1], cz = clothPositions[c3 + 2];
 
-        // If skin didn't move AND all 3 vertices moved < 0.35mm since the last verified Pass-2 check,
+        // If skin didn't move AND all 3 vertices moved < 0.25mm since the last verified Pass-2 check,
         // this triangle's clearance is already verified!
         if (skinStaticSinceP2) {
           const da2 = (ax - p2Prev[a3]) ** 2 + (ay - p2Prev[a3 + 1]) ** 2 + (az - p2Prev[a3 + 2]) ** 2;
@@ -2480,39 +2504,41 @@ export class AvatarSurfaceBVH {
         const triMidClearance = midClearance + triLayerShellM;
         const triMidSearch = midSearch + triLayerShellM;
 
-        // Exact Euclidean triangle-inequality centroid skip:
-        // Since pCacheDist[v] is a verified lower bound on dist(v, skin) outside the body,
-        // dist(centroid, skin) >= pCacheDist[v] - skinMove - |centroid - v|.
-        // If ANY vertex proves dist(centroid, skin) >= triMidClearance + 0.5mm, centroid slicing is mathematically impossible!
+        // Exact Euclidean triangle-inequality centroid skip (ONLY on static-skin frames, and subtracting BOTH skinMove AND clothMove!):
         const mx = (ax + bx + cx) / 3;
         const my = (ay + by + cy) / 3;
         const mz = (az + bz + cz) / 3;
         let centroidProvenClear = false;
-        const dA = pCacheDist[ia];
-        if (dA > triMidClearance + 0.0005) {
-          const effDA = dA - (curSkinDisp - pCacheSkin[ia]);
-          if (effDA > triMidClearance + 0.0005) {
-            const rA = Math.hypot(mx - ax, my - ay, mz - az);
-            if (effDA - rA >= triMidClearance + 0.0005) centroidProvenClear = true;
-          }
-        }
-        if (!centroidProvenClear) {
-          const dB = pCacheDist[ib];
-          if (dB > triMidClearance + 0.0005) {
-            const effDB = dB - (curSkinDisp - pCacheSkin[ib]);
-            if (effDB > triMidClearance + 0.0005) {
-              const rB = Math.hypot(mx - bx, my - by, mz - bz);
-              if (effDB - rB >= triMidClearance + 0.0005) centroidProvenClear = true;
+        if (skinStaticSinceP2) {
+          const dA = pCacheDist[ia];
+          if (dA > triMidClearance + 0.001) {
+            const cMoveA = Math.hypot(ax - pCachePos[a3], ay - pCachePos[a3 + 1], az - pCachePos[a3 + 2]);
+            const effDA = dA - cMoveA - (curSkinDisp - pCacheSkin[ia]);
+            if (effDA > triMidClearance + 0.001) {
+              const rA = Math.hypot(mx - ax, my - ay, mz - az);
+              if (effDA - rA >= triMidClearance + 0.001) centroidProvenClear = true;
             }
           }
-        }
-        if (!centroidProvenClear) {
-          const dC = pCacheDist[ic];
-          if (dC > triMidClearance + 0.0005) {
-            const effDC = dC - (curSkinDisp - pCacheSkin[ic]);
-            if (effDC > triMidClearance + 0.0005) {
-              const rC = Math.hypot(mx - cx, my - cy, mz - cz);
-              if (effDC - rC >= triMidClearance + 0.0005) centroidProvenClear = true;
+          if (!centroidProvenClear) {
+            const dB = pCacheDist[ib];
+            if (dB > triMidClearance + 0.001) {
+              const cMoveB = Math.hypot(bx - pCachePos[b3], by - pCachePos[b3 + 1], bz - pCachePos[b3 + 2]);
+              const effDB = dB - cMoveB - (curSkinDisp - pCacheSkin[ib]);
+              if (effDB > triMidClearance + 0.001) {
+                const rB = Math.hypot(mx - bx, my - by, mz - bz);
+                if (effDB - rB >= triMidClearance + 0.001) centroidProvenClear = true;
+              }
+            }
+          }
+          if (!centroidProvenClear) {
+            const dC = pCacheDist[ic];
+            if (dC > triMidClearance + 0.001) {
+              const cMoveC = Math.hypot(cx - pCachePos[c3], cy - pCachePos[c3 + 1], cz - pCachePos[c3 + 2]);
+              const effDC = dC - cMoveC - (curSkinDisp - pCacheSkin[ic]);
+              if (effDC > triMidClearance + 0.001) {
+                const rC = Math.hypot(mx - cx, my - cy, mz - cz);
+                if (effDC - rC >= triMidClearance + 0.001) centroidProvenClear = true;
+              }
             }
           }
         }

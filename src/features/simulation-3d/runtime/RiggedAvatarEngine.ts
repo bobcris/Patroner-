@@ -2610,7 +2610,9 @@ export class RiggedAvatarEngine {
         this.surfaceBvh.updateAnimatedSurface(pelvisCenter);
         this.surfaceDirty = false;
       }
-      if (!skipSurfaceContacts && clothPositions && clothPositions.length > 0) {
+      // CRITICAL COLLISION ACCURACY: Never skip/reuse stale previous-frame BVH contacts while the avatar is walking or moving!
+      const mustQueryFresh = !skipSurfaceContacts || this.surfaceBvh.isSurfaceMoving;
+      if (mustQueryFresh && clothPositions && clothPositions.length > 0) {
         surfaceContacts = this.surfaceBvh.extractClothSurfaceContacts(
           clothPositions,
           0.095,

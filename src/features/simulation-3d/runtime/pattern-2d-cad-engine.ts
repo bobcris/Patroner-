@@ -16,7 +16,8 @@ import type { BodyMeasurements } from '../../../types';
 import type {
   EquippedGarmentLayer,
   GarmentArchetypeId,
-  GarmentConstructionOverride
+  GarmentConstructionOverride,
+  TextilePrintFinishId
 } from '../ports/simulation-ports';
 
 export type Pattern2DToolId =
@@ -2277,20 +2278,21 @@ export function buildTailored2DPatternDocument(
     const sewingLines: Pattern2DSewingLine[] = [];
 
     // Shared snug contoured lower-body brief / boyshort / boxer-brief builder (zero crossed seams!)
-    const waistQuarter = Math.max(12.5, (waistCm * 0.90 + easeCm * 0.15) * 0.25);
-    const hipQuarter = Math.max(16.5, (hipCm * 0.94 + easeCm * 0.2) * 0.25);
+    // Uses genuine negative compression stretch ease so underwear hugs hips/waist/thighs tightly during walking!
+    const waistQuarter = Math.max(12.0, (waistCm * (isBoxers ? 0.85 : 0.86) + easeCm * 0.12) * 0.25);
+    const hipQuarter = Math.max(15.6, (hipCm * (isBoxers ? 0.89 : 0.90) + easeCm * 0.15) * 0.25);
     const wbHeightCm = isBoxers ? 4.2 : isSportsSet ? 3.8 : 2.8;
     const crotchDrop = Math.max(19.5, Math.min(25.5, waistToHipCm * 1.12));
     const legLen = isBoxers
-      ? Math.max(29, crotchDrop + 9.5)
+      ? Math.max(33.5, crotchDrop + 13.0)
       : isSportsSet
         ? Math.max(26, crotchDrop + 6.5)
         : Math.max(22.5, crotchDrop + 2.8);
     const hemHalf = isBoxers
-      ? Math.max(11.5, hipQuarter * 0.56)
+      ? Math.max(9.8, hipQuarter * 0.46)
       : isSportsSet
-        ? Math.max(11.0, hipQuarter * 0.54)
-        : Math.max(8.8, hipQuarter * 0.44);
+        ? Math.max(10.2, hipQuarter * 0.50)
+        : Math.max(8.4, hipQuarter * 0.42);
     const frontExt = 3.2;
     const backExt = 5.0;
     const baseFill = isBraletteSet
@@ -2310,9 +2312,11 @@ export function buildTailored2DPatternDocument(
       isAvatarLeft: boolean
     ): Pattern2DPiece => {
       const ox = isAvatarLeft ? hipQuarter + frontExt + 3 : 3;
-      const outerLegInset = isBoxers ? 1.0 : isSportsSet ? 1.4 : 2.2;
+      const outerLegInset = isBoxers ? 2.0 : isSportsSet ? 1.6 : 2.2;
       const outerHipY = isBoxers ? crotchDrop * 0.78 : crotchDrop * 0.68;
-      const legWidth = Math.max(hemHalf, hipQuarter - outerLegInset + 1.4);
+      const legWidth = isBoxers
+        ? Math.max(hemHalf, hipQuarter - outerLegInset - 0.5)
+        : Math.max(hemHalf, hipQuarter - outerLegInset + 0.8);
       const verts = !isAvatarLeft
         ? makeVerts([
             [ox, 0],
@@ -2355,12 +2359,13 @@ export function buildTailored2DPatternDocument(
         layerIndex: 0,
         anchorEdgeIndices: [0],
         edgeFinishes: {
+          // Closed-loop thigh elastic band (uses ankle-foot-cuff hoop zone so each leg tube hugs its thigh tightly during walking!)
           [isAvatarLeft ? 3 : 4]: {
-            ...EDGE_FINISH_PRESETS['bias-binding'].finish,
+            ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish,
             elasticEnabled: true,
-            elasticRatioPct: 90,
-            elasticStrength: 86,
-            contactGrip: 88
+            elasticRatioPct: isBoxers ? 83 : 86,
+            elasticStrength: 97,
+            contactGrip: 99
           }
         }
       };
@@ -2374,9 +2379,11 @@ export function buildTailored2DPatternDocument(
       isAvatarLeft: boolean
     ): Pattern2DPiece => {
       const ox = isAvatarLeft ? 3 : hipQuarter + backExt + 3;
-      const outerLegInset = isBoxers ? 1.0 : isSportsSet ? 1.4 : 2.2;
+      const outerLegInset = isBoxers ? 2.0 : isSportsSet ? 1.6 : 2.2;
       const outerHipY = isBoxers ? crotchDrop * 0.78 : crotchDrop * 0.68;
-      const legWidth = Math.max(hemHalf + 0.6, hipQuarter - outerLegInset + 2.0);
+      const legWidth = isBoxers
+        ? Math.max(hemHalf + 0.4, hipQuarter - outerLegInset)
+        : Math.max(hemHalf + 0.5, hipQuarter - outerLegInset + 1.3);
       const verts = isAvatarLeft
         ? makeVerts([
             [ox, 0.4],
@@ -2420,11 +2427,11 @@ export function buildTailored2DPatternDocument(
         anchorEdgeIndices: [0],
         edgeFinishes: {
           [isAvatarLeft ? 4 : 3]: {
-            ...EDGE_FINISH_PRESETS['bias-binding'].finish,
+            ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish,
             elasticEnabled: true,
-            elasticRatioPct: 90,
-            elasticStrength: 86,
-            contactGrip: 88
+            elasticRatioPct: isBoxers ? 83 : 86,
+            elasticStrength: 97,
+            contactGrip: 99
           }
         }
       };
@@ -2460,15 +2467,15 @@ export function buildTailored2DPatternDocument(
       edgeFinishes: {
         0: {
           ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
-          elasticRatioPct: 82,
-          elasticStrength: 98,
-          contactGrip: 98
+          elasticRatioPct: 78,
+          elasticStrength: 99,
+          contactGrip: 100
         },
         2: {
           ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
-          elasticRatioPct: 86,
-          elasticStrength: 94,
-          contactGrip: 94
+          elasticRatioPct: 82,
+          elasticStrength: 97,
+          contactGrip: 98
         }
       }
     };
@@ -2495,15 +2502,15 @@ export function buildTailored2DPatternDocument(
       edgeFinishes: {
         0: {
           ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
-          elasticRatioPct: 82,
-          elasticStrength: 98,
-          contactGrip: 98
+          elasticRatioPct: 78,
+          elasticStrength: 99,
+          contactGrip: 100
         },
         2: {
           ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
-          elasticRatioPct: 86,
-          elasticStrength: 94,
-          contactGrip: 94
+          elasticRatioPct: 82,
+          elasticStrength: 97,
+          contactGrip: 98
         }
       }
     };
@@ -2730,15 +2737,15 @@ export function buildTailored2DPatternDocument(
 
     // Upper piece for Bralette Set, Sports Bra Set, or Seamless Bodysuit
     if (isBraletteSet) {
-      // Real 2D-drafted V-Neck Bralette with sewn over-the-shoulder straps + contoured bust cup ease
-      // + snug closed-loop elastic underbust band seated squarely in the underbust crease (ZERO fake pins!)
-      const chestHalf = Math.max(19.8, (bustCm * 0.54 + easeCm * 0.22) * 0.5);
-      const underbustHalf = Math.max(17.2, (waistCm * 0.30 + bustCm * 0.20 + easeCm * 0.12) * 0.5);
-      const shoulderHalf = Math.max(15.0, Math.min(21.8, acrossBackCm * 0.43));
-      const neckHalf = Math.max(7.4, Math.min(9.6, shoulderHalf * 0.49));
-      const strapEndX = Math.min(shoulderHalf * 0.86, neckHalf + 4.2);
-      const armholeDrop = Math.max(18.5, Math.min(23.0, (heightCm / 170) * 20.2));
-      const braLen = Math.max(29.8, Math.min(35.2, (measurements.backWaistLength || 40) * 0.78));
+      // Real 2D-drafted V-Neck Bralette with sewn over-the-shoulder straps + contoured bust support
+      // + snug closed-loop elastic underbust band & gentle flat-lying bindings so it stays locked while walking!
+      const chestHalf = Math.max(19.0, (bustCm * 0.506 + easeCm * 0.16) * 0.5);
+      const underbustHalf = Math.max(16.6, (waistCm * 0.30 + bustCm * 0.195 + easeCm * 0.10) * 0.5);
+      const shoulderHalf = Math.max(14.6, Math.min(21.2, acrossBackCm * 0.42));
+      const neckHalf = Math.max(7.2, Math.min(9.4, shoulderHalf * 0.48));
+      const strapEndX = Math.min(shoulderHalf * 0.84, neckHalf + 4.0);
+      const armholeDrop = Math.max(18.2, Math.min(22.6, (heightCm / 170) * 19.8));
+      const braLen = Math.max(29.8, Math.min(35.0, (measurements.backWaistLength || 40) * 0.78));
       const cxB = Math.max(chestHalf, shoulderHalf, underbustHalf) + 2;
 
       const braFront: Pattern2DPiece = {
@@ -2760,23 +2767,25 @@ export function buildTailored2DPatternDocument(
         ]),
         edgeCurves: {
           // Flattering, structurally sound V-neck plunge between the two contoured cups
-          0: { cpX: cxB, cpY: Math.min(braLen * 0.44, armholeDrop * 0.66) },
-          2: { cpX: cxB + shoulderHalf * 0.68, cpY: armholeDrop * 0.72 },
+          0: { cpX: cxB, cpY: Math.min(braLen * 0.42, armholeDrop * 0.64) },
+          2: { cpX: cxB + shoulderHalf * 0.66, cpY: armholeDrop * 0.72 },
           4: { cpX: cxB, cpY: braLen + 0.4 },
-          6: { cpX: cxB - shoulderHalf * 0.68, cpY: armholeDrop * 0.72 }
+          6: { cpX: cxB - shoulderHalf * 0.66, cpY: armholeDrop * 0.72 }
         },
         arrangementZone: 'bodice-front',
         layerIndex: 0,
         anchorEdgeIndices: [1, 7],
         edgeFinishes: {
-          // Non-shrinking bias binding on V-neckline so it never forms an elastic band across the bust
-          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 100, elasticStrength: 0, contactGrip: 55 },
+          // Gentle flat-lying bindings prevent cup gaping without shortening vertical straps
+          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticEnabled: true, elasticRatioPct: 98, elasticStrength: 62, contactGrip: 86 },
+          2: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticEnabled: true, elasticRatioPct: 98, elasticStrength: 66, contactGrip: 88 },
           4: {
             ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
-            elasticRatioPct: 92,
+            elasticRatioPct: 89,
             elasticStrength: 96,
             contactGrip: 100
-          }
+          },
+          6: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticEnabled: true, elasticRatioPct: 98, elasticStrength: 66, contactGrip: 88 }
         }
       };
 
@@ -2791,30 +2800,32 @@ export function buildTailored2DPatternDocument(
           [cxB - neckHalf, 0],
           [cxB + neckHalf, 0],
           [cxB + strapEndX, 2.2],
-          [cxB + chestHalf * 0.94, armholeDrop],
+          [cxB + chestHalf * 0.92, armholeDrop],
           [cxB + underbustHalf, braLen],
           [cxB - underbustHalf, braLen],
-          [cxB - chestHalf * 0.94, armholeDrop],
+          [cxB - chestHalf * 0.92, armholeDrop],
           [cxB - strapEndX, 2.2]
         ]),
         edgeCurves: {
           // Low scooped bralette back
-          0: { cpX: cxB, cpY: Math.min(braLen * 0.40, armholeDrop * 0.58) },
-          2: { cpX: cxB + shoulderHalf * 0.64, cpY: armholeDrop * 0.70 },
+          0: { cpX: cxB, cpY: Math.min(braLen * 0.38, armholeDrop * 0.56) },
+          2: { cpX: cxB + shoulderHalf * 0.62, cpY: armholeDrop * 0.70 },
           4: { cpX: cxB, cpY: braLen + 0.4 },
-          6: { cpX: cxB - shoulderHalf * 0.64, cpY: armholeDrop * 0.70 }
+          6: { cpX: cxB - shoulderHalf * 0.62, cpY: armholeDrop * 0.70 }
         },
         arrangementZone: 'bodice-back',
         layerIndex: 0,
         anchorEdgeIndices: [1, 7],
         edgeFinishes: {
-          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 100, elasticStrength: 0, contactGrip: 55 },
+          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticEnabled: true, elasticRatioPct: 98, elasticStrength: 62, contactGrip: 86 },
+          2: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticEnabled: true, elasticRatioPct: 98, elasticStrength: 66, contactGrip: 88 },
           4: {
             ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
-            elasticRatioPct: 92,
+            elasticRatioPct: 89,
             elasticStrength: 96,
             contactGrip: 100
-          }
+          },
+          6: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticEnabled: true, elasticRatioPct: 98, elasticStrength: 66, contactGrip: 88 }
         }
       };
 
@@ -2878,16 +2889,16 @@ export function buildTailored2DPatternDocument(
         }
       );
     } else if (isSportsSet || isBodysuit) {
-      const chestHalf = Math.max(19.6, (bustCm * 0.53 + easeCm * 0.22) * 0.5);
+      const chestHalf = Math.max(19.0, (bustCm * 0.504 + easeCm * 0.16) * 0.5);
       const waistHalf = isBodysuit
-        ? Math.max(15.2, (waistCm * 0.46 + easeCm * 0.15) * 0.5)
-        : Math.max(16.8, (waistCm * 0.34 + bustCm * 0.16 + easeCm * 0.12) * 0.5);
-      const shoulderHalf = Math.max(15.2, Math.min(22.5, acrossBackCm * 0.44));
+        ? Math.max(15.2, (waistCm * 0.46 + easeCm * 0.12) * 0.5)
+        : Math.max(16.6, (waistCm * 0.30 + bustCm * 0.19 + easeCm * 0.10) * 0.5);
+      const shoulderHalf = Math.max(14.8, Math.min(22.0, acrossBackCm * 0.43));
       const neckHalf = Math.max(7.2, Math.min(9.5, shoulderHalf * 0.46));
       const armholeDrop = Math.max(18.0, Math.min(22.5, (heightCm / 170) * 19.6));
       const torsoLen = isBodysuit
         ? Math.max(36, Math.min(46, (measurements.backWaistLength || 40) - 1.0))
-        : Math.max(30.0, Math.min(35.5, (measurements.backWaistLength || 40) * 0.78));
+        : Math.max(29.8, Math.min(35.0, (measurements.backWaistLength || 40) * 0.78));
       const cxTop = Math.max(chestHalf, shoulderHalf, waistHalf) + 2;
 
       const topFront: Pattern2DPiece = {
@@ -2916,10 +2927,12 @@ export function buildTailored2DPatternDocument(
         layerIndex: 0,
         anchorEdgeIndices: [1, 7],
         edgeFinishes: {
-          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 100, elasticStrength: 0, contactGrip: 55 },
+          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticEnabled: true, elasticRatioPct: 98, elasticStrength: 62, contactGrip: 86 },
+          2: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticEnabled: true, elasticRatioPct: 98, elasticStrength: 66, contactGrip: 88 },
           4: isBodysuit
-            ? { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 92, elasticStrength: 90, contactGrip: 90 }
-            : { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 89, elasticStrength: 96, contactGrip: 100 }
+            ? { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 91, elasticStrength: 92, contactGrip: 92 }
+            : { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 89, elasticStrength: 96, contactGrip: 100 },
+          6: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticEnabled: true, elasticRatioPct: 98, elasticStrength: 66, contactGrip: 88 }
         }
       };
 
@@ -2934,10 +2947,10 @@ export function buildTailored2DPatternDocument(
           [cxTop - neckHalf, 0],
           [cxTop + neckHalf, 0],
           [cxTop + shoulderHalf * 0.84, 2.4],
-          [cxTop + chestHalf * 0.96, armholeDrop],
+          [cxTop + chestHalf * 0.94, armholeDrop],
           [cxTop + waistHalf, torsoLen],
           [cxTop - waistHalf, torsoLen],
-          [cxTop - chestHalf * 0.96, armholeDrop],
+          [cxTop - chestHalf * 0.94, armholeDrop],
           [cxTop - shoulderHalf * 0.84, 2.4]
         ]),
         edgeCurves: {
@@ -2949,10 +2962,12 @@ export function buildTailored2DPatternDocument(
         layerIndex: 0,
         anchorEdgeIndices: [1, 7],
         edgeFinishes: {
-          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 100, elasticStrength: 0, contactGrip: 55 },
+          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticEnabled: true, elasticRatioPct: 98, elasticStrength: 62, contactGrip: 86 },
+          2: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticEnabled: true, elasticRatioPct: 98, elasticStrength: 66, contactGrip: 88 },
           4: isBodysuit
-            ? { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 92, elasticStrength: 90, contactGrip: 90 }
-            : { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 89, elasticStrength: 96, contactGrip: 100 }
+            ? { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 91, elasticStrength: 92, contactGrip: 92 }
+            : { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 89, elasticStrength: 96, contactGrip: 100 },
+          6: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticEnabled: true, elasticRatioPct: 98, elasticStrength: 66, contactGrip: 88 }
         }
       };
 
@@ -3498,9 +3513,9 @@ export function buildTailored2DPatternDocument(
     // Sleeve proportions matched to real human arm (~51cm total = 44.5cm sleeve + 6.5cm ribbed wrist cuff on sweatshirt)
     const wristCuffH = isSweat ? 6.5 : 0;
     const sleeveLen = isSweat ? 44.0 : 19.5;
-    const capH = isSweat ? 11.5 : 11.0;
-    const bicepHalf = isSweat ? 17.2 : 15.6;
-    const cuffHalf = isSweat ? 10.6 : 13.6;
+    const capH = isSweat ? 11.5 : 11.2;
+    const bicepHalf = isSweat ? 18.2 : 17.8;
+    const cuffHalf = isSweat ? 11.2 : 16.0;
     const sx = bicepHalf + 1;
 
     const makeSleeve = (id: string, name: string, code: string, boardX: number, zone: 'sleeve-left' | 'sleeve-right'): Pattern2DPiece => ({
@@ -5100,8 +5115,8 @@ export function buildTailored2DPatternDocument(
     // Tailored Long Karakou Sleeves with gold Sfifa wrist trim
     const kSlCapH = 11.4;
     const kSlLen = 47.5;
-    const kSlBicep = 16.8;
-    const kSlCuff = 11.4;
+    const kSlBicep = 17.8;
+    const kSlCuff = 12.2;
     const kSlCx = kSlBicep + 1;
     const makeKarSleeve = (id: string, name: string, code: string, boardX: number, zone: 'sleeve-left' | 'sleeve-right'): Pattern2DPiece => ({
       id,
@@ -5141,7 +5156,7 @@ export function buildTailored2DPatternDocument(
         a: { pieceId: karFrontL.id, edgeIndex: 5, tStart: 0.14, tEnd: 1.0 },
         b: { pieceId: karFrontR.id, edgeIndex: 1, tStart: 0.0, tEnd: 0.86 },
         reversed: true,
-        seamType: 'piped',
+        seamType: 'piped-welted',
         foldAngleDeg: 180,
         strength: 99,
         stayTape: true,
@@ -5212,7 +5227,7 @@ export function buildTailored2DPatternDocument(
         a: { pieceId: karNeckF.id, edgeIndex: 2, tStart: 0, tEnd: 0.5 },
         b: { pieceId: karFrontL.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
         reversed: true,
-        seamType: 'piped',
+        seamType: 'piped-welted',
         foldAngleDeg: 175,
         strength: 98,
         stayTape: true,
@@ -5226,7 +5241,7 @@ export function buildTailored2DPatternDocument(
         a: { pieceId: karNeckF.id, edgeIndex: 2, tStart: 0.5, tEnd: 1.0 },
         b: { pieceId: karFrontR.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
         reversed: true,
-        seamType: 'piped',
+        seamType: 'piped-welted',
         foldAngleDeg: 175,
         strength: 98,
         stayTape: true,
@@ -5240,7 +5255,7 @@ export function buildTailored2DPatternDocument(
         a: { pieceId: karNeckB.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
         b: { pieceId: karBack.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
         reversed: true,
-        seamType: 'piped',
+        seamType: 'piped-welted',
         foldAngleDeg: 175,
         strength: 98,
         stayTape: true,
@@ -5568,12 +5583,13 @@ export function buildTailored2DPatternDocument(
         [hzamHalfW * 2, hzamH],
         [0, hzamH]
       ]),
+      edgeCurves: {},
       arrangementZone: 'waistband-front',
       layerIndex: 1,
       anchorEdgeIndices: [0],
       edgeFinishes: {
         0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 92, foldStrength: 94 },
-        2: { ...EDGE_FINISH_PRESETS['waist-elastic'].finish, elasticRatioPct: 92, foldStrength: 94 }
+        2: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 92, foldStrength: 94 }
       }
     };
     const cafHzamB: Pattern2DPiece = {
@@ -5589,12 +5605,13 @@ export function buildTailored2DPatternDocument(
         [hzamHalfW * 2, hzamH],
         [0, hzamH]
       ]),
+      edgeCurves: {},
       arrangementZone: 'waistband-back',
       layerIndex: 1,
       anchorEdgeIndices: [0],
       edgeFinishes: {
-        0: { ...EDGE_FINISH_PRESETS['waist-elastic'].finish, elasticRatioPct: 92, foldStrength: 94 },
-        2: { ...EDGE_FINISH_PRESETS['waist-elastic'].finish, elasticRatioPct: 92, foldStrength: 94 }
+        0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 92, foldStrength: 94 },
+        2: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 92, foldStrength: 94 }
       }
     };
 
@@ -5608,7 +5625,7 @@ export function buildTailored2DPatternDocument(
         a: { pieceId: cafFrontL.id, edgeIndex: 5, tStart: 0.38, tEnd: 1.0 },
         b: { pieceId: cafFrontR.id, edgeIndex: 1, tStart: 0.0, tEnd: 0.62 },
         reversed: true,
-        seamType: 'piped',
+        seamType: 'piped-welted',
         foldAngleDeg: 180,
         strength: 99,
         stayTape: true,
@@ -5679,7 +5696,7 @@ export function buildTailored2DPatternDocument(
         a: { pieceId: cafNeckF.id, edgeIndex: 2, tStart: 0, tEnd: 0.5 },
         b: { pieceId: cafFrontL.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
         reversed: true,
-        seamType: 'piped',
+        seamType: 'piped-welted',
         foldAngleDeg: 175,
         strength: 98,
         stayTape: true,
@@ -5693,7 +5710,7 @@ export function buildTailored2DPatternDocument(
         a: { pieceId: cafNeckF.id, edgeIndex: 2, tStart: 0.5, tEnd: 1.0 },
         b: { pieceId: cafFrontR.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
         reversed: true,
-        seamType: 'piped',
+        seamType: 'piped-welted',
         foldAngleDeg: 175,
         strength: 98,
         stayTape: true,
@@ -5707,7 +5724,7 @@ export function buildTailored2DPatternDocument(
         a: { pieceId: cafNeckB.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
         b: { pieceId: cafBack.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
         reversed: true,
-        seamType: 'piped',
+        seamType: 'piped-welted',
         foldAngleDeg: 175,
         strength: 98,
         stayTape: true,
@@ -5748,7 +5765,7 @@ export function buildTailored2DPatternDocument(
         a: { pieceId: cafHzamF.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
         b: { pieceId: cafHzamB.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
         reversed: true,
-        seamType: 'piped',
+        seamType: 'piped-welted',
         foldAngleDeg: 180,
         strength: 99,
         stayTape: true,
@@ -5762,7 +5779,7 @@ export function buildTailored2DPatternDocument(
         a: { pieceId: cafHzamF.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
         b: { pieceId: cafHzamB.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
         reversed: true,
-        seamType: 'piped',
+        seamType: 'piped-welted',
         foldAngleDeg: 180,
         strength: 99,
         stayTape: true,
@@ -5887,11 +5904,12 @@ export function buildTailored2DPatternDocument(
         [waistQuarter * 2, wbH],
         [0, wbH]
       ]),
+      edgeCurves: {},
       arrangementZone: 'waistband-front',
       layerIndex: 0,
       anchorEdgeIndices: [0],
       edgeFinishes: {
-        0: { ...EDGE_FINISH_PRESETS['waist-elastic'].finish, elasticRatioPct: 95, foldStrength: 92 }
+        0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 95, foldStrength: 92 }
       }
     };
     const wbBack: Pattern2DPiece = {
@@ -5907,11 +5925,12 @@ export function buildTailored2DPatternDocument(
         [waistQuarter * 2, wbH],
         [0, wbH]
       ]),
+      edgeCurves: {},
       arrangementZone: 'waistband-back',
       layerIndex: 0,
       anchorEdgeIndices: [0],
       edgeFinishes: {
-        0: { ...EDGE_FINISH_PRESETS['waist-elastic'].finish, elasticRatioPct: 95, foldStrength: 92 }
+        0: { ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish, elasticRatioPct: 95, foldStrength: 92 }
       }
     };
 
@@ -7701,7 +7720,7 @@ export const GARMENT_ARCHETYPE_CATALOG: readonly GarmentArchetypeCatalogMeta[] =
     category: 'bottoms',
     defaultLayerIndex: 1,
     defaultColorHex: '#4B5563',
-    defaultFabricId: 'cotton-french-terry',
+    defaultFabricId: 'french-terry',
     svgPath: 'M10 6h12l2.5 14-1.5 7h-5l-2-13-2 13H9l-1.5-7zM10 24h4M18 24h4'
   },
   {
@@ -7779,7 +7798,7 @@ export const GARMENT_ARCHETYPE_CATALOG: readonly GarmentArchetypeCatalogMeta[] =
     category: 'outerwear',
     defaultLayerIndex: 2,
     defaultColorHex: '#3E5649',
-    defaultFabricId: 'cotton-french-terry',
+    defaultFabricId: 'french-terry',
     svgPath: 'M12 6c2 2 6 2 8 0l7 5-2 15h-4l-.5-11v11h-9V15L11 26H7L5 11z'
   },
   {
@@ -7856,7 +7875,7 @@ export const MULTI_GARMENT_OUTFIT_PRESETS: readonly MultiGarmentOutfitPreset[] =
     label: 'Sport Set + Sweat',
     layers: [
       { instanceId: 'g-uw', archetypeId: 'sports-bra-shorts', label: 'Sport Set', layerIndex: 0, colorHex: '#334155' },
-      { instanceId: 'g-out', archetypeId: 'sweatshirt', label: 'Sweat', layerIndex: 1, colorHex: '#D8CFC2', fabricId: 'cotton-french-terry' }
+      { instanceId: 'g-out', archetypeId: 'sweatshirt', label: 'Sweat', layerIndex: 1, colorHex: '#D8CFC2', fabricId: 'french-terry' }
     ]
   },
   {

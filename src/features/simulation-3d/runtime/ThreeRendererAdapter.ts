@@ -928,6 +928,9 @@ export class ThreeRendererAdapter implements RendererPort {
       sheenRoughness: 0.72,
       emissive: '#141312',
       emissiveIntensity: 0.08,
+      polygonOffset: true,
+      polygonOffsetFactor: 3,
+      polygonOffsetUnits: 4,
       envMapIntensity: 0.95,
       side: THREE.FrontSide
     });
@@ -2002,8 +2005,8 @@ export class ThreeRendererAdapter implements RendererPort {
     // Physical 3D fabric thickness offset (true mm -> meters, per-garment aware when multiple garments are worn!)
     const rawMm = Math.max(0.1, this.appearance.thicknessMm);
     const visualScale = this.visualizationMode === 'thick-surface' ? 1.45 : 1.0;
-    // Keep at least 0.55mm separation so outer & reversed inner FrontSide shells NEVER z-fight even on sheer silk!
-    const defaultThickOffsetM = Math.max(0.00055, rawMm * 0.001 * visualScale);
+    // Keep at least 1.4mm separation (+ polygonOffset on inner shell) so outer & reversed inner shells NEVER z-fight!
+    const defaultThickOffsetM = Math.max(0.0014, rawMm * 0.001 * visualScale);
     const nVerts = frame.positions.length / 3;
 
     let posAttr = this.garmentInnerShellGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
@@ -2053,7 +2056,7 @@ export class ThreeRendererAdapter implements RendererPort {
         const gId = panel.garmentInstanceId;
         const st = gId ? this.garmentLayerStyles[gId] : undefined;
         const pThickM = st
-          ? Math.max(0.00055, Math.max(0.1, st.thicknessMm) * 0.001 * visualScale)
+          ? Math.max(0.0014, Math.max(0.1, st.thicknessMm) * 0.001 * visualScale)
           : defaultThickOffsetM;
         const start = Math.max(0, panel.vertexStart);
         const end = Math.min(nVerts, panel.vertexStart + panel.vertexCount);
@@ -2910,7 +2913,10 @@ export class ThreeRendererAdapter implements RendererPort {
         vertexColors: true,
         roughness: 0.88,
         metalness: 0,
-        side: THREE.FrontSide
+        side: THREE.FrontSide,
+        polygonOffset: true,
+        polygonOffsetFactor: 3,
+        polygonOffsetUnits: 4
       });
 
     const texKey = `${style.fabric.id}::${style.printFinish}`;

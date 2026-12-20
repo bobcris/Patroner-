@@ -671,6 +671,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const revisionCounterRef = useRef(1);
   const activeRevisionRef = useRef(1);
   const stepInFlightRef = useRef(false);
+  const meshRebuildInFlightRef = useRef(false);
+  const skipNextArchetypeReinitRef = useRef<GarmentArchetypeId | null>(null);
   const isRunningRef = useRef(false);
   const scheduleNextStepRef = useRef<() => void>(() => {});
   const lastStepTimestampRef = useRef<number>(0);
@@ -711,7 +713,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   });
   collisionClearanceMRef.current = Math.max(
     0.0015,
-    Math.min(0.02, (physicsOverride.collisionThicknessMm ?? 2.5) * 0.001)
+    Math.min(
+      0.022,
+      (physicsOverride.collisionThicknessMm ?? 2.5) * 0.001 +
+        Math.max(0, ((physicsOverride.thicknessMm ?? 0.6) - 0.6) * 0.00045)
+    )
   );
   const [construction, setConstruction] = useState<GarmentConstructionOverride>({
     ...DEFAULT_GARMENT_CONSTRUCTION
@@ -1298,6 +1304,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     const seedKey = `${resolvedPatternArchetype}|${baseMeasSig}|${constructionGeoSig}`;
     if (seedKey === lastPatternAutoSeedKeyRef.current) return;
     lastPatternAutoSeedKeyRef.current = seedKey;
+    if (
+      skipNextArchetypeReinitRef.current !== null &&
+      skipNextArchetypeReinitRef.current === construction.archetype
+    ) {
+      return;
+    }
     const activeLayers = equippedGarmentsRef.current;
     if (activeLayers.length === 0) return;
     const measForDraft = latestFittedMeasurementsRef.current ?? effectiveMeasurementsRef.current;
@@ -1452,15 +1464,33 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     lastCorrectedPositionsRef.current = null;
     bvhStepCounterRef.current = 0;
     const renderer = rendererRef.current;
-    if (renderer && riggedAvatarPresetRef.current !== 'dress-form' && !arrangedExploded) {
+    if (
+      renderer &&
+      readyFrame.positions.length > 0 &&
+      riggedAvatarPresetRef.current !== 'dress-form' &&
+      !arrangedExploded
+    ) {
+      // Stage 1: LBS-align freshly compiled cloth to the live pose before BVH surface contact query
+      const poseOnlySkel = renderer.getSkeletonColliderFrame(null, null, true);
+      if (poseOnlySkel && activeRevisionRef.current === revId) {
+        solver.setSkeletonColliders(poseOnlySkel);
+        const aligned = await solver.runAutoFitSettle(1);
+        if (activeRevisionRef.current !== revId) return;
+        if (aligned) {
+          readyFrame = { ...readyFrame, ...aligned, indices: readyFrame.indices, uvs: readyFrame.uvs, seamEdges: readyFrame.seamEdges, sewingThreadEdges: readyFrame.sewingThreadEdges, lockedSeamPairs: readyFrame.lockedSeamPairs, panels: readyFrame.panels, outwardDirs: readyFrame.outwardDirs };
+        }
+      }
+      // Stage 2: Extract exact BVH contacts on the aligned cloth & settle
       const skelFrame = renderer.getSkeletonColliderFrame(
         readyFrame.positions,
-        activeOutwardDirsRef.current
+        activeOutwardDirsRef.current,
+        false
       );
-      if (skelFrame) {
+      if (skelFrame && activeRevisionRef.current === revId) {
         solver.setSkeletonColliders(skelFrame);
-        const settled = await solver.runAutoFitSettle(6);
-        if (settled && activeRevisionRef.current === revId) {
+        const settled = await solver.runAutoFitSettle(4);
+        if (activeRevisionRef.current !== revId) return;
+        if (settled) {
           readyFrame = { ...readyFrame, ...settled, indices: readyFrame.indices, uvs: readyFrame.uvs, seamEdges: readyFrame.seamEdges, sewingThreadEdges: readyFrame.sewingThreadEdges, lockedSeamPairs: readyFrame.lockedSeamPairs, panels: readyFrame.panels, outwardDirs: readyFrame.outwardDirs };
         }
       }
@@ -1478,6 +1508,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       }
     }
 
+    if (activeRevisionRef.current !== revId) return;
     latestPositionsRef.current = readyFrame.positions;
     setLatestFrame(readyFrame);
     setMetrics(readyFrame.metrics);
@@ -1486,7 +1517,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     }
 
     if (renderer) {
-      renderer.updateAvatarMeasurements(effectiveMeasurementsRef.current, poseId, avatarStyle, 0);
+      renderer.updateAvatarMeasurements(effectiveMeasurementsRef.current, poseId, avatarStyle);
       renderer.setGarmentLayerStyles?.(initLayerStyles);
       renderer.updateGarmentMesh(readyFrame, selectedFabric, appearanceRef.current);
       renderer.setPins(pins);
@@ -1527,6 +1558,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   ]);
 
   useEffect(() => {
+    if (
+      skipNextArchetypeReinitRef.current !== null &&
+      skipNextArchetypeReinitRef.current === construction.archetype
+    ) {
+      skipNextArchetypeReinitRef.current = null;
+      return;
+    }
     void initializeSolverForCurrentState();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -1609,8 +1647,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
             pattern2DDocumentRef.current = adaptedDoc;
             setPattern2DDocumentState(adaptedDoc);
             if (solverRef.current && (!construction.modularDesign?.enabled || pattern2DCustomEditedRef.current)) {
-              void solverRef.current.setPattern2DDocument(adaptedDoc, arrangedExploded).then(frame => {
-                if (!frame) return;
+              const myRev = ++revisionCounterRef.current;
+              activeRevisionRef.current = myRev;
+              void solverRef.current.setPattern2DDocument(adaptedDoc, arrangedExploded, myRev).then(frame => {
+                if (!frame || activeRevisionRef.current !== myRev) return;
                 latestPositionsRef.current = frame.positions;
                 setLatestFrame(frame);
                 setMetrics(frame.metrics);
@@ -1814,7 +1854,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   }, []);
 
   const scheduleNextStep = useCallback(() => {
-    if (!isRunningRef.current || stepInFlightRef.current) return;
+    if (!isRunningRef.current || stepInFlightRef.current || meshRebuildInFlightRef.current) return;
     const solver = solverRef.current;
     if (!solver) return;
 
@@ -1859,11 +1899,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     if (rawSkel) {
       const synced = lastCorrectedPositionsRef.current;
       lastCorrectedPositionsRef.current = null;
-      if (synced || bvhPolicy.reuseSurfaceContacts) {
+      const shouldReuse = bvhPolicy.reuseSurfaceContacts && !rawSkel.surfaceContacts;
+      if (synced || shouldReuse) {
         skelFrame = {
           ...rawSkel,
           ...(synced ? { syncedPositions: synced } : {}),
-          ...(bvhPolicy.reuseSurfaceContacts ? { reuseSurfaceContacts: true } : {})
+          ...(shouldReuse ? { reuseSurfaceContacts: true } : {})
         };
       }
     }
@@ -1872,7 +1913,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     void solver.step(revId, dtSec, skelFrame).then(frame => {
       stepInFlightRef.current = false;
       if (!frame || activeRevisionRef.current !== revId) {
-        if (isRunningRef.current && !stepInFlightRef.current) {
+        if (isRunningRef.current && !stepInFlightRef.current && !meshRebuildInFlightRef.current) {
           window.requestAnimationFrame(() => scheduleNextStepRef.current());
         }
         return;
@@ -1895,7 +1936,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           activeIndicesRef.current,
           activeOutwardDirsRef.current,
           bvhPolicy.fastProjectionMode,
-          activeLockedSeamPairsRef.current
+          activeLockedSeamPairsRef.current,
+          frame.panels ?? latestFrameRef.current?.panels
         );
         if (nProj > 0) {
           lastCorrectedPositionsRef.current = new Float32Array(frame.positions);
@@ -1944,12 +1986,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
             renderer.afterDraw(() => {
               scheduleNextStepRef.current();
             });
-          } else if (tDone - stepDispatchMs >= 9.5) {
-            // Overlap Web Worker physics with Three.js GPU rasterization instead of idling until the next vsync!
-            window.setTimeout(() => {
-              scheduleNextStepRef.current();
-            }, 0);
           } else {
+            // Strict vsync lockstep: keeps avatar stride & XPBD cloth substeps synchronized with smooth dtSec!
             window.requestAnimationFrame(() => {
               scheduleNextStepRef.current();
             });
@@ -2314,7 +2352,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
                 activeIndicesRef.current,
                 activeOutwardDirsRef.current,
                 !useFullBvh,
-                activeLockedSeamPairsRef.current
+                activeLockedSeamPairsRef.current,
+                frame.panels ?? latestFrameRef.current?.panels
               );
               if (nProj > 0) {
                 lastCorrectedPositionsRef.current = new Float32Array(frame.positions);
@@ -2455,128 +2494,162 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         });
       }
 
-      // Increment active revision BEFORE awaiting worker so any in-flight solver.step() from a
-      // previous garment/bare transition is discarded and can NEVER resurrect unequipped cloth!
-      activeRevisionRef.current += 1;
-      const myRev = activeRevisionRef.current;
+      // Increment unified monotonic revision BEFORE awaiting worker so any in-flight solver.step()
+      // or superseded garment rebuild is discarded and can NEVER collide or resurrect stale cloth!
+      const myRev = ++revisionCounterRef.current;
+      activeRevisionRef.current = myRev;
+      meshRebuildInFlightRef.current = true;
 
-      if (doc.pieces.length === 0) {
-        // Immediately wipe 3D cloth & hardware on the main thread so bare avatar appears in 1 frame
-        latestPositionsRef.current = new Float32Array(0);
+      try {
+        if (doc.pieces.length === 0) {
+          // Immediately wipe 3D cloth & hardware on the main thread so bare avatar appears in 1 frame
+          latestPositionsRef.current = new Float32Array(0);
+          lastCorrectedPositionsRef.current = null;
+          activeIndicesRef.current = null;
+          activeOutwardDirsRef.current = null;
+          activeLockedSeamPairsRef.current = null;
+          setPanels([]);
+          setPins([]);
+          setTrims([]);
+          setTacks([]);
+          setCinchBelts([]);
+          rendererRef.current?.setPins([]);
+          rendererRef.current?.setTrims([]);
+          rendererRef.current?.setTacks([]);
+          rendererRef.current?.setCinchBelts([]);
+          const emptyFrame: SimulationFrameOutput = {
+            revisionId: myRev,
+            positions: new Float32Array(0),
+            normals: new Float32Array(0),
+            stressMap: new Float32Array(0),
+            strainMap: new Float32Array(0),
+            pressureMap: new Float32Array(0),
+            easeMap: new Float32Array(0),
+            panels: [],
+            seamEdges: new Uint32Array(0),
+            sewingThreadEdges: new Uint32Array(0),
+            metrics: {
+              ...DEFAULT_METRICS,
+              vertexCount: 0,
+              triangleCount: 0,
+              activePinCount: 0
+            }
+          };
+          setLatestFrame(emptyFrame);
+          setMetrics(emptyFrame.metrics);
+          rendererRef.current?.updateGarmentMesh(emptyFrame, selectedFabricRef.current, {
+            ...appearanceRef.current,
+            arrangedExploded: false
+          });
+        }
+
+        const frame = await solver.setPattern2DDocument(doc, nextExploded, myRev);
+        if (!frame || activeRevisionRef.current !== myRev) return;
+
+        let readyFrame = frame;
+        if (readyFrame.indices) {
+          activeIndicesRef.current = readyFrame.indices;
+        }
+        if (readyFrame.outwardDirs) {
+          activeOutwardDirsRef.current = readyFrame.outwardDirs;
+        }
+        if (readyFrame.lockedSeamPairs) {
+          activeLockedSeamPairsRef.current = readyFrame.lockedSeamPairs;
+        }
         lastCorrectedPositionsRef.current = null;
-        activeIndicesRef.current = null;
-        activeOutwardDirsRef.current = null;
-        activeLockedSeamPairsRef.current = null;
-        setPanels([]);
-        setPins([]);
-        setTrims([]);
-        setTacks([]);
-        setCinchBelts([]);
-        rendererRef.current?.setPins([]);
-        rendererRef.current?.setTrims([]);
-        rendererRef.current?.setTacks([]);
-        rendererRef.current?.setCinchBelts([]);
-        const emptyFrame: SimulationFrameOutput = {
-          revisionId: myRev,
-          positions: new Float32Array(0),
-          normals: new Float32Array(0),
-          stressMap: new Float32Array(0),
-          strainMap: new Float32Array(0),
-          pressureMap: new Float32Array(0),
-          easeMap: new Float32Array(0),
-          panels: [],
-          seamEdges: new Uint32Array(0),
-          sewingThreadEdges: new Uint32Array(0),
-          metrics: {
-            ...DEFAULT_METRICS,
-            vertexCount: 0,
-            triangleCount: 0,
-            activePinCount: 0
+        bvhStepCounterRef.current = 0;
+
+        const renderer = rendererRef.current;
+        if (
+          renderer &&
+          readyFrame.positions.length > 0 &&
+          riggedAvatarPresetRef.current !== 'dress-form' &&
+          !nextExploded
+        ) {
+          // Stage 1: LBS-align the freshly compiled garment to the EXACT current live avatar pose
+          // (without pre-alignment surfaceContacts, which could query stale rest/opposite-stride limbs!).
+          const poseOnlySkel = renderer.getSkeletonColliderFrame(null, null, true);
+          if (poseOnlySkel && activeRevisionRef.current === myRev) {
+            solver.setSkeletonColliders(poseOnlySkel);
+            const aligned = await solver.runAutoFitSettle(1);
+            if (activeRevisionRef.current !== myRev) return;
+            if (aligned) {
+              readyFrame = {
+                ...readyFrame,
+                ...aligned,
+                indices: readyFrame.indices,
+                uvs: readyFrame.uvs,
+                seamEdges: readyFrame.seamEdges,
+                sewingThreadEdges: readyFrame.sewingThreadEdges,
+                panels: readyFrame.panels,
+                outwardDirs: readyFrame.outwardDirs
+              };
+            }
           }
-        };
-        setLatestFrame(emptyFrame);
-        setMetrics(emptyFrame.metrics);
-        rendererRef.current?.updateGarmentMesh(emptyFrame, selectedFabricRef.current, {
-          ...appearanceRef.current,
-          arrangedExploded: false
-        });
-      }
-
-      const frame = await solver.setPattern2DDocument(doc, nextExploded);
-      if (!frame || activeRevisionRef.current !== myRev) return;
-
-      let readyFrame = frame;
-      if (readyFrame.indices) {
-        activeIndicesRef.current = readyFrame.indices;
-      }
-      if (readyFrame.outwardDirs) {
-        activeOutwardDirsRef.current = readyFrame.outwardDirs;
-      }
-      if (readyFrame.lockedSeamPairs) {
-        activeLockedSeamPairsRef.current = readyFrame.lockedSeamPairs;
-      }
-      lastCorrectedPositionsRef.current = null;
-      bvhStepCounterRef.current = 0;
-
-      const renderer = rendererRef.current;
-      if (
-        renderer &&
-        readyFrame.positions.length > 0 &&
-        riggedAvatarPresetRef.current !== 'dress-form' &&
-        !nextExploded
-      ) {
-        const skelFrame = renderer.getSkeletonColliderFrame(
-          readyFrame.positions,
-          activeOutwardDirsRef.current
-        );
-        if (skelFrame) {
-          solver.setSkeletonColliders(skelFrame);
-          const settled = await solver.runAutoFitSettle(4);
-          if (settled) {
-            readyFrame = {
-              ...readyFrame,
-              ...settled,
-              indices: readyFrame.indices,
-              uvs: readyFrame.uvs,
-              seamEdges: readyFrame.seamEdges,
-              sewingThreadEdges: readyFrame.sewingThreadEdges,
-              panels: readyFrame.panels,
-              outwardDirs: readyFrame.outwardDirs
-            };
+          // Stage 2: Now that vertices live on the exact moving limbs, extract accurate BVH contacts & settle!
+          const bvhSkelFrame = renderer.getSkeletonColliderFrame(
+            readyFrame.positions,
+            activeOutwardDirsRef.current,
+            false
+          );
+          if (bvhSkelFrame && activeRevisionRef.current === myRev) {
+            solver.setSkeletonColliders(bvhSkelFrame);
+            const settled = await solver.runAutoFitSettle(2);
+            if (activeRevisionRef.current !== myRev) return;
+            if (settled) {
+              readyFrame = {
+                ...readyFrame,
+                ...settled,
+                indices: readyFrame.indices,
+                uvs: readyFrame.uvs,
+                seamEdges: readyFrame.seamEdges,
+                sewingThreadEdges: readyFrame.sewingThreadEdges,
+                panels: readyFrame.panels,
+                outwardDirs: readyFrame.outwardDirs
+              };
+            }
+          }
+          const nProj = renderer.projectClothOutsideAvatarSurface(
+            readyFrame.positions,
+            collisionClearanceMRef.current,
+            activeIndicesRef.current,
+            activeOutwardDirsRef.current,
+            false,
+            readyFrame.lockedSeamPairs ?? activeLockedSeamPairsRef.current,
+            readyFrame.panels
+          );
+          if (nProj > 0) {
+            lastCorrectedPositionsRef.current = new Float32Array(readyFrame.positions);
           }
         }
-        const nProj = renderer.projectClothOutsideAvatarSurface(
-          readyFrame.positions,
-          collisionClearanceMRef.current,
-          activeIndicesRef.current,
-          activeOutwardDirsRef.current,
-          false,
-          readyFrame.lockedSeamPairs ?? activeLockedSeamPairsRef.current,
-          readyFrame.panels
-        );
-        if (nProj > 0) {
-          lastCorrectedPositionsRef.current = new Float32Array(readyFrame.positions);
-        }
-      }
 
-      latestPositionsRef.current = readyFrame.positions;
-      setLatestFrame(readyFrame);
-      setMetrics(readyFrame.metrics);
-      if (readyFrame.panels) {
-        setPanels(readyFrame.panels);
-      }
-      if (renderer) {
-        const { physicsSpecs, renderStyles } = buildLayerPhysicsAndRenderStyles(
-          equippedGarmentsRef.current,
-          selectedFabricRef.current,
-          physicsOverride
-        );
-        solver.setGarmentLayerPhysics?.(physicsSpecs);
-        renderer.setGarmentLayerStyles?.(renderStyles);
-        renderer.updateGarmentMesh(readyFrame, selectedFabricRef.current, {
-          ...appearanceRef.current,
-          arrangedExploded: nextExploded
-        });
+        if (activeRevisionRef.current !== myRev) return;
+        latestPositionsRef.current = readyFrame.positions;
+        setLatestFrame(readyFrame);
+        setMetrics(readyFrame.metrics);
+        if (readyFrame.panels) {
+          setPanels(readyFrame.panels);
+        }
+        if (renderer) {
+          const { physicsSpecs, renderStyles } = buildLayerPhysicsAndRenderStyles(
+            equippedGarmentsRef.current,
+            selectedFabricRef.current,
+            physicsOverride
+          );
+          solver.setGarmentLayerPhysics?.(physicsSpecs);
+          renderer.setGarmentLayerStyles?.(renderStyles);
+          renderer.updateGarmentMesh(readyFrame, selectedFabricRef.current, {
+            ...appearanceRef.current,
+            arrangedExploded: nextExploded
+          });
+        }
+      } finally {
+        if (activeRevisionRef.current === myRev) {
+          meshRebuildInFlightRef.current = false;
+          if (isRunningRef.current && !stepInFlightRef.current) {
+            window.requestAnimationFrame(() => scheduleNextStepRef.current());
+          }
+        }
       }
     },
     [
@@ -2671,7 +2744,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
       const primary = normalized.find(l => l.instanceId === validSel) ?? normalized[normalized.length - 1];
       if (primary) {
-        setConstruction(prev => ({ ...prev, archetype: primary.archetypeId }));
+        if (primary.archetypeId !== construction.archetype) {
+          // Suppress redundant constructionGeoSig -> initializeSolverForCurrentState re-init
+          // because commitEquippedLayers directly compiles & applies `doc` below!
+          skipNextArchetypeReinitRef.current = primary.archetypeId;
+          setConstruction(prev => ({ ...prev, archetype: primary.archetypeId }));
+        }
         if (primary.fabricId) {
           const matchedFab = EXTENDED_SIMULATION_FABRICS.find(f => f.id === primary.fabricId);
           if (matchedFab) {
@@ -3565,27 +3643,51 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           setPattern2DDocumentState(fittedDoc, { push: false, label: 'Avatar Auto-Fit' });
         }
       }
+      const myRev = ++revisionCounterRef.current;
+      activeRevisionRef.current = myRev;
       let draftedFrame = await solver.setAvatarBodyProfile(profile);
       if (fittedDoc) {
-        const redrafted = await solver.setPattern2DDocument(fittedDoc, arrangedExplodedRef.current);
+        const redrafted = await solver.setPattern2DDocument(fittedDoc, arrangedExplodedRef.current, myRev);
         if (redrafted) draftedFrame = redrafted;
       }
-      if (!draftedFrame) return;
+      if (!draftedFrame || activeRevisionRef.current !== myRev) return;
       if (draftedFrame.indices) {
         activeIndicesRef.current = draftedFrame.indices;
       }
       if (draftedFrame.outwardDirs) {
         activeOutwardDirsRef.current = draftedFrame.outwardDirs;
       }
+      if (draftedFrame.lockedSeamPairs) {
+        activeLockedSeamPairsRef.current = draftedFrame.lockedSeamPairs;
+      }
       let finalFrame: SimulationFrameOutput = draftedFrame;
       if (draftedFrame.positions.length > 0) {
+        const poseOnlySkel = renderer.getSkeletonColliderFrame(null, null, true);
+        if (poseOnlySkel) {
+          solver.setSkeletonColliders(poseOnlySkel);
+          const aligned = await solver.runAutoFitSettle(1);
+          if (aligned && activeRevisionRef.current === myRev) {
+            finalFrame = {
+              ...draftedFrame,
+              ...aligned,
+              indices: draftedFrame.indices,
+              uvs: draftedFrame.uvs,
+              seamEdges: draftedFrame.seamEdges,
+              sewingThreadEdges: draftedFrame.sewingThreadEdges,
+              lockedSeamPairs: draftedFrame.lockedSeamPairs,
+              panels: draftedFrame.panels,
+              outwardDirs: draftedFrame.outwardDirs
+            };
+          }
+        }
         const skelFrame = renderer.getSkeletonColliderFrame(
-          draftedFrame.positions,
-          activeOutwardDirsRef.current
+          finalFrame.positions,
+          activeOutwardDirsRef.current,
+          false
         );
         solver.setSkeletonColliders(skelFrame);
-        const settled = await solver.runAutoFitSettle(8);
-        if (settled) {
+        const settled = await solver.runAutoFitSettle(4);
+        if (settled && activeRevisionRef.current === myRev) {
           finalFrame = {
             ...draftedFrame,
             ...settled,
@@ -3593,6 +3695,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
             uvs: draftedFrame.uvs,
             seamEdges: draftedFrame.seamEdges,
             sewingThreadEdges: draftedFrame.sewingThreadEdges,
+            lockedSeamPairs: draftedFrame.lockedSeamPairs,
             panels: draftedFrame.panels,
             outwardDirs: draftedFrame.outwardDirs
           };

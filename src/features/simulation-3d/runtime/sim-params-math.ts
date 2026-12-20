@@ -31,8 +31,8 @@ export const DEFAULT_SIMULATION_SETTINGS: SimulationSettingsConfig = {
   pixelRatioCap: 1.25,
   shadowQuality: 'medium',
   renderQuality: 'pbr',
-  surfaceCollisionMode: 'balanced-fast',
-  bvhContactStride: 2,
+  surfaceCollisionMode: 'exact',
+  bvhContactStride: 1,
   postStepSurfaceProjection: true,
   lockstepAvatarSync: true,
   adaptiveFpsBoost: false,
@@ -133,8 +133,8 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
       pixelRatioCap: 1.25,
       shadowQuality: 'medium',
       renderQuality: 'pbr',
-      surfaceCollisionMode: 'balanced-fast',
-      bvhContactStride: 2,
+      surfaceCollisionMode: 'exact',
+      bvhContactStride: 1,
       postStepSurfaceProjection: true,
       fitMapUpdateInterval: 8
     }

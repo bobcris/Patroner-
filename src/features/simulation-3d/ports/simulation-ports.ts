@@ -1134,7 +1134,8 @@ export interface ClothSolverPort {
   ): void;
   setPattern2DDocument(
     doc: Pattern2DDocument | null,
-    arrangedExploded?: boolean
+    arrangedExploded?: boolean,
+    revisionId?: number
   ): Promise<SimulationFrameOutput | null>;
   runAutoFitSettle(iterations?: number): Promise<SimulationFrameOutput | null>;
   reset(): Promise<SimulationFrameOutput | null>;

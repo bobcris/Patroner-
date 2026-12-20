@@ -740,16 +740,18 @@ export function createCoutureTextileMaps(
       (printFinish === 'solid' && idLower.includes('brocade'));
 
     if (useAlgerianFetla) {
-      repeat = 3;
+      repeat = 1.8;
       metalCanvas = document.createElement('canvas');
       metalCanvas.width = size;
       metalCanvas.height = size;
       mCtx = metalCanvas.getContext('2d');
 
-      // Deep plush royal Qatifa velvet ground (emerald if default/fetla, otherwise respect selected textile's base hue!)
+      // Deep plush royal Qatifa velvet ground (deep emerald if default/fetla, otherwise respect selected textile's base hue!)
       const velvetBase = printFinish === 'algerian-fetla' && !idLower.includes('qatifa') && !idLower.includes('velvet')
-        ? '#0E3B2C'
-        : style.baseHex;
+        ? '#072219'
+        : idLower.includes('fetla')
+          ? '#072219'
+          : style.baseHex;
       ctx.fillStyle = velvetBase;
       ctx.fillRect(0, 0, size, size);
       bCtx.fillStyle = '#565656';
@@ -969,15 +971,15 @@ export function createCoutureTextileMaps(
         }
       }
 
-      roughness = 0.72;
-      metalness = 0.92; // Modulated per-pixel by metalnessMap: 0.02 on plush velvet, 0.92 on 24k gold thread!
-      sheen = 1.0;
-      sheenRoughness = 0.24;
-      sheenColorHex = '#DFC070';
-      clearcoat = 0.22;
-      clearcoatRoughness = 0.28;
-      envMapIntensity = 1.38;
-      bumpScale = 0.014;
+      roughness = 0.78;
+      metalness = 0.94; // Modulated per-pixel by metalnessMap: 0.02 on deep plush velvet, 0.94 on 24k gold thread!
+      sheen = 0.56;
+      sheenRoughness = 0.54;
+      sheenColorHex = '#1B664C';
+      clearcoat = 0.0;
+      clearcoatRoughness = 0.5;
+      envMapIntensity = 1.25;
+      bumpScale = 0.015;
       normalStrength = 4.6;
     } else if (useRoyalBrocade) {
       repeat = 4;

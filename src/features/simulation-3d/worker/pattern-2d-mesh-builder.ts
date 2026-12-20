@@ -26,6 +26,7 @@ import type {
   ParticleDistanceMm
 } from '../ports/simulation-ports';
 import { sampleAvatarBodyProfile } from '../runtime/avatar-body-profile';
+import { GARMENT_BONE, GARMENT_REGION } from './garment-topology-builder';
 import {
   SEAM_TYPE_SPECS,
   computeEdgeArcLengthCm,
@@ -118,6 +119,14 @@ export interface Compiled2DTo3DMesh {
   readonly vertexContactGrip: Float32Array<ArrayBuffer>;
   /** Per-vertex multi-layer garment clearance offset in meters (layerIndex * 0.012m) for clean L0/L1 stacking */
   readonly vertexLayerOffset: Float32Array<ArrayBuffer>;
+  /** Anatomical garment region code (GARMENT_REGION.*) for side-masked capsule collision & limb tracking */
+  readonly vertexRegion: Uint8Array<ArrayBuffer>;
+  /** Primary & secondary skeleton bone anchor slot IDs (GARMENT_BONE.*) for 2-bone LBS alignment & walking follow-through */
+  readonly vertexBoneA: Uint8Array<ArrayBuffer>;
+  readonly vertexBoneB: Uint8Array<ArrayBuffer>;
+  readonly vertexBoneWeightA: Float32Array<ArrayBuffer>;
+  /** Per-vertex non-touching articulated safety leash radius in meters (0 = completely free gravity/wind drape!) */
+  readonly vertexMaxDrift: Float32Array<ArrayBuffer>;
   readonly indices: Uint32Array<ArrayBuffer>;
   readonly seamEdges: Uint32Array<ArrayBuffer>;
   readonly sewingThreadEdges: Uint32Array<ArrayBuffer>;
@@ -1218,30 +1227,32 @@ function map2DPointToAvatar3D(
     const oy = bty * cosP + bfy * (frontSign * sinP);
     const oz = btz * cosP + bfz * (frontSign * sinP);
 
-    const rFromPattern = Math.max(arm.limbR + 0.017, (rowWidthM / (2 * Math.PI)) * 0.96);
+    const rFromPattern = Math.max(arm.limbR + 0.018, (rowWidthM / (2 * Math.PI)) * 0.98);
     const smoothCapCurve = Math.sin(capBlend * Math.PI * 0.5);
-    const capTaper = capBlend < 1 && cosP > 0 ? 1 - (1 - smoothCapCurve) * cosP * 0.62 : 1;
-    const r = rFromPattern * capTaper + layerEaseM * (0.55 + 0.45 * capBlend) + explodeRadialM;
+    const capTaper = capBlend < 1 && cosP > 0 ? 1 - (1 - smoothCapCurve) * cosP * 0.14 : 1;
+    // Never collapse sleeve cap inside the deltoid muscle radius! Keep >= 16mm radial clearance around shoulder cap.
+    const r = Math.max(arm.limbR + 0.016, rFromPattern * capTaper) + layerEaseM * (0.72 + 0.28 * capBlend) + explodeRadialM;
 
     let x = arm.cx + ox * r;
     let y = arm.cy + oy * r;
     let z = arm.cz + oz * r;
 
-    // Smoothly seat the sleeve cap right onto the bodice armhole ring (crown AND underarm!) so initial armhole seam gap stays tight (< 35mm!)
-    const armholeBlendZoneM = capZoneM * 1.28;
+    // Smoothly seat the sleeve cap right onto the bodice armhole ring (crown AND underarm!) without burying it inside the deltoid!
+    const armholeBlendZoneM = capZoneM * 1.25;
     if (yDropM < armholeBlendZoneM) {
       const capFracExt = Math.max(0, Math.min(1, yDropM / Math.max(0.04, armholeBlendZoneM)));
-      const capWeight = Math.pow(1 - capFracExt, 1.35);
-      // Match the exact bodice shoulderTopY formula used in bodice-front/back!
-      const bodiceShoulderTopY = Math.max(collarY - 0.006, p0y + radShoulder * 0.90) + 0.008 + layerEaseM * 0.35;
-      const bodiceUnderarmY = bodiceShoulderTopY - 0.196;
+      const capWeight = Math.pow(1 - capFracExt, 1.45);
+      // Follow natural anatomical shoulder slope above the deltoid apex (no boxy shoulder-pad corners!)
+      const bodiceShoulderTopY = p0y + radShoulder + 0.012 + layerEaseM * 0.45;
+      const bodiceUnderarmY = bodiceShoulderTopY - 0.194;
       const deltoidRound = 0.5 + 0.5 * Math.sign(cosP) * Math.pow(Math.abs(cosP), 0.85);
       const targetCapY = bodiceUnderarmY + (bodiceShoulderTopY - bodiceUnderarmY) * deltoidRound;
-      // Strong underarm pull-down when cosP < 0 (bottom of armhole) so sleeve underarm meets bodice underarm flush!
-      const underarmBoost = cosP < 0 ? 0.55 + 0.45 * Math.min(1, -cosP) : 0.78;
-      y += (targetCapY - y) * Math.min(0.92, capWeight * 0.95 + (cosP < -0.25 ? (1 - capFracExt * 0.65) * 0.58 * underarmBoost : 0));
-      const sideChestX = outwardSign * (Math.abs(p0x) + (cosP < 0 ? -0.018 : -0.024));
-      x += (sideChestX - x) * capWeight * 0.82;
+      const underarmBoost = cosP < 0 ? 0.55 + 0.45 * Math.min(1, -cosP) : 0.72;
+      const blendedY = y + (targetCapY - y) * Math.min(0.86, capWeight * 0.85 + (cosP < -0.25 ? (1 - capFracExt * 0.65) * 0.52 * underarmBoost : 0));
+      // Never pull crown vertices downward into the deltoid dome
+      y = cosP > 0.2 ? Math.max(y, blendedY) : blendedY;
+      const sideChestX = outwardSign * (Math.abs(p0x) + (cosP < 0 ? -0.006 : 0.004) + layerEaseM * 0.35);
+      x += (sideChestX - x) * capWeight * 0.42;
     }
 
     return {
@@ -1266,9 +1277,9 @@ function map2DPointToAvatar3D(
     const ankleBaseR = shin ? shin.radiusB : 0.045;
     const cuffH = Math.max(0.04, bounds.height / 100);
     // Align ankle cuff top directly with the full-length jogger leg hem (`waistY - 0.025 - legLenM`) so cuff joins flush at ankle!
-    const expectedJoggerHemY = waistY - 0.025 - Math.max(0.66, (measurements.height || 168) * 0.00562 - 0.046 - cuffH);
-    const topAnkleY = Math.max(ankleY + 0.02 + cuffH, Math.min(ankleY + 0.14 + cuffH, expectedJoggerHemY));
-    const y = Math.max(ankleY + 0.012, topAnkleY - yDropM);
+    const expectedJoggerHemY = waistY - 0.025 - Math.max(0.66, (measurements.height || 168) * 0.00578 - 0.046 - cuffH);
+    const topAnkleY = Math.max(0.045 + cuffH, Math.min(ankleY + 0.16 + cuffH, expectedJoggerHemY));
+    const y = Math.max(0.03, topAnkleY - yDropM);
     const r = Math.max(ankleBaseR + 0.008, (rowWidthM / (2 * Math.PI)) * 0.94) + layerEaseM + explodeRadialM;
     // Matches Front/Back jogger leg hem winding (-π/2 .. +1.5π) cleanly with zero twist!
     const anklePhi = -Math.PI * 0.5 + uRow * Math.PI * 2;
@@ -1310,7 +1321,7 @@ function map2DPointToAvatar3D(
     const legCz = topZ + (botZ - topZ) * legT;
     const radTop = thigh ? thigh.radiusA : 0.084;
     const radBot = shin ? shin.radiusB : thigh ? thigh.radiusB : 0.052;
-    const legR = Math.max(radTop + (radBot - radTop) * legT + 0.012, rowWidthM / Math.PI) + explodeRadialM;
+    const legR = Math.max(radTop + (radBot - radTop) * legT + 0.014, rowWidthM / Math.PI) + layerEaseM + explodeRadialM;
 
     // Exact non-crossed leg angles matching TR-FR / TR-FL / TR-BL / TR-BR sewing lines:
     // Front legs: uRow 0..1 -> -π/2 .. +π/2 (FR: Outseam -X -> Inseam +X; FL: Inseam -X -> Outseam +X)
@@ -1346,7 +1357,7 @@ function map2DPointToAvatar3D(
             ? Math.PI * 0.5
             : Math.PI;
     const pelvisTheta = pelvisStart + uRow * (Math.PI * 0.5);
-    const pelvisPt = sampleTorsoSurface(profile, measurements, y, pelvisTheta, baseSkinEaseM + 0.008);
+    const pelvisPt = sampleTorsoSurface(profile, measurements, y, pelvisTheta, baseSkinEaseM + 0.010);
 
     const crotchBlendLow = hipY - 0.13;
     const crotchBlendHigh = hipY - 0.01;
@@ -1543,6 +1554,11 @@ export function compilePattern2DDocumentTo3DMesh(
   const allTetherTop: number[] = [];
   const allContactGrip: number[] = [];
   const allLayerOffset: number[] = [];
+  const allVertexRegion: number[] = [];
+  const allVertexBoneA: number[] = [];
+  const allVertexBoneB: number[] = [];
+  const allVertexBoneWeightA: number[] = [];
+  const allVertexMaxDrift: number[] = [];
   const allIndices: number[] = [];
   const allSprings: Compiled2DTo3DSpring[] = [];
   const allDihedrals: Compiled2DTo3DDihedral[] = [];
@@ -1831,6 +1847,173 @@ export function compilePattern2DDocumentTo3DMesh(
       allBaseInvMass.push(1.0);
       allTetherTop.push(-1);
       allLayerOffset.push(piece.layerIndex * 0.012);
+
+      // Assign exact anatomical region & 2-bone LBS weights for coaxial limb alignment & walking follow-through!
+      const zName = piece.arrangementZone;
+      const my = mapped.y;
+      const profWaistY = profile?.waistY ?? 1.04;
+      const profBustY = profile?.bustY ?? 1.24;
+      const profCollarY = profile?.collarY ?? 1.41;
+      const profHipY = profile?.hipY ?? 0.86;
+      const profKneeY = profile?.kneeY ?? 0.50;
+      let vReg: number = GARMENT_REGION.PELVIS;
+      let vBoneA: number = GARMENT_BONE.WAIST;
+      let vBoneB: number = GARMENT_BONE.BUST;
+      let vWeightA = 1.0;
+
+      if (zName === 'sleeve-left' || zName === 'cuff-left') {
+        vReg = GARMENT_REGION.LEFT_ARM;
+        const shY = profile?.limbSegments?.leftArm?.a[1] ?? (profBustY + 0.13);
+        const elY = profile?.limbSegments?.leftArm?.b[1] ?? (profBustY - 0.11);
+        if (zName === 'cuff-left' || my <= elY - 0.04) {
+          vBoneA = GARMENT_BONE.LEFT_FOREARM;
+          vBoneB = GARMENT_BONE.LEFT_ARM;
+          vWeightA = 1.0;
+        } else if (my < elY + 0.04) {
+          const tEl = (my - (elY - 0.04)) / 0.08;
+          vBoneA = GARMENT_BONE.LEFT_ARM;
+          vBoneB = GARMENT_BONE.LEFT_FOREARM;
+          vWeightA = Math.max(0, Math.min(1, tEl));
+        } else if (my > shY - 0.03) {
+          const tSh = Math.max(0, Math.min(1, (my - (shY - 0.03)) / 0.07));
+          vBoneA = GARMENT_BONE.LEFT_ARM;
+          vBoneB = GARMENT_BONE.BUST;
+          vWeightA = 1.0 - tSh * 0.45;
+        } else {
+          vBoneA = GARMENT_BONE.LEFT_ARM;
+          vBoneB = GARMENT_BONE.LEFT_FOREARM;
+          vWeightA = 1.0;
+        }
+      } else if (zName === 'sleeve-right' || zName === 'cuff-right') {
+        vReg = GARMENT_REGION.RIGHT_ARM;
+        const shY = profile?.limbSegments?.rightArm?.a[1] ?? (profBustY + 0.13);
+        const elY = profile?.limbSegments?.rightArm?.b[1] ?? (profBustY - 0.11);
+        if (zName === 'cuff-right' || my <= elY - 0.04) {
+          vBoneA = GARMENT_BONE.RIGHT_FOREARM;
+          vBoneB = GARMENT_BONE.RIGHT_ARM;
+          vWeightA = 1.0;
+        } else if (my < elY + 0.04) {
+          const tEl = (my - (elY - 0.04)) / 0.08;
+          vBoneA = GARMENT_BONE.RIGHT_ARM;
+          vBoneB = GARMENT_BONE.RIGHT_FOREARM;
+          vWeightA = Math.max(0, Math.min(1, tEl));
+        } else if (my > shY - 0.03) {
+          const tSh = Math.max(0, Math.min(1, (my - (shY - 0.03)) / 0.07));
+          vBoneA = GARMENT_BONE.RIGHT_ARM;
+          vBoneB = GARMENT_BONE.BUST;
+          vWeightA = 1.0 - tSh * 0.45;
+        } else {
+          vBoneA = GARMENT_BONE.RIGHT_ARM;
+          vBoneB = GARMENT_BONE.RIGHT_FOREARM;
+          vWeightA = 1.0;
+        }
+      } else if (zName === 'leg-front-left' || zName === 'leg-back-left' || zName === 'ankle-left') {
+        const hipJointY = profile?.limbSegments?.leftThigh?.a[1] ?? profHipY;
+        const kneeJointY = profile?.limbSegments?.leftThigh?.b[1] ?? profKneeY;
+        if (zName === 'ankle-left' || my <= kneeJointY - 0.05) {
+          vReg = GARMENT_REGION.LEFT_LEG;
+          vBoneA = GARMENT_BONE.LEFT_SHIN;
+          vBoneB = GARMENT_BONE.LEFT_THIGH;
+          vWeightA = 1.0;
+        } else if (my < kneeJointY + 0.05) {
+          const tKn = (my - (kneeJointY - 0.05)) / 0.10;
+          vReg = GARMENT_REGION.LEFT_LEG;
+          vBoneA = GARMENT_BONE.LEFT_THIGH;
+          vBoneB = GARMENT_BONE.LEFT_SHIN;
+          vWeightA = Math.max(0, Math.min(1, tKn));
+        } else if (my < hipJointY - 0.01) {
+          vReg = GARMENT_REGION.LEFT_LEG;
+          const tHip = Math.max(0, Math.min(1, (hipJointY - 0.01 - my) / 0.10));
+          vBoneA = GARMENT_BONE.LEFT_THIGH;
+          vBoneB = GARMENT_BONE.WAIST;
+          vWeightA = 0.55 + tHip * 0.45;
+        } else {
+          vReg = GARMENT_REGION.PELVIS;
+          const tPel = Math.max(0, Math.min(1, (my - (hipJointY - 0.01)) / Math.max(0.06, profWaistY - hipJointY + 0.01)));
+          vBoneA = GARMENT_BONE.WAIST;
+          vBoneB = GARMENT_BONE.LEFT_THIGH;
+          vWeightA = 0.45 + tPel * 0.55;
+        }
+      } else if (zName === 'leg-front-right' || zName === 'leg-back-right' || zName === 'ankle-right') {
+        const hipJointY = profile?.limbSegments?.rightThigh?.a[1] ?? profHipY;
+        const kneeJointY = profile?.limbSegments?.rightThigh?.b[1] ?? profKneeY;
+        if (zName === 'ankle-right' || my <= kneeJointY - 0.05) {
+          vReg = GARMENT_REGION.RIGHT_LEG;
+          vBoneA = GARMENT_BONE.RIGHT_SHIN;
+          vBoneB = GARMENT_BONE.RIGHT_THIGH;
+          vWeightA = 1.0;
+        } else if (my < kneeJointY + 0.05) {
+          const tKn = (my - (kneeJointY - 0.05)) / 0.10;
+          vReg = GARMENT_REGION.RIGHT_LEG;
+          vBoneA = GARMENT_BONE.RIGHT_THIGH;
+          vBoneB = GARMENT_BONE.RIGHT_SHIN;
+          vWeightA = Math.max(0, Math.min(1, tKn));
+        } else if (my < hipJointY - 0.01) {
+          vReg = GARMENT_REGION.RIGHT_LEG;
+          const tHip = Math.max(0, Math.min(1, (hipJointY - 0.01 - my) / 0.10));
+          vBoneA = GARMENT_BONE.RIGHT_THIGH;
+          vBoneB = GARMENT_BONE.WAIST;
+          vWeightA = 0.55 + tHip * 0.45;
+        } else {
+          vReg = GARMENT_REGION.PELVIS;
+          const tPel = Math.max(0, Math.min(1, (my - (hipJointY - 0.01)) / Math.max(0.06, profWaistY - hipJointY + 0.01)));
+          vBoneA = GARMENT_BONE.WAIST;
+          vBoneB = GARMENT_BONE.RIGHT_THIGH;
+          vWeightA = 0.45 + tPel * 0.55;
+        }
+      } else if (
+        zName === 'bodice-front' ||
+        zName === 'bodice-back' ||
+        zName === 'jacket-front-left' ||
+        zName === 'jacket-front-right' ||
+        zName === 'jacket-back' ||
+        zName === 'neck-band'
+      ) {
+        if (my < profWaistY - 0.025) {
+          // Lower part of long dresses / Caftan robes: PELVIS region so it collides with BOTH legs while walking!
+          vReg = GARMENT_REGION.PELVIS;
+          vBoneA = GARMENT_BONE.WAIST;
+          vBoneB = GARMENT_BONE.BUST;
+          vWeightA = 1.0;
+        } else {
+          vReg = piece.layerIndex >= 2 ? GARMENT_REGION.JACKET_TORSO : GARMENT_REGION.TORSO;
+          if (zName === 'neck-band' || my >= profCollarY - 0.03) {
+            vBoneA = GARMENT_BONE.COLLAR;
+            vBoneB = GARMENT_BONE.BUST;
+            vWeightA = 0.72;
+          } else if (my >= profBustY - 0.03) {
+            vBoneA = GARMENT_BONE.BUST;
+            vBoneB = GARMENT_BONE.COLLAR;
+            vWeightA = 0.85;
+          } else {
+            const tTorso = Math.max(0, Math.min(1, (my - (profWaistY - 0.025)) / Math.max(0.08, profBustY - profWaistY)));
+            vBoneA = GARMENT_BONE.BUST;
+            vBoneB = GARMENT_BONE.WAIST;
+            vWeightA = tTorso;
+          }
+        }
+      } else {
+        // Waistbands, skirts, custom panels
+        vReg = GARMENT_REGION.PELVIS;
+        vBoneA = GARMENT_BONE.WAIST;
+        vBoneB = GARMENT_BONE.BUST;
+        vWeightA = 1.0;
+      }
+
+      // Non-touching limb safety leash: keeps fast-swinging sleeves & fitted trouser legs coaxial with limbs
+      // during catwalk strides while leaving skirts, caftans, dresses, bodices & wide palazzo trousers 100% free (0)!
+      let vMaxDrift = 0;
+      if (vReg === GARMENT_REGION.LEFT_ARM || vReg === GARMENT_REGION.RIGHT_ARM) {
+        vMaxDrift = bounds.width > 40 ? 0.072 : 0.048;
+      } else if (vReg === GARMENT_REGION.LEFT_LEG || vReg === GARMENT_REGION.RIGHT_LEG) {
+        vMaxDrift = bounds.width > 34 ? 0 : 0.078;
+      }
+
+      allVertexRegion.push(vReg);
+      allVertexBoneA.push(vBoneA);
+      allVertexBoneB.push(vBoneB);
+      allVertexBoneWeightA.push(vWeightA);
+      allVertexMaxDrift.push(vMaxDrift);
     }
 
     if (hasT3d && t3d && localVCount > 0) {
@@ -2581,13 +2764,16 @@ export function compilePattern2DDocumentTo3DMesh(
         const bustCircM = Math.max(waistCircM * 1.06, (measurements.bust || 88) / 100);
         let targetPerimeterM = perimM;
         if (zone === 'waist' && cy <= waistYRef + 0.048 && Math.abs(cy - waistYRef) < 0.095) {
-          // Real elastic natural-waist hoop: ~90% of waist skin circumference (<= 78% of hip) so it hugs skin tightly!
-          const maxHoldPerim = Math.min(waistCircM * 0.90, hipCircM * 0.78);
+          // Real elastic natural-waist hoop: ~92% of waist skin circumference (<= 80% of hip) so it hugs skin tightly during walking!
+          const maxHoldPerim = Math.min(waistCircM * 0.92, hipCircM * 0.80);
           targetPerimeterM = Math.min(perimM, maxHoldPerim);
         } else if (zone === 'waist' && cy > waistYRef + 0.048 && cy < bustYRef) {
-          // Underbust / ribcage elastic bra band: snug ~91% of anatomical ribcage circumference (never strangled to waist!)
-          const ribcageCircM = waistCircM * 0.52 + bustCircM * 0.48;
-          targetPerimeterM = Math.min(perimM, ribcageCircM * 0.91);
+          // Underbust / ribcage elastic bra band: snug ~93% of anatomical ribcage circumference so bra stays anchored without riding up!
+          const ribcageCircM = waistCircM * 0.56 + bustCircM * 0.44;
+          targetPerimeterM = Math.min(perimM, ribcageCircM * 0.93);
+        } else if (zone === 'feet' && cy > (profile ? profile.kneeY + 0.08 : 0.58)) {
+          // Boxer-brief / sports-short / brief thigh opening elastic band: hugs individual thigh cleanly while walking!
+          targetPerimeterM = Math.min(perimM, perimM * 0.96);
         }
 
         // Sort loop vertices by azimuth around centroid so live perimeter sum traces the physical 1-ring accurately
@@ -2725,6 +2911,11 @@ export function compilePattern2DDocumentTo3DMesh(
     tetherTopVertex: new Int32Array(allTetherTop) as Int32Array<ArrayBuffer>,
     vertexContactGrip: new Float32Array(allContactGrip) as Float32Array<ArrayBuffer>,
     vertexLayerOffset: new Float32Array(allLayerOffset) as Float32Array<ArrayBuffer>,
+    vertexRegion: new Uint8Array(allVertexRegion) as Uint8Array<ArrayBuffer>,
+    vertexBoneA: new Uint8Array(allVertexBoneA) as Uint8Array<ArrayBuffer>,
+    vertexBoneB: new Uint8Array(allVertexBoneB) as Uint8Array<ArrayBuffer>,
+    vertexBoneWeightA: new Float32Array(allVertexBoneWeightA) as Float32Array<ArrayBuffer>,
+    vertexMaxDrift: new Float32Array(allVertexMaxDrift) as Float32Array<ArrayBuffer>,
     indices: new Uint32Array(allIndices) as Uint32Array<ArrayBuffer>,
     seamEdges: new Uint32Array(seamEdgeList) as Uint32Array<ArrayBuffer>,
     sewingThreadEdges: new Uint32Array(sewingThreadEdgeList) as Uint32Array<ArrayBuffer>,

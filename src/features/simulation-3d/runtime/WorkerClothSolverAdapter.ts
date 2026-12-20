@@ -390,11 +390,15 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
 
   public setPattern2DDocument(
     doc: Pattern2DDocument | null,
-    arrangedExploded?: boolean
+    arrangedExploded?: boolean,
+    revisionId?: number
   ): Promise<SimulationFrameOutput | null> {
+    if (revisionId !== undefined) {
+      this.activeRevisionId = revisionId;
+    }
     return this.requestFrame(
-      requestId => ({ type: 'SET_PATTERN_2D_DOCUMENT', requestId, doc, arrangedExploded }),
-      k => k.setPattern2DDocument(doc, arrangedExploded)
+      requestId => ({ type: 'SET_PATTERN_2D_DOCUMENT', requestId, doc, arrangedExploded, revisionId }),
+      k => k.setPattern2DDocument(doc, arrangedExploded, revisionId)
     );
   }
 

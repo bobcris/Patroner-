@@ -102,6 +102,7 @@ export type ClothWorkerRequest =
       requestId: number;
       doc: Pattern2DDocument | null;
       arrangedExploded?: boolean;
+      revisionId?: number;
     }
   | { type: 'AUTO_FIT_SETTLE'; requestId: number; iterations?: number }
   | { type: 'RESET'; requestId: number };
@@ -319,7 +320,10 @@ self.onmessage = (event: MessageEvent<ClothWorkerRequest>) => {
       break;
     }
     case 'SET_PATTERN_2D_DOCUMENT': {
-      postFrame(msg.requestId, kernel.setPattern2DDocument(msg.doc, msg.arrangedExploded));
+      postFrame(
+        msg.requestId,
+        kernel.setPattern2DDocument(msg.doc, msg.arrangedExploded, msg.revisionId)
+      );
       break;
     }
     case 'AUTO_FIT_SETTLE': {

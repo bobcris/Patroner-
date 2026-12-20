@@ -181,12 +181,12 @@ test('Fixed tailored-pants, joggers, and sweatshirt have full-length drape, flus
     }
     assert.ok(maxInitMm < 36, `${arch} initial seam gap too wide: ${maxInitMm.toFixed(1)}mm`);
 
-    const fabric = getSimulationFabricById(arch === 'joggers' ? 'cotton-french-terry' : 'wool-gabardine')!;
+    const fabric = getSimulationFabricById(arch === 'joggers' ? 'french-terry' : 'wool-gabardine')!;
     const kernel = new ClothSimKernel();
     let frame = kernel.initialize(
       {
         revisionId: 1,
-        garmentCategory: 'pants',
+        garmentCategory: 'trouser',
         silhouette: arch,
         measurements: STUDIO_MEASUREMENTS,
         fabric,
@@ -239,30 +239,36 @@ test('Lossless AvatarSurfaceBVH triangle-inequality cache slashes BVH queries wh
   const compiled = compilePattern2DDocumentTo3DMesh(doc, null, STUDIO_MEASUREMENTS, 16, false);
   const pos = new Float32Array(compiled.positions);
 
-  // Frame 1: Cold query populates exact surface clearance & caches
-  const c1 = bvh.extractClothSurfaceContacts(pos, 0.085, compiled.restOutDirs);
+  // Frame 1: Cold query + settle vertices that spawned deeply inside the synthetic 15cm capsule
+  bvh.extractClothSurfaceContacts(pos, 0.085, compiled.restOutDirs);
   const qC1 = bvh.lastContactBvhQueries;
   bvh.projectClothOutsideSurface(pos, 0.0025, compiled.indices, compiled.restOutDirs);
   const qP1 = bvh.lastProjectBvhQueries;
   assert.ok(qC1 > 100 && qP1 > 100, 'Cold frame should query BVH');
+  for (let settle = 0; settle < 10; settle++) {
+    if (bvh.projectClothOutsideSurface(pos, 0.0025, compiled.indices, compiled.restOutDirs) === 0) break;
+  }
 
-  // Frame 2: Mark skin static and run again on settled positions
+  // Frame 2: Mark skin static and run on settled positions (populates static contact & projection caches)
   (bvh as unknown as { prevSurfaceWasMoving: boolean; lastFrameSkinDispM: number }).prevSurfaceWasMoving = false;
   (bvh as unknown as { prevSurfaceWasMoving: boolean; lastFrameSkinDispM: number }).lastFrameSkinDispM = 0;
   const c2 = bvh.extractClothSurfaceContacts(pos, 0.085, compiled.restOutDirs);
-  const qC2 = bvh.lastContactBvhQueries;
   const nProj2 = bvh.projectClothOutsideSurface(pos, 0.0025, compiled.indices, compiled.restOutDirs);
   const qP2 = bvh.lastProjectBvhQueries;
 
+  // Frame 3: Identical settled static frame -> static contact cache prunes >75% of BVH queries & needs 0 extra pushes!
+  const c3 = bvh.extractClothSurfaceContacts(pos, 0.085, compiled.restOutDirs);
+  const qC3 = bvh.lastContactBvhQueries;
+
   assert.ok(
-    qC2 < qC1 * 0.25,
-    `Static contact cache should prune >75% of BVH queries (cold=${qC1}, warm=${qC2})`
+    qC3 < qC1 * 0.25,
+    `Static contact cache should prune >75% of BVH queries (cold=${qC1}, warm=${qC3})`
   );
   assert.ok(
     qP2 < qP1 * 0.35,
     `Lossless projection cache should prune >65% of BVH queries (cold=${qP1}, warm=${qP2})`
   );
   assert.equal(nProj2, 0, 'Already-projected settled positions should need 0 extra pushes');
-  assert.equal(c1.length, c2.length);
+  assert.equal(c2.length, c3.length);
   bvh.dispose();
 });
