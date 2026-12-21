@@ -1287,7 +1287,7 @@ export function solveSkeletonCapsulesBatchPass(
           if (is2DSleeveVert) continue;
           if (is2DLegVert) {
             const sideC = capSideCode[c];
-            if ((vertRestX > 0.006 && sideC === 2) || (vertRestX < -0.006 && sideC === 1)) {
+            if ((vertRestX > 0.004 && sideC === 2) || (vertRestX < -0.004 && sideC === 1)) {
               continue;
             }
           }
@@ -1316,7 +1316,15 @@ export function solveSkeletonCapsulesBatchPass(
       const dy = py - qy;
       const dz = z - qz;
       const distSq = dx * dx + dy * dy + dz * dz;
-      const taperedRadius = capRadA[c] + capRadDelta[c] * t;
+      let taperedRadius = capRadA[c] + capRadDelta[c] * t;
+      // Smooth anatomical perineum taper on the bottom hemisphere of the pelvis/torso capsule
+      // for bifurcated pants/underwear so the wide pelvis never blasts crotch/inner-thigh vertices
+      // radially outward while keeping full hip support above the hip fork with zero discontinuity!
+      if (isPattern2D && is2DLegVert && kindCode === 0 && dy < 0 && qy <= pelvisY + 0.04) {
+        const dropBelowPelvis = -dy;
+        const perineumTaper = Math.max(0.24, 1.0 - dropBelowPelvis * 8.5);
+        taperedRadius *= perineumTaper;
+      }
       // When arm BVH already provides exact surface contact, arm capsule acts strictly as an inner anti-tunneling core (no extra ballooning!)
       const armMuscleBoost = isPattern2D && kindCode === 2 && !bvhHasValidHit ? 0.0065 : 0;
       const capLayerOff = kindCode === 0 ? vLayerOff * 0.72 : vLayerOff;
@@ -1387,7 +1395,7 @@ export function solveSkeletonCapsulesBatchPass(
           is2DLegVert &&
           kindCode === 1 &&
           hasRestOutDirs &&
-          py < pelvisY - 0.14
+          py < pelvisY - 0.04
         ) {
           const rawLOx = restOutDirs[i * 2];
           const rawLOz = restOutDirs[i * 2 + 1];
@@ -1398,7 +1406,10 @@ export function solveSkeletonCapsulesBatchPass(
             const lOz = rawLOz * invL;
             const legOutX = lOx * cosHipsYaw + lOz * sinHipsYaw;
             const legOutZ = -lOx * sinHipsYaw + lOz * cosHipsYaw;
-            const legSideDot = nx * legOutX + nz * legOutZ;
+            const horizLen = Math.sqrt(dx * dx + dz * dz);
+            const hnx = horizLen > 1e-5 ? dx / horizLen : nx;
+            const hnz = horizLen > 1e-5 ? dz / horizLen : nz;
+            const legSideDot = hnx * legOutX + hnz * legOutZ;
             const sideC = capSideCode[c];
             const sameSideCap =
               sideC === 1
@@ -1406,12 +1417,40 @@ export function solveSkeletonCapsulesBatchPass(
                 : sideC === 2
                   ? vertRestX <= 0.01
                   : (vertRestX >= -0.01 && qx > -0.075) || (vertRestX <= 0.01 && qx < 0.075);
-            // If a front or back pant vertex tunneled past the thigh/shin centerline during a fast stride,
-            // steer its push normal cleanly toward its OWN side of the leg (unit normal, zero energy spike!)
-            if (sameSideCap && Math.abs(legOutZ) > 0.65 && legSideDot < -0.35) {
-              nx = legOutX;
-              ny = 0;
+            if (sameSideCap && py < pelvisY - 0.24 && legSideDot < -0.05) {
+              // Lower-thigh / shin fast stride: directly restore tunneled vertex onto true side of leg capsule
+              const pushR = minR + 0.0012;
+              let nextX = qx + legOutX * pushR + cDx;
+              const nextZ = qz + legOutZ * pushR + cDz;
+              if (sideC === 1 && vertRestX > 0.004 && nextX < 0.002) nextX = 0.002;
+              if (sideC === 2 && vertRestX < -0.004 && nextX > -0.002) nextX = -0.002;
+              x = nextX;
+              py = Math.max(0.02, py + cDy);
+              z = nextZ;
+              pos[i3] = x;
+              pos[i3 + 1] = py;
+              pos[i3 + 2] = z;
+              prev[i3] = x - cDx;
+              prev[i3 + 1] = py - cDy;
+              prev[i3 + 2] = z - cDz;
+              continue;
+            } else if (
+              sameSideCap &&
+              py >= pelvisY - 0.24 &&
+              Math.abs(legOutZ) > 0.35 &&
+              hnz * legOutZ < -0.25
+            ) {
+              // Upper-thigh / underwear / bodysuit: prevent a back-thigh vertex from flipping forward
+              // across the thigh centerline (or vice versa) during large XL girth morphs & walks
               nz = legOutZ;
+              nx = nx * 0.35 + legOutX * 0.65;
+              ny *= 0.25;
+              const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
+              if (nLen > 1e-5) {
+                nx /= nLen;
+                ny /= nLen;
+                nz /= nLen;
+              }
             }
           }
         }

@@ -3433,7 +3433,18 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                             const nextOn = !sim.wind.enabled;
                             sim.updateWind({
                               enabled: nextOn,
-                              speedMps: nextOn && sim.wind.speedMps < 1 ? 6 : sim.wind.speedMps
+                              speedMps: nextOn && sim.wind.speedMps < 1 ? 6 : sim.wind.speedMps,
+                              azimuthDeg:
+                                nextOn && sim.wind.speedMps < 1 && sim.wind.azimuthDeg === 0
+                                  ? 35
+                                  : sim.wind.azimuthDeg,
+                              turbulence:
+                                nextOn && sim.wind.turbulence < 0.05 ? 0.25 : sim.wind.turbulence,
+                              gustStrength:
+                                nextOn && (sim.wind.gustStrength ?? 0) < 0.05
+                                  ? 0.35
+                                  : sim.wind.gustStrength,
+                              showGizmo: nextOn
                             });
                             if (nextOn && !sim.isRunning) sim.setIsRunning(true);
                           }}

@@ -269,7 +269,7 @@ export class RiggedAvatarEngine {
   private studioFinish: AvatarStudioFinishId = 'natural-fair';
   private loadedModelName = 'Aria';
   private activeClipId: AvatarMotionClipId = 'idle';
-  private motionPlaying = true;
+  private motionPlaying = false;
   private motionSpeed = 1.0;
   private showSkeleton = false;
   private joints: AvatarRigJointOverrides = { ...DEFAULT_AVATAR_RIG_JOINTS };
@@ -277,6 +277,10 @@ export class RiggedAvatarEngine {
   private basePresetMorphWeights: Readonly<Record<string, number>> | undefined = undefined;
   private baseWrapperScale = new THREE.Vector3(1, 1, 1);
   private baseBoneScales = new Map<string, THREE.Vector3>();
+  private canonicalRestPose = new Map<
+    string,
+    { readonly pos: THREE.Vector3; readonly quat: THREE.Quaternion }
+  >();
   private softTissueEngine = new SoftTissueJiggleEngine();
   private softTissueMeshes: THREE.SkinnedMesh[] = [];
   private softTissueBounceIntensity = 0.85;
@@ -1155,6 +1159,16 @@ export class RiggedAvatarEngine {
         this.mixer.update(0.016);
       }
 
+      // Snapshot clean standing rest pose so later body-measurement morphs while walking
+      // always ground feet, scan body profile, and capture rest anchors in true standing stance!
+      this.canonicalRestPose.clear();
+      this.boneByCanonical.forEach((bone, canonical) => {
+        this.canonicalRestPose.set(canonical, {
+          pos: bone.position.clone(),
+          quat: bone.quaternion.clone()
+        });
+      });
+
       // 6. Re-ground feet after initial pose frame is applied & capture rest Hips/Chest world orientation
       wrapper.updateMatrixWorld(true);
       _box3.setFromObject(wrapper);
@@ -1811,7 +1825,8 @@ export class RiggedAvatarEngine {
     if (!this.currentRoot || !this.currentModel || this.presetId === 'dress-form') return;
 
     // Tactile soft-tissue recoil when dragging bust / hip / lower-hip measurement sliders
-    if (this.softTissueBounceIntensity > 0.05) {
+    // (only while live animation/simulation is running so paused avatars remain strictly still!)
+    if (this.motionPlaying && this.softTissueBounceIntensity > 0.05) {
       const dBust =
         (this.bodyMorph.bustDeltaCm - prev.bustDeltaCm) +
         ((this.bodyMorph.cupDelta ?? 0) - (prev.cupDelta ?? 0)) * 5;
@@ -2006,21 +2021,51 @@ export class RiggedAvatarEngine {
     setBoneScale('LeftFoot', ankleRatio, 1, ankleRatio);
     setBoneScale('RightFoot', ankleRatio, 1, ankleRatio);
 
-    // 4. Re-ground feet flush at y = 0 after height/inseam morph
-    this.currentRoot.updateMatrixWorld(true);
-    _box3.setFromObject(this.currentRoot);
-    if (Number.isFinite(_box3.min.y)) {
-      this.currentRoot.position.y -= _box3.min.y;
+    // 4. Preserve current live animated pose, temporarily switch to canonical standing rest pose
+    //    for accurate skinned foot grounding, rest-anchor capture, and arm-free body profile scan,
+    //    then restore the exact live animated pose!
+    const savedLivePose = new Map<string, { readonly pos: THREE.Vector3; readonly quat: THREE.Quaternion }>();
+    const hasRestPose = rescanSurface && this.canonicalRestPose.size > 0;
+    if (hasRestPose) {
+      this.boneByCanonical.forEach((bone, canonical) => {
+        savedLivePose.set(canonical, {
+          pos: bone.position.clone(),
+          quat: bone.quaternion.clone()
+        });
+        const rest = this.canonicalRestPose.get(canonical);
+        if (rest) {
+          bone.position.copy(rest.pos);
+          bone.quaternion.copy(rest.quat);
+        }
+      });
     }
-    this.currentRoot.updateMatrixWorld(true);
-    this.surfaceDirty = true;
 
+    this.currentRoot.updateMatrixWorld(true);
     if (rescanSurface && this.surfaceBvh) {
       // Force live BVH morph re-bake so visual SkinnedMesh & BVH collision mesh match 1:1!
       this.surfaceBvh.invalidateMorphCache();
+      this.surfaceBvh.updateAnimatedSurface();
+      const bvhGeo = this.surfaceBvh.getFullCollisionGeometry();
+      const posAttr = bvhGeo?.attributes?.position as THREE.BufferAttribute | undefined;
+      let skinnedMinY = Infinity;
+      if (posAttr && posAttr.count > 0) {
+        const arr = posAttr.array as Float32Array;
+        for (let k = 1; k < arr.length; k += 3) {
+          if (arr[k] < skinnedMinY) skinnedMinY = arr[k];
+        }
+      }
+      if (Number.isFinite(skinnedMinY) && Math.abs(skinnedMinY) < 2.0) {
+        this.currentRoot.position.y -= skinnedMinY;
+      } else {
+        _box3.setFromObject(this.currentRoot);
+        if (Number.isFinite(_box3.min.y)) {
+          this.currentRoot.position.y -= _box3.min.y;
+        }
+      }
+      this.currentRoot.updateMatrixWorld(true);
 
-      // Re-capture rest bone anchors at the newly scaled body height so height/inseam morphs
-      // never introduce spurious vertical offsets in `hipsDelta`.
+      // Re-capture rest bone anchors in clean standing rest pose so height/inseam morphs
+      // never introduce spurious vertical or mid-stride offsets in `hipsDelta` or limb deltas!
       const hipsBone = this.boneByCanonical.get('Hips');
       const chestBone = this.boneByCanonical.get('Spine2') ?? this.boneByCanonical.get('Spine1');
       if (hipsBone) {
@@ -2048,14 +2093,12 @@ export class RiggedAvatarEngine {
       this.restRightForeArmAnchor = captureAnchor(this.boneByCanonical.get('RightForeArm'));
 
       // Temporarily lift arms (+54 deg) during anatomical profile & capsule calibration so hanging arms
-      // never contaminate the rescanned waist/hip contour profile, then immediately restore pose!
-      const armBones = ['LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm']
-        .map(name => this.boneByCanonical.get(name))
-        .filter((b): b is THREE.Bone => Boolean(b));
-      const savedArmQuats = armBones.map(b => b.quaternion.clone());
+      // never contaminate the rescanned waist/hip contour profile!
       const deg = Math.PI / 180;
       const leftArm = this.boneByCanonical.get('LeftArm');
       const rightArm = this.boneByCanonical.get('RightArm');
+      const savedRestLeftArmQ = leftArm ? leftArm.quaternion.clone() : null;
+      const savedRestRightArmQ = rightArm ? rightArm.quaternion.clone() : null;
       if (leftArm) this.applyWorldSpaceJointOffset(leftArm, 0, 0, 54 * deg);
       if (rightArm) this.applyWorldSpaceJointOffset(rightArm, 0, 0, -54 * deg);
       this.currentRoot.updateMatrixWorld(true);
@@ -2076,9 +2119,18 @@ export class RiggedAvatarEngine {
         // Keep previous profile if scan fails on edge geometry
       }
 
-      // Restore exact animated/current pose and update live BVH surface in the restored pose!
-      for (let i = 0; i < armBones.length; i++) {
-        armBones[i].quaternion.copy(savedArmQuats[i]);
+      // Restore exact live animated pose (or standing rest arms if no saved live pose)
+      if (hasRestPose) {
+        this.boneByCanonical.forEach((bone, canonical) => {
+          const live = savedLivePose.get(canonical);
+          if (live) {
+            bone.position.copy(live.pos);
+            bone.quaternion.copy(live.quat);
+          }
+        });
+      } else {
+        if (leftArm && savedRestLeftArmQ) leftArm.quaternion.copy(savedRestLeftArmQ);
+        if (rightArm && savedRestRightArmQ) rightArm.quaternion.copy(savedRestRightArmQ);
       }
       this.currentRoot.updateMatrixWorld(true);
       this.surfaceBvh.updateAnimatedSurface(

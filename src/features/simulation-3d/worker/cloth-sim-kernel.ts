@@ -488,6 +488,7 @@ export class ClothSimKernel {
   private activeTwirlOmega = 0; // rad/s decaying centrifugal twirl impulse
   private skeletonColliders: SkeletonColliderFrame | null = null;
   private prevFrameCapsules: SkeletonColliderCapsule[] | null = null;
+  private skipNextCapsuleVelocity = false;
   private avatarBodyProfile: AvatarBodyProfile | null = null;
 
   private positions = new Float32Array(0);
@@ -739,6 +740,7 @@ export class ClothSimKernel {
     this.pins = [...pins];
     this.grabHandle = null;
     this.prevFrameCapsules = null;
+    this.skipNextCapsuleVelocity = true;
     if (this.skeletonColliders) {
       this.skeletonColliders = {
         ...this.skeletonColliders,
@@ -903,44 +905,189 @@ export class ClothSimKernel {
     }
     this.prevFrameCapsules = null;
 
-    // Rigidly keep the existing garment seated at the morphed body's anatomical height
-    // (waist / shoulder landmark) and pre-project any vertices caught inside an expanded body
-    // surface — WITHOUT altering any edge/seam rest lengths so the 2D pattern keeps its true cm size!
+    // Rigidly keep the existing garment seated at the morphed body's anatomical landmarks
+    // (ankle -> knee -> hip -> waist -> bust -> collar) and pre-project any vertices caught
+    // inside an expanded body surface — WITHOUT altering any edge/seam rest lengths so the
+    // 2D pattern keeps its true cm size!
     const nVerts = Math.floor(this.positions.length / 3);
     if (profile && nVerts > 0 && !this.arrangedExploded) {
-      let maxY = -Infinity;
-      for (let i = 0; i < nVerts; i++) {
-        const y = this.positions[i * 3 + 1];
-        if (y > maxY) maxY = y;
-      }
-
       if (prevProfile) {
-        const isUpperGarment = maxY > prevProfile.bustY + 0.05;
-        const deltaY = isUpperGarment
-          ? (profile.collarY - prevProfile.collarY) * 0.65 + (profile.waistY - prevProfile.waistY) * 0.35
-          : profile.waistY - prevProfile.waistY;
-        if (Math.abs(deltaY) > 1e-4 && Math.abs(deltaY) < 0.35) {
+        // Piecewise-linear anatomical landmark Y-mapping so upper garments, lower garments,
+        // and multi-layer outfits all track height / inseam / torso-length morphs accurately!
+        const srcStops = [
+          0,
+          prevProfile.ankleY,
+          prevProfile.kneeY,
+          prevProfile.hipY,
+          prevProfile.waistY,
+          prevProfile.bustY,
+          prevProfile.collarY,
+          prevProfile.yMax
+        ];
+        const dstStops = [
+          0,
+          profile.ankleY,
+          profile.kneeY,
+          profile.hipY,
+          profile.waistY,
+          profile.bustY,
+          profile.collarY,
+          profile.yMax
+        ];
+        const mapLandmarkY = (yVal: number): number => {
+          if (yVal <= srcStops[0]) return yVal;
+          const last = srcStops.length - 1;
+          if (yVal >= srcStops[last]) {
+            return yVal + (dstStops[last] - srcStops[last]);
+          }
+          for (let s = 0; s < last; s++) {
+            const s0 = srcStops[s];
+            const s1 = srcStops[s + 1];
+            if (yVal >= s0 && yVal <= s1) {
+              const span = s1 - s0;
+              const t = span > 1e-4 ? (yVal - s0) / span : 0;
+              return dstStops[s] + (dstStops[s + 1] - dstStops[s]) * t;
+            }
+          }
+          return yVal;
+        };
+        let anyShift = false;
+        for (let s = 1; s < srcStops.length; s++) {
+          if (Math.abs(dstStops[s] - srcStops[s]) > 1e-4) {
+            anyShift = true;
+            break;
+          }
+        }
+        const prevShoulderW = Math.max(0.10, prevProfile.shoulderHalfW || 0.19);
+        const nextShoulderW = Math.max(0.10, profile.shoulderHalfW || 0.19);
+        const prevHipW = Math.max(0.10, prevProfile.hipHalfW || 0.175);
+        const nextHipW = Math.max(0.10, profile.hipHalfW || 0.175);
+        const upperScaleXZ = Math.max(0.84, Math.min(1.18, nextShoulderW / prevShoulderW));
+        const lowerScaleXZ = Math.max(0.84, Math.min(1.18, nextHipW / prevHipW));
+        const anyGirthShift = Math.abs(upperScaleXZ - 1) > 0.005 || Math.abs(lowerScaleXZ - 1) > 0.005;
+
+        if (anyShift || anyGirthShift) {
+          const prevCollarY = prevProfile.collarY;
+          const nextCollarY = profile.collarY;
+          const prevWaistY = prevProfile.waistY;
           for (let i = 0; i < nVerts; i++) {
             const i3 = i * 3;
-            this.positions[i3 + 1] = Math.max(0.03, this.positions[i3 + 1] + deltaY);
-            if (i3 + 1 < this.restPositions.length) {
-              this.restPositions[i3 + 1] = Math.max(0.03, this.restPositions[i3 + 1] + deltaY);
+            const curY = this.positions[i3 + 1];
+            const mappedY = anyShift ? mapLandmarkY(curY) : curY;
+            const dy = Math.max(-0.35, Math.min(0.35, mappedY - curY));
+            let nextY = Math.max(0.03, curY + dy);
+            let nextRestY = i3 + 1 < this.restPositions.length ? this.restPositions[i3 + 1] : nextY;
+            if (anyShift && i3 + 1 < this.restPositions.length) {
+              const rY = this.restPositions[i3 + 1];
+              const mappedRY = mapLandmarkY(rY);
+              const rDy = Math.max(-0.35, Math.min(0.35, mappedRY - rY));
+              nextRestY = Math.max(0.03, rY + rDy);
+              this.restPositions[i3 + 1] = nextRestY;
+            }
+            // Keep shoulder/neckline vertices seated cleanly ABOVE the morphed shoulder ridge
+            // so rapid XL -> XS height reductions never drop shoulder seams into the upper torso capsule!
+            if (anyShift && nextRestY >= nextCollarY - 0.055 && nextY < nextRestY - 0.015) {
+              nextY = nextRestY - 0.010;
+            }
+            this.positions[i3 + 1] = nextY;
+
+            // Gentle horizontal pose seed (pattern spring rest lengths remain 100% unchanged!)
+            // so cloth starts on the correct side of the morphed torso/shoulder/leg silhouette.
+            if (anyGirthShift) {
+              const upperBlend = Math.max(0, Math.min(1, (curY - prevWaistY) / Math.max(0.18, prevCollarY - prevWaistY)));
+              const sXZ = lowerScaleXZ + (upperScaleXZ - lowerScaleXZ) * upperBlend;
+              this.positions[i3] *= sXZ;
+              this.positions[i3 + 2] *= sXZ;
+              if (i3 + 2 < this.restPositions.length) {
+                this.restPositions[i3] *= sXZ;
+                this.restPositions[i3 + 2] *= sXZ;
+              }
             }
           }
         }
       }
 
-      // Gently project any cloth vertex now inside the expanded body profile outward to clean clearance
-      // matching the solver's actual skin + layer clearance so waistbands track morphed waist landmarks without recoil.
+      // Gently project any cloth vertex now inside the expanded body profile outward to clean clearance.
+      // CRITICAL: Respect restOutDirs zone sentinels so bifurcated pant/boxer/brief legs push from
+      // their OWN left/right thigh-shin axis (NEVER from the single torso centerline x=0!) and
+      // sleeves are left for arm capsules / arm BVH!
       const baseClearanceM = 0.009;
-      const yLo = Math.max(0.12, profile.yMin - 0.02);
+      const yLo = Math.max(0.08, profile.yMin - 0.02);
       const yHi = profile.yMax + 0.02;
+      const hasOutDirs = this.restOutDirs.length >= nVerts * 2;
+      const hipSplitY = profile.hipY + 0.015;
+      const lThigh = profile.limbSegments?.leftThigh;
+      const lShin = profile.limbSegments?.leftShin;
+      const rThigh = profile.limbSegments?.rightThigh;
+      const rShin = profile.limbSegments?.rightShin;
+
       for (let i = 0; i < nVerts; i++) {
         const i3 = i * 3;
         const x = this.positions[i3];
         const y = this.positions[i3 + 1];
         const z = this.positions[i3 + 2];
         if (y < yLo || y > yHi) continue;
+
+        let isSleeveVert = false;
+        let isLegTubeVert = false;
+        if (this.isPattern2DTopology && hasOutDirs) {
+          const rox = this.restOutDirs[i * 2];
+          const roz = this.restOutDirs[i * 2 + 1];
+          const rLenSq = rox * rox + roz * roz;
+          if (rLenSq < 0.04) {
+            isSleeveVert = true;
+          } else if (rLenSq < 0.55) {
+            isLegTubeVert = true;
+          }
+        }
+        if (isSleeveVert) continue;
+
+        const layerOff = i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
+
+        if (isLegTubeVert && y < hipSplitY) {
+          // If a live posed skeleton is active (e.g. mid-walk), do NOT push leg/underwear vertices
+          // against T-pose limbSegments (z=0); the morphed live skeleton capsules + BVH resolve them cleanly!
+          if (!this.skeletonColliders) {
+            const restX = i3 < this.restPositions.length ? this.restPositions[i3] : x;
+            const isLeft = restX >= 0;
+            const thighSeg = isLeft ? lThigh : rThigh;
+            const shinSeg = isLeft ? lShin : rShin;
+            const legT = Math.max(0, Math.min(1, (profile.hipY - y) / Math.max(0.25, profile.hipY - profile.ankleY)));
+            const topX = thighSeg ? thighSeg.a[0] : isLeft ? 0.088 : -0.088;
+            const botX = shinSeg ? shinSeg.b[0] : thighSeg ? thighSeg.b[0] : isLeft ? 0.075 : -0.075;
+            const topZ = thighSeg ? thighSeg.a[2] : 0;
+            const botZ = shinSeg ? shinSeg.b[2] : thighSeg ? thighSeg.b[2] : 0;
+            const radA = thighSeg ? thighSeg.radiusA : 0.082;
+            const radB = shinSeg ? shinSeg.radiusB : thighSeg ? thighSeg.radiusB : 0.048;
+            const legCx = topX + (botX - topX) * legT;
+            const legCz = topZ + (botZ - topZ) * legT;
+            const legMinR = radA + (radB - radA) * legT + baseClearanceM * 0.75 + layerOff;
+            const dlx = x - legCx;
+            const dlz = z - legCz;
+            const d = Math.hypot(dlx, dlz);
+            if (d < legMinR && d > 1e-5) {
+              let ux = dlx / d;
+              let uz = dlz / d;
+              if (hasOutDirs) {
+                const rox = this.restOutDirs[i * 2];
+                const roz = this.restOutDirs[i * 2 + 1];
+                const rLen = Math.hypot(rox, roz);
+                if (rLen > 0.1 && ux * (rox / rLen) + uz * (roz / rLen) < 0) {
+                  ux = rox / rLen;
+                  uz = roz / rLen;
+                }
+              }
+              let nextX = legCx + ux * legMinR;
+              // Never push medial inner-thigh vertex across x = 0 onto the opposite thigh
+              if (isLeft && restX > 0.004 && nextX < 0.002) nextX = 0.002;
+              if (!isLeft && restX < -0.004 && nextX > -0.002) nextX = -0.002;
+              this.positions[i3] = nextX;
+              this.positions[i3 + 2] = legCz + uz * legMinR;
+            }
+          }
+          continue;
+        }
+
         const approxTheta = Math.atan2(x, z);
         const approxSample = sampleAvatarBodyProfile(profile, y, approxTheta);
         const dx = x - approxSample.cx;
@@ -948,7 +1095,6 @@ export class ClothSimKernel {
         const r = Math.hypot(dx, dz);
         const exactTheta = r > 1e-5 ? Math.atan2(dx, dz) : approxTheta;
         const sample = sampleAvatarBodyProfile(profile, y, exactTheta);
-        const layerOff = i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
         const minR = sample.radius + baseClearanceM + layerOff;
         if (r < minR) {
           const ux = r > 1e-5 ? dx / r : Math.sin(exactTheta);
@@ -1023,7 +1169,10 @@ export class ClothSimKernel {
   public setSkeletonColliders(frame: SkeletonColliderFrame | null): void {
     const prevFrame = this.skeletonColliders;
     const hadPrev = prevFrame !== null;
-    if (frame && prevFrame && prevFrame.capsules.length === frame.capsules.length) {
+    if (this.skipNextCapsuleVelocity) {
+      this.prevFrameCapsules = null;
+      this.skipNextCapsuleVelocity = false;
+    } else if (frame && prevFrame && prevFrame.capsules.length === frame.capsules.length) {
       // Snapshot previous frame capsules for continuous substep interpolation (XPBD CCD!)
       // Guard against sudden animation clip jumps / teleports > 0.28m
       let maxJumpSq = 0;
@@ -4359,6 +4508,7 @@ export class ClothSimKernel {
   }
 
   private resolveCoreEnvelopeForVertex(
+    i: number,
     i3: number,
     wet: number,
     skel: SkeletonColliderFrame | null,
@@ -4372,6 +4522,13 @@ export class ClothSimKernel {
     let z = pos[i3 + 2];
     const pelvisY = this.subColPelvisY;
     if (y < pelvisY - 0.16 || y > pelvisY + 0.58) return;
+    // Never push bifurcated pant/boxer/brief leg-tube crotch vertices radially out of the single torso ellipsoid!
+    if (this.isPattern2DTopology && this.subColHasRestOutDirs && y < pelvisY + 0.02) {
+      const rox = this.restOutDirs[i * 2];
+      const roz = this.restOutDirs[i * 2 + 1];
+      const rLenSq = rox * rox + roz * roz;
+      if (rLenSq >= 0.04 && rLenSq < 0.55) return;
+    }
     const upperBlend = Math.max(0, Math.min(1, (y - (pelvisY + 0.08)) / 0.3));
     const envCx = this.subColPelvisX + (this.subColChestX - this.subColPelvisX) * upperBlend;
     const envCz = this.subColPelvisZ + (this.subColChestZ - this.subColPelvisZ) * upperBlend;
@@ -4420,6 +4577,13 @@ export class ClothSimKernel {
     const prev = this.prevPositions;
     const py = pos[i3 + 1];
     if (py < this.subColProfMinY || py > this.subColProfMaxY) return;
+    // Never push bifurcated pant/boxer/brief/seroual leg-tube vertices radially out of the single torso envelope!
+    if (this.isPattern2DTopology && this.subColHasRestOutDirs && py < prof.hipY + 0.02) {
+      const rox = this.restOutDirs[i * 2];
+      const roz = this.restOutDirs[i * 2 + 1];
+      const rLenSq = rox * rox + roz * roz;
+      if (rLenSq >= 0.04 && rLenSq < 0.55) return;
+    }
     const upperBlend = Math.max(0, Math.min(1, (py - prof.waistY) * this.subColProfInvSpanY));
     const cx = this.subColPelvisX + (this.subColChestX - this.subColPelvisX) * upperBlend;
     const cz = this.subColPelvisZ + (this.subColChestZ - this.subColPelvisZ) * upperBlend;
@@ -4472,11 +4636,7 @@ export class ClothSimKernel {
     const hasRestOutDirs = this.subColHasRestOutDirs;
     const activeCapCount = this.subColActiveCapCount;
     const minClearanceM = this.subColMinClearance;
-    const isTrouserArch =
-      this.subColArchId === 'tailored-pants' ||
-      this.subColArchId === 'joggers' ||
-      this.subColArchId === 'selvedge-jeans';
-    const crotchSplitY = 0.805;
+    const crotchSplitY = (this.avatarBodyProfile?.hipY ?? 0.86) - 0.015;
 
     if (hasBvh || hasSkelCaps) {
       const contactStride = this.subColContactStride;
@@ -4510,7 +4670,7 @@ export class ClothSimKernel {
           if (this.avatarBodyProfile) {
             this.resolveTorsoBackstopForVertex(i, i3);
           } else {
-            this.resolveCoreEnvelopeForVertex(i3, wet, skel, measurements);
+            this.resolveCoreEnvelopeForVertex(i, i3, wet, skel, measurements);
           }
         }
       }
@@ -4586,11 +4746,24 @@ export class ClothSimKernel {
       const wet = Math.min(1, Math.max(this.vertexWetness[i], rainWet));
 
       if (this.isPattern2DTopology) {
-        if (isTrouserArch && y < crotchSplitY) {
-          const sideSign = x >= 0 ? 1 : -1;
+        let isSleeveVert = false;
+        let isLegTubeVert = false;
+        if (hasRestOutDirs) {
+          const rox = this.restOutDirs[i * 2];
+          const roz = this.restOutDirs[i * 2 + 1];
+          const rLenSq = rox * rox + roz * roz;
+          isSleeveVert = rLenSq < 0.04;
+          isLegTubeVert = rLenSq >= 0.04 && rLenSq < 0.55;
+        }
+        if (isSleeveVert) continue;
+        if (isLegTubeVert && y < crotchSplitY) {
+          const restX = i3 < this.restPositions.length ? this.restPositions[i3] : x;
+          const sideSign = restX >= 0 ? 1 : -1;
           const legT = Math.max(0, Math.min(1, (crotchSplitY - y) / Math.max(0.25, crotchSplitY - 0.1)));
-          const legCx = sideSign * (0.088 + (0.075 - 0.088) * legT);
-          const legR = 0.08 + (0.048 - 0.08) * legT + minClearanceM;
+          const hipScale = Math.max(0.84, Math.min(1.24, (measurements.lowHip || 96) / 96));
+          const legCx = sideSign * (0.088 + (0.075 - 0.088) * legT) * (0.6 + 0.4 * hipScale);
+          const localLayerOff = i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
+          const legR = (0.072 + (0.046 - 0.072) * legT) * hipScale + minClearanceM + localLayerOff;
           const dlx = x - legCx;
           const dlz = z;
           const dSq = dlx * dlx + dlz * dlz;
@@ -4601,7 +4774,11 @@ export class ClothSimKernel {
             const nx = dlx * invD;
             const nz = dlz * invD;
             const pen = legR - d;
-            x = legCx + nx * legR;
+            let nextX = legCx + nx * legR;
+            // Prevent medial thigh push from crossing x = 0 onto the opposite leg
+            if (sideSign > 0 && restX > 0.004 && nextX < 0.002) nextX = 0.002;
+            if (sideSign < 0 && restX < -0.004 && nextX > -0.002) nextX = -0.002;
+            x = nextX;
             z = nz * legR;
             pos[i3] = x;
             pos[i3 + 2] = z;
@@ -4863,7 +5040,7 @@ export class ClothSimKernel {
             if (this.avatarBodyProfile) {
               this.resolveTorsoBackstopForVertex(i, i3);
             } else {
-              this.resolveCoreEnvelopeForVertex(i3, 0, skel, measurements);
+              this.resolveCoreEnvelopeForVertex(i, i3, 0, skel, measurements);
             }
           }
           if (hasBvh && surfContacts && (!isArtSleeve || this.isPattern2DTopology)) {
@@ -4888,13 +5065,13 @@ export class ClothSimKernel {
     const pos = this.positions;
     const py = pos[v3 + 1];
     if (py > 1.485 || py < 0.04) return;
-    if (
-      (this.subColArchId === 'tailored-pants' ||
-        this.subColArchId === 'joggers' ||
-        this.subColArchId === 'selvedge-jeans') &&
-      py < 0.805
-    )
-      return;
+    if (this.isPattern2DTopology && this.subColHasRestOutDirs) {
+      const rox = this.restOutDirs[vIdx * 2];
+      const roz = this.restOutDirs[vIdx * 2 + 1];
+      const rLenSq = rox * rox + roz * roz;
+      if (rLenSq < 0.04) return;
+      if (rLenSq < 0.55 && py < (this.avatarBodyProfile?.hipY ?? 0.86) - 0.015) return;
+    }
     evaluateAvatarRadiusInto(py, measurements, _evalRadScratch);
     evaluatePoseCenterOffsetInto(py, this.subColPoseId, this.walkPhaseRad, _poseOffScratch);
     const lOff = vIdx < this.vertexLayerOffset.length ? this.vertexLayerOffset[vIdx] : 0;

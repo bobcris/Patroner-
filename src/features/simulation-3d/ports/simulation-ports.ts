@@ -266,7 +266,7 @@ export const DEFAULT_STAGE_ENVIRONMENT: StageEnvironmentConfig = {
   keyAzimuthDeg: 38,
   keyTempKelvin: 5400,
   ambientFillScale: 1.0,
-  fogDensity: 0.18,
+  fogDensity: 0,
   floorFinish: 'satin',
   turntableSpeed: 1.2,
   cameraLensMm: 50
@@ -896,14 +896,14 @@ export const DEFAULT_PHYSICS_ENVIRONMENT: PhysicsEnvironmentConfig = {
 
 export const DEFAULT_WIND_CONFIG: WindVectorConfig = {
   enabled: false,
-  speedMps: 3.2,
-  azimuthDeg: 35,
+  speedMps: 0,
+  azimuthDeg: 0,
   elevationDeg: 0,
-  turbulence: 0.35,
+  turbulence: 0,
   gustFrequencyHz: 0.85,
-  gustStrength: 0.45,
-  mode: 'gusting',
-  showGizmo: true
+  gustStrength: 0,
+  mode: 'steady',
+  showGizmo: false
 };
 
 export const DEFAULT_GARMENT_CONSTRUCTION: GarmentConstructionOverride = {

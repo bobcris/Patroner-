@@ -461,7 +461,7 @@ export class ThreeRendererAdapter implements RendererPort {
   private avatarStyle: AvatarDisplayStyle = 'linen-form';
   private riggedAvatar = new RiggedAvatarEngine();
   private activeRiggedPreset: RiggedAvatarPresetId = 'rpm-female';
-  private avatarMotionPlaying = true;
+  private avatarMotionPlaying = false;
   private avatarMotionTimeCb: ((normalizedTime: number) => void) | null = null;
   private avatarAnimTimer: number | null = null;
   private lastAvatarTickMs = 0;

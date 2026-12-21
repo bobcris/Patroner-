@@ -794,13 +794,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     boneCount: 0,
     availableClips: [],
     activeClip: 'idle',
-    motionPlaying: true,
+    motionPlaying: false,
     motionSpeed: 1.0,
     normalizedTime: 0,
     error: null
   });
   const [avatarMotionClip, setAvatarMotionClipState] = useState<AvatarMotionClipId>('idle');
-  const [avatarMotionPlaying, setAvatarMotionPlaying] = useState<boolean>(true);
+  const [avatarMotionPlaying, setAvatarMotionPlaying] = useState<boolean>(false);
   const [avatarMotionSpeed, setAvatarMotionSpeedState] = useState<number>(1.0);
   const [avatarMotionNormTime, setAvatarMotionNormTime] = useState<number>(0);
   const [showSkeleton, setShowSkeletonState] = useState<boolean>(false);
@@ -2019,6 +2019,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       }
       isRunningRef.current = running;
       setIsRunningState(running);
+      setAvatarMotionPlaying(running);
+      rendererRef.current?.setAvatarMotionPlaying(running);
+      setRiggedAvatarStatus(prev => ({ ...prev, motionPlaying: running }));
       rendererRef.current?.setSimLockstepActive(
         running && simulationSettingsRef.current.lockstepAvatarSync
       );
@@ -3508,16 +3511,26 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       if (!solver) return;
 
       const freshProfile = renderer ? renderer.getAvatarBodyProfile() : null;
+      if (freshProfile) {
+        latestFittedMeasurementsRef.current = deriveAvatarFittedMeasurements(
+          measurements,
+          freshProfile,
+          nextMorph
+        );
+      } else {
+        latestFittedMeasurementsRef.current = nextEff;
+      }
       // Non-destructively update collider shell & body dimensions in-place while preserving
       // the user's exact 2D fashion pattern cm dimensions so tight/loose fit obeys real physics!
       solver.updateAvatarColliderProfile(freshProfile, nextEff);
 
       const isRigged = riggedAvatarPresetRef.current !== 'dress-form';
       if (renderer && isRigged && !arrangedExplodedRef.current) {
+        const curPos = latestPositionsRef.current;
         const skelFrame = renderer.getSkeletonColliderFrame(
-          null,
-          null,
-          true
+          curPos,
+          activeOutwardDirsRef.current,
+          curPos === null
         );
         if (skelFrame) {
           solver.setSkeletonColliders(skelFrame);
@@ -3526,9 +3539,30 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
       if (!arrangedExplodedRef.current) {
         const mySeq = ++morphSettleSeqRef.current;
-        void solver.runAutoFitSettle(10).then(settled => {
-          if (!settled || mySeq !== morphSettleSeqRef.current) return;
+        void solver.runAutoFitSettle(8).then(async settled0 => {
+          if (!settled0 || mySeq !== morphSettleSeqRef.current) return;
+          let settled = settled0;
           const activeRenderer = rendererRef.current;
+          const activeSolver = solverRef.current;
+          if (activeRenderer && activeSolver && isRigged) {
+            // Second pass with fresh BVH contacts at the shifted garment positions so expanded
+            // bust/waist/hips/thighs resolve 1:1 against the morphed avatar surface!
+            const freshSkel = activeRenderer.getSkeletonColliderFrame(
+              settled.positions,
+              activeOutwardDirsRef.current,
+              false
+            );
+            if (freshSkel) {
+              activeSolver.setSkeletonColliders(freshSkel);
+              const settled2 = await activeSolver.runAutoFitSettle(4);
+              if (settled2 && mySeq === morphSettleSeqRef.current) {
+                settled = settled2;
+              }
+            }
+          }
+          if (mySeq !== morphSettleSeqRef.current) return;
+          const prevFrame = latestFrameRef.current;
+          const activePanels = settled.panels ?? prevFrame?.panels;
           if (activeRenderer && isRigged) {
             const nProj = activeRenderer.projectClothOutsideAvatarSurface(
               settled.positions,
@@ -3536,13 +3570,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
               activeIndicesRef.current,
               activeOutwardDirsRef.current,
               false,
-              activeLockedSeamPairsRef.current
+              activeLockedSeamPairsRef.current,
+              activePanels
             );
             lastCorrectedPositionsRef.current =
               nProj > 0 ? new Float32Array(settled.positions) : null;
           }
           latestPositionsRef.current = settled.positions;
-          const prevFrame = latestFrameRef.current;
           const mergedFrame: SimulationFrameOutput = prevFrame
             ? {
                 ...prevFrame,
@@ -3551,6 +3585,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
                 uvs: prevFrame.uvs,
                 seamEdges: prevFrame.seamEdges,
                 sewingThreadEdges: prevFrame.sewingThreadEdges,
+                lockedSeamPairs: prevFrame.lockedSeamPairs,
                 panels: prevFrame.panels,
                 outwardDirs: prevFrame.outwardDirs,
                 featureAnchors: prevFrame.featureAnchors
@@ -3588,20 +3623,34 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   }, [syncMorphedAvatarColliderLive]);
 
   const redraftPatternToAvatarMeasurements = useCallback(() => {
-    const freshDoc = buildTailored2DPatternDocument(
-      resolvedPatternArchetype,
-      effectiveMeasurementsRef.current,
-      construction
-    );
+    const profile = rendererRef.current?.getAvatarBodyProfile() ?? null;
+    const fittedMeas = profile
+      ? deriveAvatarFittedMeasurements(measurements, profile, avatarMorph)
+      : effectiveMeasurementsRef.current;
+    latestFittedMeasurementsRef.current = fittedMeas;
+    const freshDoc =
+      equippedGarmentsRef.current.length > 0
+        ? buildDocumentForLayers(equippedGarmentsRef.current, fittedMeas, construction)
+        : buildTailored2DPatternDocument(
+            resolvedPatternArchetype,
+            fittedMeas,
+            construction
+          );
     pattern2DDocumentRef.current = freshDoc;
     pattern2DCustomEditedRef.current = false;
     setPattern2DDocumentState(freshDoc);
     setPattern2DCustomEdited(false);
     setPattern2DSelection({ kind: 'none' });
-    const profile = rendererRef.current?.getAvatarBodyProfile() ?? null;
-    solverRef.current?.updateAvatarColliderProfile(profile, effectiveMeasurementsRef.current);
+    solverRef.current?.updateAvatarColliderProfile(profile, fittedMeas);
     void applyPattern2DDocumentToSolver(freshDoc, false);
-  }, [resolvedPatternArchetype, construction, applyPattern2DDocumentToSolver]);
+  }, [
+    avatarMorph,
+    buildDocumentForLayers,
+    construction,
+    measurements,
+    resolvedPatternArchetype,
+    applyPattern2DDocumentToSolver
+  ]);
 
   const triggerAvatarBounceTest = useCallback(() => {
     rendererRef.current?.triggerAvatarBounceTest();
