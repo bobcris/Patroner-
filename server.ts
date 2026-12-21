@@ -258,11 +258,8 @@ export async function createServerApp(
           ...(isHmrDisabled
             ? { hmr: false, ws: false, watch: null }
             : options.httpServer
-              ? { ws: { server: options.httpServer } }
+              ? { hmr: { server: options.httpServer } }
               : {})
-        },
-        optimizeDeps: {
-          entries: ['index.html']
         },
         appType: 'spa'
       });
@@ -406,12 +403,12 @@ export function resolveEntrypointPort(
   const nginxPort = Number(env.NGINX_PORT);
   const defaultAppPort = Number(env.DEFAULT_APP_PORT) || 3000;
 
+  const effectiveNginxPort = Number.isInteger(nginxPort) && nginxPort > 0 ? nginxPort : 8080;
   if (
     mode !== 'production' &&
     Number.isInteger(envPort) &&
     envPort > 0 &&
-    Number.isInteger(nginxPort) &&
-    envPort === nginxPort
+    envPort === effectiveNginxPort
   ) {
     return defaultAppPort;
   }
@@ -452,6 +449,7 @@ if (isEntrypoint) {
       };
       process.once('SIGTERM', shutdown);
       process.once('SIGINT', shutdown);
+      process.once('SIGHUP', shutdown);
     })
     .catch(err => {
       process.stderr.write(`Failed to start Patroner server: ${err instanceof Error ? err.message : String(err)}\n`);

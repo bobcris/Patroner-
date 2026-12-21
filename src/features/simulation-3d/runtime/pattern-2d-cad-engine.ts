@@ -3431,24 +3431,48 @@ export function buildTailored2DPatternDocument(
     };
   }
 
-  // 2. CREWNECK T-SHIRT / SWEATSHIRT — Tailored Bodice + Anatomical Set-In Sleeves + Real Rib Bands!
-  if (archetype === 'crew-tshirt' || archetype === 'sweatshirt') {
+  // 2. CREWNECK T-SHIRT / FITTED MOCK-NECK KNIT / SWEATSHIRT — Tailored Bodice + Anatomical Set-In Sleeves + Real Rib Bands!
+  if (archetype === 'crew-tshirt' || archetype === 'sweatshirt' || archetype === 'fitted-turtleneck') {
     const isSweat = archetype === 'sweatshirt';
-    const chestHalf = (bustCm * (isSweat ? 0.545 : 0.505) + easeCm * 0.5) * 0.5;
-    const hemHalf = chestHalf * (isSweat ? 0.92 : 0.97);
-    const shoulderHalf = Math.max(chestHalf * 0.84, 18.4);
-    const neckHalf = 8.0;
+    const isFittedKnit = archetype === 'fitted-turtleneck';
+    // Fitted knit uses sculpted negative-ease stretch; crew-tshirt uses modern athletic tailored fit (zero boxy chest tenting!)
+    const chestHalf = isSweat
+      ? (bustCm * 0.545 + easeCm * 0.5) * 0.5
+      : isFittedKnit
+        ? (bustCm * 0.456 + Math.min(easeCm, 1.5) * 0.2) * 0.5
+        : (bustCm * 0.478 + easeCm * 0.35) * 0.5;
+    const waistHalf = isSweat
+      ? chestHalf * 0.94
+      : isFittedKnit
+        ? (waistCm * 0.452 + Math.min(easeCm, 1.5) * 0.2) * 0.5
+        : (waistCm * 0.495 + easeCm * 0.35) * 0.5;
+    const hemHalf = isSweat
+      ? chestHalf * 0.92
+      : isFittedKnit
+        ? Math.max(waistHalf * 1.07, (hipCm * 0.465) * 0.5)
+        : Math.max(waistHalf * 1.04, chestHalf * 0.93);
+    const shoulderHalf = isSweat
+      ? Math.max(chestHalf * 0.84, 18.4)
+      : isFittedKnit
+        ? Math.max(chestHalf * 0.84, 16.8)
+        : Math.max(chestHalf * 0.85, 17.5);
+    const neckHalf = isFittedKnit ? 7.2 : 8.0;
     const ribWaistH = isSweat ? 6.2 : 0;
-    const baseTorsoLen = isSweat ? Math.max(48, Math.min(62, heightCm * 0.335)) : Math.max(52, Math.min(66, heightCm * 0.345));
+    const baseTorsoLen = isSweat
+      ? Math.max(48, Math.min(62, heightCm * 0.335))
+      : isFittedKnit
+        ? Math.max(50, Math.min(62, heightCm * 0.335))
+        : Math.max(51, Math.min(64, heightCm * 0.34));
     const bodyLen = Math.max(43, baseTorsoLen + (construction.hemDeltaCm || 0) * 0.6 - ribWaistH);
     const sweatWbTopM = Number((heightCm * 0.00852 - bodyLen / 100).toFixed(3));
-    // True anatomical armscye depth (~18.5-19.5cm) aligns sleeve cap directly onto avatar deltoid/armpit!
-    const armholeDrop = isSweat ? 19.5 : 18.5;
-    const cx = chestHalf + 2;
+    // True anatomical armscye depth (~18.0-19.5cm) aligns sleeve cap directly onto avatar deltoid/armpit!
+    const armholeDrop = isSweat ? 19.5 : isFittedKnit ? 17.6 : 18.2;
+    const waistSideY = armholeDrop + (bodyLen - armholeDrop) * 0.54;
+    const cx = Math.max(chestHalf, hemHalf, shoulderHalf) + 2;
 
     const frontTorso: Pattern2DPiece = {
       id: 'pat-tee-front',
-      name: isSweat ? 'Sweatshirt Front' : 'T-Shirt Front',
+      name: isSweat ? 'Sweatshirt Front' : isFittedKnit ? 'Fitted Knit Front' : 'T-Shirt Front',
       code: 'TP-F',
       fillHex: '#F7F4EE',
       boardX: 6,
@@ -3456,31 +3480,39 @@ export function buildTailored2DPatternDocument(
       vertices: makeVerts([
         [cx - neckHalf, 0],                // 0: Neck Right (-X)
         [cx + neckHalf, 0],                // 1: Neck Left (+X)
-        [cx + shoulderHalf, 3.0],          // 2: Shoulder Left (+X)
+        [cx + shoulderHalf, 2.8],          // 2: Shoulder Left (+X)
         [cx + chestHalf, armholeDrop],     // 3: Underarm Left (+X)
         [cx + hemHalf, bodyLen],           // 4: Hem Left (+X)
         [cx - hemHalf, bodyLen],           // 5: Hem Right (-X)
         [cx - chestHalf, armholeDrop],     // 6: Underarm Right (-X)
-        [cx - shoulderHalf, 3.0]           // 7: Shoulder Right (-X)
+        [cx - shoulderHalf, 2.8]           // 7: Shoulder Right (-X)
       ]),
       edgeCurves: {
-        0: { cpX: cx, cpY: 7.4 }, // Front crew neckline curve
-        2: { cpX: cx + shoulderHalf * 0.82, cpY: armholeDrop * 0.72 }, // Left armscye
-        6: { cpX: cx - shoulderHalf * 0.82, cpY: armholeDrop * 0.72 }  // Right armscye
+        0: { cpX: cx, cpY: isFittedKnit ? 4.6 : 7.2 }, // Front crew / mock neckline curve
+        2: { cpX: cx + shoulderHalf * 0.80, cpY: armholeDrop * 0.72 }, // Left armscye
+        3: { cpX: cx + waistHalf, cpY: waistSideY }, // Anatomical inward waist contour (Left side)
+        5: { cpX: cx - waistHalf, cpY: waistSideY }, // Anatomical inward waist contour (Right side)
+        6: { cpX: cx - shoulderHalf * 0.80, cpY: armholeDrop * 0.72 }  // Right armscye
       },
       arrangementZone: 'bodice-front',
       layerIndex: 0,
       anchorEdgeIndices: [1, 7],
       edgeFinishes: isSweat
         ? undefined
-        : {
-            0: { ...EDGE_FINISH_PRESETS['neck-band'].finish }
-          }
+        : isFittedKnit
+          ? {
+              0: { ...EDGE_FINISH_PRESETS['neck-band'].finish, elasticRatioPct: 86, contactGrip: 90 },
+              4: { ...EDGE_FINISH_PRESETS['folded-hem'].finish, elasticRatioPct: 92, contactGrip: 84 }
+            }
+          : {
+              0: { ...EDGE_FINISH_PRESETS['neck-band'].finish },
+              4: { ...EDGE_FINISH_PRESETS['folded-hem'].finish, elasticRatioPct: 96, contactGrip: 72 }
+            }
     };
 
     const backTorso: Pattern2DPiece = {
       id: 'pat-tee-back',
-      name: isSweat ? 'Sweatshirt Back' : 'T-Shirt Back',
+      name: isSweat ? 'Sweatshirt Back' : isFittedKnit ? 'Fitted Knit Back' : 'T-Shirt Back',
       code: 'TP-B',
       fillHex: '#F2EEE6',
       boardX: Number((6 + cx * 2 + 8).toFixed(1)),
@@ -3488,34 +3520,42 @@ export function buildTailored2DPatternDocument(
       vertices: makeVerts([
         [cx - neckHalf, 0],
         [cx + neckHalf, 0],
-        [cx + shoulderHalf, 3.0],
-        [cx + chestHalf, armholeDrop],
-        [cx + hemHalf, bodyLen],
-        [cx - hemHalf, bodyLen],
-        [cx - chestHalf, armholeDrop],
-        [cx - shoulderHalf, 3.0]
+        [cx + shoulderHalf, 2.8],
+        [cx + chestHalf * (isFittedKnit ? 0.96 : 0.98), armholeDrop],
+        [cx + hemHalf * (isFittedKnit ? 0.96 : 0.98), bodyLen],
+        [cx - hemHalf * (isFittedKnit ? 0.96 : 0.98), bodyLen],
+        [cx - chestHalf * (isFittedKnit ? 0.96 : 0.98), armholeDrop],
+        [cx - shoulderHalf, 2.8]
       ]),
       edgeCurves: {
-        0: { cpX: cx, cpY: 2.4 }, // Higher back neckline curve
-        2: { cpX: cx + shoulderHalf * 0.85, cpY: armholeDrop * 0.70 },
-        6: { cpX: cx - shoulderHalf * 0.85, cpY: armholeDrop * 0.70 }
+        0: { cpX: cx, cpY: isFittedKnit ? 1.8 : 2.4 }, // Higher back neckline curve
+        2: { cpX: cx + shoulderHalf * 0.83, cpY: armholeDrop * 0.70 },
+        3: { cpX: cx + waistHalf * 0.96, cpY: waistSideY },
+        5: { cpX: cx - waistHalf * 0.96, cpY: waistSideY },
+        6: { cpX: cx - shoulderHalf * 0.83, cpY: armholeDrop * 0.70 }
       },
       arrangementZone: 'bodice-back',
       layerIndex: 0,
       anchorEdgeIndices: [1, 7],
       edgeFinishes: isSweat
         ? undefined
-        : {
-            0: { ...EDGE_FINISH_PRESETS['neck-band'].finish }
-          }
+        : isFittedKnit
+          ? {
+              0: { ...EDGE_FINISH_PRESETS['neck-band'].finish, elasticRatioPct: 86, contactGrip: 90 },
+              4: { ...EDGE_FINISH_PRESETS['folded-hem'].finish, elasticRatioPct: 92, contactGrip: 84 }
+            }
+          : {
+              0: { ...EDGE_FINISH_PRESETS['neck-band'].finish },
+              4: { ...EDGE_FINISH_PRESETS['folded-hem'].finish, elasticRatioPct: 96, contactGrip: 72 }
+            }
     };
 
     // Sleeve proportions matched to real human arm (~51cm total = 44.5cm sleeve + 6.5cm ribbed wrist cuff on sweatshirt)
     const wristCuffH = isSweat ? 6.5 : 0;
-    const sleeveLen = isSweat ? 44.0 : 19.5;
-    const capH = isSweat ? 11.5 : 11.2;
-    const bicepHalf = isSweat ? 18.2 : 17.8;
-    const cuffHalf = isSweat ? 11.2 : 16.0;
+    const sleeveLen = isSweat ? 44.0 : isFittedKnit ? 49.5 : 18.5;
+    const capH = isSweat ? 11.5 : isFittedKnit ? 10.6 : 10.8;
+    const bicepHalf = isSweat ? 18.2 : isFittedKnit ? 13.8 : 15.8;
+    const cuffHalf = isSweat ? 11.2 : isFittedKnit ? 9.2 : 14.2;
     const sx = bicepHalf + 1;
 
     const makeSleeve = (id: string, name: string, code: string, boardX: number, zone: 'sleeve-left' | 'sleeve-right'): Pattern2DPiece => ({
@@ -3541,7 +3581,13 @@ export function buildTailored2DPatternDocument(
       anchorEdgeIndices: [0, 4],
       edgeFinishes: isSweat
         ? undefined
-        : { 2: { ...EDGE_FINISH_PRESETS['folded-hem'].finish } }
+        : {
+            2: {
+              ...EDGE_FINISH_PRESETS['folded-hem'].finish,
+              elasticRatioPct: isFittedKnit ? 88 : 96,
+              contactGrip: isFittedKnit ? 86 : 68
+            }
+          }
     });
 
     const leftSleeve = makeSleeve('pat-sleeve-l', 'Left Sleeve', 'SL-L', 10, 'sleeve-left');
@@ -4014,21 +4060,22 @@ export function buildTailored2DPatternDocument(
     };
   }
 
-  // 3. TAILORED PANTS / JOGGERS — 4 Trouser Legs + Real Contoured Waistband (+ Ribbed Ankle Cuffs on Joggers!)
-  if (archetype === 'tailored-pants' || archetype === 'joggers') {
+  // 3. TAILORED PANTS / JOGGERS / RAW SELVEDGE JEANS — 4 Trouser Legs + Real Contoured Waistband (+ Denim Topstitch & Hardware!)
+  if (archetype === 'tailored-pants' || archetype === 'joggers' || archetype === 'selvedge-jeans') {
     const isJoggers = archetype === 'joggers';
-    const waistQuarter = (waistCm * 0.96 + easeCm * 0.5) * 0.25;
-    const hipQuarter = (hipCm + (isJoggers ? 10 : 4.5) + easeCm) * 0.25;
-    const wbHeightCm = 4.6;
+    const isDenimJeans = archetype === 'selvedge-jeans';
+    const waistQuarter = (waistCm * (isDenimJeans ? 0.96 : 0.96) + easeCm * (isDenimJeans ? 0.4 : 0.5)) * 0.25;
+    const hipQuarter = (hipCm + (isJoggers ? 10 : isDenimJeans ? 5.6 : 4.5) + easeCm * (isDenimJeans ? 0.6 : 1.0)) * 0.25;
+    const wbHeightCm = isDenimJeans ? 4.4 : 4.6;
     const ankleCuffH = isJoggers ? 6.2 : 0;
-    const crotchDrop = Math.max(20.5, Math.min(28.0, waistToHipCm * 1.18));
-    // Authentic full ankle-length outseam: tailored pants break cleanly at shoe-top, joggers pool softly right atop the ankle cuff!
-    const baseOutseamCm = Math.max(82, Math.min(116, heightCm * (isJoggers ? 0.578 : 0.562)));
+    const crotchDrop = Math.max(21.0, Math.min(28.0, waistToHipCm * 1.18));
+    // Authentic full ankle-length outseam: tailored pants & raw denim jeans break crisply at shoe-top, joggers pool softly right atop ankle cuff!
+    const baseOutseamCm = Math.max(82, Math.min(116, heightCm * (isJoggers ? 0.578 : isDenimJeans ? 0.568 : 0.562)));
     const legLen = Math.max(66, baseOutseamCm - wbHeightCm - ankleCuffH + (construction.hemDeltaCm || 0));
-    const hemHalf = isJoggers ? 13.0 : 18.4;
+    const hemHalf = isJoggers ? 13.0 : isDenimJeans ? 17.2 : 18.4;
     const kneeY = crotchDrop + (legLen - crotchDrop) * 0.45;
-    const frontExt = 4.2;
-    const backExt = 6.8;
+    const frontExt = isDenimJeans ? 4.4 : 4.2;
+    const backExt = isDenimJeans ? 6.8 : 6.8;
 
     const makeFrontLeg = (id: string, name: string, code: string, boardX: number, isAvatarLeft: boolean): Pattern2DPiece => {
       const ox = isAvatarLeft ? hipQuarter + frontExt + 4 : 4;
@@ -4543,11 +4590,189 @@ export function buildTailored2DPatternDocument(
       );
     }
 
+    // Authentic 5-pocket Raw Selvedge Denim Jeans hardware + twin-needle copper topstitch details!
+    const denimFeatures: Pattern2DGarmentFeature[] | undefined = isDenimJeans
+      ? [
+          {
+            id: 'feat-denim-shank-btn',
+            kind: 'button-row',
+            label: 'Copper Tack Button',
+            pieceId: wbFront.id,
+            localX: Number((wbFrontW * 0.5).toFixed(1)),
+            localY: Number((wbHeightCm * 0.5).toFixed(1)),
+            count: 1,
+            sizeMm: 16,
+            finish: 'brass',
+            colorHex: '#C5823A'
+          },
+          {
+            id: 'feat-denim-fly-zip',
+            kind: 'zipper',
+            label: 'Brass Fly Zipper',
+            pieceId: frontR.id,
+            localX: Number((4 + waistQuarter - 0.6).toFixed(1)),
+            localY: 1.5,
+            localX2: Number((4 + hipQuarter - 0.6).toFixed(1)),
+            localY2: Number((crotchDrop * 0.68).toFixed(1)),
+            sizeMm: 6,
+            openRatio: 0,
+            finish: 'brass',
+            colorHex: '#B97834'
+          },
+          {
+            id: 'feat-denim-belt-loops-f',
+            kind: 'belt-loop',
+            label: 'Front Belt Loops',
+            pieceId: wbFront.id,
+            localX: Number((wbFrontW * 0.16).toFixed(1)),
+            localY: Number((wbHeightCm * 0.5).toFixed(1)),
+            localX2: Number((wbFrontW * 0.84).toFixed(1)),
+            localY2: Number((wbHeightCm * 0.5).toFixed(1)),
+            count: 2,
+            sizeMm: 11,
+            finish: 'brass',
+            colorHex: '#23354F'
+          },
+          {
+            id: 'feat-denim-belt-loops-b',
+            kind: 'belt-loop',
+            label: 'Back Belt Loops',
+            pieceId: wbBack.id,
+            localX: Number((wbBackW * 0.15).toFixed(1)),
+            localY: Number((wbHeightCm * 0.5).toFixed(1)),
+            localX2: Number((wbBackW * 0.85).toFixed(1)),
+            localY2: Number((wbHeightCm * 0.5).toFixed(1)),
+            count: 3,
+            sizeMm: 11,
+            finish: 'brass',
+            colorHex: '#23354F'
+          }
+        ]
+      : undefined;
+
+    const denimInternalLines: Pattern2DInternalLine[] | undefined = isDenimJeans
+      ? [
+          // Copper twin-needle J-fly topstitch on Front Right
+          {
+            id: 'il-denim-jfly',
+            kind: 'stitch',
+            label: 'J-Fly Topstitch',
+            pieceId: frontR.id,
+            x1: Number((4 + waistQuarter - 3.0).toFixed(1)),
+            y1: 1.0,
+            x2: Number((4 + hipQuarter - 3.0).toFixed(1)),
+            y2: Number((crotchDrop * 0.65).toFixed(1)),
+            foldAngleDeg: 180,
+            foldStrength: 0,
+            stitchStyle: 'double-needle',
+            stitchLengthMm: 3.2,
+            colorHex: '#DE903B'
+          },
+          // Front Scoop Pocket curves (Right & Left)
+          {
+            id: 'il-denim-pkt-fr',
+            kind: 'stitch',
+            label: 'Front Right Pocket Stitch',
+            pieceId: frontR.id,
+            x1: 4.5,
+            y1: 9.5,
+            x2: Number((4 + waistQuarter * 0.62).toFixed(1)),
+            y2: 1.2,
+            foldAngleDeg: 180,
+            foldStrength: 0,
+            stitchStyle: 'double-needle',
+            stitchLengthMm: 3.0,
+            colorHex: '#DE903B'
+          },
+          {
+            id: 'il-denim-pkt-fl',
+            kind: 'stitch',
+            label: 'Front Left Pocket Stitch',
+            pieceId: frontL.id,
+            x1: Number((hipQuarter + frontExt + 3.5).toFixed(1)),
+            y1: 9.5,
+            x2: Number((hipQuarter + frontExt + 4 - waistQuarter * 0.62).toFixed(1)),
+            y2: 1.2,
+            foldAngleDeg: 180,
+            foldStrength: 0,
+            stitchStyle: 'double-needle',
+            stitchLengthMm: 3.0,
+            colorHex: '#DE903B'
+          },
+          // Back Yoke angled V-seam topstitch (Back Left & Back Right)
+          {
+            id: 'il-denim-yoke-bl',
+            kind: 'stitch',
+            label: 'Back Left Yoke Topstitch',
+            pieceId: backL.id,
+            x1: 4.2,
+            y1: 4.5,
+            x2: Number((4 + waistQuarter + 0.8).toFixed(1)),
+            y2: 8.2,
+            foldAngleDeg: 180,
+            foldStrength: 0,
+            stitchStyle: 'double-needle',
+            stitchLengthMm: 3.2,
+            colorHex: '#DE903B'
+          },
+          {
+            id: 'il-denim-yoke-br',
+            kind: 'stitch',
+            label: 'Back Right Yoke Topstitch',
+            pieceId: backR.id,
+            x1: Number((hipQuarter + backExt + 3.8).toFixed(1)),
+            y1: 4.5,
+            x2: Number((hipQuarter + backExt + 4 - waistQuarter - 0.8).toFixed(1)),
+            y2: 8.2,
+            foldAngleDeg: 180,
+            foldStrength: 0,
+            stitchStyle: 'double-needle',
+            stitchLengthMm: 3.2,
+            colorHex: '#DE903B'
+          },
+          // Waistband upper/lower copper chain-stitch
+          {
+            id: 'il-denim-wb-f',
+            kind: 'stitch',
+            label: 'Front Waistband Topstitch',
+            pieceId: wbFront.id,
+            x1: 0.6,
+            y1: 0.8,
+            x2: Number((wbFrontW - 0.6).toFixed(1)),
+            y2: 0.8,
+            foldAngleDeg: 180,
+            foldStrength: 0,
+            stitchStyle: 'double-needle',
+            stitchLengthMm: 3.0,
+            colorHex: '#DE903B'
+          },
+          {
+            id: 'il-denim-wb-b',
+            kind: 'stitch',
+            label: 'Back Waistband Topstitch',
+            pieceId: wbBack.id,
+            x1: 0.6,
+            y1: 0.8,
+            x2: Number((wbBackW - 0.6).toFixed(1)),
+            y2: 0.8,
+            foldAngleDeg: 180,
+            foldStrength: 0,
+            stitchStyle: 'double-needle',
+            stitchLengthMm: 3.0,
+            colorHex: '#DE903B'
+          }
+        ]
+      : undefined;
+
     return {
       version: 1,
       archetypeId: archetype,
       pieces,
-      sewingLines
+      sewingLines: isDenimJeans
+        ? sewingLines.map(sl => ({ ...sl, seamType: 'flat-felled' as const, strength: 99 }))
+        : sewingLines,
+      features: denimFeatures,
+      internalLines: denimInternalLines
     };
   }
 
@@ -6587,71 +6812,118 @@ export function buildTailored2DPatternDocument(
     };
   }
 
-  // 3e. DRAPED TUNIC — Relaxed Continuous Shoulder-to-Thigh Silhouette (No Waist Cut Seam!)
-  if (archetype === 'draped-tunic') {
-    const chestHalf = (bustCm * 0.525 + easeCm * 0.5) * 0.5;
-    const hemHalf = Math.max(chestHalf * 1.12, (hipCm * 0.56 + easeCm * 0.5) * 0.5) * flare;
-    const shoulderHalf = Math.max(chestHalf * 0.80, 17.8);
-    const armholeDrop = 19.5;
-    const tunicLen = Math.max(58, 70 + (construction.hemDeltaCm || 0) * 0.7);
+  // 3e. DRAPED TUNIC / BODYCON TIGHT TUNIC / SCULPTED RIB TANK — Contoured Upper Bodice (Zero Floating Chest Gap!)
+  if (archetype === 'draped-tunic' || archetype === 'tight-tunic' || archetype === 'fitted-tank') {
+    const isTightTunic = archetype === 'tight-tunic';
+    const isTank = archetype === 'fitted-tank';
+    // Sculpted upper torso fit: fitted-tank & tight-tunic use negative-ease knit contour; draped-tunic hugs bust/waist cleanly before draping softly over hips!
+    const chestHalf = isTank
+      ? (bustCm * 0.448 + Math.min(easeCm, 1.0) * 0.15) * 0.5
+      : isTightTunic
+        ? (bustCm * 0.456 + Math.min(easeCm, 1.2) * 0.18) * 0.5
+        : (bustCm * 0.474 + easeCm * 0.25) * 0.5;
+    const waistHalf = isTank
+      ? (waistCm * 0.444 + Math.min(easeCm, 1.0) * 0.15) * 0.5
+      : isTightTunic
+        ? (waistCm * 0.454 + Math.min(easeCm, 1.2) * 0.18) * 0.5
+        : (waistCm * 0.492 + easeCm * 0.28) * 0.5;
+    const hemHalf = isTank
+      ? Math.max(waistHalf * 1.04, (hipCm * 0.455) * 0.5)
+      : isTightTunic
+        ? Math.max(waistHalf * 1.08, (hipCm * 0.476) * 0.5)
+        : Math.max(chestHalf * 1.10, (hipCm * 0.545 + easeCm * 0.4) * 0.5) * flare;
+    const shoulderHalf = isTank
+      ? Math.max(chestHalf * 0.72, 13.8)
+      : isTightTunic
+        ? Math.max(chestHalf * 0.80, 16.0)
+        : Math.max(chestHalf * 0.80, 16.8);
+    const neckHalf = isTank ? 8.6 : isTightTunic ? 7.8 : 8.0;
+    const armholeDrop = isTank ? 18.8 : isTightTunic ? 18.4 : 19.0;
+    const tunicLen = isTank
+      ? Math.max(42, Math.min(50, heightCm * 0.278) + (construction.hemDeltaCm || 0) * 0.5)
+      : Math.max(58, (isTightTunic ? 67 : 70) + (construction.hemDeltaCm || 0) * 0.7);
+    // Natural waist sits ~39cm below collar apex (side seam curves cleanly inward through waist!)
+    const waistSideY = isTank
+      ? armholeDrop + (tunicLen - armholeDrop) * 0.58
+      : Math.min(tunicLen * 0.62, 39.5);
     const cxT = Math.max(chestHalf, hemHalf, shoulderHalf) + 2;
 
     const tunicFront: Pattern2DPiece = {
       id: 'pat-tunic-f',
-      name: 'Tunic Front',
-      code: 'TN-F',
+      name: isTank ? 'Rib Tank Front' : isTightTunic ? 'Tight Tunic Front' : 'Tunic Front',
+      code: isTank ? 'TK-F' : 'TN-F',
       fillHex: '#F7F4EE',
       boardX: 10,
       boardY: 8,
       vertices: makeVerts([
-        [cxT - 8.2, 0],
-        [cxT + 8.2, 0],
-        [cxT + shoulderHalf, 3.2],
+        [cxT - neckHalf, 0],
+        [cxT + neckHalf, 0],
+        [cxT + shoulderHalf, isTank ? 2.2 : 2.8],
         [cxT + chestHalf, armholeDrop],
         [cxT + hemHalf, tunicLen],
         [cxT - hemHalf, tunicLen],
         [cxT - chestHalf, armholeDrop],
-        [cxT - shoulderHalf, 3.2]
+        [cxT - shoulderHalf, isTank ? 2.2 : 2.8]
       ]),
       edgeCurves: {
-        0: { cpX: cxT, cpY: 8.8 },
-        2: { cpX: cxT + shoulderHalf * 0.78, cpY: armholeDrop * 0.76 },
-        4: { cpX: cxT, cpY: tunicLen + 2.5 },
-        6: { cpX: cxT - shoulderHalf * 0.78, cpY: armholeDrop * 0.76 }
+        0: { cpX: cxT, cpY: isTank ? 10.6 : isTightTunic ? 7.6 : 8.6 },
+        2: { cpX: cxT + shoulderHalf * (isTank ? 0.68 : 0.78), cpY: armholeDrop * 0.76 },
+        3: { cpX: cxT + waistHalf, cpY: waistSideY },
+        4: { cpX: cxT, cpY: tunicLen + (isTank || isTightTunic ? 1.0 : 2.4) },
+        5: { cpX: cxT - waistHalf, cpY: waistSideY },
+        6: { cpX: cxT - shoulderHalf * (isTank ? 0.68 : 0.78), cpY: armholeDrop * 0.76 }
       },
       arrangementZone: 'bodice-front',
       layerIndex: 0,
       anchorEdgeIndices: [1, 7],
-      edgeFinishes: { 0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish } }
+      edgeFinishes:
+        isTank || isTightTunic
+          ? {
+              0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 92, contactGrip: 86 },
+              4: { ...EDGE_FINISH_PRESETS['folded-hem'].finish, elasticRatioPct: 90, contactGrip: 86 }
+            }
+          : {
+              0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 97, contactGrip: 70 }
+            }
     };
 
     const tunicBack: Pattern2DPiece = {
       id: 'pat-tunic-b',
-      name: 'Tunic Back',
-      code: 'TN-B',
+      name: isTank ? 'Rib Tank Back' : isTightTunic ? 'Tight Tunic Back' : 'Tunic Back',
+      code: isTank ? 'TK-B' : 'TN-B',
       fillHex: '#F2EEE6',
       boardX: Number((10 + cxT * 2 + 10).toFixed(1)),
       boardY: 8,
       vertices: makeVerts([
-        [cxT - 8.0, 0],
-        [cxT + 8.0, 0],
-        [cxT + shoulderHalf, 3.2],
-        [cxT + chestHalf, armholeDrop],
-        [cxT + hemHalf, tunicLen],
-        [cxT - hemHalf, tunicLen],
-        [cxT - chestHalf, armholeDrop],
-        [cxT - shoulderHalf, 3.2]
+        [cxT - (neckHalf - 0.3), 0],
+        [cxT + (neckHalf - 0.3), 0],
+        [cxT + shoulderHalf, isTank ? 2.2 : 2.8],
+        [cxT + chestHalf * 0.96, armholeDrop],
+        [cxT + hemHalf * 0.96, tunicLen],
+        [cxT - hemHalf * 0.96, tunicLen],
+        [cxT - chestHalf * 0.96, armholeDrop],
+        [cxT - shoulderHalf, isTank ? 2.2 : 2.8]
       ]),
       edgeCurves: {
-        0: { cpX: cxT, cpY: 2.8 },
-        2: { cpX: cxT + shoulderHalf * 0.80, cpY: armholeDrop * 0.76 },
-        4: { cpX: cxT, cpY: tunicLen + 2.5 },
-        6: { cpX: cxT - shoulderHalf * 0.80, cpY: armholeDrop * 0.76 }
+        0: { cpX: cxT, cpY: isTank ? 6.4 : 2.8 },
+        2: { cpX: cxT + shoulderHalf * (isTank ? 0.66 : 0.80), cpY: armholeDrop * 0.76 },
+        3: { cpX: cxT + waistHalf * 0.95, cpY: waistSideY },
+        4: { cpX: cxT, cpY: tunicLen + (isTank || isTightTunic ? 1.0 : 2.4) },
+        5: { cpX: cxT - waistHalf * 0.95, cpY: waistSideY },
+        6: { cpX: cxT - shoulderHalf * (isTank ? 0.66 : 0.80), cpY: armholeDrop * 0.76 }
       },
       arrangementZone: 'bodice-back',
       layerIndex: 0,
       anchorEdgeIndices: [1, 7],
-      edgeFinishes: { 0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish } }
+      edgeFinishes:
+        isTank || isTightTunic
+          ? {
+              0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 92, contactGrip: 86 },
+              4: { ...EDGE_FINISH_PRESETS['folded-hem'].finish, elasticRatioPct: 90, contactGrip: 86 }
+            }
+          : {
+              0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish, elasticRatioPct: 97, contactGrip: 70 }
+            }
     };
 
     return {
@@ -6661,13 +6933,13 @@ export function buildTailored2DPatternDocument(
       sewingLines: [
         {
           id: 'sew-tn-sh-l',
-          label: 'Tunic Left Shoulder',
+          label: 'Left Shoulder',
           kind: 'segment',
           colorHex: CLO_SEWING_PALETTE[1],
           a: { pieceId: tunicFront.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
           b: { pieceId: tunicBack.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
           reversed: true,
-          seamType: 'standard',
+          seamType: isTank || isTightTunic ? 'overlock-stretch' : 'standard',
           foldAngleDeg: 180,
           strength: 99,
           stayTape: true,
@@ -6675,13 +6947,13 @@ export function buildTailored2DPatternDocument(
         },
         {
           id: 'sew-tn-sh-r',
-          label: 'Tunic Right Shoulder',
+          label: 'Right Shoulder',
           kind: 'segment',
           colorHex: CLO_SEWING_PALETTE[1],
           a: { pieceId: tunicFront.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
           b: { pieceId: tunicBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
           reversed: true,
-          seamType: 'standard',
+          seamType: isTank || isTightTunic ? 'overlock-stretch' : 'standard',
           foldAngleDeg: 180,
           strength: 99,
           stayTape: true,
@@ -6689,28 +6961,28 @@ export function buildTailored2DPatternDocument(
         },
         {
           id: 'sew-tn-side-l',
-          label: 'Tunic Left Side',
+          label: 'Left Side',
           kind: 'segment',
           colorHex: CLO_SEWING_PALETTE[0],
           a: { pieceId: tunicFront.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
           b: { pieceId: tunicBack.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
           reversed: true,
-          seamType: 'standard',
+          seamType: isTank || isTightTunic ? 'overlock-stretch' : 'standard',
           foldAngleDeg: 180,
-          strength: 95,
+          strength: 97,
           seamPress: 'flat'
         },
         {
           id: 'sew-tn-side-r',
-          label: 'Tunic Right Side',
+          label: 'Right Side',
           kind: 'segment',
           colorHex: CLO_SEWING_PALETTE[2],
           a: { pieceId: tunicFront.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
           b: { pieceId: tunicBack.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
           reversed: true,
-          seamType: 'standard',
+          seamType: isTank || isTightTunic ? 'overlock-stretch' : 'standard',
           foldAngleDeg: 180,
-          strength: 95,
+          strength: 97,
           seamPress: 'flat'
         }
       ]
@@ -6720,11 +6992,16 @@ export function buildTailored2DPatternDocument(
   // 4. DEFAULT COUTURE BODICE / DRESS / GOWN / CROP TOP — Sculpted Bodice + Skirt Panels!
   const isCrop = archetype === 'cropped-top';
   const isGown = archetype === 'wrap-gown' || archetype === 'ballgown';
-  const chestHalf = (bustCm * 0.505 + easeCm * 0.5) * 0.5;
-  const waistHalf = (waistCm * 0.495 + easeCm * 0.5) * 0.5;
-  const hipHalf = (hipCm * 0.51 + easeCm * 0.5) * 0.5;
-  const shoulderHalf = Math.max(chestHalf * 0.78, 17.5);
-  const armholeDrop = 19.5;
+  // True skin-skimming bust & waist fit for crop top and couture bodices (no loose chest air gap!)
+  const chestHalf = isCrop
+    ? (bustCm * 0.458 + Math.min(easeCm, 1.5) * 0.2) * 0.5
+    : (bustCm * 0.482 + easeCm * 0.35) * 0.5;
+  const waistHalf = isCrop
+    ? (waistCm * 0.448 + Math.min(easeCm, 1.5) * 0.18) * 0.5
+    : (waistCm * 0.476 + easeCm * 0.32) * 0.5;
+  const hipHalf = (hipCm * 0.505 + easeCm * 0.45) * 0.5;
+  const shoulderHalf = Math.max(chestHalf * 0.78, isCrop ? 16.2 : 17.0);
+  const armholeDrop = isCrop ? 18.4 : 19.2;
   const bodiceH = isCrop ? 34.5 : 38.5;
   const skirtH = isCrop ? 0 : Math.max(40, (isGown ? 90 : 56) + (construction.hemDeltaCm || 0));
   const hemHalf = hipHalf * (isGown ? 1.48 * flare : 1.24 * flare);
@@ -6740,26 +7017,31 @@ export function buildTailored2DPatternDocument(
     vertices: makeVerts([
       [cxB - 7.8, 0],                    // 0: Neck Right (2D Left)
       [cxB + 7.8, 0],                    // 1: Neck Left (2D Right)
-      [cxB + shoulderHalf, 3.2],         // 2: Shoulder Left (2D Right)
+      [cxB + shoulderHalf, 3.0],         // 2: Shoulder Left (2D Right)
       [cxB + chestHalf, armholeDrop],    // 3: Armhole Bottom Left (2D Right)
       [cxB + waistHalf, bodiceH],        // 4: Waist Left (2D Right)
       [cxB - waistHalf, bodiceH],        // 5: Waist Right (2D Left)
       [cxB - chestHalf, armholeDrop],    // 6: Armhole Bottom Right (2D Left)
-      [cxB - shoulderHalf, 3.2]          // 7: Shoulder Right (2D Left)
+      [cxB - shoulderHalf, 3.0]          // 7: Shoulder Right (2D Left)
     ]),
     edgeCurves: {
       0: { cpX: cxB, cpY: 9.2 }, // Scoop front neckline
       2: { cpX: cxB + shoulderHalf * 0.76, cpY: armholeDrop * 0.78 },
-      3: { cpX: cxB + (chestHalf + waistHalf) * 0.49, cpY: bodiceH * 0.76 },
-      5: { cpX: cxB - (chestHalf + waistHalf) * 0.49, cpY: bodiceH * 0.76 },
+      3: { cpX: cxB + (chestHalf + waistHalf) * 0.48, cpY: bodiceH * 0.74 },
+      5: { cpX: cxB - (chestHalf + waistHalf) * 0.48, cpY: bodiceH * 0.74 },
       6: { cpX: cxB - shoulderHalf * 0.76, cpY: armholeDrop * 0.78 }
     },
     arrangementZone: 'bodice-front',
     layerIndex: 0,
     anchorEdgeIndices: [1, 7],
-    edgeFinishes: {
-      0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish }
-    }
+    edgeFinishes: isCrop
+      ? {
+          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish },
+          4: { ...EDGE_FINISH_PRESETS['folded-hem'].finish, elasticRatioPct: 90, contactGrip: 88 }
+        }
+      : {
+          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish }
+        }
   };
 
   const backBodice: Pattern2DPiece = {
@@ -6772,12 +7054,12 @@ export function buildTailored2DPatternDocument(
     vertices: makeVerts([
       [cxB - 7.6, 0],
       [cxB + 7.6, 0],
-      [cxB + shoulderHalf, 3.2],
-      [cxB + chestHalf * 0.98, armholeDrop],
-      [cxB + waistHalf * 0.96, bodiceH],
-      [cxB - waistHalf * 0.96, bodiceH],
-      [cxB - chestHalf * 0.98, armholeDrop],
-      [cxB - shoulderHalf, 3.2]
+      [cxB + shoulderHalf, 3.0],
+      [cxB + chestHalf * 0.96, armholeDrop],
+      [cxB + waistHalf * 0.95, bodiceH],
+      [cxB - waistHalf * 0.95, bodiceH],
+      [cxB - chestHalf * 0.96, armholeDrop],
+      [cxB - shoulderHalf, 3.0]
     ]),
     edgeCurves: {
       0: { cpX: cxB, cpY: 3.2 },
@@ -6787,9 +7069,14 @@ export function buildTailored2DPatternDocument(
     arrangementZone: 'bodice-back',
     layerIndex: 0,
     anchorEdgeIndices: [1, 7],
-    edgeFinishes: {
-      0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish }
-    }
+    edgeFinishes: isCrop
+      ? {
+          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish },
+          4: { ...EDGE_FINISH_PRESETS['folded-hem'].finish, elasticRatioPct: 90, contactGrip: 88 }
+        }
+      : {
+          0: { ...EDGE_FINISH_PRESETS['bias-binding'].finish }
+        }
   };
 
   const pieces: Pattern2DPiece[] = [frontBodice, backBodice];
@@ -7704,7 +7991,43 @@ export const GARMENT_ARCHETYPE_CATALOG: readonly GarmentArchetypeCatalogMeta[] =
     defaultColorHex: '#C7B8A1',
     svgPath: 'M10 6l11 4-1 7 4 8H8l3-9z'
   },
+  {
+    id: 'fitted-tank',
+    label: 'Rib Tank',
+    category: 'tops',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#EAE5DC',
+    defaultFabricId: 'rib-knit-2x2',
+    svgPath: 'M11 6h2.5v4c1 1.5 4 1.5 5 0V6H21l1 8-1.5 12h-9L10 14z'
+  },
+  {
+    id: 'fitted-turtleneck',
+    label: 'Fitted Knit',
+    category: 'tops',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#25262B',
+    defaultFabricId: 'ponte-roma',
+    svgPath: 'M13 4h6v3l5 3.5-1.5 15.5h-3l-.5-11v11h-6V15l-.5 11h-3L8 10.5L13 7z'
+  },
+  {
+    id: 'tight-tunic',
+    label: 'Tight Tunic',
+    category: 'tops',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#2C262B',
+    defaultFabricId: 'ponte-roma',
+    svgPath: 'M11 6h3c1 2 3 2 4 0h3l1 7-2 5 1 9H11l1-9-2-5z'
+  },
   // Layer 1 — Bottoms
+  {
+    id: 'selvedge-jeans',
+    label: 'Denim Jeans',
+    category: 'bottoms',
+    defaultLayerIndex: 1,
+    defaultColorHex: '#536B8F',
+    defaultFabricId: 'selvedge-denim',
+    svgPath: 'M10 6h12v3H10zM10 9h12l1 18h-5l-2-12-2 12H9zM11 11h3M18 11h3'
+  },
   {
     id: 'tailored-pants',
     label: 'Pants',
@@ -7893,6 +8216,22 @@ export const MULTI_GARMENT_OUTFIT_PRESETS: readonly MultiGarmentOutfitPreset[] =
     layers: [
       { instanceId: 'g-uw', archetypeId: 'bralette-briefs', label: 'Bralette', layerIndex: 0, colorHex: '#2C2A32', fabricId: 'rib-knit-2x2' },
       { instanceId: 'g-caftan', archetypeId: 'algerian-caftan', label: 'Caftan', layerIndex: 1, fabricId: 'fetla-medjboud-velvet', printFinish: 'algerian-fetla' }
+    ]
+  },
+  {
+    id: 'fitted-denim-look',
+    label: 'Rib Tank + Selvedge Jeans',
+    layers: [
+      { instanceId: 'g-jeans', archetypeId: 'selvedge-jeans', label: 'Denim Jeans', layerIndex: 1, colorHex: '#536B8F', fabricId: 'selvedge-denim', topstitchHex: '#DE903B' },
+      { instanceId: 'g-tank', archetypeId: 'fitted-tank', label: 'Rib Tank', layerIndex: 2, colorHex: '#ECE7DF', fabricId: 'rib-knit-2x2' }
+    ]
+  },
+  {
+    id: 'sculpted-tunic-look',
+    label: 'Bralette + Tight Tunic',
+    layers: [
+      { instanceId: 'g-uw', archetypeId: 'bralette-briefs', label: 'Bralette', layerIndex: 0, colorHex: '#26242C', fabricId: 'rib-knit-2x2' },
+      { instanceId: 'g-tunic', archetypeId: 'tight-tunic', label: 'Tight Tunic', layerIndex: 1, colorHex: '#2C262B', fabricId: 'ponte-roma' }
     ]
   }
 ];

@@ -150,7 +150,11 @@ export type GarmentArchetypeId =
   | 'bodysuit-base'
   | 'algerian-caftan'
   | 'algerian-karakou'
-  | 'seroual-chelka';
+  | 'seroual-chelka'
+  | 'fitted-tank'
+  | 'fitted-turtleneck'
+  | 'tight-tunic'
+  | 'selvedge-jeans';
 
 export interface EquippedGarmentLayer {
   readonly instanceId: string;

@@ -2721,10 +2721,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         const defaultFabId = UNDERWEAR_ARCHETYPES.has(layer.archetypeId)
           ? 'rib-knit-2x2'
           : (meta?.defaultFabricId ?? selectedFabricRef.current.id);
+        const resolvedFabId = layer.fabricId ?? defaultFabId;
         return {
           ...layer,
           layerIndex: Number.isFinite(layer.layerIndex) ? layer.layerIndex : idx,
-          fabricId: layer.fabricId ?? defaultFabId,
+          fabricId: resolvedFabId,
+          topstitchHex:
+            layer.topstitchHex ?? (resolvedFabId.includes('denim') ? '#C87D32' : undefined),
           printFinish: layer.printFinish ?? meta?.defaultPrintFinish,
           visible: layer.visible ?? true,
           frozen: layer.frozen ?? false,

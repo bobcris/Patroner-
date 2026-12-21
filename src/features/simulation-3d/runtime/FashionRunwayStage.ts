@@ -66,68 +66,68 @@ export class FashionRunwayStage {
 
     const limestoneMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: '#5B544C',
+        color: '#1A1819',
         map: stoneMaps.map,
         bumpMap: stoneMaps.bumpMap,
         bumpScale: 0.02,
-        roughness: 0.9,
+        roughness: 0.94,
         metalness: 0.02,
-        envMapIntensity: 0.22
+        envMapIntensity: 0.05
       })
     );
 
     const darkArchWallMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: '#141213',
-        roughness: 0.95,
-        metalness: 0.02,
-        envMapIntensity: 0.12,
+        color: '#050507',
+        roughness: 0.96,
+        metalness: 0.01,
+        envMapIntensity: 0.02,
         side: THREE.BackSide
       })
     );
 
     const velvetMat = this.trackMat(
       new THREE.MeshPhysicalMaterial({
-        color: '#1B1618',
-        roughness: 0.92,
+        color: '#0B090B',
+        roughness: 0.94,
         metalness: 0.0,
-        sheen: 0.7,
-        sheenColor: new THREE.Color('#47393E'),
-        sheenRoughness: 0.75,
-        envMapIntensity: 0.35
+        sheen: 0.35,
+        sheenColor: new THREE.Color('#241D20'),
+        sheenRoughness: 0.85,
+        envMapIntensity: 0.08
       })
     );
 
     const benchWoodMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: '#2B211B',
-        roughness: 0.54,
-        metalness: 0.06,
-        envMapIntensity: 0.65
+        color: '#110E0D',
+        roughness: 0.68,
+        metalness: 0.04,
+        envMapIntensity: 0.1
       })
     );
 
     const benchLeatherMat = this.trackMat(
       new THREE.MeshPhysicalMaterial({
-        color: '#1D1B1C',
-        roughness: 0.48,
-        metalness: 0.04,
-        clearcoat: 0.18,
-        clearcoatRoughness: 0.45,
-        envMapIntensity: 0.65
+        color: '#0C0B0D',
+        roughness: 0.62,
+        metalness: 0.03,
+        clearcoat: 0.08,
+        clearcoatRoughness: 0.55,
+        envMapIntensity: 0.1
       })
     );
 
     const warmStripMat = this.trackMat(
       new THREE.MeshBasicMaterial({
-        color: '#F7DFBE',
+        color: '#C8A878',
         transparent: true,
-        opacity: 0.68
+        opacity: 0.14
       })
     );
 
     // -------------------------------------------------------------------------
-    // 1. ARCHITECTURAL HALL ENCLOSURE (Deep charcoal-limestone Grand Palais shell)
+    // 1. ARCHITECTURAL HALL ENCLOSURE (Deep nocturnal Grand Palais obsidian shell)
     // -------------------------------------------------------------------------
     const enclosureGeo = this.trackGeo(new THREE.CylinderGeometry(12.2, 12.2, 8.6, 48, 1, true));
     const enclosure = new THREE.Mesh(enclosureGeo, darkArchWallMat);
@@ -138,9 +138,10 @@ export class FashionRunwayStage {
     // Dark matte acoustic coffered ceiling deck
     const ceilingMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: '#141314',
-        roughness: 0.95,
-        metalness: 0.05
+        color: '#050507',
+        roughness: 0.96,
+        metalness: 0.02,
+        envMapIntensity: 0.02
       })
     );
     const ceilingGeo = this.trackGeo(new THREE.CircleGeometry(12.4, 48));
@@ -155,13 +156,13 @@ export class FashionRunwayStage {
     const floorY = -0.26;
     const galleryFloorMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: '#272526',
+        color: '#0B0A0D',
         map: floorMaps.map,
         bumpMap: floorMaps.bumpMap,
         bumpScale: 0.008,
-        roughness: 0.62,
-        metalness: 0.08,
-        envMapIntensity: 0.6
+        roughness: 0.72,
+        metalness: 0.06,
+        envMapIntensity: 0.08
       })
     );
     const galleryFloorGeo = this.trackGeo(new THREE.PlaneGeometry(24, 24));
@@ -182,25 +183,25 @@ export class FashionRunwayStage {
 
     this.runwayDeckMat = this.trackMat(
       new THREE.MeshPhysicalMaterial({
-        color: '#D8D6DA',
+        color: '#6E6C74',
         map: marbleMaps.map,
         roughnessMap: marbleMaps.roughnessMap,
         bumpMap: marbleMaps.bumpMap,
         bumpScale: 0.004,
         roughness: 0.36,
         metalness: 0.04,
-        clearcoat: 0.26,
-        clearcoatRoughness: 0.24,
-        envMapIntensity: 0.3
+        clearcoat: 0.28,
+        clearcoatRoughness: 0.22,
+        envMapIntensity: 0.14
       })
     );
 
     const runwaySideMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: '#141315',
-        roughness: 0.62,
-        metalness: 0.1,
-        envMapIntensity: 0.25
+        color: '#09090B',
+        roughness: 0.74,
+        metalness: 0.06,
+        envMapIntensity: 0.08
       })
     );
 
@@ -278,21 +279,21 @@ export class FashionRunwayStage {
     centerInlay.position.set(0, 0.0012, runwayCenterZ - 0.1);
     this.group.add(centerInlay);
 
-    // Subtle warm Fresnel runway spotlight pool on the dark smoked marble around the model
+    // Crisp warm Fresnel center-stage spotlight pool directly under the avatar (fades into dark marble outside center stage!)
     const spotPoolMat = this.trackMat(
       new THREE.MeshBasicMaterial({
         map: wallWashTex,
-        color: '#F5DFC2',
+        color: '#FFF1D9',
         transparent: true,
-        opacity: 0.14,
+        opacity: 0.24,
         depthWrite: false,
         blending: THREE.AdditiveBlending
       })
     );
-    const spotPoolGeo = this.trackGeo(new THREE.CircleGeometry(1.38, 36));
+    const spotPoolGeo = this.trackGeo(new THREE.CircleGeometry(1.48, 36));
     const spotPool = new THREE.Mesh(spotPoolGeo, spotPoolMat);
     spotPool.rotation.x = -Math.PI / 2;
-    spotPool.position.set(0, 0.0016, 0.05);
+    spotPool.position.set(0, 0.0016, 0.02);
     this.group.add(spotPool);
 
     // -------------------------------------------------------------------------
@@ -351,12 +352,13 @@ export class FashionRunwayStage {
     cornice.position.set(0, 3.88, 0.06);
     portalGroup.add(cornice);
 
-    // Warm frosted champagne backlit runway entrance slit framed by crisp architectural mullions
+    // Ultra-dim backstage slit hint so the rear wall stays moody and never competes with center-stage spotlight
     const portalGlowMat = this.trackMat(
       new THREE.MeshBasicMaterial({
         map: portalGlowTex,
+        color: '#6E5A44',
         transparent: true,
-        opacity: 0.34,
+        opacity: 0.045,
         depthWrite: false
       })
     );
@@ -465,13 +467,13 @@ export class FashionRunwayStage {
     this.addInstanced(colonnadeGroup, capitalGeo, limestoneMat, capitalMats, 'runway-col-capitals');
     this.addInstanced(colonnadeGroup, beamGeo, limestoneMat, beamMats, 'runway-col-beams');
 
-    // Warm upward architectural grazing light glow on all 10 column faces (1 shared instanced draw call)
+    // Whisper-subtle dark architectural grazing on outer columns so the perimeter stays dark
     const washMat = this.trackMat(
       new THREE.MeshBasicMaterial({
         map: wallWashTex,
-        color: '#F5D3A3',
+        color: '#C79F70',
         transparent: true,
-        opacity: 0.22,
+        opacity: 0.032,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide
@@ -544,12 +546,12 @@ export class FashionRunwayStage {
       readonly target: readonly [number, number, number];
       readonly beamOpacity: number;
     }> = [
-      { pos: [-1.55, trussY - 0.22, 1.45], target: [0, 0.95, 0.1], beamOpacity: 0.044 },
-      { pos: [1.55, trussY - 0.22, 1.45], target: [0, 0.95, 0.1], beamOpacity: 0.044 },
-      { pos: [-1.55, trussY - 0.22, -1.65], target: [0, 0.75, -0.4], beamOpacity: 0.036 },
-      { pos: [1.55, trussY - 0.22, -1.65], target: [0, 0.75, -0.4], beamOpacity: 0.036 },
-      { pos: [-1.55, trussY - 0.22, -4.45], target: [0, 0.65, -3.5], beamOpacity: 0.034 },
-      { pos: [1.55, trussY - 0.22, -4.45], target: [0, 0.65, -3.5], beamOpacity: 0.034 }
+      { pos: [-1.55, trussY - 0.22, 1.45], target: [0, 0.95, 0.0], beamOpacity: 0.048 },
+      { pos: [1.55, trussY - 0.22, 1.45], target: [0, 0.95, 0.0], beamOpacity: 0.048 },
+      { pos: [-1.55, trussY - 0.22, -1.65], target: [0, 0.85, -0.15], beamOpacity: 0.018 },
+      { pos: [1.55, trussY - 0.22, -1.65], target: [0, 0.85, -0.15], beamOpacity: 0.018 },
+      { pos: [-1.55, trussY - 0.22, -4.45], target: [0, 0.65, -3.5], beamOpacity: 0.007 },
+      { pos: [1.55, trussY - 0.22, -4.45], target: [0, 0.65, -3.5], beamOpacity: 0.007 }
     ];
 
     const yokeMats: THREE.Matrix4[] = [];
@@ -744,18 +746,18 @@ export class FashionRunwayStage {
       this.runwayDeckMat.roughness = 0.14;
       this.runwayDeckMat.clearcoat = 0.72;
       this.runwayDeckMat.clearcoatRoughness = 0.08;
-      this.runwayDeckMat.envMapIntensity = 0.62;
+      this.runwayDeckMat.envMapIntensity = 0.28;
     } else if (finish === 'matte') {
       this.runwayDeckMat.roughness = 0.78;
       this.runwayDeckMat.clearcoat = 0.04;
       this.runwayDeckMat.clearcoatRoughness = 0.52;
-      this.runwayDeckMat.envMapIntensity = 0.14;
+      this.runwayDeckMat.envMapIntensity = 0.08;
     } else {
-      // Default 'satin' — rich dark honed smoked Nero Marquina marble
+      // Default 'satin' — dark honed smoked Nero Marquina marble that catches the center spotlight cleanly
       this.runwayDeckMat.roughness = 0.36;
-      this.runwayDeckMat.clearcoat = 0.26;
-      this.runwayDeckMat.clearcoatRoughness = 0.24;
-      this.runwayDeckMat.envMapIntensity = 0.3;
+      this.runwayDeckMat.clearcoat = 0.28;
+      this.runwayDeckMat.clearcoatRoughness = 0.22;
+      this.runwayDeckMat.envMapIntensity = 0.14;
     }
     this.runwayDeckMat.needsUpdate = true;
   }
@@ -763,13 +765,13 @@ export class FashionRunwayStage {
   public update(dt: number): void {
     if (!this.group.visible || this.isSoftwareGl) return;
     this.elapsedSec += Math.min(0.05, Math.max(0.001, dt));
-    // Ultra-subtle live editorial spotlight warmth breath (barely perceptible 4% atmospheric drift)
+    // Subtle live center-stage Fresnel spotlight cone breath; outer perimeter stays darkened
     for (let i = 0; i < this.beamMats.length; i++) {
-      const baseOp = i < 2 ? 0.044 : 0.035;
-      this.beamMats[i].opacity = baseOp + Math.sin(this.elapsedSec * 0.45 + i * 1.1) * 0.003;
+      const baseOp = i < 2 ? 0.048 : i < 4 ? 0.018 : 0.007;
+      this.beamMats[i].opacity = baseOp + Math.sin(this.elapsedSec * 0.45 + i * 1.1) * 0.002;
     }
     for (let i = 0; i < this.uplightMats.length; i++) {
-      this.uplightMats[i].opacity = 0.21 + Math.sin(this.elapsedSec * 0.35 + i * 0.7) * 0.014;
+      this.uplightMats[i].opacity = 0.032 + Math.sin(this.elapsedSec * 0.35 + i * 0.7) * 0.004;
     }
   }
 

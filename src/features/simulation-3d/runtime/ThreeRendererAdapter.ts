@@ -239,23 +239,23 @@ interface LightingConfig {
 
 const LIGHTING_PRESETS: Readonly<Record<SimulationLightingPreset, LightingConfig>> = {
   'fortnite-lobby': {
-    // Photorealistic Paris Haute Couture Fashion Week Runway Hall (rich editorial contrast, zero washed-out paleness)
-    bgHex: '#131112',
-    plinthHex: '#1B1A1C',
-    gridCenterHex: '#524940',
-    gridLineHex: '#2C2825',
-    hemiSky: '#C4BCB2',
-    hemiGround: '#1B1614',
-    hemiIntensity: 0.34,
-    // Sculptural warm-daylight Fresnel key spotlight for lifelike skin undertones & deep fabric fold modeling
-    keyColor: '#FFEED8',
-    keyIntensity: 1.48,
-    keyPos: [2.15, 3.45, 2.25],
-    fillColor: '#8FA5C2',
-    fillIntensity: 0.28,
-    rimColor: '#F3CFA0',
-    rimIntensity: 0.92,
-    exposure: 0.92
+    // Darkened Couture Runway Hall: pitch-dark auditorium with focused theatrical center-stage spotlighting ONLY on the avatar
+    bgHex: '#050507',
+    plinthHex: '#141316',
+    gridCenterHex: '#3A3530',
+    gridLineHex: '#1D1B1A',
+    hemiSky: '#8F8A84',
+    hemiGround: '#080708',
+    hemiIntensity: 0.08,
+    // Minimal global directional fill so surrounding hall stays dark while dedicated center-stage SpotLights sculpt the avatar & fabrics
+    keyColor: '#FFF2DF',
+    keyIntensity: 0.14,
+    keyPos: [1.55, 4.15, 2.25],
+    fillColor: '#7C93B4',
+    fillIntensity: 0.04,
+    rimColor: '#EAD2B0',
+    rimIntensity: 0.1,
+    exposure: 1.02
   },
   'atelier-daylight': {
     bgHex: '#EAE6DE',
@@ -424,6 +424,10 @@ export class ThreeRendererAdapter implements RendererPort {
   private keyLight: THREE.DirectionalLight | null = null;
   private fillLight: THREE.DirectionalLight | null = null;
   private rimLight: THREE.DirectionalLight | null = null;
+  private stageSpotTarget: THREE.Object3D | null = null;
+  private stageKeySpot: THREE.SpotLight | null = null;
+  private stageRimSpot: THREE.SpotLight | null = null;
+  private stageFillSpot: THREE.SpotLight | null = null;
   private plinthMesh: THREE.Mesh | null = null;
   private contactShadowMesh: THREE.Mesh | null = null;
   private contactShadowTex: THREE.CanvasTexture | null = null;
@@ -779,6 +783,38 @@ export class ThreeRendererAdapter implements RendererPort {
     rimLight.position.set(0.2, 2.2, -2.6);
     this.rimLight = rimLight;
     scene.add(rimLight);
+
+    // Dedicated theatrical center-stage Fresnel SpotLights (tight cone illuminating ONLY the avatar & center catwalk pool!)
+    const spotTarget = new THREE.Object3D();
+    spotTarget.position.set(0, 1.02, 0);
+    scene.add(spotTarget);
+    this.stageSpotTarget = spotTarget;
+
+    const stageKeySpot = new THREE.SpotLight('#FFF3E0', 0, 10.8, 0.42, 0.64, 1.55);
+    stageKeySpot.position.set(1.38, 4.25, 2.22);
+    stageKeySpot.target = spotTarget;
+    if (!isSoftwareGl) {
+      stageKeySpot.castShadow = initShadowSize > 0;
+      const mapDim = Math.max(512, initShadowSize || 1024);
+      stageKeySpot.shadow.mapSize.set(mapDim, mapDim);
+      stageKeySpot.shadow.camera.near = 0.8;
+      stageKeySpot.shadow.camera.far = 9.5;
+      stageKeySpot.shadow.bias = -0.0004;
+    }
+    this.stageKeySpot = stageKeySpot;
+    scene.add(stageKeySpot);
+
+    const stageRimSpot = new THREE.SpotLight('#E8EFFF', 0, 10.2, 0.44, 0.68, 1.55);
+    stageRimSpot.position.set(-1.25, 3.65, -2.25);
+    stageRimSpot.target = spotTarget;
+    this.stageRimSpot = stageRimSpot;
+    scene.add(stageRimSpot);
+
+    const stageFillSpot = new THREE.SpotLight('#B2C6E4', 0, 9.2, 0.42, 0.72, 1.65);
+    stageFillSpot.position.set(-1.72, 2.38, 2.02);
+    stageFillSpot.target = spotTarget;
+    this.stageFillSpot = stageFillSpot;
+    scene.add(stageFillSpot);
 
     // Studio Plinth + Grounded Radial Contact Shadow + Floor Grid
     const plinthGeo = new THREE.CylinderGeometry(0.68, 0.72, 0.04, 56);
@@ -3137,13 +3173,22 @@ export class ThreeRendererAdapter implements RendererPort {
     const isParisRunway = preset === 'fortnite-lobby';
     this.scene.background = new THREE.Color(cfg.bgHex);
 
-    const fogBaseHex = isParisRunway ? '#151314' : cfg.bgHex;
+    const fogBaseHex = isParisRunway ? '#050507' : cfg.bgHex;
     if (env.fogDensity > 0.01) {
-      this.scene.fog = new THREE.FogExp2(fogBaseHex, env.fogDensity * (isParisRunway ? 0.085 : 0.14));
+      this.scene.fog = new THREE.FogExp2(fogBaseHex, env.fogDensity * (isParisRunway ? 0.145 : 0.14));
     } else {
       this.scene.fog = isParisRunway
-        ? new THREE.Fog('#151314', 10.5, 24.0)
+        ? new THREE.Fog('#050507', 3.8, 10.8)
         : new THREE.Fog(cfg.bgHex, 7.5, 18.0);
+    }
+
+    // Keep global IBL reflections subtle on the darkened runway so surrounding hall stays genuinely dark
+    if ('environmentIntensity' in this.scene) {
+      (this.scene as THREE.Scene & { environmentIntensity: number }).environmentIntensity = isParisRunway
+        ? 0.22
+        : preset === 'dark-cyclorama' || preset === 'runway-spot'
+          ? 0.36
+          : 0.92;
     }
 
     this.renderer.toneMappingExposure = Math.max(0.45, Math.min(2.2, cfg.exposure * env.exposureScale));
@@ -3153,20 +3198,24 @@ export class ThreeRendererAdapter implements RendererPort {
       this.hemiLight.groundColor.set(cfg.hemiGround);
       this.hemiLight.intensity = cfg.hemiIntensity * env.ambientFillScale;
     }
+    const baseKey = new THREE.Color(cfg.keyColor);
+    const tempTint = kelvinToRgbColor(env.keyTempKelvin, this.tmpColor);
+    baseKey.lerp(tempTint, Math.abs(env.keyTempKelvin - 5600) < 120 ? 0.0 : 0.65);
+    const azRad = (env.keyAzimuthDeg * Math.PI) / 180;
+    const baseRadius = Math.hypot(cfg.keyPos[0], cfg.keyPos[2]);
+
+    const shadowsEnabled = shadowQualityToMapSize(this.renderSettings.shadowQuality) > 0;
     if (this.keyLight) {
-      const baseKey = new THREE.Color(cfg.keyColor);
-      const tempTint = kelvinToRgbColor(env.keyTempKelvin, this.tmpColor);
-      // Blend 58% Kelvin temperature onto preset key so 2800K sunset & 8500K cool daylight are unmistakably visible
-      baseKey.lerp(tempTint, Math.abs(env.keyTempKelvin - 5600) < 120 ? 0.0 : 0.65);
       this.keyLight.color.copy(baseKey);
       this.keyLight.intensity = cfg.keyIntensity * env.keyIntensityScale;
-      const baseRadius = Math.hypot(cfg.keyPos[0], cfg.keyPos[2]);
-      const azRad = (env.keyAzimuthDeg * Math.PI) / 180;
       this.keyLight.position.set(
         Math.sin(azRad) * baseRadius,
         cfg.keyPos[1],
         Math.cos(azRad) * baseRadius
       );
+      if (!this.capabilities.isSoftwareGl) {
+        this.keyLight.castShadow = !isParisRunway && shadowsEnabled;
+      }
     }
     if (this.fillLight) {
       this.fillLight.color.set(cfg.fillColor);
@@ -3175,6 +3224,27 @@ export class ThreeRendererAdapter implements RendererPort {
     if (this.rimLight) {
       this.rimLight.color.set(cfg.rimColor);
       this.rimLight.intensity = cfg.rimIntensity * (0.55 + env.ambientFillScale * 0.45);
+    }
+    const useFocusedCenterSpots = isParisRunway;
+    if (this.stageKeySpot) {
+      this.stageKeySpot.color.copy(baseKey);
+      // Physically-based candela intensity calibrated for ~4.1m distance (decay=1.55) so avatar & center catwalk pool pop crisply!
+      this.stageKeySpot.intensity = useFocusedCenterSpots ? 30.0 * env.keyIntensityScale : 0;
+      const spotR = 2.6;
+      this.stageKeySpot.position.set(Math.sin(azRad) * spotR, 4.25, Math.cos(azRad) * spotR);
+      if (!this.capabilities.isSoftwareGl) {
+        this.stageKeySpot.castShadow = useFocusedCenterSpots && shadowsEnabled;
+      }
+    }
+    if (this.stageRimSpot) {
+      this.stageRimSpot.color.set('#EBF1FF');
+      this.stageRimSpot.intensity = useFocusedCenterSpots
+        ? 15.5 * (0.62 + env.ambientFillScale * 0.38)
+        : 0;
+    }
+    if (this.stageFillSpot) {
+      this.stageFillSpot.color.set('#B0C4E0');
+      this.stageFillSpot.intensity = useFocusedCenterSpots ? 7.6 * env.ambientFillScale : 0;
     }
     if (this.plinthMesh) {
       this.plinthMesh.visible = !isParisRunway;

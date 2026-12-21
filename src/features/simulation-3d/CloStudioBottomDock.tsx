@@ -177,7 +177,11 @@ const GARMENT_ARCHETYPES: ReadonlyArray<{
   { id: 'ballgown', label: 'Ball', svgPath: 'M12 6c2 2 6 2 8 0l-1 6c7 4 9 10 9 15H4c0-5 2-11 9-15z' },
   { id: 'algerian-caftan', label: 'Caftan', svgPath: 'M13 4h6l1 3 6 4-2 9-3-1-1-6v3l5 12H7l5-12v-3l-1 6-3 1-2-9 6-4zM16 7v14M11 14h10' },
   { id: 'algerian-karakou', label: 'Karakou', svgPath: 'M13 5h6l1 2 6 4-1.5 11h-3.5l-.5-8v7H11.5v-7L11 22H7.5L6 11l6-4zM16 7v14' },
-  { id: 'seroual-chelka', label: 'Chelka', svgPath: 'M10 6h12v3H10zM10 9h12l4 18h-7l-3-11-3 11H6zM8 19l-2 8M24 19l2 8' }
+  { id: 'seroual-chelka', label: 'Chelka', svgPath: 'M10 6h12v3H10zM10 9h12l4 18h-7l-3-11-3 11H6zM8 19l-2 8M24 19l2 8' },
+  { id: 'fitted-tank', label: 'Rib Tank', svgPath: 'M11 6h2.5v4c1 1.5 4 1.5 5 0V6H21l1 8-1.5 12h-9L10 14z' },
+  { id: 'fitted-turtleneck', label: 'Fitted Knit', svgPath: 'M13 4h6v3l5 3.5-1.5 15.5h-3l-.5-11v11h-6V15l-.5 11h-3L8 10.5L13 7z' },
+  { id: 'tight-tunic', label: 'Tight Tunic', svgPath: 'M11 6h3c1 2 3 2 4 0h3l1 7-2 5 1 9H11l1-9-2-5z' },
+  { id: 'selvedge-jeans', label: 'Denim Jeans', svgPath: 'M10 6h12v3H10zM10 9h12l1 18h-5l-2-12-2 12H9zM11 11h3M18 11h3' }
 ];
 
 const FABRIC_SWATCH_META: Readonly<

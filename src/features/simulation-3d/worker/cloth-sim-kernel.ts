@@ -558,6 +558,9 @@ export class ClothSimKernel {
   private dihRest = new Float32Array(0);
   private dihComp = new Float32Array(0);
   private dihIsWarp = new Uint8Array(0);
+  private dihGain = new Float32Array(0);
+  private slotBendWarpGain: number[] = [0.22];
+  private slotBendWeftGain: number[] = [0.22];
 
   // Flat SoA TypedArray mirrors for sewingPairs (zero JS object chasing in inner substep loops)
   private sewCount = 0;
@@ -928,8 +931,8 @@ export class ClothSimKernel {
       }
 
       // Gently project any cloth vertex now inside the expanded body profile outward to clean clearance
-      // so waistbands & seams never get trapped beneath a newly expanded XL abdomen or hip contour.
-      const clearanceM = 0.012;
+      // matching the solver's actual skin + layer clearance so waistbands track morphed waist landmarks without recoil.
+      const baseClearanceM = 0.009;
       const yLo = Math.max(0.12, profile.yMin - 0.02);
       const yHi = profile.yMax + 0.02;
       for (let i = 0; i < nVerts; i++) {
@@ -945,12 +948,21 @@ export class ClothSimKernel {
         const r = Math.hypot(dx, dz);
         const exactTheta = r > 1e-5 ? Math.atan2(dx, dz) : approxTheta;
         const sample = sampleAvatarBodyProfile(profile, y, exactTheta);
-        const minR = sample.radius + clearanceM;
+        const layerOff = i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
+        const minR = sample.radius + baseClearanceM + layerOff;
         if (r < minR) {
           const ux = r > 1e-5 ? dx / r : Math.sin(exactTheta);
           const uz = r > 1e-5 ? dz / r : Math.cos(exactTheta);
           this.positions[i3] = sample.cx + ux * minR;
           this.positions[i3 + 2] = sample.cz + uz * minR;
+          // Follow upward anatomical ramp (e.g. hip sloping up to waist notch) so expanding girth seats waistbands cleanly
+          const sampleUp = sampleAvatarBodyProfile(profile, Math.min(profile.yMax, y + 0.014), exactTheta);
+          const sampleDn = sampleAvatarBodyProfile(profile, Math.max(profile.yMin, y - 0.014), exactTheta);
+          const drDy = (sampleUp.radius - sampleDn.radius) / 0.028;
+          if (drDy < -0.04) {
+            const radPush = minR - r;
+            this.positions[i3 + 1] = Math.min(profile.yMax, y + Math.min(0.024, -drDy * radPush * 0.85));
+          }
         }
       }
 
@@ -2580,6 +2592,8 @@ export class ClothSimKernel {
       readonly shearPow: number;
       readonly bendWarpPow: number;
       readonly bendWeftPow: number;
+      readonly bendWarpGain: number;
+      readonly bendWeftGain: number;
       readonly shrinkFactor: number;
       readonly seamTension: number;
       readonly airPorosity: number;
@@ -2599,7 +2613,8 @@ export class ClothSimKernel {
       const effectiveGsm = Math.max(12, fab.gsm * Math.max(0.1, ov.weightScale));
       const massScale = Math.max(0.22, Math.min(4.8, Math.pow(effectiveGsm / 220, 0.72)));
       const recoveryMult = Math.min(3.0, Math.max(0.1, ov.elasticRecoveryScale ?? 1.0));
-      const thicknessRatio = Math.max(0.15, Math.min(20.0, (ov.thicknessMm || fab.thicknessMm || 0.6) / 0.6));
+      const effThicknessMm = ov.thicknessMm || fab.thicknessMm || 0.6;
+      const thicknessRatio = Math.max(0.15, Math.min(20.0, effThicknessMm / 0.6));
       const thicknessBendMult = Math.pow(thicknessRatio, 1.65);
 
       const warpScale = Math.min(18.0, Math.max(0.04, fProf.stretchWarp * ov.warpStretch * stretchMult * (0.65 + 0.35 * recoveryMult)));
@@ -2607,6 +2622,15 @@ export class ClothSimKernel {
       const shearScale = Math.min(18.0, Math.max(0.03, fProf.shearStiffness * ov.shearStiffness));
       const bendWarpScale = Math.min(35.0, Math.max(0.03, fProf.bendWarp * ov.bendingStiffness * (ov.bendWarpScale ?? 1.0) * thicknessBendMult));
       const bendWeftScale = Math.min(35.0, Math.max(0.03, fProf.bendWeft * ov.bendingStiffness * (ov.bendWeftScale ?? 1.0) * thicknessBendMult));
+      const thickGain = Math.pow(Math.max(0.25, Math.min(8.0, effThicknessMm / 0.6)), 0.92);
+      const bendWarpGain = Math.min(
+        0.86,
+        0.22 * Math.pow(Math.max(0.06, fProf.bendWarp * ov.bendingStiffness * (ov.bendWarpScale ?? 1.0) * thickGain), 1.25)
+      );
+      const bendWeftGain = Math.min(
+        0.86,
+        0.22 * Math.pow(Math.max(0.06, fProf.bendWeft * ov.bendingStiffness * (ov.bendWeftScale ?? 1.0) * thickGain), 1.25)
+      );
       const shrinkFactor = Math.max(0.65, Math.min(1.35, 1 - (ov.shrinkagePct ?? 0) / 100));
 
       return {
@@ -2616,6 +2640,8 @@ export class ClothSimKernel {
         shearPow: Math.pow(shearScale, 2.2) * Math.max(0.4, massScale),
         bendWarpPow: Math.pow(bendWarpScale, 2.1) * Math.max(0.35, massScale),
         bendWeftPow: Math.pow(bendWeftScale, 2.1) * Math.max(0.35, massScale),
+        bendWarpGain,
+        bendWeftGain,
         shrinkFactor,
         seamTension: Math.max(0.60, Math.min(1.40, ov.seamTension)),
         airPorosity: Math.max(0.01, Math.min(0.95, fProf.airPermeability ?? 0.35)),
@@ -2726,6 +2752,8 @@ export class ClothSimKernel {
           : Math.min(0.22, Math.max(0.000020, 0.0028 / (m.bendWeftPow * strengthenMult * pleatStiffMult)));
       dc.compliance = Math.min(0.25, Math.max(0.000016, baseComp / localStiff));
     }
+    this.slotBendWarpGain = slotMechs.map(m => m.bendWarpGain);
+    this.slotBendWeftGain = slotMechs.map(m => m.bendWeftGain);
     this.soaDirty = true;
     this.syncSoABuffers();
   }
@@ -2803,7 +2831,11 @@ export class ClothSimKernel {
       this.dihRest = new Float32Array(nDih);
       this.dihComp = new Float32Array(nDih);
       this.dihIsWarp = new Uint8Array(nDih);
+      this.dihGain = new Float32Array(nDih);
     }
+    const nSlotVerts = this.vertexGarmentSlot.length;
+    const defWarpGain = this.slotBendWarpGain[0] ?? 0.22;
+    const defWeftGain = this.slotBendWeftGain[0] ?? 0.22;
     for (let k = 0; k < nDih; k++) {
       const dc = this.dihedralConstraints[k];
       this.dihP1[k] = dc.p1;
@@ -2812,7 +2844,12 @@ export class ClothSimKernel {
       this.dihP4[k] = dc.p4;
       this.dihRest[k] = dc.restAngle;
       this.dihComp[k] = dc.compliance;
-      this.dihIsWarp[k] = dc.orientation === 'warp' ? 1 : 0;
+      const isWarp = dc.orientation === 'warp';
+      this.dihIsWarp[k] = isWarp ? 1 : 0;
+      const slotIdx = dc.p1 >= 0 && dc.p1 < nSlotVerts ? this.vertexGarmentSlot[dc.p1] : 0;
+      this.dihGain[k] = isWarp
+        ? (this.slotBendWarpGain[slotIdx] ?? defWarpGain)
+        : (this.slotBendWeftGain[slotIdx] ?? defWeftGain);
     }
 
     const nVerts = this.positions.length / 3;
@@ -3587,11 +3624,11 @@ export class ClothSimKernel {
       if (this.dihCount > 0) {
         const thickBendGain = Math.pow(Math.max(0.25, Math.min(8.0, (ov.thicknessMm || 0.6) / 0.6)), 0.92);
         const baseWarpBendGain = Math.min(
-          0.68,
+          0.86,
           0.22 * Math.pow(Math.max(0.06, fProf.bendWarp * ov.bendingStiffness * (ov.bendWarpScale ?? 1.0) * thickBendGain), 1.25)
         );
         const baseWeftBendGain = Math.min(
-          0.68,
+          0.86,
           0.22 * Math.pow(Math.max(0.06, fProf.bendWeft * ov.bendingStiffness * (ov.bendWeftScale ?? 1.0) * thickBendGain), 1.25)
         );
         solveDihedralBendingPass(
@@ -3611,7 +3648,8 @@ export class ClothSimKernel {
           effBucklingStiffness,
           invSubDtSq,
           hasTouchMask,
-          touchMask
+          touchMask,
+          this.dihGain
         );
       }
 
@@ -4434,7 +4472,10 @@ export class ClothSimKernel {
     const hasRestOutDirs = this.subColHasRestOutDirs;
     const activeCapCount = this.subColActiveCapCount;
     const minClearanceM = this.subColMinClearance;
-    const isTrouserArch = this.subColArchId === 'tailored-pants' || this.subColArchId === 'joggers';
+    const isTrouserArch =
+      this.subColArchId === 'tailored-pants' ||
+      this.subColArchId === 'joggers' ||
+      this.subColArchId === 'selvedge-jeans';
     const crotchSplitY = 0.805;
 
     if (hasBvh || hasSkelCaps) {
@@ -4847,7 +4888,13 @@ export class ClothSimKernel {
     const pos = this.positions;
     const py = pos[v3 + 1];
     if (py > 1.485 || py < 0.04) return;
-    if ((this.subColArchId === 'tailored-pants' || this.subColArchId === 'joggers') && py < 0.805) return;
+    if (
+      (this.subColArchId === 'tailored-pants' ||
+        this.subColArchId === 'joggers' ||
+        this.subColArchId === 'selvedge-jeans') &&
+      py < 0.805
+    )
+      return;
     evaluateAvatarRadiusInto(py, measurements, _evalRadScratch);
     evaluatePoseCenterOffsetInto(py, this.subColPoseId, this.walkPhaseRad, _poseOffScratch);
     const lOff = vIdx < this.vertexLayerOffset.length ? this.vertexLayerOffset[vIdx] : 0;

@@ -306,38 +306,98 @@ export function createCoutureTextileMaps(
         bCtx.stroke();
       }
     } else if (archetype === 'denim') {
-      repeat = 6;
-      roughness = 0.88;
+      repeat = 7.5;
+      roughness = 0.90;
       clearcoat = 0;
-      sheen = 0.22;
-      sheenRoughness = 0.82;
-      envMapIntensity = 0.78;
+      sheen = 0.18;
+      sheenRoughness = 0.84;
+      sheenColorHex = '#A8C3E4';
+      envMapIntensity = 0.68;
       normalStrength = 5.2;
-      bumpScale = 0.014;
-      // Crisp 3x1 raw selvedge indigo twill wales with alternating ecru weft peeks
-      ctx.lineWidth = 3.8;
-      ctx.globalAlpha = 0.68;
-      bCtx.lineWidth = 3.6;
-      bCtx.globalAlpha = 0.90;
-      for (let i = -size; i < size * 2; i += 8) {
+      bumpScale = 0.012;
+
+      // High-value modulated slate-indigo base so multiplying by material.color yields authentic deep raw indigo
+      ctx.fillStyle = '#7991B4';
+      ctx.fillRect(0, 0, size, size);
+
+      // 1. Authentic ring-spun indigo warp yarn slub variations (organic vertical dye depth streaks)
+      let seed = 1337;
+      const rand = (): number => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+      for (let x = 0; x < size; x += 2) {
+        const slub = rand();
+        if (slub > 0.56) {
+          ctx.fillStyle = slub > 0.84 ? 'rgba(28, 44, 70, 0.48)' : 'rgba(176, 198, 224, 0.34)';
+          const y0 = Math.floor(rand() * size);
+          const h0 = 36 + Math.floor(rand() * 145);
+          ctx.fillRect(x, y0, 2.0, h0);
+          if (y0 + h0 > size) {
+            ctx.fillRect(x, 0, 2.0, (y0 + h0) - size);
+          }
+          bCtx.fillStyle = slub > 0.84 ? '#C8C8C8' : '#969696';
+          bCtx.fillRect(x, y0, 2.0, h0);
+        }
+      }
+
+      // 2. Crisp 3x1 Right-Hand Diagonal Twill Wales (steep ~54° shuttle-loom ridge + carved valley)
+      const twillStep = 6;
+      for (let i = -size * 2; i < size * 2; i += twillStep) {
+        // Deep indigo warp float ridge (3 picks wide)
+        ctx.strokeStyle = 'rgba(28, 46, 74, 0.64)';
+        ctx.lineWidth = 2.8;
         ctx.beginPath();
-        ctx.moveTo(i, 0);
-        ctx.lineTo(i + size, size);
+        ctx.moveTo(i, size);
+        ctx.lineTo(i + size * 0.72, 0);
         ctx.stroke();
+
+        // Rope-dyed indigo highlight crest along twill edge
+        ctx.strokeStyle = 'rgba(196, 214, 236, 0.42)';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(i + 1.8, size);
+        ctx.lineTo(i + 1.8 + size * 0.72, 0);
+        ctx.stroke();
+
+        // High-contrast twill ridge vs recessed valley in bump/normal heightmap
+        bCtx.strokeStyle = '#E6E6E6';
+        bCtx.lineWidth = 2.8;
         bCtx.beginPath();
-        bCtx.moveTo(i, 0);
-        bCtx.lineTo(i + size, size);
+        bCtx.moveTo(i, size);
+        bCtx.lineTo(i + size * 0.72, 0);
+        bCtx.stroke();
+
+        bCtx.strokeStyle = '#323232';
+        bCtx.lineWidth = 1.6;
+        bCtx.beginPath();
+        bCtx.moveTo(i + 3.0, size);
+        bCtx.lineTo(i + 3.0 + size * 0.72, 0);
         bCtx.stroke();
       }
-      ctx.strokeStyle = '#E8EEF5';
-      ctx.lineWidth = 1.5;
-      ctx.globalAlpha = 0.34;
-      for (let y = 0; y < size; y += 6) {
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(size, y);
-        ctx.stroke();
+
+      // 3. Unbleached ecru cotton weft peeks (1-in-4 staggered diagonal micro-flecks in twill valleys)
+      ctx.fillStyle = '#F7F1E5';
+      for (let y = 0; y < size; y += 4) {
+        const phase = (y * 3) % 12;
+        for (let x = phase; x < size; x += 12) {
+          const jitter = rand();
+          if (jitter < 0.18) continue;
+          ctx.globalAlpha = 0.34 + jitter * 0.38;
+          ctx.fillRect(x, y, 1.9, 1.35);
+        }
       }
+
+      // 4. Subtle cotton twill micro-grain
+      for (let k = 0; k < 2400; k++) {
+        const gx = rand() * size;
+        const gy = rand() * size;
+        ctx.globalAlpha = 0.08 + rand() * 0.09;
+        ctx.fillStyle = rand() > 0.5 ? '#2B446B' : '#C8DCF2';
+        ctx.fillRect(gx, gy, 1.3, 1.3);
+      }
+      ctx.globalAlpha = 1.0;
+      bCtx.globalAlpha = 1.0;
     } else if (archetype === 'rib') {
       repeat = 7;
       roughness = 0.82;

@@ -436,8 +436,10 @@ export function solveDihedralBendingPass(
   effBucklingStiffness: number,
   invSubDtSq: number,
   hasTouchMask: boolean,
-  touchMask: Uint8Array
+  touchMask: Uint8Array,
+  dGain?: Float32Array
 ): void {
+  const hasPerDihGain = dGain !== undefined && dGain.length >= nDih;
   for (let k = 0; k < nDih; k++) {
     const p1 = dP1[k];
     const p2 = dP2[k];
@@ -450,8 +452,18 @@ export function solveDihedralBendingPass(
 
     const w1 = invM[p1];
     const w2 = invM[p2];
+    const rawDirGain = hasPerDihGain
+      ? dGain[k]
+      : dWarp[k] === 1
+        ? baseWarpBendGain
+        : baseWeftBendGain;
+    // Heavy structural weaves (denim, canvas, velvet, wool suiting) retain crisp fold geometry even over skin contact!
     const skinBendScale =
-      hasTouchMask && (touchMask[p3] === 1 || touchMask[p4] === 1) ? 0.35 : 1.0;
+      hasTouchMask && (touchMask[p3] === 1 || touchMask[p4] === 1)
+        ? rawDirGain > 0.52
+          ? 0.68
+          : 0.35
+        : 1.0;
 
     const i1 = p1 * 3;
     const i2 = p2 * 3;
@@ -509,15 +521,16 @@ export function solveDihedralBendingPass(
     const absErr = err < 0 ? -err : err;
     if (absErr < 0.003) continue;
 
-    const dirBendGain = (dWarp[k] === 1 ? baseWarpBendGain : baseWeftBendGain) * skinBendScale;
+    const dirBendGain = rawDirGain * skinBendScale;
     const localBendGain =
       absErr > buckleThresholdRad ? dirBendGain * effBucklingStiffness : dirBendGain;
 
     const alpha = dComp[k] * invSubDtSq;
     const wTotal = wSum + 0.5 * (w1 + w2);
     let disp = (err * eLen * localBendGain) / ((wTotal > 1.0 ? wTotal : 1.0) + alpha * 0.22);
-    if (disp < -0.0085) disp = -0.0085;
-    else if (disp > 0.0085) disp = 0.0085;
+    const maxStep = rawDirGain > 0.52 ? 0.0115 : 0.0085;
+    if (disp < -maxStep) disp = -maxStep;
+    else if (disp > maxStep) disp = maxStep;
 
     const invWSum = 1 / wSum;
     const s3 = w3 > 0 ? disp * w3 * invWSum : 0;

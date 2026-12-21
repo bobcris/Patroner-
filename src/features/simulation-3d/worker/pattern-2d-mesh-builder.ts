@@ -666,7 +666,8 @@ function map2DPointToAvatar3D(
   contourPoly: readonly Pattern2DPoint[],
   profile: AvatarBodyProfile | null,
   measurements: BodyMeasurements,
-  arrangedExploded: boolean
+  arrangedExploded: boolean,
+  effectiveLayerRank = piece.layerIndex
 ): BodySurfacePoint {
   const waistY = profile ? profile.waistY : 1.04;
   const bustY = profile ? profile.bustY : 1.24;
@@ -685,8 +686,9 @@ function map2DPointToAvatar3D(
   const rowWidthM = rowWidthCm / 100;
 
   const explodeRadialM = arrangedExploded ? 0.088 : 0.0;
-  const layerEaseM = piece.layerIndex * 0.014;
-  const baseSkinEaseM = (profile ? 0.005 : 0.008) + layerEaseM + explodeRadialM;
+  // Tighter anatomically true layer spacing (4.8mm per actually overlapping lower layer instead of 14mm!)
+  const layerEaseM = Math.max(0, effectiveLayerRank) * 0.0048;
+  const baseSkinEaseM = (profile ? 0.003 : 0.0052) + layerEaseM + explodeRadialM;
 
   const zone = piece.arrangementZone;
 
@@ -710,8 +712,9 @@ function map2DPointToAvatar3D(
     if (allowFlareLift) {
       const refSample = sampleAvatarBodyProfileOrDefault(profile, measurements, y, theta);
       const bodyArcM = refSample.radius * spanRad;
-      const excessArcM = Math.max(0, wUseM - bodyArcM);
-      flareLiftM = Math.min(0.26, (excessArcM / spanRad) * (0.35 + 0.65 * vNorm));
+      // Only lift radially when the pattern genuinely has excess fullness (>1.2cm), keeping fitted bodices skin-hugging
+      const excessArcM = Math.max(0, wUseM - bodyArcM - 0.012);
+      flareLiftM = Math.min(0.26, (excessArcM / spanRad) * (0.32 + 0.68 * vNorm));
     }
     return sampleTorsoSurface(profile, measurements, y, theta, baseSkinEaseM + flareLiftM + extraRadialM);
   };
@@ -726,7 +729,7 @@ function map2DPointToAvatar3D(
       -Math.PI * 0.5,
       Math.PI * 0.5,
       false,
-      profile ? 0.004 : 0.002
+      profile ? 0.006 : 0.003
     );
   }
   if (zone === 'waistband-back') {
@@ -736,7 +739,7 @@ function map2DPointToAvatar3D(
       Math.PI * 0.5,
       Math.PI * 1.5,
       false,
-      profile ? 0.004 : 0.002
+      profile ? 0.006 : 0.003
     );
   }
   if (zone === 'skirt-front') {
@@ -938,7 +941,7 @@ function map2DPointToAvatar3D(
     let bustLiftM = isCapeZone ? 0.022 : 0;
     if (!isBack && estY > bustY - 0.11 && estY < bustY + 0.11) {
       const bustDist = (estY - bustY) / 0.075;
-      bustLiftM += Math.exp(-bustDist * bustDist) * 0.0085;
+      bustLiftM += Math.exp(-bustDist * bustDist) * 0.0026;
     }
     const pTorso = wrapSectorRowAroundTorso(
       yTop,
@@ -1017,7 +1020,7 @@ function map2DPointToAvatar3D(
         measurements,
         Math.min(collarY - 0.02, pTorso.y),
         isBack ? Math.PI : 0,
-        baseSkinEaseM + 0.009 + (isCapeZone ? 0.014 : 0)
+        baseSkinEaseM + 0.0032 + (isCapeZone ? 0.014 : 0)
       );
       const chestHalfDepth = Math.max(0.068, Math.abs(chestSurfaceSample.z - shoulderCz));
       const absOffX = Math.abs(signedCenterOffsetM);
@@ -1046,7 +1049,7 @@ function map2DPointToAvatar3D(
         const dxS = x - skinAtY.cx;
         const dzS = z - skinAtY.cz;
         const rCur = Math.hypot(dxS, dzS);
-        const minR = skinAtY.radius + baseSkinEaseM + 0.006;
+        const minR = skinAtY.radius + baseSkinEaseM + 0.0018;
         if (rCur < minR && rCur > 1e-4) {
           const push = minR / rCur;
           x = skinAtY.cx + dxS * push;
@@ -1184,7 +1187,7 @@ function map2DPointToAvatar3D(
       const ox = btx * cosP + bfx * (frontSign * sinP);
       const oy = bty * cosP + bfy * (frontSign * sinP);
       const oz = btz * cosP + bfz * (frontSign * sinP);
-      const r = Math.max(arm.limbR + 0.013, (rowWidthM / (2 * Math.PI)) * 0.94) + layerEaseM + explodeRadialM;
+      const r = Math.max(arm.limbR + 0.0085, (rowWidthM / (2 * Math.PI)) * 0.94) + layerEaseM + explodeRadialM;
       return {
         x: arm.cx + ox * r,
         y: arm.cy + oy * r,
@@ -1227,11 +1230,11 @@ function map2DPointToAvatar3D(
     const oy = bty * cosP + bfy * (frontSign * sinP);
     const oz = btz * cosP + bfz * (frontSign * sinP);
 
-    const rFromPattern = Math.max(arm.limbR + 0.018, (rowWidthM / (2 * Math.PI)) * 0.98);
+    const rFromPattern = Math.max(arm.limbR + 0.0105, (rowWidthM / (2 * Math.PI)) * 0.98);
     const smoothCapCurve = Math.sin(capBlend * Math.PI * 0.5);
     const capTaper = capBlend < 1 && cosP > 0 ? 1 - (1 - smoothCapCurve) * cosP * 0.14 : 1;
-    // Never collapse sleeve cap inside the deltoid muscle radius! Keep >= 16mm radial clearance around shoulder cap.
-    const r = Math.max(arm.limbR + 0.016, rFromPattern * capTaper) + layerEaseM * (0.72 + 0.28 * capBlend) + explodeRadialM;
+    // Never collapse sleeve cap inside the deltoid muscle radius! Keep >= 11mm radial clearance around shoulder cap.
+    const r = Math.max(arm.limbR + 0.011, rFromPattern * capTaper) + layerEaseM * (0.72 + 0.28 * capBlend) + explodeRadialM;
 
     let x = arm.cx + ox * r;
     let y = arm.cy + oy * r;
@@ -1243,7 +1246,7 @@ function map2DPointToAvatar3D(
       const capFracExt = Math.max(0, Math.min(1, yDropM / Math.max(0.04, armholeBlendZoneM)));
       const capWeight = Math.pow(1 - capFracExt, 1.45);
       // Follow natural anatomical shoulder slope above the deltoid apex (no boxy shoulder-pad corners!)
-      const bodiceShoulderTopY = p0y + radShoulder + 0.012 + layerEaseM * 0.45;
+      const bodiceShoulderTopY = p0y + radShoulder + 0.008 + layerEaseM * 0.45;
       const bodiceUnderarmY = bodiceShoulderTopY - 0.194;
       const deltoidRound = 0.5 + 0.5 * Math.sign(cosP) * Math.pow(Math.abs(cosP), 0.85);
       const targetCapY = bodiceUnderarmY + (bodiceShoulderTopY - bodiceUnderarmY) * deltoidRound;
@@ -1583,10 +1586,81 @@ export function compilePattern2DDocumentTo3DMesh(
   // Map global boundary edge `minV:maxV` -> index in allSprings (for elastic-gather / stay-tape scaling)
   const globalBoundarySpringIndex = new Map<string, number>();
 
+  // Region-aware stacking rank: a standalone T-shirt or Tunic (layerIndex=1) with NO bra underneath sits directly on skin (rank 0),
+  // and a T-shirt over Boxers (lower-only) ALSO gets rank 0 on the chest instead of floating 24mm off bare skin!
+  const classifyBroadRegion = (p: Pattern2DPiece): 'upper' | 'lower' | 'full' => {
+    const z = p.arrangementZone;
+    if (
+      z === 'skirt-front' ||
+      z === 'skirt-back' ||
+      z === 'skirt-back-left' ||
+      z === 'skirt-back-right' ||
+      z === 'waistband-front' ||
+      z === 'waistband-back' ||
+      z === 'leg-front-left' ||
+      z === 'leg-front-right' ||
+      z === 'leg-back-left' ||
+      z === 'leg-back-right' ||
+      z === 'ankle-left' ||
+      z === 'ankle-right'
+    ) {
+      return 'lower';
+    }
+    if (
+      z === 'bodice-front' ||
+      z === 'bodice-back' ||
+      z === 'bodice-back-left' ||
+      z === 'bodice-back-right' ||
+      z === 'jacket-front-left' ||
+      z === 'jacket-front-right' ||
+      z === 'jacket-back'
+    ) {
+      const b = getPieceLocalBoundsCm(p);
+      return b.height >= 58 ? 'full' : 'upper';
+    }
+    return 'upper';
+  };
+  const pieceBroadRegion = new Map<string, 'upper' | 'lower' | 'full'>();
+  const upperLayersPresent = new Set<number>();
+  const lowerLayersPresent = new Set<number>();
+  for (let pIdx = 0; pIdx < doc.pieces.length; pIdx++) {
+    const p = doc.pieces[pIdx];
+    const reg = classifyBroadRegion(p);
+    pieceBroadRegion.set(p.id, reg);
+    if (reg === 'upper' || reg === 'full') upperLayersPresent.add(p.layerIndex);
+    if (reg === 'lower' || reg === 'full') lowerLayersPresent.add(p.layerIndex);
+  }
+  const effectiveLayerRankByPieceId = new Map<string, number>();
+  const lowerOverlapRankByPieceId = new Map<string, number>();
+  for (let pIdx = 0; pIdx < doc.pieces.length; pIdx++) {
+    const p = doc.pieces[pIdx];
+    const reg = pieceBroadRegion.get(p.id) ?? 'upper';
+    const relevantSet =
+      reg === 'upper'
+        ? upperLayersPresent
+        : reg === 'lower'
+          ? lowerLayersPresent
+          : new Set<number>([...upperLayersPresent, ...lowerLayersPresent]);
+    let rank = 0;
+    for (const lIdx of relevantSet) {
+      if (lIdx < p.layerIndex) rank += 1;
+    }
+    effectiveLayerRankByPieceId.set(p.id, rank);
+    // Track lower-only garments sitting underneath an upper top's hem (waistband overlap zone ONLY!)
+    let lowerUnder = 0;
+    if (reg === 'upper') {
+      for (const lIdx of lowerLayersPresent) {
+        if (lIdx < p.layerIndex && !upperLayersPresent.has(lIdx)) lowerUnder += 1;
+      }
+    }
+    lowerOverlapRankByPieceId.set(p.id, lowerUnder);
+  }
+
   let globalVertOffset = 0;
 
   for (let pIdx = 0; pIdx < doc.pieces.length; pIdx++) {
     const piece = doc.pieces[pIdx];
+    const effectiveLayerRank = effectiveLayerRankByPieceId.get(piece.id) ?? 0;
     const nEdges = piece.vertices.length;
     if (nEdges < 3) continue;
 
@@ -1818,6 +1892,8 @@ export function compilePattern2DDocumentTo3DMesh(
     const pieceMidYCm = bounds.minY + bounds.height * 0.5;
     const piece3DStart = allPos3D.length;
 
+    const lowerOverlapRank = lowerOverlapRankByPieceId.get(piece.id) ?? 0;
+    const overlapWaistY = profile?.waistY ?? 1.04;
     for (let i = 0; i < localVCount; i++) {
       const pt = localPts[i];
       const mapped = map2DPointToAvatar3D(
@@ -1828,9 +1904,19 @@ export function compilePattern2DDocumentTo3DMesh(
         contourPoly,
         profile,
         measurements,
-        arrangedExploded
+        arrangedExploded,
+        effectiveLayerRank
       );
-      allPos3D.push(mapped.x, mapped.y, mapped.z);
+      // Localized waist-overlap lift ONLY where a higher-layer top drapes over a lower-layer waistband (chest stays 0mm!)
+      const waistOverlapT =
+        lowerOverlapRank > 0
+          ? Math.max(0, Math.min(1, (overlapWaistY + 0.068 - mapped.y) / 0.048))
+          : 0;
+      const waistOverClearM = waistOverlapT * Math.min(2, lowerOverlapRank) * 0.0065;
+      const outMag = Math.hypot(mapped.outX, mapped.outZ);
+      const liftX = waistOverClearM > 0 && outMag > 1e-4 ? (mapped.outX / outMag) * waistOverClearM : 0;
+      const liftZ = waistOverClearM > 0 && outMag > 1e-4 ? (mapped.outZ / outMag) * waistOverClearM : 0;
+      allPos3D.push(mapped.x + liftX, mapped.y, mapped.z + liftZ);
       // True flat 2D rest coords in meters (shifted by panel index so panels never collide in flat space)
       const restLocalXCm =
         pieceMidXCm + (pt.x - pieceMidXCm) * bandPlanarScaleX * scaleX3d;
@@ -1846,7 +1932,7 @@ export function compilePattern2DDocumentTo3DMesh(
 
       allBaseInvMass.push(1.0);
       allTetherTop.push(-1);
-      allLayerOffset.push(piece.layerIndex * 0.012);
+      allLayerOffset.push(effectiveLayerRank * 0.0042 + waistOverClearM);
 
       // Assign exact anatomical region & 2-bone LBS weights for coaxial limb alignment & walking follow-through!
       const zName = piece.arrangementZone;
