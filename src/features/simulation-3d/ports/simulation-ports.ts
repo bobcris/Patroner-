@@ -1069,6 +1069,7 @@ export interface CompiledFeature3DAnchor {
     | 'button-row'
     | 'snap-rivet'
     | 'belt-loop'
+    | 'drawstring'
     | 'dart'
     | 'notch'
     | 'topstitch'

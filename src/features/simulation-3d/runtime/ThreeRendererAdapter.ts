@@ -70,6 +70,12 @@ import {
   resolveLockstepSyncState,
   shadowQualityToMapSize
 } from './sim-params-math';
+import {
+  CordonStrandSim,
+  ZipperPullPendulumSim,
+  computeHardwareWindVector,
+  resolveTwinCordonSeparation
+} from './cordon-hardware-physics';
 
 type BvhGeometry = THREE.BufferGeometry & { boundsTree?: MeshBVH };
 
@@ -534,13 +540,33 @@ export class ThreeRendererAdapter implements RendererPort {
 
   private featureGroup: THREE.Group | null = null;
   private activeFeatureAnchors: readonly CompiledFeature3DAnchor[] = [];
-  private activeFeatureUnits: Array<{ readonly vertexIndex: number; readonly obj: THREE.Object3D }> = [];
+  private activeFeatureUnits: Array<{
+    readonly vertexIndex: number;
+    readonly obj: THREE.Object3D;
+    readonly pullPivot?: THREE.Object3D;
+    readonly pullSim?: ZipperPullPendulumSim;
+  }> = [];
   private activeFeatureLines: Array<{
     readonly vertexIndices: readonly number[];
     readonly line: THREE.Line;
     readonly posArr: Float32Array;
     readonly isDashed: boolean;
   }> = [];
+  private activeCordonPairs: Array<{
+    readonly strands: Array<{
+      readonly vertexIndex: number;
+      readonly eyeletObj: THREE.Object3D;
+      readonly agletObj: THREE.Object3D;
+      readonly segMeshes: THREE.Mesh[];
+      readonly sim: CordonStrandSim;
+    }>;
+  }> = [];
+  private lastHardwarePhysicsMs = 0;
+  private hardwareWindTimeSec = 0;
+  private readonly tmpVecD = new THREE.Vector3();
+  private readonly tmpVecE = new THREE.Vector3();
+  private readonly tmpYAxis = new THREE.Vector3(0, 1, 0);
+  private readonly tmpNegYAxis = new THREE.Vector3(0, -1, 0);
   private transformGizmoGroup: THREE.Group | null = null;
   private gizmoMoveGroup: THREE.Group | null = null;
   private gizmoScaleGroup: THREE.Group | null = null;
@@ -1945,6 +1971,7 @@ export class ThreeRendererAdapter implements RendererPort {
     this.updateSeamLinesGeometry(positions);
     this.updateTackLinesGeometry(positions);
     this.updateTrimPositions(positions, normals);
+    this.updateGarmentFeatureHardwarePositions(positions, normals);
     this.updateTapeMeasureGeometry(positions);
     this.updateChalkStrokesGeometry(positions);
     this.requestRender();
@@ -2444,6 +2471,7 @@ export class ThreeRendererAdapter implements RendererPort {
     this.activeFeatureAnchors = anchors;
     this.activeFeatureUnits = [];
     this.activeFeatureLines = [];
+    this.activeCordonPairs = [];
     if (!this.featureGroup) return;
     while (this.featureGroup.children.length > 0) {
       const child = this.featureGroup.children[0];
@@ -2477,7 +2505,66 @@ export class ThreeRendererAdapter implements RendererPort {
             anchor.sizeMm
           );
           this.featureGroup.add(unit);
-          this.activeFeatureUnits.push({ vertexIndex: verts[i], obj: unit });
+          const pullPivot = isSlider ? (unit.userData.pullPivot as THREE.Object3D | undefined) : undefined;
+          this.activeFeatureUnits.push({
+            vertexIndex: verts[i],
+            obj: unit,
+            ...(pullPivot ? { pullPivot, pullSim: new ZipperPullPendulumSim() } : {})
+          });
+        }
+      } else if (anchor.kind === 'drawstring') {
+        const verts = anchor.vertexIndices;
+        if (verts.length === 0) continue;
+        const cordLenM = Math.max(0.08, Math.min(0.32, (anchor.sizeMm || 160) / 1000));
+        const nodeCount = 8;
+        const cordMat = new THREE.MeshStandardMaterial({
+          color: anchor.colorHex || '#EDE6D8',
+          roughness: 0.86,
+          metalness: 0.02
+        });
+        const strands: Array<{
+          readonly vertexIndex: number;
+          readonly eyeletObj: THREE.Object3D;
+          readonly agletObj: THREE.Object3D;
+          readonly segMeshes: THREE.Mesh[];
+          readonly sim: CordonStrandSim;
+        }> = [];
+        for (let sIdx = 0; sIdx < Math.min(2, verts.length); sIdx++) {
+          const vIdx = verts[sIdx];
+          const eyeletObj = buildGarmentFeatureUnitMesh(
+            'cordon-eyelet',
+            anchor.finish || 'silver',
+            anchor.colorHex,
+            12
+          );
+          const agletObj = buildGarmentFeatureUnitMesh(
+            'cordon-aglet',
+            anchor.finish || 'silver',
+            anchor.colorHex,
+            12
+          );
+          this.featureGroup.add(eyeletObj);
+          this.featureGroup.add(agletObj);
+          const segMeshes: THREE.Mesh[] = [];
+          for (let seg = 0; seg < nodeCount - 1; seg++) {
+            const segGeo = new THREE.CylinderGeometry(0.0033, 0.0033, 1.0, 8, 1, false);
+            const segMesh = new THREE.Mesh(segGeo, cordMat.clone());
+            segMesh.castShadow = true;
+            segMesh.receiveShadow = true;
+            this.featureGroup.add(segMesh);
+            segMeshes.push(segMesh);
+          }
+          strands.push({
+            vertexIndex: vIdx,
+            eyeletObj,
+            agletObj,
+            segMeshes,
+            sim: new CordonStrandSim(cordLenM, nodeCount, 0.011)
+          });
+        }
+        cordMat.dispose();
+        if (strands.length > 0) {
+          this.activeCordonPairs.push({ strands });
         }
       } else if (anchor.kind === 'button-row') {
         for (const vIdx of anchor.vertexIndices) {
@@ -2528,6 +2615,17 @@ export class ThreeRendererAdapter implements RendererPort {
   private updateGarmentFeatureHardwarePositions(positions: Float32Array, normals: Float32Array): void {
     if (!this.featureGroup) return;
     const nVerts = positions.length / 3;
+    if (nVerts <= 0) return;
+
+    const nowMs = performance.now();
+    const dtSec =
+      this.lastHardwarePhysicsMs > 0
+        ? Math.min(0.033, Math.max(0.004, (nowMs - this.lastHardwarePhysicsMs) / 1000))
+        : 1 / 60;
+    this.lastHardwarePhysicsMs = nowMs;
+    this.hardwareWindTimeSec += dtSec;
+    const windVec = computeHardwareWindVector(this.windConfig, this.hardwareWindTimeSec);
+
     for (let i = 0; i < this.activeFeatureUnits.length; i++) {
       const unit = this.activeFeatureUnits[i];
       const vIdx = Math.min(nVerts - 1, Math.max(0, unit.vertexIndex)) * 3;
@@ -2537,13 +2635,109 @@ export class ThreeRendererAdapter implements RendererPort {
       } else {
         this.tmpVecC.normalize();
       }
+      const ax = positions[vIdx];
+      const ay = positions[vIdx + 1];
+      const az = positions[vIdx + 2];
       unit.obj.position.set(
-        positions[vIdx] + this.tmpVecC.x * 0.0025,
-        positions[vIdx + 1] + this.tmpVecC.y * 0.0025,
-        positions[vIdx + 2] + this.tmpVecC.z * 0.0025
+        ax + this.tmpVecC.x * 0.0025,
+        ay + this.tmpVecC.y * 0.0025,
+        az + this.tmpVecC.z * 0.0025
       );
       this.tmpQuat.setFromUnitVectors(this.tmpZAxis, this.tmpVecC);
       unit.obj.quaternion.copy(this.tmpQuat);
+
+      // Step physical pendulum swing on zipper pull-tab pivot!
+      if (unit.pullPivot && unit.pullSim) {
+        const swing = unit.pullSim.step({
+          anchorX: ax,
+          anchorY: ay,
+          anchorZ: az,
+          normalX: this.tmpVecC.x,
+          normalY: this.tmpVecC.y,
+          normalZ: this.tmpVecC.z,
+          windX: windVec.x,
+          windY: windVec.y,
+          windZ: windVec.z,
+          dtSec
+        });
+        unit.pullPivot.rotation.set(-swing.pitchRad, 0, swing.rollRad);
+      }
+    }
+
+    // Step live multi-node Verlet rope physics for every Cordon / Drawstring pair (eyelet + braided cord + weighted metal aglet!)
+    for (let p = 0; p < this.activeCordonPairs.length; p++) {
+      const pair = this.activeCordonPairs[p];
+      for (let s = 0; s < pair.strands.length; s++) {
+        const st = pair.strands[s];
+        const vIdx = Math.min(nVerts - 1, Math.max(0, st.vertexIndex)) * 3;
+        this.tmpVecC.set(normals[vIdx], normals[vIdx + 1], normals[vIdx + 2]);
+        if (this.tmpVecC.lengthSq() < 1e-6) {
+          this.tmpVecC.set(0, 0, 1);
+        } else {
+          this.tmpVecC.normalize();
+        }
+        const ax = positions[vIdx];
+        const ay = positions[vIdx + 1];
+        const az = positions[vIdx + 2];
+
+        st.eyeletObj.position.set(
+          ax + this.tmpVecC.x * 0.0028,
+          ay + this.tmpVecC.y * 0.0028,
+          az + this.tmpVecC.z * 0.0028
+        );
+        this.tmpQuat.setFromUnitVectors(this.tmpZAxis, this.tmpVecC);
+        st.eyeletObj.quaternion.copy(this.tmpQuat);
+
+        st.sim.step({
+          anchorX: ax,
+          anchorY: ay,
+          anchorZ: az,
+          normalX: this.tmpVecC.x,
+          normalY: this.tmpVecC.y,
+          normalZ: this.tmpVecC.z,
+          windX: windVec.x,
+          windY: windVec.y,
+          windZ: windVec.z,
+          dtSec
+        });
+        st.sim.projectOutsideClothSurface(positions, normals, this.tmpVecC.x, this.tmpVecC.z, 0.011);
+      }
+
+      if (pair.strands.length >= 2) {
+        resolveTwinCordonSeparation(pair.strands[0].sim, pair.strands[1].sim, 0.009);
+      }
+
+      for (let s = 0; s < pair.strands.length; s++) {
+        const st = pair.strands[s];
+        const pts = st.sim.positions;
+        const nNodes = st.sim.nodeCount;
+        for (let k = 0; k < st.segMeshes.length && k < nNodes - 1; k++) {
+          const i0 = k * 3;
+          const i1 = (k + 1) * 3;
+          const p0x = pts[i0];
+          const p0y = pts[i0 + 1];
+          const p0z = pts[i0 + 2];
+          const p1x = pts[i1];
+          const p1y = pts[i1 + 1];
+          const p1z = pts[i1 + 2];
+          this.tmpVecD.set(p1x - p0x, p1y - p0y, p1z - p0z);
+          const segLen = this.tmpVecD.length();
+          const mesh = st.segMeshes[k];
+          mesh.position.set((p0x + p1x) * 0.5, (p0y + p1y) * 0.5, (p0z + p1z) * 0.5);
+          mesh.scale.set(1, Math.max(0.002, segLen * 1.06), 1);
+          if (segLen > 1e-5) {
+            this.tmpVecD.divideScalar(segLen);
+            this.tmpQuat.setFromUnitVectors(this.tmpYAxis, this.tmpVecD);
+            mesh.quaternion.copy(this.tmpQuat);
+          }
+        }
+        const tipIdx = (nNodes - 1) * 3;
+        st.agletObj.position.set(pts[tipIdx], pts[tipIdx + 1], pts[tipIdx + 2]);
+        const tipDir = st.sim.getTipDirection();
+        this.tmpVecE.set(tipDir.x, tipDir.y, tipDir.z).normalize();
+        this.tmpQuat.setFromUnitVectors(this.tmpNegYAxis, this.tmpVecE);
+        st.agletObj.quaternion.copy(this.tmpQuat);
+      }
     }
 
     for (let i = 0; i < this.activeFeatureLines.length; i++) {

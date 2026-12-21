@@ -646,50 +646,67 @@ export function retargetAnimationClipForSkeleton(
 }
 
 /**
- * Builds a clean anatomical A-Pose rest clip conjugated from canonical T-pose rest frames
- * so every avatar stands in a balanced fashion fitting stance (arms 48° downward).
+ * Builds a continuous Atelier Fitting A-Pose Inspection Sway clip (6.0s):
+ * keeps arms cleanly parted (~36° clear of body) so side seams, armholes, and bodice fit
+ * can be inspected while smoothly presenting left 3/4, front, and right 3/4 silhouettes.
  */
 export function buildRestPoseClip(
   targetRestFrames: ReadonlyMap<string, BoneRestFrame>
 ): THREE.AnimationClip | null {
-  const tracks: THREE.KeyframeTrack[] = [];
-  const times = [0, 1];
-  const e = new THREE.Euler(0, 0, 0, 'YXZ');
-  const qWorldDelta = new THREE.Quaternion();
-  const invParent = new THREE.Quaternion();
-  const qLocal = new THREE.Quaternion();
-
+  const boneMap = new Map<string, string>();
   for (const [canonical, frame] of targetRestFrames.entries()) {
-    let rz = 0;
-    if (canonical === 'LeftArm') rz = -0.82;
-    else if (canonical === 'RightArm') rz = 0.82;
-    else if (canonical === 'LeftForeArm') rz = -0.10;
-    else if (canonical === 'RightForeArm') rz = 0.10;
-
-    if (Math.abs(rz) > 1e-4) {
-      e.set(0, 0, rz, 'YXZ');
-      qWorldDelta.setFromEuler(e);
-      invParent.copy(frame.parentWorldRestQuat).invert();
-      qLocal
-        .copy(invParent)
-        .multiply(qWorldDelta)
-        .multiply(frame.parentWorldRestQuat)
-        .multiply(frame.localRestQuat)
-        .normalize();
-    } else {
-      qLocal.copy(frame.localRestQuat);
-    }
-
-    tracks.push(
-      new THREE.QuaternionKeyframeTrack(
-        `${frame.boneName}.quaternion`,
-        times,
-        [qLocal.x, qLocal.y, qLocal.z, qLocal.w, qLocal.x, qLocal.y, qLocal.z, qLocal.w]
-      )
-    );
+    boneMap.set(canonical, frame.boneName);
   }
-  if (tracks.length === 0) return null;
-  return new THREE.AnimationClip('t-pose', 1.0, tracks);
+  return buildWorldDeltaProceduralClip('t-pose', 6.0, 31, boneMap, targetRestFrames, [
+    {
+      bone: 'Hips',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.012, Math.sin(a) * 0.56, Math.sin(a) * 0.032];
+      }
+    },
+    {
+      bone: 'Spine',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.012 + Math.sin(a * 2) * 0.015, Math.sin(a) * 0.08, -Math.sin(a) * 0.018];
+      }
+    },
+    {
+      bone: 'Spine2',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.016 + Math.sin(a * 2) * 0.02, Math.sin(a) * 0.06, -Math.sin(a) * 0.012];
+      }
+    },
+    {
+      bone: 'Head',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.01 + Math.sin(a * 2) * 0.018, -Math.sin(a) * 0.16, Math.sin(a) * 0.025];
+      }
+    },
+    {
+      bone: 'LeftArm',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.04 + Math.sin(a) * 0.05, 0.04, -0.82 + Math.sin(a * 2) * 0.06];
+      }
+    },
+    {
+      bone: 'RightArm',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.04 - Math.sin(a) * 0.05, -0.04, 0.82 - Math.sin(a * 2) * 0.06];
+      }
+    },
+    { bone: 'LeftForeArm', fn: t => [0, 0.05, -0.10 + Math.sin(t * Math.PI * 2) * 0.04] },
+    { bone: 'RightForeArm', fn: t => [0, -0.05, 0.10 - Math.sin(t * Math.PI * 2) * 0.04] },
+    { bone: 'LeftUpLeg', fn: t => [Math.sin(t * Math.PI * 2) * 0.05, 0.03, 0.045] },
+    { bone: 'RightUpLeg', fn: t => [-Math.sin(t * Math.PI * 2) * 0.05, -0.03, -0.045] },
+    { bone: 'LeftLeg', fn: t => [Math.max(0, -Math.sin(t * Math.PI * 2)) * 0.09, 0, 0] },
+    { bone: 'RightLeg', fn: t => [Math.max(0, Math.sin(t * Math.PI * 2)) * 0.09, 0, 0] }
+  ]);
 }
 
 function buildWorldDeltaProceduralClip(
@@ -761,466 +778,908 @@ function smoothBell(t: number, start: number, peakStart: number, peakEnd: number
 }
 
 /**
- * Generates a poised 7.2-second Paris Runway 360-degree Pivot & Camera Hold AnimationClip:
- * brief runway front hold -> slow graceful 360° catwalk pivot with subtle counter-shoulder poise -> front settle.
+ * Generates a continuous poised Natural Runway Stance (6.0s):
+ * fluid editorial weight transfer, gentle ±22° spotlight-catching torso turn,
+ * calm breathing, and soft alternating knee release so fabrics stay alive continuously.
+ */
+export function buildProceduralNaturalStanceClip(
+  targetBoneMap: ReadonlyMap<string, string>,
+  targetRestFrames?: ReadonlyMap<string, BoneRestFrame>
+): THREE.AnimationClip | null {
+  return buildWorldDeltaProceduralClip('idle', 6.0, 31, targetBoneMap, targetRestFrames, [
+    {
+      bone: 'Hips',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.015 + Math.sin(a * 2) * 0.012, Math.sin(a) * 0.34, Math.sin(a) * 0.068];
+      }
+    },
+    {
+      bone: 'Spine',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.018 + Math.sin(a * 2) * 0.018, Math.sin(a) * 0.11, -Math.sin(a) * 0.042];
+      }
+    },
+    {
+      bone: 'Spine2',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.022 + Math.sin(a * 2) * 0.022, Math.sin(a) * 0.09, -Math.sin(a) * 0.026];
+      }
+    },
+    {
+      bone: 'Head',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.018 + Math.sin(a * 2) * 0.022, -Math.sin(a) * 0.18, Math.sin(a) * 0.04];
+      }
+    },
+    {
+      bone: 'LeftArm',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.06 + Math.sin(a) * 0.08, 0.05, -1.10 + Math.sin(a) * 0.07];
+      }
+    },
+    {
+      bone: 'RightArm',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.06 - Math.sin(a) * 0.08, -0.05, 1.10 + Math.sin(a) * 0.07];
+      }
+    },
+    { bone: 'LeftForeArm', fn: t => [-0.06 + Math.sin(t * Math.PI * 2) * 0.06, 0.10, -0.16] },
+    { bone: 'RightForeArm', fn: t => [-0.06 - Math.sin(t * Math.PI * 2) * 0.06, -0.10, 0.16] },
+    { bone: 'LeftUpLeg', fn: t => [-0.06 + Math.sin(t * Math.PI * 2) * 0.11, 0.04, 0.04] },
+    { bone: 'RightUpLeg', fn: t => [-0.06 - Math.sin(t * Math.PI * 2) * 0.11, -0.04, -0.04] },
+    { bone: 'LeftLeg', fn: t => [0.06 + Math.max(0, -Math.sin(t * Math.PI * 2)) * 0.18, 0, 0] },
+    { bone: 'RightLeg', fn: t => [0.06 + Math.max(0, Math.sin(t * Math.PI * 2)) * 0.18, 0, 0] }
+  ]);
+}
+
+/**
+ * Generates a continuous Vogue Contrapposto Editorial Flow (6.4s):
+ * glides smoothly between left-forward and right-forward sculptural contrapposto poses,
+ * angling pelvis & ribcage ±32° to showcase seams, waistbands, and garment drape dynamically.
+ */
+export function buildProceduralEditorialPoseClip(
+  targetBoneMap: ReadonlyMap<string, string>,
+  targetRestFrames?: ReadonlyMap<string, BoneRestFrame>
+): THREE.AnimationClip | null {
+  return buildWorldDeltaProceduralClip('editorial-pose', 6.4, 33, targetBoneMap, targetRestFrames, [
+    {
+      bone: 'Hips',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.02 + Math.cos(a * 2) * 0.015, Math.sin(a) * 0.56, Math.sin(a) * 0.105];
+      }
+    },
+    {
+      bone: 'Spine',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.022 + Math.sin(a * 2) * 0.02, -Math.sin(a) * 0.14, -Math.sin(a) * 0.068];
+      }
+    },
+    {
+      bone: 'Spine2',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.026 + Math.sin(a * 2) * 0.024, -Math.sin(a) * 0.12, -Math.sin(a) * 0.036];
+      }
+    },
+    {
+      bone: 'Head',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.025 + Math.sin(a * 2) * 0.02, -Math.sin(a) * 0.24, Math.sin(a) * 0.06];
+      }
+    },
+    {
+      bone: 'LeftArm',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        const poseL = Math.max(0, -Math.sin(a));
+        return [0.08 + poseL * 0.14, 0.08 * poseL, -1.14 + poseL * 0.34];
+      }
+    },
+    {
+      bone: 'RightArm',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        const poseR = Math.max(0, Math.sin(a));
+        return [0.08 + poseR * 0.14, -0.08 * poseR, 1.14 - poseR * 0.34];
+      }
+    },
+    {
+      bone: 'LeftForeArm',
+      fn: t => {
+        const poseL = Math.max(0, -Math.sin(t * Math.PI * 2));
+        return [-0.08 - poseL * 0.18, 0.12 + poseL * 0.22, -0.14 - poseL * 0.48];
+      }
+    },
+    {
+      bone: 'RightForeArm',
+      fn: t => {
+        const poseR = Math.max(0, Math.sin(t * Math.PI * 2));
+        return [-0.08 - poseR * 0.18, -0.12 - poseR * 0.22, 0.14 + poseR * 0.48];
+      }
+    },
+    {
+      bone: 'LeftUpLeg',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.05 - Math.sin(a) * 0.16, 0.05, 0.045 + Math.max(0, Math.sin(a)) * 0.04];
+      }
+    },
+    {
+      bone: 'RightUpLeg',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.05 + Math.sin(a) * 0.16, -0.05, -0.045 - Math.max(0, -Math.sin(a)) * 0.04];
+      }
+    },
+    { bone: 'LeftLeg', fn: t => [0.06 + Math.max(0, Math.sin(t * Math.PI * 2)) * 0.26, 0, 0] },
+    { bone: 'RightLeg', fn: t => [0.06 + Math.max(0, -Math.sin(t * Math.PI * 2)) * 0.26, 0, 0] }
+  ]);
+}
+
+/**
+ * Generates a continuous Runway Hip Weight Shift Showcase (5.2s):
+ * rhythmic alternating runway hip transfer, counter-angled shoulders, waist twist,
+ * and soft alternating step release so trousers, boxers, and hanging cordons visibly move.
+ */
+export function buildProceduralHipShiftClip(
+  targetBoneMap: ReadonlyMap<string, string>,
+  targetRestFrames?: ReadonlyMap<string, BoneRestFrame>
+): THREE.AnimationClip | null {
+  return buildWorldDeltaProceduralClip('hip-shift', 5.2, 29, targetBoneMap, targetRestFrames, [
+    {
+      bone: 'Hips',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.02 + Math.sin(a * 2) * 0.02, Math.sin(a) * 0.42, Math.sin(a) * 0.135];
+      }
+    },
+    {
+      bone: 'Spine',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.02, -Math.sin(a) * 0.14, -Math.sin(a) * 0.088];
+      }
+    },
+    {
+      bone: 'Spine2',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.02 + Math.cos(a * 2) * 0.02, -Math.sin(a) * 0.12, -Math.sin(a) * 0.055];
+      }
+    },
+    {
+      bone: 'Head',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.02, -Math.sin(a) * 0.16, Math.sin(a) * 0.075];
+      }
+    },
+    {
+      bone: 'LeftArm',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.06 + Math.sin(a) * 0.14, 0.06, -1.08 - Math.sin(a) * 0.09];
+      }
+    },
+    {
+      bone: 'RightArm',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.06 - Math.sin(a) * 0.14, -0.06, 1.08 - Math.sin(a) * 0.09];
+      }
+    },
+    { bone: 'LeftForeArm', fn: t => [-0.06 - Math.sin(t * Math.PI * 2) * 0.08, 0.12, -0.18] },
+    { bone: 'RightForeArm', fn: t => [-0.06 + Math.sin(t * Math.PI * 2) * 0.08, -0.12, 0.18] },
+    { bone: 'LeftUpLeg', fn: t => [-0.06 - Math.sin(t * Math.PI * 2) * 0.18, 0.05, 0.05] },
+    { bone: 'RightUpLeg', fn: t => [-0.06 + Math.sin(t * Math.PI * 2) * 0.18, -0.05, -0.05] },
+    { bone: 'LeftLeg', fn: t => [0.06 + Math.max(0, Math.sin(t * Math.PI * 2)) * 0.28, 0, 0] },
+    { bone: 'RightLeg', fn: t => [0.06 + Math.max(0, -Math.sin(t * Math.PI * 2)) * 0.28, 0, 0] }
+  ]);
+}
+
+/**
+ * Generates a continuous 3/4 Lookbook Frame Showcase (6.4s):
+ * sweeps smoothly between +46° left 3/4 and -46° right 3/4 editorial profiles with poised
+ * forearm elevation to display neckline, chest details, zipper lines, and sleeve cuffs.
+ */
+export function buildProceduralShowcaseStanceClip(
+  targetBoneMap: ReadonlyMap<string, string>,
+  targetRestFrames?: ReadonlyMap<string, BoneRestFrame>
+): THREE.AnimationClip | null {
+  return buildWorldDeltaProceduralClip('showcase-stance', 6.4, 33, targetBoneMap, targetRestFrames, [
+    {
+      bone: 'Hips',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.015, Math.sin(a) * 0.78, Math.sin(a) * 0.075];
+      }
+    },
+    {
+      bone: 'Spine',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.02 + Math.sin(a * 2) * 0.018, -Math.sin(a) * 0.16, -Math.sin(a) * 0.045];
+      }
+    },
+    {
+      bone: 'Spine2',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.025 + Math.sin(a * 2) * 0.022, -Math.sin(a) * 0.14, -Math.sin(a) * 0.025];
+      }
+    },
+    {
+      bone: 'Head',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.02, -Math.sin(a) * 0.42, Math.sin(a) * 0.05];
+      }
+    },
+    {
+      bone: 'LeftArm',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        const lift = 0.5 + 0.5 * Math.sin(a);
+        return [0.08 + lift * 0.16, 0.08, -1.12 + lift * 0.28];
+      }
+    },
+    {
+      bone: 'RightArm',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        const lift = 0.5 - 0.5 * Math.sin(a);
+        return [0.08 + lift * 0.16, -0.08, 1.12 - lift * 0.28];
+      }
+    },
+    {
+      bone: 'LeftForeArm',
+      fn: t => {
+        const lift = 0.5 + 0.5 * Math.sin(t * Math.PI * 2);
+        return [-0.12 - lift * 0.22, 0.18 * lift, -0.16 - lift * 0.38];
+      }
+    },
+    {
+      bone: 'RightForeArm',
+      fn: t => {
+        const lift = 0.5 - 0.5 * Math.sin(t * Math.PI * 2);
+        return [-0.12 - lift * 0.22, -0.18 * lift, 0.16 + lift * 0.38];
+      }
+    },
+    { bone: 'LeftUpLeg', fn: t => [-0.05 + Math.sin(t * Math.PI * 2) * 0.14, 0.05, 0.045] },
+    { bone: 'RightUpLeg', fn: t => [-0.05 - Math.sin(t * Math.PI * 2) * 0.14, -0.05, -0.045] },
+    { bone: 'LeftLeg', fn: t => [0.05 + Math.max(0, -Math.sin(t * Math.PI * 2)) * 0.22, 0, 0] },
+    { bone: 'RightLeg', fn: t => [0.05 + Math.max(0, Math.sin(t * Math.PI * 2)) * 0.22, 0, 0] }
+  ]);
+}
+
+/**
+ * Generates a continuous 7.2-second Paris Runway 360-degree Pivot & Showcase AnimationClip:
+ * fluid contrapposto weight shift -> smooth 360° catwalk pivot with step-through footwork
+ * and counter-shoulder poise -> seamless flow into the next showcase turn (zero frozen holds!).
  */
 export function buildProceduralRunwayTurnClip(
   targetBoneMap: ReadonlyMap<string, string>,
   targetRestFrames?: ReadonlyMap<string, BoneRestFrame>
 ): THREE.AnimationClip | null {
-  const easeTurn = (t: number): number => {
-    // Hold 0..0.14 facing photographers, smoothly pivot 360° across 0.14..0.82, settle 0.82..1.0
-    if (t <= 0.14) return 0;
-    if (t >= 0.82) return Math.PI * 2;
-    const u = (t - 0.14) / 0.68;
-    const s = u * u * (3 - 2 * u);
-    return s * Math.PI * 2;
+  const continuousTurn = (t: number): number => {
+    // Smooth non-linear 360° runway pivot with graceful tempo modulation (never freezes!)
+    return t * Math.PI * 2 - Math.sin(t * Math.PI * 2) * 0.38;
   };
-  return buildWorldDeltaProceduralClip('runway-turn', 7.2, 31, targetBoneMap, targetRestFrames, [
+  return buildWorldDeltaProceduralClip('runway-turn', 7.2, 37, targetBoneMap, targetRestFrames, [
     {
       bone: 'Hips',
-      fn: t => [
-        0.012,
-        easeTurn(t) + Math.sin(t * Math.PI * 2) * 0.03,
-        Math.sin(t * Math.PI * 4) * 0.035
-      ]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.015 + Math.sin(a * 2) * 0.015, continuousTurn(t), Math.sin(a * 2) * 0.065];
+      }
     },
     {
       bone: 'Spine',
-      fn: t => [-0.015, Math.sin(t * Math.PI * 2) * 0.04, -Math.sin(t * Math.PI * 4) * 0.025]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.018, Math.sin(a) * 0.10, -Math.sin(a * 2) * 0.04];
+      }
     },
     {
       bone: 'Spine2',
-      fn: t => [-0.02 + Math.sin(t * Math.PI * 2) * 0.014, Math.sin(t * Math.PI * 2) * 0.05, 0]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.02 + Math.sin(a * 2) * 0.018, Math.sin(a) * 0.12, -Math.sin(a * 2) * 0.02];
+      }
     },
     {
       bone: 'Head',
-      fn: t => [
-        -0.02 + Math.sin(t * Math.PI * 2) * 0.02,
-        Math.sin(t * Math.PI * 2) * 0.12,
-        Math.sin(t * Math.PI * 4) * 0.02
-      ]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.02 + Math.sin(a * 2) * 0.02, Math.sin(a) * 0.22, Math.sin(a * 2) * 0.03];
+      }
     },
     {
       bone: 'LeftArm',
-      fn: t => [0.04 + Math.sin(t * Math.PI * 4) * 0.05, 0.04, -1.14 + Math.sin(t * Math.PI * 2) * 0.04]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.06 + Math.sin(a * 2) * 0.12, 0.05, -1.10 + Math.sin(a) * 0.09];
+      }
     },
     {
       bone: 'RightArm',
-      fn: t => [0.04 - Math.sin(t * Math.PI * 4) * 0.05, -0.04, 1.14 - Math.sin(t * Math.PI * 2) * 0.04]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.06 - Math.sin(a * 2) * 0.12, -0.05, 1.10 - Math.sin(a) * 0.09];
+      }
     },
-    { bone: 'LeftForeArm', fn: () => [0, 0.06, -0.14] },
-    { bone: 'RightForeArm', fn: () => [0, -0.06, 0.14] },
-    { bone: 'LeftUpLeg', fn: t => [Math.sin(t * Math.PI * 4) * 0.1, 0.02, 0.025] },
-    { bone: 'RightUpLeg', fn: t => [-Math.sin(t * Math.PI * 4) * 0.1, -0.02, -0.025] },
-    { bone: 'LeftLeg', fn: t => [Math.max(0, -Math.sin(t * Math.PI * 4)) * 0.16, 0, 0] },
-    { bone: 'RightLeg', fn: t => [Math.max(0, Math.sin(t * Math.PI * 4)) * 0.16, 0, 0] }
+    { bone: 'LeftForeArm', fn: t => [-0.06 + Math.sin(t * Math.PI * 4) * 0.08, 0.08, -0.16] },
+    { bone: 'RightForeArm', fn: t => [-0.06 - Math.sin(t * Math.PI * 4) * 0.08, -0.08, 0.16] },
+    { bone: 'LeftUpLeg', fn: t => [Math.sin(t * Math.PI * 4) * 0.18, 0.03, 0.035] },
+    { bone: 'RightUpLeg', fn: t => [-Math.sin(t * Math.PI * 4) * 0.18, -0.03, -0.035] },
+    { bone: 'LeftLeg', fn: t => [Math.max(0, -Math.sin(t * Math.PI * 4)) * 0.28, 0, 0] },
+    { bone: 'RightLeg', fn: t => [Math.max(0, Math.sin(t * Math.PI * 4)) * 0.28, 0, 0] }
   ]);
 }
 
 /**
- * Generates an End-of-Runway Pause & Photographer Pose (6.4s):
- * steps into front-of-catwalk contrapposto, shifts hip subtly, angles chin to camera, holds poise, and smoothly shifts to the opposite side.
+ * Generates a continuous End-of-Runway Pause & Photographer Pose (6.4s):
+ * glides fluidly from right-hip photographer contrapposto through center transition
+ * into left-hip contrapposto with expressive torso angle, arm poise, and living motion throughout.
  */
 export function buildProceduralRunwayStopPoseClip(
   targetBoneMap: ReadonlyMap<string, string>,
   targetRestFrames?: ReadonlyMap<string, BoneRestFrame>
 ): THREE.AnimationClip | null {
-  return buildWorldDeltaProceduralClip('runway-stop-pose', 6.4, 29, targetBoneMap, targetRestFrames, [
+  return buildWorldDeltaProceduralClip('runway-stop-pose', 6.4, 33, targetBoneMap, targetRestFrames, [
     {
       bone: 'Hips',
       fn: t => {
-        const rightPose = smoothBell(t, 0.04, 0.18, 0.44, 0.56);
-        const leftPose = smoothBell(t, 0.52, 0.66, 0.88, 0.98);
+        const rightPose = smoothBell(t, 0.02, 0.16, 0.42, 0.54);
+        const leftPose = smoothBell(t, 0.48, 0.64, 0.88, 0.99);
         const side = rightPose - leftPose;
-        return [0.02 * (rightPose + leftPose), -0.24 * side, 0.085 * side];
+        const micro = Math.sin(t * Math.PI * 4) * 0.04;
+        return [0.02 * (rightPose + leftPose), -0.44 * side + micro, 0.11 * side];
       }
     },
     {
       bone: 'Spine',
       fn: t => {
-        const rightPose = smoothBell(t, 0.04, 0.18, 0.44, 0.56);
-        const leftPose = smoothBell(t, 0.52, 0.66, 0.88, 0.98);
+        const rightPose = smoothBell(t, 0.02, 0.16, 0.42, 0.54);
+        const leftPose = smoothBell(t, 0.48, 0.64, 0.88, 0.99);
         const side = rightPose - leftPose;
-        return [-0.025, 0.11 * side, -0.055 * side];
+        return [-0.025 + Math.sin(t * Math.PI * 4) * 0.015, 0.16 * side, -0.065 * side];
       }
     },
     {
       bone: 'Spine2',
       fn: t => {
-        const rightPose = smoothBell(t, 0.04, 0.18, 0.44, 0.56);
-        const leftPose = smoothBell(t, 0.52, 0.66, 0.88, 0.98);
+        const rightPose = smoothBell(t, 0.02, 0.16, 0.42, 0.54);
+        const leftPose = smoothBell(t, 0.48, 0.64, 0.88, 0.99);
         const side = rightPose - leftPose;
-        return [-0.02 + Math.sin(t * Math.PI * 4) * 0.012, 0.1 * side, -0.03 * side];
+        return [-0.02 + Math.sin(t * Math.PI * 4) * 0.022, 0.14 * side, -0.035 * side];
       }
     },
     {
       bone: 'Head',
       fn: t => {
-        const rightPose = smoothBell(t, 0.04, 0.18, 0.44, 0.56);
-        const leftPose = smoothBell(t, 0.52, 0.66, 0.88, 0.98);
+        const rightPose = smoothBell(t, 0.02, 0.16, 0.42, 0.54);
+        const leftPose = smoothBell(t, 0.48, 0.64, 0.88, 0.99);
         const side = rightPose - leftPose;
-        return [-0.025, 0.08 * side, 0.035 * side];
+        return [-0.025 + Math.sin(t * Math.PI * 4) * 0.02, 0.18 * side, 0.045 * side];
       }
     },
     {
       bone: 'LeftArm',
       fn: t => {
-        const leftPose = smoothBell(t, 0.52, 0.66, 0.88, 0.98);
-        return [0.06 + 0.06 * leftPose, 0.06, -1.16 + 0.24 * leftPose];
+        const leftPose = smoothBell(t, 0.48, 0.64, 0.88, 0.99);
+        return [0.06 + 0.12 * leftPose, 0.08, -1.14 + 0.34 * leftPose];
       }
     },
     {
       bone: 'RightArm',
       fn: t => {
-        const rightPose = smoothBell(t, 0.04, 0.18, 0.44, 0.56);
-        return [0.06 + 0.06 * rightPose, -0.06, 1.16 - 0.24 * rightPose];
+        const rightPose = smoothBell(t, 0.02, 0.16, 0.42, 0.54);
+        return [0.06 + 0.12 * rightPose, -0.08, 1.14 - 0.34 * rightPose];
       }
     },
     {
       bone: 'LeftForeArm',
       fn: t => {
-        const leftPose = smoothBell(t, 0.52, 0.66, 0.88, 0.98);
-        return [-0.05 * leftPose, 0.14 * leftPose, -0.14 - 0.36 * leftPose];
+        const leftPose = smoothBell(t, 0.48, 0.64, 0.88, 0.99);
+        return [-0.08 * leftPose, 0.18 * leftPose, -0.14 - 0.52 * leftPose];
       }
     },
     {
       bone: 'RightForeArm',
       fn: t => {
-        const rightPose = smoothBell(t, 0.04, 0.18, 0.44, 0.56);
-        return [-0.05 * rightPose, -0.14 * rightPose, 0.14 + 0.36 * rightPose];
+        const rightPose = smoothBell(t, 0.02, 0.16, 0.42, 0.54);
+        return [-0.08 * rightPose, -0.18 * rightPose, 0.14 + 0.52 * rightPose];
       }
     },
     {
       bone: 'LeftUpLeg',
       fn: t => {
-        const rightPose = smoothBell(t, 0.04, 0.18, 0.44, 0.56);
-        const leftPose = smoothBell(t, 0.52, 0.66, 0.88, 0.98);
-        return [-0.14 * rightPose + 0.05 * leftPose, 0.05 * rightPose, 0.045 * rightPose];
+        const rightPose = smoothBell(t, 0.02, 0.16, 0.42, 0.54);
+        const leftPose = smoothBell(t, 0.48, 0.64, 0.88, 0.99);
+        return [-0.20 * rightPose + 0.06 * leftPose, 0.06 * rightPose, 0.05 * rightPose];
       }
     },
     {
       bone: 'RightUpLeg',
       fn: t => {
-        const rightPose = smoothBell(t, 0.04, 0.18, 0.44, 0.56);
-        const leftPose = smoothBell(t, 0.52, 0.66, 0.88, 0.98);
-        return [-0.14 * leftPose + 0.05 * rightPose, -0.05 * leftPose, -0.045 * leftPose];
+        const rightPose = smoothBell(t, 0.02, 0.16, 0.42, 0.54);
+        const leftPose = smoothBell(t, 0.48, 0.64, 0.88, 0.99);
+        return [-0.20 * leftPose + 0.06 * rightPose, -0.06 * leftPose, -0.05 * leftPose];
       }
     },
     {
       bone: 'LeftLeg',
       fn: t => {
-        const rightPose = smoothBell(t, 0.04, 0.18, 0.44, 0.56);
-        return [0.16 * rightPose, 0, 0];
+        const rightPose = smoothBell(t, 0.02, 0.16, 0.42, 0.54);
+        return [0.24 * rightPose, 0, 0];
       }
     },
     {
       bone: 'RightLeg',
       fn: t => {
-        const leftPose = smoothBell(t, 0.52, 0.66, 0.88, 0.98);
-        return [0.16 * leftPose, 0, 0];
+        const leftPose = smoothBell(t, 0.48, 0.64, 0.88, 0.99);
+        return [0.24 * leftPose, 0, 0];
       }
     }
   ]);
 }
 
 /**
- * Generates a Slow 8.0-second Showroom 360° Atelier Inspection Turn with arms gently parted (~20°)
- * so side seams, back zippers, darts, and hemline drape can be examined cleanly from every angle.
+ * Generates a continuous 7.6-second Showroom 360° Atelier Inspection Turn:
+ * natural live-model stepping pivot with gently parted arms (~22°), soft breathing,
+ * and subtle hip weight transfer so side seams, zippers, pockets, and hems inspect cleanly.
  */
 export function buildProceduralAtelierTurnClip(
   targetBoneMap: ReadonlyMap<string, string>,
   targetRestFrames?: ReadonlyMap<string, BoneRestFrame>
 ): THREE.AnimationClip | null {
-  return buildWorldDeltaProceduralClip('atelier-turn', 8.0, 33, targetBoneMap, targetRestFrames, [
+  return buildWorldDeltaProceduralClip('atelier-turn', 7.6, 37, targetBoneMap, targetRestFrames, [
     {
       bone: 'Hips',
-      fn: t => [0.008, t * Math.PI * 2, Math.sin(t * Math.PI * 2) * 0.015]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.012 + Math.sin(a * 4) * 0.01, t * Math.PI * 2, Math.sin(a * 4) * 0.045];
+      }
     },
     {
       bone: 'Spine',
-      fn: t => [-0.012 + Math.sin(t * Math.PI * 2) * 0.01, 0, 0]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.015 + Math.sin(a * 2) * 0.016, Math.sin(a * 2) * 0.05, -Math.sin(a * 4) * 0.025];
+      }
     },
     {
       bone: 'Spine2',
-      fn: t => [-0.018 + Math.sin(t * Math.PI * 2) * 0.012, 0, 0]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.02 + Math.sin(a * 2) * 0.018, Math.sin(a * 2) * 0.06, -Math.sin(a * 4) * 0.015];
+      }
     },
     {
       bone: 'Head',
-      fn: t => [-0.015, Math.sin(t * Math.PI * 2) * 0.05, 0]
+      fn: t => [-0.015, Math.sin(t * Math.PI * 4) * 0.10, Math.sin(t * Math.PI * 2) * 0.025]
     },
     {
       bone: 'LeftArm',
-      fn: () => [0.03, 0.02, -0.96]
+      fn: t => [0.04 + Math.sin(t * Math.PI * 8) * 0.07, 0.04, -0.96 + Math.sin(t * Math.PI * 4) * 0.06]
     },
     {
       bone: 'RightArm',
-      fn: () => [0.03, -0.02, 0.96]
+      fn: t => [0.04 - Math.sin(t * Math.PI * 8) * 0.07, -0.04, 0.96 - Math.sin(t * Math.PI * 4) * 0.06]
     },
-    { bone: 'LeftForeArm', fn: () => [0, 0.04, -0.1] },
-    { bone: 'RightForeArm', fn: () => [0, -0.04, 0.1] },
-    { bone: 'LeftUpLeg', fn: () => [0.0, 0.03, 0.04] },
-    { bone: 'RightUpLeg', fn: () => [0.0, -0.03, -0.04] }
+    { bone: 'LeftForeArm', fn: t => [-0.04 + Math.sin(t * Math.PI * 8) * 0.05, 0.06, -0.12] },
+    { bone: 'RightForeArm', fn: t => [-0.04 - Math.sin(t * Math.PI * 8) * 0.05, -0.06, 0.12] },
+    { bone: 'LeftUpLeg', fn: t => [Math.sin(t * Math.PI * 8) * 0.12, 0.03, 0.04] },
+    { bone: 'RightUpLeg', fn: t => [-Math.sin(t * Math.PI * 8) * 0.12, -0.03, -0.04] },
+    { bone: 'LeftLeg', fn: t => [Math.max(0, -Math.sin(t * Math.PI * 8)) * 0.18, 0, 0] },
+    { bone: 'RightLeg', fn: t => [Math.max(0, Math.sin(t * Math.PI * 8)) * 0.18, 0, 0] }
   ]);
 }
 
 /**
- * Generates a classic Vogue Hand-on-Hip Editorial Lookbook Pose (5.2s)
- * with authentic contrapposto hip shift, bent elbow resting cleanly at waist/hip, and calm breathing.
+ * Generates a continuous Vogue Hand-on-Hip Editorial Lookbook Showcase (6.8s):
+ * sweeps right hand onto waist while angling 30° left with front-leg extension,
+ * smoothly releases and transitions through center poise into left hand-on-hip angled 30° right!
  */
 export function buildProceduralHandOnHipClip(
   targetBoneMap: ReadonlyMap<string, string>,
   targetRestFrames?: ReadonlyMap<string, BoneRestFrame>
 ): THREE.AnimationClip | null {
-  return buildWorldDeltaProceduralClip('hand-on-hip', 5.2, 25, targetBoneMap, targetRestFrames, [
+  return buildWorldDeltaProceduralClip('hand-on-hip', 6.8, 35, targetBoneMap, targetRestFrames, [
     {
       bone: 'Hips',
-      fn: t => [
-        0.02,
-        -0.22 + Math.sin(t * Math.PI * 2) * 0.03,
-        0.09 + Math.sin(t * Math.PI * 2) * 0.018
-      ]
+      fn: t => {
+        const rightHip = smoothBell(t, 0.02, 0.18, 0.42, 0.54);
+        const leftHip = smoothBell(t, 0.48, 0.64, 0.88, 0.99);
+        const side = rightHip - leftHip;
+        return [
+          0.022 * (rightHip + leftHip),
+          -0.46 * side + Math.sin(t * Math.PI * 4) * 0.05,
+          0.115 * side
+        ];
+      }
     },
     {
       bone: 'Spine',
-      fn: t => [-0.02, 0.1, -0.055 - Math.sin(t * Math.PI * 2) * 0.012]
+      fn: t => {
+        const rightHip = smoothBell(t, 0.02, 0.18, 0.42, 0.54);
+        const leftHip = smoothBell(t, 0.48, 0.64, 0.88, 0.99);
+        const side = rightHip - leftHip;
+        return [-0.022, 0.16 * side, -0.068 * side];
+      }
     },
     {
       bone: 'Spine2',
-      fn: t => [-0.025 + Math.sin(t * Math.PI * 2) * 0.014, 0.1, -0.03]
+      fn: t => {
+        const rightHip = smoothBell(t, 0.02, 0.18, 0.42, 0.54);
+        const leftHip = smoothBell(t, 0.48, 0.64, 0.88, 0.99);
+        const side = rightHip - leftHip;
+        return [-0.025 + Math.sin(t * Math.PI * 4) * 0.02, 0.15 * side, -0.038 * side];
+      }
     },
     {
       bone: 'Head',
-      fn: t => [-0.03 + Math.sin(t * Math.PI * 2) * 0.015, 0.09 + Math.sin(t * Math.PI * 2) * 0.04, 0.04]
+      fn: t => {
+        const rightHip = smoothBell(t, 0.02, 0.18, 0.42, 0.54);
+        const leftHip = smoothBell(t, 0.48, 0.64, 0.88, 0.99);
+        const side = rightHip - leftHip;
+        return [-0.028 + Math.sin(t * Math.PI * 4) * 0.02, 0.22 * side, 0.055 * side];
+      }
     },
     {
-      // Relaxed elongated left arm trailing gracefully beside thigh
       bone: 'LeftArm',
-      fn: t => [0.06, 0.04, -1.16 + Math.sin(t * Math.PI * 2) * 0.02]
+      fn: t => {
+        const leftHip = smoothBell(t, 0.48, 0.64, 0.88, 0.99);
+        return [0.06 + 0.04 * leftHip, 0.04 + 0.12 * leftHip, -1.16 + 0.44 * leftHip];
+      }
     },
     {
       bone: 'LeftForeArm',
-      fn: () => [-0.04, 0.08, -0.14]
+      fn: t => {
+        const leftHip = smoothBell(t, 0.48, 0.64, 0.88, 0.99);
+        return [-0.04 - 0.12 * leftHip, 0.08 + 0.28 * leftHip, -0.14 - 1.02 * leftHip];
+      }
     },
     {
-      // Right arm angled outward from shoulder with elbow bent inward onto the right hip
       bone: 'RightArm',
-      fn: t => [0.08, -0.14, 0.72 + Math.sin(t * Math.PI * 2) * 0.025]
+      fn: t => {
+        const rightHip = smoothBell(t, 0.02, 0.18, 0.42, 0.54);
+        return [0.06 + 0.04 * rightHip, -0.04 - 0.12 * rightHip, 1.16 - 0.44 * rightHip];
+      }
     },
     {
       bone: 'RightForeArm',
-      fn: () => [-0.14, -0.34, 1.18]
+      fn: t => {
+        const rightHip = smoothBell(t, 0.02, 0.18, 0.42, 0.54);
+        return [-0.04 - 0.12 * rightHip, -0.08 - 0.28 * rightHip, 0.14 + 1.02 * rightHip];
+      }
     },
     {
       bone: 'LeftUpLeg',
-      fn: t => [-0.16 + Math.sin(t * Math.PI * 2) * 0.015, 0.06, 0.05]
+      fn: t => {
+        const rightHip = smoothBell(t, 0.02, 0.18, 0.42, 0.54);
+        const leftHip = smoothBell(t, 0.48, 0.64, 0.88, 0.99);
+        return [-0.20 * rightHip + 0.05 * leftHip, 0.06 * rightHip, 0.05];
+      }
     },
     {
       bone: 'LeftLeg',
-      fn: () => [0.19, 0, 0]
+      fn: t => [smoothBell(t, 0.02, 0.18, 0.42, 0.54) * 0.24, 0, 0]
     },
     {
       bone: 'RightUpLeg',
-      fn: () => [0.04, -0.03, -0.04]
+      fn: t => {
+        const rightHip = smoothBell(t, 0.02, 0.18, 0.42, 0.54);
+        const leftHip = smoothBell(t, 0.48, 0.64, 0.88, 0.99);
+        return [-0.20 * leftHip + 0.05 * rightHip, -0.06 * leftHip, -0.05];
+      }
+    },
+    {
+      bone: 'RightLeg',
+      fn: t => [smoothBell(t, 0.48, 0.64, 0.88, 0.99) * 0.24, 0, 0]
     }
   ]);
 }
 
 /**
- * Generates an Over-the-Shoulder 3/4 Back-Detail Editorial Pose (6.0s):
- * holds a poised 3/4 rear-angle silhouette to showcase back seams, neckline, and rear skirt drape while glancing gracefully back over the shoulder.
+ * Generates a continuous Front-to-Back Over-the-Shoulder Editorial Showcase (7.2s):
+ * glides smoothly from front 3/4 into a poised 3/4 rear over-right-shoulder look,
+ * sweeps gracefully back through center front into the opposite 3/4 rear over-left-shoulder look!
  */
 export function buildProceduralOverShoulderClip(
   targetBoneMap: ReadonlyMap<string, string>,
   targetRestFrames?: ReadonlyMap<string, BoneRestFrame>
 ): THREE.AnimationClip | null {
-  return buildWorldDeltaProceduralClip('over-shoulder', 6.0, 29, targetBoneMap, targetRestFrames, [
+  return buildWorldDeltaProceduralClip('over-shoulder', 7.2, 37, targetBoneMap, targetRestFrames, [
     {
       bone: 'Hips',
-      fn: t => [0.018, -2.08 + Math.sin(t * Math.PI * 2) * 0.08, 0.065 + Math.sin(t * Math.PI * 2) * 0.015]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.018, Math.sin(a) * 2.25, Math.sin(a) * 0.075];
+      }
     },
     {
       bone: 'Spine',
-      fn: t => [-0.02, 0.28 + Math.sin(t * Math.PI * 2) * 0.03, -0.04]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.02, -Math.sin(a) * 0.30, -Math.sin(a) * 0.045];
+      }
     },
     {
       bone: 'Spine2',
-      fn: t => [-0.025 + Math.sin(t * Math.PI * 2) * 0.012, 0.38 + Math.sin(t * Math.PI * 2) * 0.04, -0.03]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.025 + Math.cos(a * 2) * 0.018, -Math.sin(a) * 0.40, -Math.sin(a) * 0.032];
+      }
     },
     {
       bone: 'Head',
-      fn: t => [-0.02, 0.76 + Math.sin(t * Math.PI * 2) * 0.08, 0.045]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.02, -Math.sin(a) * 0.78, Math.sin(a) * 0.055];
+      }
     },
     {
       bone: 'LeftArm',
-      fn: () => [0.05, 0.05, -1.1]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        const backL = Math.max(0, Math.sin(a));
+        return [0.06 + backL * 0.06, 0.06, -1.12 + backL * 0.24];
+      }
     },
     {
       bone: 'RightArm',
-      fn: t => [0.07, -0.1, 0.84 + Math.sin(t * Math.PI * 2) * 0.02]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        const backR = Math.max(0, -Math.sin(a));
+        return [0.06 + backR * 0.06, -0.06, 1.12 - backR * 0.24];
+      }
     },
     {
       bone: 'LeftForeArm',
-      fn: () => [0, 0.06, -0.12]
+      fn: t => {
+        const backL = Math.max(0, Math.sin(t * Math.PI * 2));
+        return [-0.08 * backL, 0.18 * backL, -0.14 - 0.68 * backL];
+      }
     },
     {
       bone: 'RightForeArm',
-      fn: () => [-0.1, -0.24, 0.96]
+      fn: t => {
+        const backR = Math.max(0, -Math.sin(t * Math.PI * 2));
+        return [-0.08 * backR, -0.18 * backR, 0.14 + 0.68 * backR];
+      }
     },
-    {
-      bone: 'LeftUpLeg',
-      fn: () => [0.06, 0.04, 0.035]
-    },
-    {
-      bone: 'RightUpLeg',
-      fn: () => [-0.14, -0.04, -0.04]
-    },
-    {
-      bone: 'RightLeg',
-      fn: () => [0.16, 0, 0]
-    }
+    { bone: 'LeftUpLeg', fn: t => [Math.sin(t * Math.PI * 4) * 0.14, 0.04, 0.04] },
+    { bone: 'RightUpLeg', fn: t => [-Math.sin(t * Math.PI * 4) * 0.14, -0.04, -0.04] },
+    { bone: 'LeftLeg', fn: t => [Math.max(0, -Math.sin(t * Math.PI * 4)) * 0.22, 0, 0] },
+    { bone: 'RightLeg', fn: t => [Math.max(0, Math.sin(t * Math.PI * 4)) * 0.22, 0, 0] }
   ]);
 }
 
 /**
- * Generates a composed Haute Couture Tailored Stance (5.6s):
- * structured shoulders, subtle editorial rib-cage turn, calm micro-breathing, and dignified weight transfer.
+ * Generates a continuous Haute Couture Tailored Stance Showcase (6.2s):
+ * structured editorial posture turning fluidly ±38° with gentle arm opening sweeps
+ * to reveal lapels, chest cordons, waistbands, and trouser silhouette dynamically.
  */
 export function buildProceduralCoatDrapeStanceClip(
   targetBoneMap: ReadonlyMap<string, string>,
   targetRestFrames?: ReadonlyMap<string, BoneRestFrame>
 ): THREE.AnimationClip | null {
-  return buildWorldDeltaProceduralClip('coat-drape-stance', 5.6, 25, targetBoneMap, targetRestFrames, [
+  return buildWorldDeltaProceduralClip('coat-drape-stance', 6.2, 33, targetBoneMap, targetRestFrames, [
     {
       bone: 'Hips',
-      fn: t => [
-        0.015,
-        0.16 + Math.sin(t * Math.PI * 2) * 0.06,
-        -0.045 + Math.sin(t * Math.PI * 2) * 0.03
-      ]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.016, Math.sin(a) * 0.66, -Math.sin(a) * 0.068];
+      }
     },
     {
       bone: 'Spine',
-      fn: t => [-0.018, -0.06 - Math.sin(t * Math.PI * 2) * 0.025, 0.028]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.02 + Math.sin(a * 2) * 0.018, -Math.sin(a) * 0.14, Math.sin(a) * 0.042];
+      }
     },
     {
       bone: 'Spine2',
-      fn: t => [-0.022 + Math.sin(t * Math.PI * 2) * 0.012, -0.07, 0.018]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.024 + Math.sin(a * 2) * 0.022, -Math.sin(a) * 0.12, Math.sin(a) * 0.024];
+      }
     },
     {
       bone: 'Head',
-      fn: t => [-0.02, -0.05 + Math.sin(t * Math.PI * 2) * 0.06, -0.02]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.02, -Math.sin(a) * 0.34, -Math.sin(a) * 0.035];
+      }
     },
     {
       bone: 'LeftArm',
-      fn: t => [0.05 + Math.sin(t * Math.PI * 2) * 0.02, 0.05, -1.14]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        const open = 0.5 - 0.5 * Math.cos(a * 2);
+        return [0.06 + Math.sin(a) * 0.10, 0.06, -1.14 + open * 0.28];
+      }
     },
     {
       bone: 'RightArm',
-      fn: t => [0.05 - Math.sin(t * Math.PI * 2) * 0.02, -0.05, 1.14]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        const open = 0.5 - 0.5 * Math.cos(a * 2);
+        return [0.06 - Math.sin(a) * 0.10, -0.06, 1.14 - open * 0.28];
+      }
     },
-    { bone: 'LeftForeArm', fn: () => [-0.08, 0.14, -0.18] },
-    { bone: 'RightForeArm', fn: () => [-0.08, -0.14, 0.18] },
-    { bone: 'LeftUpLeg', fn: () => [0.03, 0.05, 0.045] },
-    { bone: 'RightUpLeg', fn: () => [-0.11, -0.05, -0.045] },
-    { bone: 'RightLeg', fn: () => [0.12, 0, 0] }
+    { bone: 'LeftForeArm', fn: t => [-0.10 - Math.sin(t * Math.PI * 2) * 0.08, 0.16, -0.22] },
+    { bone: 'RightForeArm', fn: t => [-0.10 + Math.sin(t * Math.PI * 2) * 0.08, -0.16, 0.22] },
+    { bone: 'LeftUpLeg', fn: t => [-0.06 + Math.sin(t * Math.PI * 2) * 0.15, 0.05, 0.045] },
+    { bone: 'RightUpLeg', fn: t => [-0.06 - Math.sin(t * Math.PI * 2) * 0.15, -0.05, -0.045] },
+    { bone: 'LeftLeg', fn: t => [0.06 + Math.max(0, -Math.sin(t * Math.PI * 2)) * 0.22, 0, 0] },
+    { bone: 'RightLeg', fn: t => [0.06 + Math.max(0, Math.sin(t * Math.PI * 2)) * 0.22, 0, 0] }
   ]);
 }
 
 /**
- * Generates a Gentle Drape Sway Fit Test (4.8s):
- * slow, controlled pendulum hip and shoulder sway specifically designed to evaluate skirt sweep,
- * pleat recovery, and cloth inertia without unrealistic spinning.
+ * Generates a Dynamic Drape Sway Fit Test (4.8s):
+ * rhythmic pendulum hip & shoulder rotation (±28°) with alternating step transfer
+ * and trailing relaxed arms so hems, pleats, and swinging cordons visibly sway and recover.
  */
 export function buildProceduralHemSwayCheckClip(
   targetBoneMap: ReadonlyMap<string, string>,
   targetRestFrames?: ReadonlyMap<string, BoneRestFrame>
 ): THREE.AnimationClip | null {
-  return buildWorldDeltaProceduralClip('hem-sway-check', 4.8, 25, targetBoneMap, targetRestFrames, [
+  return buildWorldDeltaProceduralClip('hem-sway-check', 4.8, 29, targetBoneMap, targetRestFrames, [
     {
       bone: 'Hips',
-      fn: t => [
-        0.01,
-        Math.sin(t * Math.PI * 2) * 0.34,
-        Math.sin(t * Math.PI * 2) * 0.075
-      ]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.014, Math.sin(a) * 0.48, Math.sin(a) * 0.115];
+      }
     },
     {
       bone: 'Spine',
-      fn: t => [-0.015, Math.sin(t * Math.PI * 2) * 0.12, -Math.sin(t * Math.PI * 2) * 0.045]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.015, Math.sin(a) * 0.16, -Math.sin(a) * 0.065];
+      }
     },
     {
       bone: 'Spine2',
-      fn: t => [-0.015, Math.sin(t * Math.PI * 2) * 0.1, -Math.sin(t * Math.PI * 2) * 0.03]
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.018, Math.sin(a) * 0.14, -Math.sin(a) * 0.04];
+      }
     },
     {
       bone: 'Head',
-      fn: t => [0, -Math.sin(t * Math.PI * 2) * 0.14, 0]
+      fn: t => [0, -Math.sin(t * Math.PI * 2) * 0.22, Math.sin(t * Math.PI * 2) * 0.04]
     },
     {
       bone: 'LeftArm',
-      fn: t => [0.04 + Math.sin(t * Math.PI * 2) * 0.07, 0.04, -1.04]
+      fn: t => [0.05 + Math.sin(t * Math.PI * 2) * 0.16, 0.05, -1.02 + Math.cos(t * Math.PI * 2) * 0.08]
     },
     {
       bone: 'RightArm',
-      fn: t => [0.04 - Math.sin(t * Math.PI * 2) * 0.07, -0.04, 1.04]
+      fn: t => [0.05 - Math.sin(t * Math.PI * 2) * 0.16, -0.05, 1.02 - Math.cos(t * Math.PI * 2) * 0.08]
     },
-    { bone: 'LeftForeArm', fn: () => [0, 0.06, -0.14] },
-    { bone: 'RightForeArm', fn: () => [0, -0.06, 0.14] },
-    { bone: 'LeftUpLeg', fn: t => [Math.sin(t * Math.PI * 2) * 0.08, 0.03, 0.04] },
-    { bone: 'RightUpLeg', fn: t => [-Math.sin(t * Math.PI * 2) * 0.08, -0.03, -0.04] }
+    { bone: 'LeftForeArm', fn: t => [-0.05 + Math.sin(t * Math.PI * 2) * 0.10, 0.08, -0.16] },
+    { bone: 'RightForeArm', fn: t => [-0.05 - Math.sin(t * Math.PI * 2) * 0.10, -0.08, 0.16] },
+    { bone: 'LeftUpLeg', fn: t => [Math.sin(t * Math.PI * 2) * 0.15, 0.04, 0.045] },
+    { bone: 'RightUpLeg', fn: t => [-Math.sin(t * Math.PI * 2) * 0.15, -0.04, -0.045] },
+    { bone: 'LeftLeg', fn: t => [Math.max(0, -Math.sin(t * Math.PI * 2)) * 0.22, 0, 0] },
+    { bone: 'RightLeg', fn: t => [Math.max(0, Math.sin(t * Math.PI * 2)) * 0.22, 0, 0] }
   ]);
 }
 
 /**
- * Generates a realistic 90-degree seated fitting pose with subtle breathing to test hip/lap ease.
+ * Generates an active Seated Editorial Fit Check (5.4s):
+ * seated at 90° with continuous ±24° torso showcases, subtle hip weight transfer,
+ * alternating knee/ankle extension, and relaxed forearm gestures to test waist & thigh ease.
  */
 export function buildProceduralSeatedClip(
   targetBoneMap: ReadonlyMap<string, string>,
   targetRestFrames?: ReadonlyMap<string, BoneRestFrame>
 ): THREE.AnimationClip | null {
-  return buildWorldDeltaProceduralClip('seated', 3.6, 19, targetBoneMap, targetRestFrames, [
-    { bone: 'Hips', fn: t => [0.06 + Math.sin(t * Math.PI * 2) * 0.015, 0, 0] },
-    { bone: 'Spine', fn: t => [-0.04 + Math.sin(t * Math.PI * 2) * 0.02, 0, 0] },
-    { bone: 'Spine2', fn: t => [0.02 + Math.sin(t * Math.PI * 2) * 0.018, 0, 0] },
-    { bone: 'Head', fn: t => [0, Math.sin(t * Math.PI * 2) * 0.1, 0] },
-    { bone: 'LeftArm', fn: () => [0.18, 0.1, -1.12] },
-    { bone: 'RightArm', fn: () => [0.18, -0.1, 1.12] },
-    { bone: 'LeftForeArm', fn: () => [-0.38, 0.24, -0.12] },
-    { bone: 'RightForeArm', fn: () => [-0.38, -0.24, 0.12] },
-    { bone: 'LeftUpLeg', fn: t => [-1.34 + Math.sin(t * Math.PI * 2) * 0.02, 0.06, 0.06] },
-    { bone: 'RightUpLeg', fn: t => [-1.34 - Math.sin(t * Math.PI * 2) * 0.02, -0.06, -0.06] },
-    { bone: 'LeftLeg', fn: () => [1.36, 0, 0] },
-    { bone: 'RightLeg', fn: () => [1.36, 0, 0] }
+  return buildWorldDeltaProceduralClip('seated', 5.4, 29, targetBoneMap, targetRestFrames, [
+    {
+      bone: 'Hips',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.06 + Math.sin(a * 2) * 0.025, Math.sin(a) * 0.34, Math.sin(a) * 0.055];
+      }
+    },
+    {
+      bone: 'Spine',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.04 + Math.sin(a * 2) * 0.035, Math.sin(a) * 0.16, -Math.sin(a) * 0.035];
+      }
+    },
+    {
+      bone: 'Spine2',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [0.02 + Math.sin(a * 2) * 0.03, Math.sin(a) * 0.14, -Math.sin(a) * 0.02];
+      }
+    },
+    {
+      bone: 'Head',
+      fn: t => {
+        const a = t * Math.PI * 2;
+        return [-0.01 + Math.sin(a * 2) * 0.025, -Math.sin(a) * 0.26, Math.sin(a) * 0.04];
+      }
+    },
+    {
+      bone: 'LeftArm',
+      fn: t => [0.20 + Math.sin(t * Math.PI * 2) * 0.14, 0.12, -1.08 + Math.sin(t * Math.PI * 2) * 0.12]
+    },
+    {
+      bone: 'RightArm',
+      fn: t => [0.20 - Math.sin(t * Math.PI * 2) * 0.14, -0.12, 1.08 + Math.sin(t * Math.PI * 2) * 0.12]
+    },
+    { bone: 'LeftForeArm', fn: t => [-0.42 - Math.sin(t * Math.PI * 2) * 0.14, 0.24, -0.14] },
+    { bone: 'RightForeArm', fn: t => [-0.42 + Math.sin(t * Math.PI * 2) * 0.14, -0.24, 0.14] },
+    { bone: 'LeftUpLeg', fn: t => [-1.34 + Math.sin(t * Math.PI * 2) * 0.09, 0.08, 0.07] },
+    { bone: 'RightUpLeg', fn: t => [-1.34 - Math.sin(t * Math.PI * 2) * 0.09, -0.08, -0.07] },
+    { bone: 'LeftLeg', fn: t => [1.34 - Math.max(0, Math.sin(t * Math.PI * 2)) * 0.26, 0, 0] },
+    { bone: 'RightLeg', fn: t => [1.34 - Math.max(0, -Math.sin(t * Math.PI * 2)) * 0.26, 0, 0] }
   ]);
 }
 
 /**
- * Generates a slow controlled Armhole & Sleeve Ease fitting cycle to inspect bodice, armhole, and neckline drape.
+ * Generates a continuous Armhole, Shoulder & Sleeve Ease Showcase (4.8s):
+ * lifts and sweeps both arms gracefully while rotating torso ±22° so sleeves,
+ * cuffs, shoulder seams, and neckline cordons flex dynamically.
  */
 export function buildProceduralArmStretchClip(
   targetBoneMap: ReadonlyMap<string, string>,
   targetRestFrames?: ReadonlyMap<string, BoneRestFrame>
 ): THREE.AnimationClip | null {
-  return buildWorldDeltaProceduralClip('arm-stretch', 4.2, 25, targetBoneMap, targetRestFrames, [
-    { bone: 'Spine', fn: t => [Math.sin(t * Math.PI * 2) * -0.04, 0, 0] },
-    { bone: 'Spine2', fn: t => [Math.sin(t * Math.PI * 2) * -0.05, 0, 0] },
+  return buildWorldDeltaProceduralClip('arm-stretch', 4.8, 29, targetBoneMap, targetRestFrames, [
+    {
+      bone: 'Hips',
+      fn: t => [0.01, Math.sin(t * Math.PI * 2) * 0.36, Math.sin(t * Math.PI * 2) * 0.045]
+    },
+    {
+      bone: 'Spine',
+      fn: t => [Math.sin(t * Math.PI * 2) * -0.045, Math.sin(t * Math.PI * 2) * 0.10, -Math.sin(t * Math.PI * 2) * 0.025]
+    },
+    {
+      bone: 'Spine2',
+      fn: t => [Math.sin(t * Math.PI * 2) * -0.055, Math.sin(t * Math.PI * 2) * 0.08, 0]
+    },
+    {
+      bone: 'Head',
+      fn: t => [-0.01, -Math.sin(t * Math.PI * 2) * 0.18, 0]
+    },
     {
       bone: 'LeftArm',
       fn: t => {
         const lift = 0.5 - 0.5 * Math.cos(t * Math.PI * 2);
-        return [0.06, 0.1 * lift, -1.12 + lift * 1.24];
+        return [0.08 + lift * 0.18, 0.12 * lift, -1.12 + lift * 1.18];
       }
     },
     {
       bone: 'RightArm',
       fn: t => {
         const lift = 0.5 - 0.5 * Math.cos(t * Math.PI * 2);
-        return [0.06, -0.1 * lift, 1.12 - lift * 1.24];
+        return [0.08 + lift * 0.18, -0.12 * lift, 1.12 - lift * 1.18];
       }
     },
-    { bone: 'LeftForeArm', fn: t => [0, 0.12, -0.16 + Math.sin(t * Math.PI * 2) * 0.1] },
-    { bone: 'RightForeArm', fn: t => [0, -0.12, 0.16 - Math.sin(t * Math.PI * 2) * 0.1] }
+    { bone: 'LeftForeArm', fn: t => [-0.08 * (0.5 - 0.5 * Math.cos(t * Math.PI * 2)), 0.14, -0.18 + Math.sin(t * Math.PI * 2) * 0.16] },
+    { bone: 'RightForeArm', fn: t => [-0.08 * (0.5 - 0.5 * Math.cos(t * Math.PI * 2)), -0.14, 0.18 - Math.sin(t * Math.PI * 2) * 0.16] },
+    { bone: 'LeftUpLeg', fn: t => [Math.sin(t * Math.PI * 2) * 0.08, 0.03, 0.04] },
+    { bone: 'RightUpLeg', fn: t => [-Math.sin(t * Math.PI * 2) * 0.08, -0.03, -0.04] }
   ]);
 }
 

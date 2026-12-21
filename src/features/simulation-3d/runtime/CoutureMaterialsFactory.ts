@@ -1391,11 +1391,20 @@ export function buildTrimHardwareMesh(kind: TrimHardwareKind, scale = 1): THREE.
 }
 
 /**
- * Builds crisp 3D hardware units for 2D-authored Pattern2DGarmentFeature anchors
- * (zipper teeth + pull slider, 4-hole buttons, metallic snaps/rivets, and fabric belt loops).
+ * Builds high-craft 3D hardware units for 2D-authored Pattern2DGarmentFeature anchors:
+ * - Interlocking metallic zipper teeth + hinged swinging zipper pull slider (`userData.pullPivot`)
+ * - Sculpted 4-hole couture buttons with beveled rim & cross-stitched thread
+ * - Metallic snaps/rivets, fabric belt loops, cordon metal eyelets, and tapered metallic aglet tips.
  */
 export function buildGarmentFeatureUnitMesh(
-  unitKind: 'zipper-tooth' | 'zipper-slider' | 'button' | 'snap' | 'belt-loop',
+  unitKind:
+    | 'zipper-tooth'
+    | 'zipper-slider'
+    | 'button'
+    | 'snap'
+    | 'belt-loop'
+    | 'cordon-eyelet'
+    | 'cordon-aglet',
   finish: string,
   colorHex: string,
   sizeMm: number
@@ -1417,32 +1426,68 @@ export function buildGarmentFeatureUnitMesh(
   const isMetal = finish === 'brass' || finish === 'silver' || finish === 'gunmetal';
   const mat = new THREE.MeshPhysicalMaterial({
     color: finishColor,
-    roughness: isMetal ? 0.22 : finish === 'pearl' ? 0.16 : 0.58,
+    roughness: isMetal ? 0.22 : finish === 'pearl' ? 0.16 : 0.56,
     metalness: isMetal ? 0.88 : 0.08,
-    clearcoat: finish === 'pearl' || finish === 'horn' ? 0.85 : 0.25
+    clearcoat: finish === 'pearl' || finish === 'horn' ? 0.85 : 0.28
   });
 
   if (unitKind === 'zipper-tooth') {
-    const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.0075 * s, 0.004 * s, 0.003 * s), mat);
-    tooth.position.z = 0.002 * s;
-    group.add(tooth);
+    // Interlocking twin metal tooth pair seated on a dark stitched zipper tape backing
+    const tapeMat = new THREE.MeshStandardMaterial({
+      color: '#1E2025',
+      roughness: 0.88,
+      metalness: 0.02
+    });
+    const tape = new THREE.Mesh(new THREE.BoxGeometry(0.0135 * s, 0.0082 * s, 0.0014 * s), tapeMat);
+    tape.position.z = 0.0009 * s;
+    group.add(tape);
+
+    const toothL = new THREE.Mesh(new THREE.BoxGeometry(0.0046 * s, 0.0032 * s, 0.0028 * s), mat);
+    toothL.position.set(-0.0022 * s, 0.0016 * s, 0.0023 * s);
+    group.add(toothL);
+
+    const toothR = new THREE.Mesh(new THREE.BoxGeometry(0.0046 * s, 0.0032 * s, 0.0028 * s), mat);
+    toothR.position.set(0.0022 * s, -0.0016 * s, 0.0023 * s);
+    group.add(toothR);
     return group;
   }
 
   if (unitKind === 'zipper-slider') {
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.011 * s, 0.016 * s, 0.006 * s), mat);
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.0115 * s, 0.0165 * s, 0.0062 * s), mat);
     body.position.z = 0.004 * s;
     group.add(body);
-    const pull = new THREE.Mesh(new THREE.BoxGeometry(0.0068 * s, 0.022 * s, 0.0024 * s), mat);
-    pull.position.set(0, -0.016 * s, 0.007 * s);
-    pull.rotation.x = -0.22;
-    group.add(pull);
+
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.0034 * s, 0.0034 * s, 0.006 * s, 12), mat);
+    crown.rotation.z = Math.PI / 2;
+    crown.position.set(0, -0.002 * s, 0.0074 * s);
+    group.add(crown);
+
+    // Hinged pivot group driven live each frame by ZipperPullPendulumSim!
+    const pullPivot = new THREE.Group();
+    pullPivot.name = 'zipper-pull-pivot';
+    pullPivot.position.set(0, -0.002 * s, 0.0076 * s);
+
+    const pull = new THREE.Mesh(new THREE.BoxGeometry(0.0072 * s, 0.024 * s, 0.0024 * s), mat);
+    pull.position.set(0, -0.013 * s, 0);
+    pullPivot.add(pull);
+
+    const tipLoop = new THREE.Mesh(new THREE.TorusGeometry(0.0032 * s, 0.0011 * s, 8, 14), mat);
+    tipLoop.position.set(0, -0.0245 * s, 0);
+    pullPivot.add(tipLoop);
+
+    group.add(pullPivot);
+    group.userData.pullPivot = pullPivot;
     return group;
   }
 
   if (unitKind === 'belt-loop') {
-    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.011 * s, 0.042 * s, 0.0045 * s), mat);
-    strap.position.z = 0.0035 * s;
+    const loopMat = new THREE.MeshStandardMaterial({
+      color: colorHex || '#27292E',
+      roughness: 0.78,
+      metalness: 0.04
+    });
+    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.0115 * s, 0.042 * s, 0.0046 * s), loopMat);
+    strap.position.z = 0.0036 * s;
     group.add(strap);
     return group;
   }
@@ -1452,17 +1497,71 @@ export function buildGarmentFeatureUnitMesh(
     cap.rotation.x = Math.PI / 2;
     cap.position.z = 0.0022 * s;
     group.add(cap);
+    const dimple = new THREE.Mesh(new THREE.TorusGeometry(0.0048 * s, 0.0009 * s, 8, 16), mat);
+    dimple.position.z = 0.0039 * s;
+    group.add(dimple);
     return group;
   }
 
-  // 4-hole Button
-  const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.0085 * s, 0.0085 * s, 0.0032 * s, 18), mat);
+  if (unitKind === 'cordon-eyelet') {
+    // Metallic grommet eyelet seated flush on sweatshirt neckline or jogger waistband
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.0052, 0.0017, 10, 18), mat);
+    ring.position.z = 0.0022;
+    group.add(ring);
+    const holeMat = new THREE.MeshStandardMaterial({ color: '#111318', roughness: 0.95, metalness: 0.0 });
+    const hole = new THREE.Mesh(new THREE.CircleGeometry(0.0038, 14), holeMat);
+    hole.position.z = 0.0014;
+    group.add(hole);
+    return group;
+  }
+
+  if (unitKind === 'cordon-aglet') {
+    // Tapered metallic aglet cap crimped onto the hanging drawstring tip (aligned along -Y)
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.0030, 0.0025, 0.019, 12), mat);
+    cap.position.y = -0.0095;
+    group.add(cap);
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.0025, 10, 8), mat);
+    tip.position.y = -0.019;
+    group.add(tip);
+    return group;
+  }
+
+  // Sculpted 4-hole Couture Button with raised beveled rim, 4 eyelets & cross-stitch thread
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.0088 * s, 0.0092 * s, 0.0034 * s, 20), mat);
   disc.rotation.x = Math.PI / 2;
-  disc.position.z = 0.002 * s;
+  disc.position.z = 0.0022 * s;
   group.add(disc);
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.0076 * s, 0.0012 * s, 8, 18), mat);
-  rim.position.z = 0.0032 * s;
+
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.0078 * s, 0.0013 * s, 8, 20), mat);
+  rim.position.z = 0.0036 * s;
   group.add(rim);
+
+  const holeMat = new THREE.MeshStandardMaterial({ color: '#151517', roughness: 0.9, metalness: 0.0 });
+  const holeGeo = new THREE.CircleGeometry(0.0011 * s, 8);
+  const holeOff = 0.0024 * s;
+  for (const [hx, hy] of [
+    [-holeOff, holeOff],
+    [holeOff, holeOff],
+    [-holeOff, -holeOff],
+    [holeOff, -holeOff]
+  ]) {
+    const h = new THREE.Mesh(holeGeo, holeMat);
+    h.position.set(hx, hy, 0.00405 * s);
+    group.add(h);
+  }
+  const threadMat = new THREE.MeshStandardMaterial({
+    color: colorHex || '#D8D2C5',
+    roughness: 0.85,
+    metalness: 0.0
+  });
+  const threadA = new THREE.Mesh(new THREE.BoxGeometry(0.0056 * s, 0.001 * s, 0.0009 * s), threadMat);
+  threadA.rotation.z = Math.PI / 4;
+  threadA.position.z = 0.0042 * s;
+  group.add(threadA);
+  const threadB = new THREE.Mesh(new THREE.BoxGeometry(0.0056 * s, 0.001 * s, 0.0009 * s), threadMat);
+  threadB.rotation.z = -Math.PI / 4;
+  threadB.position.z = 0.0043 * s;
+  group.add(threadB);
   return group;
 }
 

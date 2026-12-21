@@ -2937,6 +2937,16 @@ export function compilePattern2DDocumentTo3DMesh(
           const vIdx = findNearestVertexOnPiece(feat.pieceId, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
           if (vIdx >= 0) indices.push(vIdx);
         }
+      } else if (feat.kind === 'drawstring') {
+        // Two eyelet grommet anchors (left & right front center) from which twin physics-driven cordons hang
+        const x1 = feat.localX;
+        const y1 = feat.localY;
+        const x2 = feat.localX2 ?? feat.localX + 3.2;
+        const y2 = feat.localY2 ?? feat.localY;
+        const vL = findNearestVertexOnPiece(feat.pieceId, x1, y1);
+        const vR = findNearestVertexOnPiece(feat.pieceId, x2, y2);
+        if (vL >= 0) indices.push(vL);
+        if (vR >= 0 && vR !== vL) indices.push(vR);
       } else {
         const vIdx = findNearestVertexOnPiece(feat.pieceId, feat.localX, feat.localY);
         if (vIdx >= 0) indices.push(vIdx);
@@ -2946,7 +2956,7 @@ export function compilePattern2DDocumentTo3DMesh(
           id: feat.id,
           kind: feat.kind,
           vertexIndices: indices,
-          sizeMm: feat.sizeMm ?? 12,
+          sizeMm: feat.sizeMm ?? (feat.kind === 'drawstring' ? 160 : 12),
           openRatio: Math.max(0, Math.min(1, feat.openRatio ?? 0)),
           finish: feat.finish ?? 'brass',
           colorHex: feat.colorHex ?? '#C59A45'

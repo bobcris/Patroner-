@@ -27,12 +27,16 @@ import {
   buildProceduralArmStretchClip,
   buildProceduralAtelierTurnClip,
   buildProceduralCoatDrapeStanceClip,
+  buildProceduralEditorialPoseClip,
   buildProceduralHandOnHipClip,
   buildProceduralHemSwayCheckClip,
+  buildProceduralHipShiftClip,
+  buildProceduralNaturalStanceClip,
   buildProceduralOverShoulderClip,
   buildProceduralRunwayStopPoseClip,
   buildProceduralRunwayTurnClip,
   buildProceduralSeatedClip,
+  buildProceduralShowcaseStanceClip,
   buildRestPoseClip,
   canonicalizeBoneName,
   computeAvatarNormalizationTransform,
@@ -436,8 +440,8 @@ export class RiggedAvatarEngine {
       try {
         const [xbotGltf] = await Promise.all([
           this.loader.loadAsync('/avatars/xbot.glb').catch(() => null),
-          this.loadAnimationDonorGlb('/animations/idle.glb'),
-          this.loadAnimationDonorGlb('/animations/catwalk.glb')
+          this.loadAnimationDonorGlb('/animations/catwalk.glb'),
+          this.loadAnimationDonorGlb('/animations/strut.glb')
         ]);
         if (xbotGltf) {
           restFrames = captureSkeletonRestFrames(xbotGltf.scene);
@@ -1044,6 +1048,10 @@ export class RiggedAvatarEngine {
           >
         >
       > = {
+        idle: buildProceduralNaturalStanceClip,
+        'editorial-pose': buildProceduralEditorialPoseClip,
+        'hip-shift': buildProceduralHipShiftClip,
+        'showcase-stance': buildProceduralShowcaseStanceClip,
         'runway-turn': buildProceduralRunwayTurnClip,
         'runway-stop-pose': buildProceduralRunwayStopPoseClip,
         'atelier-turn': buildProceduralAtelierTurnClip,
@@ -1565,15 +1573,29 @@ export class RiggedAvatarEngine {
 
   private activateBoundAction(nextAction: THREE.AnimationAction): void {
     if (!this.mixer) return;
-    if (this.activeAction && this.activeAction !== nextAction) {
+    const prevAction = this.activeAction;
+    for (const act of this.actions.values()) {
+      if (act !== nextAction && act !== prevAction) {
+        act.stop();
+      }
+    }
+    const clipDur = nextAction.getClip()?.duration ?? 0;
+    const entryOffset =
+      this.activeClipId !== 'idle' && clipDur >= 3.5 ? clipDur * 0.16 : 0;
+    if (prevAction && prevAction !== nextAction) {
       nextAction.reset();
+      if (entryOffset > 0) nextAction.time = entryOffset;
       nextAction.enabled = true;
       nextAction.setEffectiveWeight(1);
       nextAction.setEffectiveTimeScale(this.motionSpeed);
       nextAction.play();
-      this.activeAction.crossFadeTo(nextAction, 0.32, true);
+      // Disable time-warping (warp=false) so clips with different durations always play at full natural speed!
+      prevAction.crossFadeTo(nextAction, 0.28, false);
     } else {
       nextAction.reset();
+      if (entryOffset > 0) nextAction.time = entryOffset;
+      nextAction.enabled = true;
+      nextAction.setEffectiveWeight(1);
       nextAction.setEffectiveTimeScale(this.motionSpeed);
       nextAction.play();
     }
@@ -2166,8 +2188,7 @@ export class RiggedAvatarEngine {
     }
     const clampedDt = Math.min(0.05, Math.max(0.001, dtSec));
     if (this.motionPlaying && dtSec > 0) {
-      const idleCalmScale = this.activeClipId === 'idle' ? 0.25 : 1.0;
-      this.mixer.update(clampedDt * this.motionSpeed * idleCalmScale);
+      this.mixer.update(clampedDt * this.motionSpeed);
       this.surfaceDirty = true;
     } else {
       this.mixer.update(0);

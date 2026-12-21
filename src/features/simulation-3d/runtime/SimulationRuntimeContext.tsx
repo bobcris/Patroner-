@@ -1477,7 +1477,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         const aligned = await solver.runAutoFitSettle(1);
         if (activeRevisionRef.current !== revId) return;
         if (aligned) {
-          readyFrame = { ...readyFrame, ...aligned, indices: readyFrame.indices, uvs: readyFrame.uvs, seamEdges: readyFrame.seamEdges, sewingThreadEdges: readyFrame.sewingThreadEdges, lockedSeamPairs: readyFrame.lockedSeamPairs, panels: readyFrame.panels, outwardDirs: readyFrame.outwardDirs };
+          readyFrame = { ...readyFrame, ...aligned, indices: readyFrame.indices, uvs: readyFrame.uvs, seamEdges: readyFrame.seamEdges, sewingThreadEdges: readyFrame.sewingThreadEdges, lockedSeamPairs: readyFrame.lockedSeamPairs, panels: readyFrame.panels, outwardDirs: readyFrame.outwardDirs, featureAnchors: readyFrame.featureAnchors };
         }
       }
       // Stage 2: Extract exact BVH contacts on the aligned cloth & settle
@@ -1491,7 +1491,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         const settled = await solver.runAutoFitSettle(4);
         if (activeRevisionRef.current !== revId) return;
         if (settled) {
-          readyFrame = { ...readyFrame, ...settled, indices: readyFrame.indices, uvs: readyFrame.uvs, seamEdges: readyFrame.seamEdges, sewingThreadEdges: readyFrame.sewingThreadEdges, lockedSeamPairs: readyFrame.lockedSeamPairs, panels: readyFrame.panels, outwardDirs: readyFrame.outwardDirs };
+          readyFrame = { ...readyFrame, ...settled, indices: readyFrame.indices, uvs: readyFrame.uvs, seamEdges: readyFrame.seamEdges, sewingThreadEdges: readyFrame.sewingThreadEdges, lockedSeamPairs: readyFrame.lockedSeamPairs, panels: readyFrame.panels, outwardDirs: readyFrame.outwardDirs, featureAnchors: readyFrame.featureAnchors };
         }
       }
       const nProj = renderer.projectClothOutsideAvatarSurface(
@@ -2582,7 +2582,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
                 seamEdges: readyFrame.seamEdges,
                 sewingThreadEdges: readyFrame.sewingThreadEdges,
                 panels: readyFrame.panels,
-                outwardDirs: readyFrame.outwardDirs
+                outwardDirs: readyFrame.outwardDirs,
+                featureAnchors: readyFrame.featureAnchors
               };
             }
           }
@@ -2605,7 +2606,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
                 seamEdges: readyFrame.seamEdges,
                 sewingThreadEdges: readyFrame.sewingThreadEdges,
                 panels: readyFrame.panels,
-                outwardDirs: readyFrame.outwardDirs
+                outwardDirs: readyFrame.outwardDirs,
+                featureAnchors: readyFrame.featureAnchors
               };
             }
           }
@@ -3550,7 +3552,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
                 seamEdges: prevFrame.seamEdges,
                 sewingThreadEdges: prevFrame.sewingThreadEdges,
                 panels: prevFrame.panels,
-                outwardDirs: prevFrame.outwardDirs
+                outwardDirs: prevFrame.outwardDirs,
+                featureAnchors: prevFrame.featureAnchors
               }
             : settled;
           latestFrameRef.current = mergedFrame;
@@ -3679,7 +3682,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
               sewingThreadEdges: draftedFrame.sewingThreadEdges,
               lockedSeamPairs: draftedFrame.lockedSeamPairs,
               panels: draftedFrame.panels,
-              outwardDirs: draftedFrame.outwardDirs
+              outwardDirs: draftedFrame.outwardDirs,
+              featureAnchors: draftedFrame.featureAnchors
             };
           }
         }
@@ -3700,7 +3704,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
             sewingThreadEdges: draftedFrame.sewingThreadEdges,
             lockedSeamPairs: draftedFrame.lockedSeamPairs,
             panels: draftedFrame.panels,
-            outwardDirs: draftedFrame.outwardDirs
+            outwardDirs: draftedFrame.outwardDirs,
+            featureAnchors: draftedFrame.featureAnchors
           };
         }
       }
@@ -3820,16 +3825,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       rendererRef.current?.setAvatarMotionPlaying(true);
       rendererRef.current?.setAvatarMotionClip(clipId);
       setRiggedAvatarStatus(prev => ({ ...prev, activeClip: clipId, motionPlaying: true }));
-      // Auto-start live cloth drape physics on dynamic runway/editorial/fitting motions
-      if (
-        (isRunwayMotion ||
-          clipId === 'over-shoulder' ||
-          clipId === 'hand-on-hip' ||
-          clipId === 'hem-sway-check' ||
-          clipId === 'arm-stretch' ||
-          clipId === 'seated') &&
-        !isRunningRef.current
-      ) {
+      // Auto-start live cloth drape physics on EVERY showcase animation in the library so fabric,
+      // cordons, buttons, and zippers respond dynamically to every continuous movement!
+      if (!isRunningRef.current) {
         setIsRunning(true);
       }
     },

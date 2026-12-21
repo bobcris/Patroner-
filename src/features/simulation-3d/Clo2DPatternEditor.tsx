@@ -1126,6 +1126,9 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
         } else if (activeFeatureKind === 'belt-loop') {
           startLocal = { x: localClick.x, y: localClick.y - 2.2 };
           endLocal = { x: localClick.x, y: localClick.y + 2.2 };
+        } else if (activeFeatureKind === 'drawstring') {
+          startLocal = { x: localClick.x - 1.8, y: localClick.y };
+          endLocal = { x: localClick.x + 1.8, y: localClick.y };
         } else if (activeFeatureKind === 'dart') {
           startLocal = { x: localClick.x, y: Math.max(bounds.minY + 1, localClick.y - 5.5) };
           endLocal = { x: localClick.x, y: Math.min(bounds.maxY - 1, localClick.y + 5.5) };
@@ -3644,6 +3647,45 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                   </g>
                 )}
 
+                {feat.kind === 'drawstring' && (
+                  <g>
+                    <circle
+                      cx={ax}
+                      cy={ay}
+                      r={strokeUnit * 2.6}
+                      fill="none"
+                      stroke={isSel ? '#C2593F' : '#94A3B8'}
+                      strokeWidth={strokeUnit * 1.2}
+                    />
+                    <circle
+                      cx={bx}
+                      cy={by}
+                      r={strokeUnit * 2.6}
+                      fill="none"
+                      stroke={isSel ? '#C2593F' : '#94A3B8'}
+                      strokeWidth={strokeUnit * 1.2}
+                    />
+                    <line
+                      x1={ax}
+                      y1={ay}
+                      x2={ax - strokeUnit * 1.5}
+                      y2={ay + strokeUnit * 14}
+                      stroke={color}
+                      strokeWidth={strokeUnit * 1.6}
+                      strokeLinecap="round"
+                    />
+                    <line
+                      x1={bx}
+                      y1={by}
+                      x2={bx + strokeUnit * 1.5}
+                      y2={by + strokeUnit * 14}
+                      stroke={color}
+                      strokeWidth={strokeUnit * 1.6}
+                      strokeLinecap="round"
+                    />
+                  </g>
+                )}
+
                 {feat.kind === 'dart' && (() => {
                   const mx = (ax + bx) * 0.5;
                   const my = (ay + by) * 0.5;
@@ -4754,18 +4796,22 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
 
                 <label className="flex flex-col gap-0.5">
                   <div className="flex items-center justify-between text-[9.5px] font-mono">
-                    <span className="text-neutral-600">Size</span>
+                    <span className="text-neutral-600">
+                      {selectedFeature.kind === 'drawstring' ? 'Cord Length' : 'Size'}
+                    </span>
                     <span className="tabular-nums font-semibold">
-                      {selectedFeature.sizeMm ?? 14} mm
+                      {selectedFeature.sizeMm ?? (selectedFeature.kind === 'drawstring' ? 160 : 14)} mm
                     </span>
                   </div>
                   <input
                     type="range"
                     data-testid="sim3d-2d-feature-size"
-                    min={6}
-                    max={32}
-                    step={1}
-                    value={selectedFeature.sizeMm ?? 14}
+                    min={selectedFeature.kind === 'drawstring' ? 80 : 6}
+                    max={selectedFeature.kind === 'drawstring' ? 280 : 32}
+                    step={selectedFeature.kind === 'drawstring' ? 5 : 1}
+                    value={
+                      selectedFeature.sizeMm ?? (selectedFeature.kind === 'drawstring' ? 160 : 14)
+                    }
                     onChange={e =>
                       sim.updatePattern2DDocument(
                         prev =>

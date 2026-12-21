@@ -509,6 +509,7 @@ export type Pattern2DGarmentFeatureKind =
   | 'button-row'
   | 'snap-rivet'
   | 'belt-loop'
+  | 'drawstring'
   | 'dart'
   | 'notch'
   | 'topstitch';
@@ -3064,11 +3065,67 @@ export function buildTailored2DPatternDocument(
       }
     }
 
+    const boxerFeatures: Pattern2DGarmentFeature[] | undefined = isBoxers
+      ? [
+          {
+            id: 'feat-boxer-fly-btns',
+            kind: 'button-row',
+            label: 'Front Fly Sculpted Buttons',
+            pieceId: uwFR.id,
+            localX: Number((3 + waistQuarter).toFixed(1)),
+            localY: 3.0,
+            localX2: Number((3 + waistQuarter).toFixed(1)),
+            localY2: 9.0,
+            count: 2,
+            sizeMm: 12,
+            finish: 'pearl',
+            colorHex: '#F2ECE0'
+          }
+        ]
+      : undefined;
+
+    const boxerInternalLines: Pattern2DInternalLine[] | undefined = isBoxers
+      ? [
+          {
+            id: 'il-boxer-pouch-f',
+            kind: 'stitch',
+            label: 'Contoured Fly Topstitch',
+            pieceId: uwFR.id,
+            x1: Number((3 + waistQuarter - 2.6).toFixed(1)),
+            y1: 1.0,
+            x2: Number((3 + hipQuarter * 0.94 - 2.4).toFixed(1)),
+            y2: Number((crotchDrop * 0.66).toFixed(1)),
+            foldAngleDeg: 180,
+            foldStrength: 0,
+            stitchStyle: 'double-needle',
+            stitchLengthMm: 2.8,
+            colorHex: '#94A3B8'
+          },
+          {
+            id: 'il-boxer-wb-f',
+            kind: 'stitch',
+            label: 'Elastic Waistband Channel Stitch',
+            pieceId: uwWbFront.id,
+            x1: 0.6,
+            y1: Number((wbHeightCm * 0.5).toFixed(1)),
+            x2: Number((wbFrontW - 0.6).toFixed(1)),
+            y2: Number((wbHeightCm * 0.5).toFixed(1)),
+            foldAngleDeg: 180,
+            foldStrength: 0,
+            stitchStyle: 'double-needle',
+            stitchLengthMm: 2.8,
+            colorHex: '#94A3B8'
+          }
+        ]
+      : undefined;
+
     return {
       version: 1,
       archetypeId: archetype,
       pieces,
-      sewingLines
+      sewingLines,
+      features: boxerFeatures,
+      internalLines: boxerInternalLines
     };
   }
 
@@ -4052,11 +4109,67 @@ export function buildTailored2DPatternDocument(
       );
     }
 
+    const sweatFeatures: Pattern2DGarmentFeature[] | undefined = isSweat
+      ? [
+          {
+            id: 'feat-sweat-cordon',
+            kind: 'drawstring',
+            label: 'Collar Cordon Drawstrings',
+            pieceId: frontTorso.id,
+            localX: Number((cx - 2.6).toFixed(1)),
+            localY: 5.2,
+            localX2: Number((cx + 2.6).toFixed(1)),
+            localY2: 5.2,
+            count: 2,
+            sizeMm: 175,
+            finish: 'silver',
+            colorHex: '#353942'
+          }
+        ]
+      : undefined;
+
+    const sweatInternalLines: Pattern2DInternalLine[] | undefined = isSweat
+      ? [
+          {
+            id: 'il-sweat-vgusset-l',
+            kind: 'stitch',
+            label: 'Heritage Collar V-Insert Left',
+            pieceId: frontTorso.id,
+            x1: Number((cx - 3.6).toFixed(1)),
+            y1: 4.5,
+            x2: Number(cx.toFixed(1)),
+            y2: 10.6,
+            foldAngleDeg: 180,
+            foldStrength: 0,
+            stitchStyle: 'double-needle',
+            stitchLengthMm: 2.8,
+            colorHex: '#C8BFA8'
+          },
+          {
+            id: 'il-sweat-vgusset-r',
+            kind: 'stitch',
+            label: 'Heritage Collar V-Insert Right',
+            pieceId: frontTorso.id,
+            x1: Number((cx + 3.6).toFixed(1)),
+            y1: 4.5,
+            x2: Number(cx.toFixed(1)),
+            y2: 10.6,
+            foldAngleDeg: 180,
+            foldStrength: 0,
+            stitchStyle: 'double-needle',
+            stitchLengthMm: 2.8,
+            colorHex: '#C8BFA8'
+          }
+        ]
+      : undefined;
+
     return {
       version: 1,
       archetypeId: archetype,
       pieces,
-      sewingLines
+      sewingLines,
+      features: sweatFeatures,
+      internalLines: sweatInternalLines
     };
   }
 
@@ -4590,8 +4703,8 @@ export function buildTailored2DPatternDocument(
       );
     }
 
-    // Authentic 5-pocket Raw Selvedge Denim Jeans hardware + twin-needle copper topstitch details!
-    const denimFeatures: Pattern2DGarmentFeature[] | undefined = isDenimJeans
+    // Authentic tailored trouser / jogger / raw selvedge denim hardware with live physics!
+    const trouserFeatures: Pattern2DGarmentFeature[] | undefined = isDenimJeans
       ? [
           {
             id: 'feat-denim-shank-btn',
@@ -4618,6 +4731,30 @@ export function buildTailored2DPatternDocument(
             openRatio: 0,
             finish: 'brass',
             colorHex: '#B97834'
+          },
+          {
+            id: 'feat-denim-rivet-r',
+            kind: 'snap-rivet',
+            label: 'Right Pocket Copper Rivet',
+            pieceId: frontR.id,
+            localX: 5.2,
+            localY: 9.0,
+            count: 1,
+            sizeMm: 9,
+            finish: 'brass',
+            colorHex: '#C5823A'
+          },
+          {
+            id: 'feat-denim-rivet-l',
+            kind: 'snap-rivet',
+            label: 'Left Pocket Copper Rivet',
+            pieceId: frontL.id,
+            localX: Number((hipQuarter + frontExt + 2.8).toFixed(1)),
+            localY: 9.0,
+            count: 1,
+            sizeMm: 9,
+            finish: 'brass',
+            colorHex: '#C5823A'
           },
           {
             id: 'feat-denim-belt-loops-f',
@@ -4648,9 +4785,81 @@ export function buildTailored2DPatternDocument(
             colorHex: '#23354F'
           }
         ]
-      : undefined;
+      : isJoggers
+        ? [
+            {
+              id: 'feat-jogger-cordon',
+              kind: 'drawstring',
+              label: 'Waistband Cordon Drawstrings',
+              pieceId: wbFront.id,
+              localX: Number((wbFrontW * 0.5 - 2.2).toFixed(1)),
+              localY: Number((wbHeightCm * 0.55).toFixed(1)),
+              localX2: Number((wbFrontW * 0.5 + 2.2).toFixed(1)),
+              localY2: Number((wbHeightCm * 0.55).toFixed(1)),
+              count: 2,
+              sizeMm: 185,
+              finish: 'silver',
+              colorHex: '#F4EFE4'
+            }
+          ]
+        : [
+            {
+              id: 'feat-pants-waist-btn',
+              kind: 'button-row',
+              label: 'Tailored Brass Waist Button',
+              pieceId: wbFront.id,
+              localX: Number((wbFrontW * 0.5).toFixed(1)),
+              localY: Number((wbHeightCm * 0.5).toFixed(1)),
+              count: 1,
+              sizeMm: 16,
+              finish: 'brass',
+              colorHex: '#D6A94F'
+            },
+            {
+              id: 'feat-pants-fly-zip',
+              kind: 'zipper',
+              label: 'Tailored Metal Fly Zipper',
+              pieceId: frontR.id,
+              localX: Number((4 + waistQuarter - 0.5).toFixed(1)),
+              localY: 1.4,
+              localX2: Number((4 + hipQuarter - 0.5).toFixed(1)),
+              localY2: Number((crotchDrop * 0.68).toFixed(1)),
+              sizeMm: 9,
+              openRatio: 0.12,
+              finish: 'silver',
+              colorHex: '#DDE3EC'
+            },
+            {
+              id: 'feat-pants-belt-loops-f',
+              kind: 'belt-loop',
+              label: 'Front Belt Loops',
+              pieceId: wbFront.id,
+              localX: Number((wbFrontW * 0.17).toFixed(1)),
+              localY: Number((wbHeightCm * 0.5).toFixed(1)),
+              localX2: Number((wbFrontW * 0.83).toFixed(1)),
+              localY2: Number((wbHeightCm * 0.5).toFixed(1)),
+              count: 2,
+              sizeMm: 11,
+              finish: 'matte-black',
+              colorHex: '#2F3642'
+            },
+            {
+              id: 'feat-pants-belt-loops-b',
+              kind: 'belt-loop',
+              label: 'Back Belt Loops',
+              pieceId: wbBack.id,
+              localX: Number((wbBackW * 0.16).toFixed(1)),
+              localY: Number((wbHeightCm * 0.5).toFixed(1)),
+              localX2: Number((wbBackW * 0.84).toFixed(1)),
+              localY2: Number((wbHeightCm * 0.5).toFixed(1)),
+              count: 3,
+              sizeMm: 11,
+              finish: 'matte-black',
+              colorHex: '#2F3642'
+            }
+          ];
 
-    const denimInternalLines: Pattern2DInternalLine[] | undefined = isDenimJeans
+    const trouserInternalLines: Pattern2DInternalLine[] | undefined = isDenimJeans
       ? [
           // Copper twin-needle J-fly topstitch on Front Right
           {
@@ -4762,7 +4971,56 @@ export function buildTailored2DPatternDocument(
             colorHex: '#DE903B'
           }
         ]
-      : undefined;
+      : isJoggers
+        ? [
+            {
+              id: 'il-jogger-wb-f',
+              kind: 'stitch',
+              label: 'Drawstring Channel Stitch',
+              pieceId: wbFront.id,
+              x1: 0.6,
+              y1: Number((wbHeightCm * 0.5).toFixed(1)),
+              x2: Number((wbFrontW - 0.6).toFixed(1)),
+              y2: Number((wbHeightCm * 0.5).toFixed(1)),
+              foldAngleDeg: 180,
+              foldStrength: 0,
+              stitchStyle: 'double-needle',
+              stitchLengthMm: 3.0,
+              colorHex: '#9CA3AF'
+            },
+            {
+              id: 'il-jogger-mockfly',
+              kind: 'stitch',
+              label: 'Mock Fly Topstitch',
+              pieceId: frontR.id,
+              x1: Number((4 + waistQuarter - 2.6).toFixed(1)),
+              y1: 1.0,
+              x2: Number((4 + hipQuarter - 2.6).toFixed(1)),
+              y2: Number((crotchDrop * 0.58).toFixed(1)),
+              foldAngleDeg: 180,
+              foldStrength: 0,
+              stitchStyle: 'single',
+              stitchLengthMm: 3.0,
+              colorHex: '#9CA3AF'
+            }
+          ]
+        : [
+            {
+              id: 'il-pants-jfly',
+              kind: 'stitch',
+              label: 'Tailored J-Fly Topstitch',
+              pieceId: frontR.id,
+              x1: Number((4 + waistQuarter - 2.8).toFixed(1)),
+              y1: 1.0,
+              x2: Number((4 + hipQuarter - 2.8).toFixed(1)),
+              y2: Number((crotchDrop * 0.62).toFixed(1)),
+              foldAngleDeg: 180,
+              foldStrength: 0,
+              stitchStyle: 'single',
+              stitchLengthMm: 2.8,
+              colorHex: '#64748B'
+            }
+          ];
 
     return {
       version: 1,
@@ -4771,8 +5029,8 @@ export function buildTailored2DPatternDocument(
       sewingLines: isDenimJeans
         ? sewingLines.map(sl => ({ ...sl, seamType: 'flat-felled' as const, strength: 99 }))
         : sewingLines,
-      features: denimFeatures,
-      internalLines: denimInternalLines
+      features: trouserFeatures,
+      internalLines: trouserInternalLines
     };
   }
 
@@ -7699,6 +7957,16 @@ export const GARMENT_FEATURE_SPECS: Readonly<Record<Pattern2DGarmentFeatureKind,
     defaultFinish: 'matte-black',
     defaultColorHex: '#475569',
     description: 'Reinforced waistband belt carriers synced onto the 3D waist.'
+  },
+  drawstring: {
+    kind: 'drawstring',
+    label: 'Cordon / Drawstring',
+    shortLabel: 'Cordon',
+    defaultSizeMm: 165,
+    defaultCount: 2,
+    defaultFinish: 'silver',
+    defaultColorHex: '#EFE9DC',
+    description: 'Twin physics-driven braided drawstrings with metal eyelets & weighted swinging aglets.'
   },
   dart: {
     kind: 'dart',

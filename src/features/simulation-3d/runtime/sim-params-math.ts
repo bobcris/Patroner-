@@ -446,8 +446,8 @@ export function resolveLockstepSyncState(params: {
   const rawSec = Number.isFinite(params.rawElapsedMs) && params.rawElapsedMs > 0
     ? params.rawElapsedMs / 1000
     : 1 / 60;
-  // Cap single-step dt at 25ms (40Hz minimum physics step) so sudden tab switches never tunnel cloth
-  const stepDtSec = Math.min(0.025, Math.max(0.008, rawSec));
+  // Cap single-step dt at 45ms so animations stay smooth and real-time without tunneling cloth
+  const stepDtSec = Math.min(0.045, Math.max(0.008, rawSec));
   return {
     rendererAdvancesAvatar,
     rendererNeedsAvatarLoop,

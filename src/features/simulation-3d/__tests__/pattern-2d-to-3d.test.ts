@@ -1709,7 +1709,7 @@ test('2D fashion pattern measurements (Tight vs Tailored vs Loose) and fabric st
 });
 
 test('Garment features (Zipper, Buttons, Darts, Notches), live 3D zipper unzipping, and fabric-driven seam profiles work end-to-end', () => {
-  assert.equal(Object.keys(GARMENT_FEATURE_SPECS).length, 7);
+  assert.equal(Object.keys(GARMENT_FEATURE_SPECS).length, 8);
 
   // 1. Fabric-to-seam adaptation: Denim -> flat-felled, Silk -> french, Knit -> overlock-stretch, Leather -> piped-welted
   const baseDoc = buildTailored2DPatternDocument(
