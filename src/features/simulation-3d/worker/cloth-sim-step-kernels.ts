@@ -980,9 +980,16 @@ export function integrateVerletSubstepPass(
       const nyV = norm[i3 + 1];
       const nzV = norm[i3 + 2];
       const vDotN = vxRaw * nxV + vyRaw * nyV + vzRaw * nzV;
-      const vx = vxRaw - nxV * vDotN * airNormalDrag;
-      const vy = vyRaw - nyV * vDotN * airNormalDrag;
-      const vz = vzRaw - nzV * vDotN * airNormalDrag;
+      let vx = vxRaw - nxV * vDotN * airNormalDrag;
+      let vy = vyRaw - nyV * vDotN * airNormalDrag;
+      let vz = vzRaw - nzV * vDotN * airNormalDrag;
+      const vSq = vx * vx + vy * vy + vz * vz;
+      if (vSq > 0.0009) {
+        const s = 0.03 / Math.sqrt(vSq);
+        vx *= s;
+        vy *= s;
+        vz *= s;
+      }
 
       prev[i3] = x;
       prev[i3 + 1] = y;
@@ -1055,9 +1062,16 @@ export function integrateVerletSubstepPass(
     const nyV = norm[i3 + 1];
     const nzV = norm[i3 + 2];
     const vDotN = vxRaw * nxV + vyRaw * nyV + vzRaw * nzV;
-    const vx = vxRaw - nxV * vDotN * airNormalDrag;
-    const vy = vyRaw - nyV * vDotN * airNormalDrag;
-    const vz = vzRaw - nzV * vDotN * airNormalDrag;
+    let vx = vxRaw - nxV * vDotN * airNormalDrag;
+    let vy = vyRaw - nyV * vDotN * airNormalDrag;
+    let vz = vzRaw - nzV * vDotN * airNormalDrag;
+    const vSq = vx * vx + vy * vy + vz * vz;
+    if (vSq > 0.0009) {
+      const s = 0.03 / Math.sqrt(vSq);
+      vx *= s;
+      vy *= s;
+      vz *= s;
+    }
 
     prev[i3] = x;
     prev[i3 + 1] = y;
@@ -1242,6 +1256,7 @@ export function solveSkeletonCapsulesBatchPass(
       const raw2DLenSq = raw2DOx * raw2DOx + raw2DOz * raw2DOz;
       if (raw2DLenSq < 0.04) {
         is2DSleeveVert = true;
+        vertRestX = restPositions[i3];
       } else if (raw2DLenSq < 0.55) {
         is2DLegVert = true;
         vertRestX = restPositions[i3];
@@ -1283,6 +1298,10 @@ export function solveSkeletonCapsulesBatchPass(
       if (isPattern2D) {
         if (kindCode === 2) {
           if (!is2DSleeveVert) continue;
+          const sideC = capSideCode[c];
+          if ((vertRestX > 0.02 && sideC === 2) || (vertRestX < -0.02 && sideC === 1)) {
+            continue;
+          }
         } else if (kindCode === 1) {
           if (is2DSleeveVert) continue;
           if (is2DLegVert) {
@@ -1325,8 +1344,14 @@ export function solveSkeletonCapsulesBatchPass(
         const perineumTaper = Math.max(0.24, 1.0 - dropBelowPelvis * 8.5);
         taperedRadius *= perineumTaper;
       }
+      if (isPattern2D && is2DSleeveVert && kindCode === 0) {
+        // Keep torso capsule from pinching underarm sleeve-cap vertices across the arm axis
+        // where shoulder/torso capsules overlap.
+        taperedRadius *= 0.86;
+      }
       // When arm BVH already provides exact surface contact, arm capsule acts strictly as an inner anti-tunneling core (no extra ballooning!)
-      const armMuscleBoost = isPattern2D && kindCode === 2 && !bvhHasValidHit ? 0.0065 : 0;
+      const armSocketTaper = kindCode === 2 && t < 0.25 ? t / 0.25 : 1.0;
+      const armMuscleBoost = isPattern2D && kindCode === 2 && !bvhHasValidHit ? 0.0065 * armSocketTaper : 0;
       const capLayerOff = kindCode === 0 ? vLayerOff * 0.72 : vLayerOff;
       const minR = taperedRadius + skelClearance + armMuscleBoost + capLayerOff;
       const barrierR = minR + contactStickBand;
@@ -1434,16 +1459,28 @@ export function solveSkeletonCapsulesBatchPass(
               prev[i3 + 1] = py - cDy;
               prev[i3 + 2] = z - cDz;
               continue;
-            } else if (
-              sameSideCap &&
-              py >= pelvisY - 0.24 &&
-              Math.abs(legOutZ) > 0.35 &&
-              hnz * legOutZ < -0.25
-            ) {
-              // Upper-thigh / underwear / bodysuit: prevent a back-thigh vertex from flipping forward
-              // across the thigh centerline (or vice versa) during large XL girth morphs & walks
-              nz = legOutZ;
-              nx = nx * 0.35 + legOutX * 0.65;
+            } else if (sameSideCap && py >= pelvisY - 0.24 && legSideDot < -0.1) {
+              // Upper-thigh / underwear / bodysuit: prevent inner-thigh, front-thigh, or back-thigh
+              // vertices from flipping across the thigh diameter during XL girth morphs & walks
+              if (legSideDot < -0.35) {
+                const pushR = minR + 0.0012;
+                let nextX = qx + legOutX * pushR + cDx;
+                const nextZ = qz + legOutZ * pushR + cDz;
+                if (sideC === 1 && vertRestX > 0.004 && nextX < 0.002) nextX = 0.002;
+                if (sideC === 2 && vertRestX < -0.004 && nextX > -0.002) nextX = -0.002;
+                x = nextX;
+                py = Math.max(0.02, py + cDy);
+                z = nextZ;
+                pos[i3] = x;
+                pos[i3 + 1] = py;
+                pos[i3 + 2] = z;
+                prev[i3] = x - cDx;
+                prev[i3 + 1] = py - cDy;
+                prev[i3 + 2] = z - cDz;
+                continue;
+              }
+              nx = nx * 0.25 + legOutX * 0.75;
+              nz = nz * 0.25 + legOutZ * 0.75;
               ny *= 0.25;
               const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
               if (nLen > 1e-5) {

@@ -37,6 +37,7 @@ import {
   ArrowDown
 } from 'lucide-react';
 import {
+  DEFAULT_AVATAR_MORPH_OVERRIDE,
   DEFAULT_GARMENT_MODULAR_DESIGN,
   type AvatarDisplayStyle,
   type BackCutId,
@@ -2727,7 +2728,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                           key={preset.id}
                           type="button"
                           data-testid={`sim3d-size-preset-${preset.id}`}
-                          onClick={() => sim.updateAvatarMorph(preset.patch)}
+                          onClick={() => sim.updateAvatarMorph({ ...DEFAULT_AVATAR_MORPH_OVERRIDE, ...preset.patch })}
                           className={`h-6 px-2 rounded-xs border text-[9.5px] font-mono cursor-pointer transition-colors ${tileIdleCls}`}
                         >
                           {preset.label}

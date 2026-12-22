@@ -958,10 +958,10 @@ export class ClothSimKernel {
             break;
           }
         }
-        const prevShoulderW = Math.max(0.10, prevProfile.shoulderHalfW || 0.19);
-        const nextShoulderW = Math.max(0.10, profile.shoulderHalfW || 0.19);
-        const prevHipW = Math.max(0.10, prevProfile.hipHalfW || 0.175);
-        const nextHipW = Math.max(0.10, profile.hipHalfW || 0.175);
+        const prevShoulderW = Math.max(0.10, prevProfile.shoulderHalfWidthM || 0.19);
+        const nextShoulderW = Math.max(0.10, profile.shoulderHalfWidthM || 0.19);
+        const prevHipW = Math.max(0.10, prevProfile.hipRadiusM || 0.175);
+        const nextHipW = Math.max(0.10, profile.hipRadiusM || 0.175);
         const upperScaleXZ = Math.max(0.84, Math.min(1.18, nextShoulderW / prevShoulderW));
         const lowerScaleXZ = Math.max(0.84, Math.min(1.18, nextHipW / prevHipW));
         const anyGirthShift = Math.abs(upperScaleXZ - 1) > 0.005 || Math.abs(lowerScaleXZ - 1) > 0.005;
@@ -991,13 +991,27 @@ export class ClothSimKernel {
             }
             this.positions[i3 + 1] = nextY;
 
-            // Gentle horizontal pose seed (pattern spring rest lengths remain 100% unchanged!)
-            // so cloth starts on the correct side of the morphed torso/shoulder/leg silhouette.
+            // Smooth horizontal pose tracking when girth expands OR shrinks (pattern spring rest
+            // lengths remain 100% unchanged). NEVER scale world Z on bifurcated leg-tube or sleeve
+            // vertices during a live walk stride — their world Z is the ±35cm stride/swing offset,
+            // NOT torso thickness, so multiplying Z would yank pant legs straight through the shin bone!
             if (anyGirthShift) {
               const upperBlend = Math.max(0, Math.min(1, (curY - prevWaistY) / Math.max(0.18, prevCollarY - prevWaistY)));
               const sXZ = lowerScaleXZ + (upperScaleXZ - lowerScaleXZ) * upperBlend;
-              this.positions[i3] *= sXZ;
-              this.positions[i3 + 2] *= sXZ;
+              let isLimbVert = false;
+              if (this.isPattern2DTopology && i * 2 + 1 < this.restOutDirs.length) {
+                const rox = this.restOutDirs[i * 2];
+                const roz = this.restOutDirs[i * 2 + 1];
+                const rLenSq = rox * rox + roz * roz;
+                isLimbVert = rLenSq < 0.55;
+              }
+              if (!isLimbVert) {
+                this.positions[i3] *= sXZ;
+                this.positions[i3 + 2] *= sXZ;
+              } else if (sXZ > 1.0) {
+                // Only widen limb X gently on expansion; never yank striding limb Z!
+                this.positions[i3] *= sXZ;
+              }
               if (i3 + 2 < this.restPositions.length) {
                 this.restPositions[i3] *= sXZ;
                 this.restPositions[i3 + 2] *= sXZ;
@@ -1112,10 +1126,11 @@ export class ClothSimKernel {
         }
       }
 
-      // Reset velocity history so sudden preset jumps (M -> XL -> XS) settle smoothly without recoil
+      // Reset velocity history and DAT broadphase so sudden preset jumps (M -> XL -> XS) settle smoothly without recoil
       if (this.prevPositions.length === this.positions.length) {
         this.prevPositions.set(this.positions);
       }
+      this.datTruncator.invalidate();
       this.recomputeNormals();
       this.computeFitFieldMaps();
     }
@@ -4055,12 +4070,16 @@ export class ClothSimKernel {
 
       const rawScale = targetPerim / livePerim;
       const effStiff = Math.min(0.97, hoop.stiffness * stiffMult);
-      const radialPull = Math.min(0.32, (1 - rawScale) * effStiff * 1.05);
+      // Keep per-substep inward radial pull gentle (<= 5.5% and <= 7mm/substep) so elastic bands
+      // stay skin-tight with high Coulomb grip even on extreme M -> XL body morphs without ever
+      // pulling a vertex across the torso centerline into the opposite hemisphere!
+      const radialPull = Math.min(0.055, (1 - rawScale) * effStiff * 0.42);
       const isArmHoop = hoop.zone === 'hands';
 
       // 1. Direct circumferential elastic-band tension along consecutive loop segments
       // Keeps waistbands, underbust bra bands, and boxer thigh bands from over-stretching past hip/rib contours during walking!
-      const edgeTightGain = Math.min(0.28, effStiff * 0.25);
+      const clampedScale = Math.max(0.82, rawScale);
+      const edgeTightGain = Math.min(0.24, effStiff * 0.22);
       for (let k = 0; k < m; k++) {
         const v0 = verts[k];
         const v1 = verts[(k + 1) % m];
@@ -4074,7 +4093,7 @@ export class ClothSimKernel {
         const dy = pos[i1 + 1] - pos[i0 + 1];
         const dz = pos[i1 + 2] - pos[i0 + 2];
         const segLen = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        const desiredSegLen = segLen * rawScale;
+        const desiredSegLen = segLen * clampedScale;
         if (segLen > 1e-5 && segLen > desiredSegLen) {
           const corr = ((segLen - desiredSegLen) / segLen) * edgeTightGain;
           const f0 = (w0 / wSum) * corr;
@@ -4090,6 +4109,7 @@ export class ClothSimKernel {
 
       // 2. Smooth radial skin-hugging inward pressure + Coulomb stiction load
       const perVertExcess = excessPerim / m;
+      const maxStepPullM = 0.007;
       for (let k = 0; k < m; k++) {
         const v = verts[k];
         if (invM[v] <= 0) continue;
@@ -4097,13 +4117,20 @@ export class ClothSimKernel {
         const dx = pos[v3] - cx;
         const dy = isArmHoop ? pos[v3 + 1] - cy : 0;
         const dz = pos[v3 + 2] - cz;
-        const sx = dx * radialPull;
-        const sy = dy * radialPull;
-        const sz = dz * radialPull;
+        let sx = dx * radialPull;
+        let sy = dy * radialPull;
+        let sz = dz * radialPull;
+        const pullMag = Math.sqrt(sx * sx + sy * sy + sz * sz);
+        if (pullMag > maxStepPullM) {
+          const clampRatio = maxStepPullM / pullMag;
+          sx *= clampRatio;
+          sy *= clampRatio;
+          sz *= clampRatio;
+        }
         pos[v3] -= sx;
         if (isArmHoop) pos[v3 + 1] = Math.max(0.02, pos[v3 + 1] - sy);
         pos[v3 + 2] -= sz;
-        const squeezeM = Math.sqrt(sx * sx + sy * sy + sz * sz) + perVertExcess * 0.45;
+        const squeezeM = Math.min(pullMag, maxStepPullM) + perVertExcess * 0.45;
         hoopPress[v] += squeezeM * hoop.contactGrip;
       }
     }
@@ -5195,8 +5222,8 @@ export class ClothSimKernel {
           this.projectParametricSeamVert(a, a3, measurements);
           this.projectParametricSeamVert(b, b3, measurements);
         } else {
-          this.resolveCoreEnvelopeForVertex(a3, 0, skel, measurements);
-          this.resolveCoreEnvelopeForVertex(b3, 0, skel, measurements);
+          this.resolveCoreEnvelopeForVertex(a, a3, 0, skel, measurements);
+          this.resolveCoreEnvelopeForVertex(b, b3, 0, skel, measurements);
         }
 
         if (wa > 0 && wb > 0) {

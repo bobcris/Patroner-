@@ -2549,6 +2549,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         const frame = await solver.setPattern2DDocument(doc, nextExploded, myRev);
         if (!frame || activeRevisionRef.current !== myRev) return;
 
+        const { physicsSpecs, renderStyles } = buildLayerPhysicsAndRenderStyles(
+          equippedGarmentsRef.current,
+          selectedFabricRef.current,
+          physicsOverride
+        );
+        solver.setGarmentLayerPhysics?.(physicsSpecs);
+
         let readyFrame = frame;
         if (readyFrame.indices) {
           activeIndicesRef.current = readyFrame.indices;
@@ -2636,12 +2643,6 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           setPanels(readyFrame.panels);
         }
         if (renderer) {
-          const { physicsSpecs, renderStyles } = buildLayerPhysicsAndRenderStyles(
-            equippedGarmentsRef.current,
-            selectedFabricRef.current,
-            physicsOverride
-          );
-          solver.setGarmentLayerPhysics?.(physicsSpecs);
           renderer.setGarmentLayerStyles?.(renderStyles);
           renderer.updateGarmentMesh(readyFrame, selectedFabricRef.current, {
             ...appearanceRef.current,

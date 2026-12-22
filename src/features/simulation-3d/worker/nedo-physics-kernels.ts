@@ -844,6 +844,8 @@ export class DatCollisionTruncator {
   private snapshotTriCount = -1;
   private snapshotVertCount = -1;
   private fractions = new Float32Array(0);
+  private pushAccum = new Float32Array(0);
+  private pushTouched = new Uint8Array(0);
 
   // Statistics for unit tests & diagnostics
   public lastRefreshCount = 0;
@@ -1241,8 +1243,34 @@ export class DatCollisionTruncator {
       }
     }
 
-    // Smooth C^1 quadratic IPC-style separation push ONLY on genuinely close active contacts
+    // Smooth C^1 quadratic IPC-style separation push ONLY on genuinely close active contacts.
+    // Accumulate per-vertex pushes and clamp total displacement per vertex (<= 6mm) so a vertex
+    // pinched inside a multi-triangle hem fold never stacks 30x impulses into a Verlet explosion!
     if (pushCandidates > 0) {
+      if (this.pushAccum.length < nVerts * 3) {
+        this.pushAccum = new Float32Array(nVerts * 3);
+      }
+      if (this.pushTouched.length < nVerts) {
+        this.pushTouched = new Uint8Array(nVerts);
+      }
+      const pushAccum = this.pushAccum;
+      const pushTouched = this.pushTouched;
+      pushTouched.fill(0, 0, nVerts);
+
+      const addPush = (vi: number, dx: number, dy: number, dz: number) => {
+        const i3 = vi * 3;
+        if (pushTouched[vi] === 0) {
+          pushTouched[vi] = 1;
+          pushAccum[i3] = dx;
+          pushAccum[i3 + 1] = dy;
+          pushAccum[i3 + 2] = dz;
+        } else {
+          pushAccum[i3] += dx;
+          pushAccum[i3 + 1] += dy;
+          pushAccum[i3 + 2] += dz;
+        }
+      };
+
       for (let k = 0; k < pCount; k++) {
         if (pairNeedsPush[k] === 0) continue;
         const v = pairV[k];
@@ -1303,9 +1331,7 @@ export class DatCollisionTruncator {
                   fnz = -fnz;
                 }
                 const push = nedoSoftClip(gap * 0.45, 0.0028);
-                proposedPos[v3] += fnx * push;
-                proposedPos[v3 + 1] = Math.max(0.02, proposedPos[v3 + 1] + fny * push * 0.35);
-                proposedPos[v3 + 2] += fnz * push;
+                addPush(v, fnx * push, fny * push * 0.35, fnz * push);
               }
             }
             continue;
@@ -1323,30 +1349,42 @@ export class DatCollisionTruncator {
             const nz = _datSep.nz;
             if (wv > 0) {
               const sv = wv * invW;
-              proposedPos[v3] += nx * sv;
-              proposedPos[v3 + 1] = Math.max(0.02, proposedPos[v3 + 1] + ny * sv);
-              proposedPos[v3 + 2] += nz * sv;
+              addPush(v, nx * sv, ny * sv, nz * sv);
             }
             if (w0 > 0) {
               const s0 = w0 * invW;
-              proposedPos[a3] -= nx * s0;
-              proposedPos[a3 + 1] = Math.max(0.02, proposedPos[a3 + 1] - ny * s0);
-              proposedPos[a3 + 2] -= nz * s0;
+              addPush(t0, -nx * s0, -ny * s0, -nz * s0);
             }
             if (w1 > 0) {
               const s1 = w1 * invW;
-              proposedPos[b3] -= nx * s1;
-              proposedPos[b3 + 1] = Math.max(0.02, proposedPos[b3 + 1] - ny * s1);
-              proposedPos[b3 + 2] -= nz * s1;
+              addPush(t1, -nx * s1, -ny * s1, -nz * s1);
             }
             if (w2 > 0) {
               const s2 = w2 * invW;
-              proposedPos[c3] -= nx * s2;
-              proposedPos[c3 + 1] = Math.max(0.02, proposedPos[c3 + 1] - ny * s2);
-              proposedPos[c3 + 2] -= nz * s2;
+              addPush(t2, -nx * s2, -ny * s2, -nz * s2);
             }
           }
         }
+      }
+
+      const maxTotalPushM = 0.006;
+      const maxTotalPushSq = maxTotalPushM * maxTotalPushM;
+      for (let i = 0; i < nVerts; i++) {
+        if (pushTouched[i] === 0) continue;
+        const i3 = i * 3;
+        let dx = pushAccum[i3];
+        let dy = pushAccum[i3 + 1];
+        let dz = pushAccum[i3 + 2];
+        const magSq = dx * dx + dy * dy + dz * dz;
+        if (magSq > maxTotalPushSq) {
+          const s = maxTotalPushM / Math.sqrt(magSq);
+          dx *= s;
+          dy *= s;
+          dz *= s;
+        }
+        proposedPos[i3] += dx;
+        proposedPos[i3 + 1] = Math.max(0.02, proposedPos[i3 + 1] + dy);
+        proposedPos[i3 + 2] += dz;
       }
     }
 

@@ -1911,16 +1911,20 @@ export class RiggedAvatarEngine {
       }
     };
 
-    const hMorph = clamp((m.heightDeltaCm ?? 0) / 16, -1.0, 1.0);
+    // Never apply vertex-only `height_tall`/`height_short` blendshapes: in MakeHuman/MPFB GLBs they
+    // displace visual mesh vertices by ±35cm WITHOUT moving skeleton bones, breaking BVH landmark
+    // calibration, skinning anchors, and Re-draft Pattern alignment. Control height strictly via
+    // skeleton-synchronized wrapper/bone scaling below so visual skin and bones stay locked 1:1!
+    merged['height_tall'] = 0;
+    merged['height_short'] = 0;
     const wMorph = clamp(
-      (m.weightDelta ?? 0) + ((m.waistDeltaCm ?? 0) + (m.hipDeltaCm ?? 0) + (m.bustDeltaCm ?? 0)) * 0.012,
-      -1.0,
-      1.25
+      (m.weightDelta ?? 0) + ((m.waistDeltaCm ?? 0) + (m.hipDeltaCm ?? 0) + (m.bustDeltaCm ?? 0)) * 0.010,
+      -0.85,
+      0.95
     );
-    const musMorph = clamp(m.muscleDelta ?? 0, -1.0, 1.25);
-    const cupMorph = clamp((m.cupDelta ?? 0) + (m.bustDeltaCm ?? 0) * 0.025, -1.0, 1.35);
+    const musMorph = clamp(m.muscleDelta ?? 0, -0.9, 1.1);
+    const cupMorph = clamp((m.cupDelta ?? 0) + (m.bustDeltaCm ?? 0) * 0.022, -0.9, 1.2);
 
-    addTarget('height_tall', 'height_short', hMorph);
     addTarget('weight_max', 'weight_min', wMorph);
     addTarget('muscle_max', 'muscle_min', musMorph);
     addTarget('breast_cup_max', 'breast_cup_min', cupMorph);
@@ -1935,9 +1939,10 @@ export class RiggedAvatarEngine {
       applySoftTissueBounceToMesh(this.softTissueMeshes[i], liveBounce);
     }
 
-    // 2. Apply overall height scaling smoothly on wrapper Y (keeping proportional head/frame)
-    const heightScale = clamp(1 + (m.heightDeltaCm ?? 0) / 170, 0.84, 1.18);
-    const globalWidthScale = clamp(1 + (m.weightDelta ?? 0) * 0.06, 0.9, 1.14);
+    // 2. Apply overall height scaling smoothly on wrapper Y (keeping skeleton + visual mesh 1:1)
+    const heightDeltaCm = m.heightDeltaCm ?? 0;
+    const heightScale = clamp(1 + heightDeltaCm / 170, 0.86, 1.14);
+    const globalWidthScale = clamp(1 + (m.weightDelta ?? 0) * 0.055, 0.9, 1.12);
     this.currentRoot.scale.set(
       this.baseWrapperScale.x * globalWidthScale,
       this.baseWrapperScale.y * heightScale,
@@ -1952,7 +1957,7 @@ export class RiggedAvatarEngine {
       if (!bone || !base) return;
       bone.scale.set(
         base.x * clamp(sx, 0.72, 1.38),
-        base.y * clamp(sy, 0.78, 1.28),
+        base.y * clamp(sy, 0.78, 1.24),
         base.z * clamp(sz, 0.72, 1.38)
       );
     };
@@ -1964,11 +1969,14 @@ export class RiggedAvatarEngine {
     const waistGirth = 1 + (m.waistDeltaCm ?? 0) / 74;
     const highHipGirth = 1 + (m.highHipDeltaCm ?? 0) / 88;
     const lowHipGirth = 1 + (m.hipDeltaCm ?? 0) / 98;
-    const torsoLen = 1 + (m.torsoLengthDeltaCm ?? 0) / 42;
-    const armLen = 1 + (m.armLengthDeltaCm ?? 0) / 58;
+    // Avoid double-scaling torso/inseam on top of heightScale when both heightDeltaCm and torso/inseam change
+    const effTorsoCm = (m.torsoLengthDeltaCm ?? 0) - heightDeltaCm * 0.25;
+    const effInseamCm = (m.inseamDeltaCm ?? 0) - heightDeltaCm * 0.45;
+    const torsoLen = clamp(1 + effTorsoCm / 44, 0.88, 1.14);
+    const armLen = clamp(1 + ((m.armLengthDeltaCm ?? 0) - heightDeltaCm * 0.30) / 58, 0.88, 1.14);
     const bicepGirth = 1 + (m.bicepDeltaCm ?? 0) / 29;
     const wristGirth = 1 + (m.wristDeltaCm ?? 0) / 16.5;
-    const inseamLen = 1 + (m.inseamDeltaCm ?? 0) / 78;
+    const inseamLen = clamp(1 + effInseamCm / 82, 0.88, 1.14);
     const thighGirth = 1 + (m.thighDeltaCm ?? 0) / 56;
     const calfGirth = 1 + (m.calfDeltaCm ?? 0) / 36;
     const ankleGirth = 1 + (m.ankleDeltaCm ?? 0) / 22;
@@ -2119,29 +2127,12 @@ export class RiggedAvatarEngine {
         // Keep previous profile if scan fails on edge geometry
       }
 
-      // Restore exact live animated pose (or standing rest arms if no saved live pose)
-      if (hasRestPose) {
-        this.boneByCanonical.forEach((bone, canonical) => {
-          const live = savedLivePose.get(canonical);
-          if (live) {
-            bone.position.copy(live.pos);
-            bone.quaternion.copy(live.quat);
-          }
-        });
-      } else {
-        if (leftArm && savedRestLeftArmQ) leftArm.quaternion.copy(savedRestLeftArmQ);
-        if (rightArm && savedRestRightArmQ) rightArm.quaternion.copy(savedRestRightArmQ);
-      }
+      // Return arms to canonical standing rest pose BEFORE measuring limbSegments so
+      // `this.bodyProfile.limbSegments` ALWAYS reflects the true standing rest pose (matching
+      // `restLeftThighAnchor`/`restLeftArmAnchor`) and never gets polluted by mid-walk stride!
+      if (leftArm && savedRestLeftArmQ) leftArm.quaternion.copy(savedRestLeftArmQ);
+      if (rightArm && savedRestRightArmQ) rightArm.quaternion.copy(savedRestRightArmQ);
       this.currentRoot.updateMatrixWorld(true);
-      this.surfaceBvh.updateAnimatedSurface(
-        this.hasRestHips
-          ? [this.restHipsWorld.x, this.restHipsWorld.y, this.restHipsWorld.z]
-          : undefined
-      );
-      this.surfaceBvh.resetVelocityHistory();
-      this.softTissueEngine.resetVelocityHistoryOnly();
-      this.surfaceDirty = false;
-      this.hasPrevPelvis = false;
 
       if (scannedProfile) {
         try {
@@ -2218,6 +2209,27 @@ export class RiggedAvatarEngine {
           };
         }
       }
+
+      // Now restore the exact live animated pose and refresh the live BVH surface for walking/posing
+      if (hasRestPose) {
+        this.boneByCanonical.forEach((bone, canonical) => {
+          const live = savedLivePose.get(canonical);
+          if (live) {
+            bone.position.copy(live.pos);
+            bone.quaternion.copy(live.quat);
+          }
+        });
+      }
+      this.currentRoot.updateMatrixWorld(true);
+      this.surfaceBvh.updateAnimatedSurface(
+        this.hasRestHips
+          ? [this.restHipsWorld.x, this.restHipsWorld.y, this.restHipsWorld.z]
+          : undefined
+      );
+      this.surfaceBvh.resetVelocityHistory();
+      this.softTissueEngine.resetVelocityHistoryOnly();
+      this.surfaceDirty = false;
+      this.hasPrevPelvis = false;
     }
   }
 

@@ -2262,6 +2262,9 @@ export function buildTailored2DPatternDocument(
   );
   const flare = Math.max(0.55, Math.min(1.85, construction.flareScale || 1.0));
   const easeCm = Math.max(-2, Math.min(8, construction.fitEaseCm || 0));
+  const bicepCm = Math.max(22, Math.min(46, measurements.bicepsCircumference || 28));
+  const bicepDeltaHalf = (bicepCm - 28) * 0.5;
+  const armLenScale = Math.max(0.84, Math.min(1.22, (measurements.sleeveLength || 59) / 59));
 
   // 0. UNDERWEAR & BASE LAYER GARMENTS (Layer 0 — Skin-Tight Stretch Foundations That Fit All Avatars!)
   if (
@@ -3609,10 +3612,10 @@ export function buildTailored2DPatternDocument(
 
     // Sleeve proportions matched to real human arm (~51cm total = 44.5cm sleeve + 6.5cm ribbed wrist cuff on sweatshirt)
     const wristCuffH = isSweat ? 6.5 : 0;
-    const sleeveLen = isSweat ? 44.0 : isFittedKnit ? 49.5 : 18.5;
+    const sleeveLen = (isSweat ? 44.0 : isFittedKnit ? 49.5 : 18.5) * armLenScale;
     const capH = isSweat ? 11.5 : isFittedKnit ? 10.6 : 10.8;
-    const bicepHalf = isSweat ? 18.2 : isFittedKnit ? 13.8 : 15.8;
-    const cuffHalf = isSweat ? 11.2 : isFittedKnit ? 9.2 : 14.2;
+    const bicepHalf = Math.max(12.2, (isSweat ? 18.2 : isFittedKnit ? 13.8 : 15.8) + bicepDeltaHalf);
+    const cuffHalf = Math.max(8.4, (isSweat ? 11.2 : isFittedKnit ? 9.2 : 14.2) + bicepDeltaHalf * 0.45);
     const sx = bicepHalf + 1;
 
     const makeSleeve = (id: string, name: string, code: string, boardX: number, zone: 'sleeve-left' | 'sleeve-right'): Pattern2DPiece => ({
@@ -5203,9 +5206,9 @@ export function buildTailored2DPatternDocument(
     };
 
     const slCapH = 11.8;
-    const slLen = 49.5;
-    const slBicep = 17.6;
-    const slCuff = 12.2;
+    const slLen = 49.5 * armLenScale;
+    const slBicep = Math.max(15.2, 18.0 + bicepDeltaHalf);
+    const slCuff = Math.max(10.5, 12.2 + bicepDeltaHalf * 0.4);
     const slCx = slBicep + 1;
     const makeSuitSleeve = (id: string, name: string, code: string, boardX: number, zone: 'sleeve-left' | 'sleeve-right'): Pattern2DPiece => ({
       id,
@@ -5596,10 +5599,10 @@ export function buildTailored2DPatternDocument(
     };
 
     // Tailored Long Karakou Sleeves with gold Sfifa wrist trim
-    const kSlCapH = 11.4;
-    const kSlLen = 47.5;
-    const kSlBicep = 17.8;
-    const kSlCuff = 12.2;
+    const kSlCapH = 11.6;
+    const kSlLen = 47.5 * armLenScale;
+    const kSlBicep = Math.max(15.8, 18.8 + bicepDeltaHalf);
+    const kSlCuff = Math.max(10.6, 12.4 + bicepDeltaHalf * 0.4);
     const kSlCx = kSlBicep + 1;
     const makeKarSleeve = (id: string, name: string, code: string, boardX: number, zone: 'sleeve-left' | 'sleeve-right'): Pattern2DPiece => ({
       id,
@@ -5866,8 +5869,8 @@ export function buildTailored2DPatternDocument(
   // 3b-iii. ALGERIAN CAFTAN EL KADI — Royal Full-Length Ceremonial Robe with Mandarin Collar,
   // Sfifa/Aakad Center Front Placket + Walking Slit, Side Hem Vents, Flared Trumpet Sleeves & Cinched Hzam Sash!
   if (archetype === 'algerian-caftan') {
-    const cafBustHalf = (bustCm * 0.52 + easeCm * 0.5) * 0.5;
-    const cafWaistHalf = Math.max(15.6, (waistCm * 0.51 + easeCm * 0.45) * 0.5);
+    const cafBustHalf = (bustCm * 0.545 + easeCm * 0.65) * 0.5;
+    const cafWaistHalf = Math.max(16.4, (waistCm * 0.54 + easeCm * 0.55) * 0.5);
     const cafHemHalf = Math.max(cafBustHalf * 1.48, (hipCm * 0.56 + 14) * 0.5) * flare;
     const cafShoulder = Math.max(cafBustHalf * 0.86, 19.0);
     const cafLen = Math.max(114, Math.min(144, heightCm * 0.77 + (construction.hemDeltaCm || 0) * 0.6));
@@ -6017,10 +6020,10 @@ export function buildTailored2DPatternDocument(
     };
 
     // Iconic Algerian Caftan Flared Bell/Trumpet Long Sleeves
-    const cSlCapH = 11.4;
-    const cSlLen = 46.5;
-    const cSlBicep = 17.6;
-    const cSlCuff = 19.2; // Flared ceremonial bell cuff!
+    const cSlCapH = 11.6;
+    const cSlLen = 46.5 * armLenScale;
+    const cSlBicep = Math.max(15.6, 18.4 + bicepDeltaHalf);
+    const cSlCuff = Math.max(17.0, 19.2 + bicepDeltaHalf * 0.35); // Flared ceremonial bell cuff!
     const cSlCx = Math.max(cSlBicep, cSlCuff) + 1;
     const makeCafSleeve = (id: string, name: string, code: string, boardX: number, zone: 'sleeve-left' | 'sleeve-right'): Pattern2DPiece => ({
       id,
@@ -8233,6 +8236,7 @@ export const GARMENT_ARCHETYPE_CATALOG: readonly GarmentArchetypeCatalogMeta[] =
     category: 'tops',
     defaultLayerIndex: 1,
     defaultColorHex: '#EFECE6',
+    defaultFabricId: 'cotton-jersey',
     svgPath: 'M12 6c2 2.5 6 2.5 8 0l6 4-2.5 5-3.5-2v13H12V13l-3.5 2L6 10z'
   },
   {

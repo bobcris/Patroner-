@@ -2929,6 +2929,7 @@ export class ThreeRendererAdapter implements RendererPort {
           }
           colorAttr.needsUpdate = true;
         }
+        this.rebuildCachedVertexLayers(vCount, panels, this.lastFrame.positions);
         this.applyPerGarmentMultiMaterials(panels, thickMode);
         return;
       }
@@ -2938,25 +2939,7 @@ export class ThreeRendererAdapter implements RendererPort {
       this.garmentGroupsSig = '';
       this.garmentMesh.material = mat;
 
-      // Detect multi-garment layering so underwear/base layers keep distinct contrast while
-      // the primary outer garment displays the 100% pure selected fabric material (never muddied)!
-      const layerSig = `${vCount}:${panels.map(p => `${p.vertexStart}-${p.vertexCount}-${p.layerIndex ?? 0}`).join(',')}`;
-      if (layerSig !== this.cachedVertexLayersSig) {
-        this.cachedVertexLayersSig = layerSig;
-        if (!this.cachedVertexLayers || this.cachedVertexLayers.length !== vCount) {
-          this.cachedVertexLayers = new Float32Array(vCount);
-        } else {
-          this.cachedVertexLayers.fill(0);
-        }
-        for (let p = 0; p < panels.length; p++) {
-          const panel = panels[p];
-          const li = Math.max(0, panel.layerIndex ?? 0);
-          if (li === 0) continue;
-          const start = Math.max(0, panel.vertexStart);
-          const end = Math.min(vCount, panel.vertexStart + panel.vertexCount);
-          this.cachedVertexLayers.fill(li, start, end);
-        }
-      }
+      this.rebuildCachedVertexLayers(vCount, panels, this.lastFrame.positions);
 
       let hasMultiGarmentColors = false;
       let maxLayerIdx = 0;
@@ -4626,23 +4609,7 @@ export class ThreeRendererAdapter implements RendererPort {
   ): number {
     const vCount = positions.length / 3;
     if (panels && panels.length > 0 && vCount > 0) {
-      const layerSig = `${vCount}:${panels.map(p => `${p.vertexStart}-${p.vertexCount}-${p.layerIndex ?? 0}`).join(',')}`;
-      if (layerSig !== this.cachedVertexLayersSig) {
-        this.cachedVertexLayersSig = layerSig;
-        if (!this.cachedVertexLayers || this.cachedVertexLayers.length !== vCount) {
-          this.cachedVertexLayers = new Float32Array(vCount);
-        } else {
-          this.cachedVertexLayers.fill(0);
-        }
-        for (let p = 0; p < panels.length; p++) {
-          const panel = panels[p];
-          const li = Math.max(0, panel.layerIndex ?? 0);
-          if (li === 0) continue;
-          const start = Math.max(0, panel.vertexStart);
-          const end = Math.min(vCount, panel.vertexStart + panel.vertexCount);
-          this.cachedVertexLayers.fill(li, start, end);
-        }
-      }
+      this.rebuildCachedVertexLayers(vCount, panels, positions);
     }
     const triIndices =
       indices ??
@@ -4658,6 +4625,114 @@ export class ThreeRendererAdapter implements RendererPort {
       lockedSeamPairs,
       this.cachedVertexLayers
     );
+  }
+
+  /**
+   * Computes true per-vertex overlapping lower-layer rank for AvatarSurfaceBVH clearance:
+   * - Single-garment outfits always receive 0mm artificial layer shell (even if layerIndex > 0).
+   * - Sleeve/cuff panels ONLY stack over lower garments that also have sleeves (e.g. Karakou L2
+   *   over sleeveless Bralette L0 + Chelka L1 gets 0mm arm air-gap so velvet sleeves never rip!).
+   * - Torso/leg panels count only lower layers whose vertical Y-band actually overlaps each vertex.
+   */
+  private rebuildCachedVertexLayers(
+    vCount: number,
+    panels: readonly GarmentPanelDescriptor[],
+    positions?: Float32Array | null
+  ): void {
+    const layerSig = `${vCount}:${panels.map(p => `${p.vertexStart}-${p.vertexCount}-${p.layerIndex ?? 0}-${p.pieceCode ?? ''}`).join(',')}`;
+    if (layerSig === this.cachedVertexLayersSig && this.cachedVertexLayers && this.cachedVertexLayers.length === vCount) {
+      return;
+    }
+    this.cachedVertexLayersSig = layerSig;
+    if (!this.cachedVertexLayers || this.cachedVertexLayers.length !== vCount) {
+      this.cachedVertexLayers = new Float32Array(vCount);
+    } else {
+      this.cachedVertexLayers.fill(0);
+    }
+
+    const distinctLayers = new Set<number>();
+    for (let p = 0; p < panels.length; p++) {
+      distinctLayers.add(Math.max(0, panels[p].layerIndex ?? 0));
+    }
+    if (distinctLayers.size <= 1) return;
+
+    const hasPos = Boolean(positions && positions.length >= vCount * 3);
+    const panelMeta = panels.map(panel => {
+      const li = Math.max(0, panel.layerIndex ?? 0);
+      const start = Math.max(0, panel.vertexStart);
+      const end = Math.min(vCount, panel.vertexStart + panel.vertexCount);
+      const code = panel.pieceCode ?? '';
+      const name = panel.name ?? '';
+      const isSleeve =
+        /\b(sleeve|cuff)\b/i.test(name) ||
+        /^SL-|^CUFF-/i.test(code);
+      let minY = Infinity;
+      let maxY = -Infinity;
+      if (hasPos && end > start) {
+        for (let i = start; i < end; i++) {
+          const y = positions![i * 3 + 1];
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+      if (!Number.isFinite(minY)) {
+        minY = 0;
+        maxY = 2.0;
+      }
+      return { li, start, end, isSleeve, minY, maxY };
+    });
+
+    for (let p = 0; p < panelMeta.length; p++) {
+      const cur = panelMeta[p];
+      if (cur.li === 0 || cur.end <= cur.start) continue;
+
+      if (cur.isSleeve) {
+        const lowerSleeveLayers = new Set<number>();
+        for (let q = 0; q < panelMeta.length; q++) {
+          const other = panelMeta[q];
+          if (other.li < cur.li && other.isSleeve) {
+            lowerSleeveLayers.add(other.li);
+          }
+        }
+        const sleeveRank = Math.min(1, lowerSleeveLayers.size) * 0.65;
+        if (sleeveRank > 0) {
+          this.cachedVertexLayers.fill(sleeveRank, cur.start, cur.end);
+        }
+        continue;
+      }
+
+      // Collect non-sleeve lower panels that could vertically overlap this panel
+      const lowerBodyPanels = panelMeta.filter(
+        other => other.li < cur.li && !other.isSleeve && other.maxY >= cur.minY - 0.03 && other.minY <= cur.maxY + 0.03
+      );
+      if (lowerBodyPanels.length === 0) continue;
+
+      if (!hasPos) {
+        const lowerLayerIds = new Set<number>();
+        for (let q = 0; q < lowerBodyPanels.length; q++) lowerLayerIds.add(lowerBodyPanels[q].li);
+        this.cachedVertexLayers.fill(Math.min(1.5, lowerLayerIds.size), cur.start, cur.end);
+        continue;
+      }
+
+      for (let i = cur.start; i < cur.end; i++) {
+        const y = positions![i * 3 + 1];
+        let layerBitMask = 0;
+        let overlapCount = 0;
+        for (let q = 0; q < lowerBodyPanels.length; q++) {
+          const other = lowerBodyPanels[q];
+          if (y >= other.minY - 0.025 && y <= other.maxY + 0.025) {
+            const bit = 1 << Math.min(15, other.li);
+            if ((layerBitMask & bit) === 0) {
+              layerBitMask |= bit;
+              overlapCount++;
+            }
+          }
+        }
+        if (overlapCount > 0) {
+          this.cachedVertexLayers[i] = Math.min(1.5, overlapCount);
+        }
+      }
+    }
   }
 
   public applyRenderSettings(settings: SimulationSettingsConfig): void {

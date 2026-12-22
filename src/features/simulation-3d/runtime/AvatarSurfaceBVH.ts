@@ -1811,7 +1811,8 @@ export class AvatarSurfaceBVH {
       }
 
       const o = i * 9;
-      const layerShellM = hasLayers ? Math.max(0, vertexLayers![i]) * 0.0082 : 0;
+      const rawLayerShellM = hasLayers ? Math.max(0, vertexLayers![i]) * 0.0082 : 0;
+      const layerShellM = isSleeveVert ? Math.min(0.0055, rawLayerShellM) : rawLayerShellM;
       const pm = this.proxySurfaceMarginM + layerShellM;
       const cxOut = hitX + _faceN.x * pm;
       const cyOut = hitY + _faceN.y * pm;
@@ -1940,6 +1941,23 @@ export class AvatarSurfaceBVH {
       this.nearVertMask.fill(0, 0, nVerts);
       this.liftedVertMask.fill(0, 0, nVerts);
     }
+    // Identify bodice vertices stitched directly to sleeves (armhole ring) so Pass 1 also clears armBvh
+    let armholeBodiceMask: Uint8Array | null = null;
+    if (lockedSeamPairs && lockedSeamPairs.length >= 2 && hasOutDirs && outwardDirs && this.armBvh && this.armTriangleCount > 0) {
+      for (let p = 0; p < lockedSeamPairs.length; p += 2) {
+        const ia = lockedSeamPairs[p];
+        const ib = lockedSeamPairs[p + 1];
+        if (ia >= nVerts || ib >= nVerts) continue;
+        const lA = outwardDirs[ia * 2] * outwardDirs[ia * 2] + outwardDirs[ia * 2 + 1] * outwardDirs[ia * 2 + 1];
+        const lB = outwardDirs[ib * 2] * outwardDirs[ib * 2] + outwardDirs[ib * 2 + 1] * outwardDirs[ib * 2 + 1];
+        const slA = lA < 0.04;
+        const slB = lB < 0.04;
+        if (slA !== slB) {
+          if (!armholeBodiceMask) armholeBodiceMask = new Uint8Array(nVerts);
+          armholeBodiceMask[slA ? ib : ia] = 1;
+        }
+      }
+    }
     if (this.prevProjectFaces.length !== nVerts) {
       this.prevProjectFaces = new Int32Array(nVerts);
       this.prevProjectFaces.fill(-1);
@@ -2024,13 +2042,15 @@ export class AvatarSurfaceBVH {
       const vx = clothPositions[i3];
       const vy = clothPositions[i3 + 1];
       const vz = clothPositions[i3 + 2];
-      const layerShellM = hasLayers ? Math.max(0, vertexLayers![i]) * 0.0082 : 0;
+      const rawLayerShellM = hasLayers ? Math.max(0, vertexLayers![i]) * 0.0082 : 0;
+      const layerShellM = isSleeveVert ? Math.min(0.0055, rawLayerShellM) : rawLayerShellM;
       const vertClearanceM = effClearanceM + layerShellM + (isSleeveVert ? 0.0014 : 0);
 
       // Lossless triangle-inequality early-out: if previously verified outward distance minus
       // (clothMove + skinMove) is STILL strictly >= vertClearanceM + 0.4mm, this vertex is
       // mathematically proven outside skin clearance — skip MeshBVH.closestPointToPoint()!
-      if (recordNear) {
+      const isArmholeBodiceVert = Boolean(armholeBodiceMask && armholeBodiceMask[i]);
+      if (recordNear && !isArmholeBodiceVert) {
         const cachedSafe = pCacheDist[i];
         if (cachedSafe > 0) {
           const skinMove = curSkinDisp - pCacheSkin[i];
@@ -2051,7 +2071,7 @@ export class AvatarSurfaceBVH {
       _pt.set(vx, vy, vz);
 
       if (isSleeveVert) {
-        const armSearch = Math.min(searchRadius, 0.072);
+        const armSearch = Math.min(searchRadius, 0.085);
         const tightenedArmR = this.tightenSearchRadiusWithFaceHint(
           vx,
           vy,
@@ -2262,6 +2282,50 @@ export class AvatarSurfaceBVH {
         projectedCount++;
       } else {
         pCacheDist[i] = Math.min(hit.distance, signedDist);
+      }
+
+      // Bodice vertices stitched directly to a sleeve armhole must also clear the swinging deltoid/upper arm!
+      if (isArmholeBodiceVert && this.armBvh && armTriCountProj > 0) {
+        const ax = clothPositions[i3];
+        const ay = clothPositions[i3 + 1];
+        const az = clothPositions[i3 + 2];
+        _pt.set(ax, ay, az);
+        const hitArmAh = this.armBvh.closestPointToPoint(_pt, _hitTarget, 0, 0.068);
+        if (hitArmAh && hitArmAh.faceIndex >= 0) {
+          const localAx = (ax - this.bodyCenterX) * cosYaw - (az - this.bodyCenterZ) * sinYaw;
+          const localHitAx = (hitArmAh.point.x - this.bodyCenterX) * cosYaw - (hitArmAh.point.z - this.bodyCenterZ) * sinYaw;
+          if (Math.abs(localAx) <= 0.03 || localAx * localHitAx >= -0.001) {
+            const f3 = hitArmAh.faceIndex * 3;
+            const fa = armIndexArrProj ? armIndexArrProj[f3] : f3;
+            const fb = armIndexArrProj ? armIndexArrProj[f3 + 1] : f3 + 1;
+            const fc = armIndexArrProj ? armIndexArrProj[f3 + 2] : f3 + 2;
+            const fa3 = fa * 3, fb3 = fb * 3, fc3 = fc * 3;
+            _v0.set(posArr[fa3], posArr[fa3 + 1], posArr[fa3 + 2]);
+            _v1.set(posArr[fb3], posArr[fb3 + 1], posArr[fb3 + 2]);
+            _v2.set(posArr[fc3], posArr[fc3 + 1], posArr[fc3 + 2]);
+            _e1.subVectors(_v1, _v0);
+            _e2.subVectors(_v2, _v0);
+            _faceN.crossVectors(_e1, _e2);
+            const nLenA = _faceN.length();
+            if (nLenA > 1e-8) {
+              _faceN.multiplyScalar(1 / nLenA);
+              const sdArmAh =
+                (ax - hitArmAh.point.x) * _faceN.x +
+                (ay - hitArmAh.point.y) * _faceN.y +
+                (az - hitArmAh.point.z) * _faceN.z;
+              const armAhClear = effClearanceM + Math.min(0.0055, rawLayerShellM) + 0.0016;
+              if (sdArmAh < armAhClear) {
+                const pushA = Math.min(0.048, armAhClear - sdArmAh);
+                clothPositions[i3] = ax + _faceN.x * pushA;
+                clothPositions[i3 + 1] = Math.max(0.02, ay + _faceN.y * pushA);
+                clothPositions[i3 + 2] = az + _faceN.z * pushA;
+                if (recordNear) nearMask[i] = 1;
+                pCacheDist[i] = 0;
+                projectedCount++;
+              }
+            }
+          }
+        }
       }
     };
 
@@ -2621,19 +2685,70 @@ export class AvatarSurfaceBVH {
           : 0;
         const pairSeamClear = seamClear + pairLayerShellM;
 
-        // Ensure the welded seam midpoint still clears the exact body surface cleanly
-        _pt.set(mx, my, mz);
-        const hitBody = this.bvh.closestPointToPoint(_pt, _hitTarget, 0, seamSearch + pairLayerShellM);
-        if (hitBody && hitBody.faceIndex >= 0 && resolveNormalForHit(hitBody.faceIndex, hitBody.point, my, true)) {
-          const sd =
-            (mx - hitBody.point.x) * _faceN.x +
-            (my - hitBody.point.y) * _faceN.y +
-            (mz - hitBody.point.z) * _faceN.z;
-          if (sd < pairSeamClear) {
-            const push = Math.min(0.036, pairSeamClear - sd);
-            mx += _faceN.x * push;
-            my = Math.max(0.02, my + _faceN.y * push);
-            mz += _faceN.z * push;
+        let isSleeveA = false;
+        let isSleeveB = false;
+        if (hasOutDirs && outwardDirs) {
+          const lA = outwardDirs[ia * 2] * outwardDirs[ia * 2] + outwardDirs[ia * 2 + 1] * outwardDirs[ia * 2 + 1];
+          const lB = outwardDirs[ib * 2] * outwardDirs[ib * 2] + outwardDirs[ib * 2 + 1] * outwardDirs[ib * 2 + 1];
+          isSleeveA = lA < 0.04;
+          isSleeveB = lB < 0.04;
+        }
+        const touchesSleeve = isSleeveA || isSleeveB;
+        const bothSleeve = isSleeveA && isSleeveB;
+
+        // Clear sleeve seams & bodice-to-sleeve armhole seams against exact armBvh so swinging arms never poke through!
+        if (touchesSleeve && this.armBvh && armTriCountProj > 0) {
+          const armPairClear = seamClear + Math.min(0.0045, pairLayerShellM) + 0.0018;
+          _pt.set(mx, my, mz);
+          const hitArmS = this.armBvh.closestPointToPoint(_pt, _hitTarget, 0, Math.max(0.068, seamSearch));
+          if (hitArmS && hitArmS.faceIndex >= 0) {
+            const localMxS = (mx - this.bodyCenterX) * cosYaw - (mz - this.bodyCenterZ) * sinYaw;
+            const localHitXS = (hitArmS.point.x - this.bodyCenterX) * cosYaw - (hitArmS.point.z - this.bodyCenterZ) * sinYaw;
+            if (Math.abs(localMxS) <= 0.025 || localMxS * localHitXS >= -0.001) {
+              const f3 = hitArmS.faceIndex * 3;
+              const fa = armIndexArrProj ? armIndexArrProj[f3] : f3;
+              const fb = armIndexArrProj ? armIndexArrProj[f3 + 1] : f3 + 1;
+              const fc = armIndexArrProj ? armIndexArrProj[f3 + 2] : f3 + 2;
+              const fa3 = fa * 3, fb3 = fb * 3, fc3 = fc * 3;
+              _v0.set(posArr[fa3], posArr[fa3 + 1], posArr[fa3 + 2]);
+              _v1.set(posArr[fb3], posArr[fb3 + 1], posArr[fb3 + 2]);
+              _v2.set(posArr[fc3], posArr[fc3 + 1], posArr[fc3 + 2]);
+              _e1.subVectors(_v1, _v0);
+              _e2.subVectors(_v2, _v0);
+              _faceN.crossVectors(_e1, _e2);
+              const nLenS = _faceN.length();
+              if (nLenS > 1e-8) {
+                _faceN.multiplyScalar(1 / nLenS);
+                const sdArmS =
+                  (mx - hitArmS.point.x) * _faceN.x +
+                  (my - hitArmS.point.y) * _faceN.y +
+                  (mz - hitArmS.point.z) * _faceN.z;
+                if (sdArmS < armPairClear) {
+                  const pushS = Math.min(0.045, armPairClear - sdArmS);
+                  mx += _faceN.x * pushS;
+                  my = Math.max(0.02, my + _faceN.y * pushS);
+                  mz += _faceN.z * pushS;
+                }
+              }
+            }
+          }
+        }
+
+        // Ensure torso/leg & armhole welded seam midpoints still clear the exact torso/leg body surface cleanly
+        if (!bothSleeve) {
+          _pt.set(mx, my, mz);
+          const hitBody = this.bvh.closestPointToPoint(_pt, _hitTarget, 0, seamSearch + pairLayerShellM);
+          if (hitBody && hitBody.faceIndex >= 0 && resolveNormalForHit(hitBody.faceIndex, hitBody.point, my, true)) {
+            const sd =
+              (mx - hitBody.point.x) * _faceN.x +
+              (my - hitBody.point.y) * _faceN.y +
+              (mz - hitBody.point.z) * _faceN.z;
+            if (sd < pairSeamClear) {
+              const push = Math.min(0.036, pairSeamClear - sd);
+              mx += _faceN.x * push;
+              my = Math.max(0.02, my + _faceN.y * push);
+              mz += _faceN.z * push;
+            }
           }
         }
 
