@@ -706,13 +706,21 @@ function map2DPointToAvatar3D(
     allowFlareLift: boolean,
     extraRadialM = 0,
     uOverride?: number,
-    rowWidthOverrideM?: number
+    rowWidthOverrideM?: number,
+    applySectorSpan = true
   ): BodySurfacePoint => {
-    const y = Math.max(0.04, yTopM - yDropM);
+    const span = applySectorSpan ? piece.sectorSpan : undefined;
+    const effThetaStart = span ? thetaStart + span.uStart * (thetaEnd - thetaStart) : thetaStart;
+    const effThetaEnd = span ? thetaStart + span.uEnd * (thetaEnd - thetaStart) : thetaEnd;
+    const effYTopM =
+      span && span.vStart && span.vStart > 0
+        ? yTopM - span.vStart * ((span.fullHeightCm ?? bounds.height) / 100)
+        : yTopM;
+    const y = Math.max(0.04, effYTopM - yDropM);
     const uUse = uOverride !== undefined ? uOverride : uRow;
     const wUseM = rowWidthOverrideM !== undefined ? rowWidthOverrideM : rowWidthM;
-    const theta = thetaStart + uUse * (thetaEnd - thetaStart);
-    const spanRad = Math.max(0.25, Math.abs(thetaEnd - thetaStart));
+    const theta = effThetaStart + uUse * (effThetaEnd - effThetaStart);
+    const spanRad = Math.max(0.18, Math.abs(effThetaEnd - effThetaStart));
     let flareLiftM = 0;
     if (allowFlareLift) {
       const refSample = sampleAvatarBodyProfileOrDefault(profile, measurements, y, theta);
@@ -885,8 +893,11 @@ function map2DPointToAvatar3D(
       zone === 'cape-back';
     const isCapeZone =
       zone === 'cape-back' || zone === 'cape-front-left' || zone === 'cape-front-right';
-    const isHalfFrontLeft = zone === 'jacket-front-left' || zone === 'cape-front-left';
-    const isHalfFrontRight = zone === 'jacket-front-right' || zone === 'cape-front-right';
+    const pSpan = piece.sectorSpan;
+    const isSplitFrontRight = zone === 'bodice-front' && Boolean(pSpan && pSpan.uStart < 0.05 && pSpan.uEnd <= 0.6);
+    const isSplitFrontLeft = zone === 'bodice-front' && Boolean(pSpan && pSpan.uStart >= 0.4 && pSpan.uEnd > 0.95);
+    const isHalfFrontLeft = zone === 'jacket-front-left' || zone === 'cape-front-left' || isSplitFrontLeft;
+    const isHalfFrontRight = zone === 'jacket-front-right' || zone === 'cape-front-right' || isSplitFrontRight;
     const isHalfBackLeft = zone === 'bodice-back-left';
     const isHalfBackRight = zone === 'bodice-back-right';
     const isHalfPanel = isHalfFrontLeft || isHalfFrontRight || isHalfBackLeft || isHalfBackRight;
@@ -898,17 +909,19 @@ function map2DPointToAvatar3D(
     const armRadTop = leftArm ? leftArm.radiusA : 0.052;
     const shoulderTopY = Math.max(collarY - 0.006, armJointY + armRadTop * 0.90);
     // For short dress bodices (36..44cm), align bottom waist edge smoothly with DS-F/DS-B top while clearing shoulders
-    const isDressBodice = !isCapeZone && bounds.height >= 36.5 && bounds.height <= 44.5;
-    const yTop = isDressBodice
-      ? Math.max(shoulderTopY + 0.006, waistY - 0.010 + bounds.height / 100)
+    const refHeightCm = pSpan?.fullHeightCm ?? bounds.height;
+    const isDressBodice = !isCapeZone && refHeightCm >= 36.5 && refHeightCm <= 44.5;
+    const yTopBase = isDressBodice
+      ? Math.max(shoulderTopY + 0.006, waistY - 0.010 + refHeightCm / 100)
       : shoulderTopY + (isCapeZone ? 0.014 : 0.008);
+    const yTop = pSpan && pSpan.vStart && pSpan.vStart > 0 ? yTopBase - pSpan.vStart * (refHeightCm / 100) : yTopBase;
 
     let thetaStart = -Math.PI * 0.5;
     let thetaEnd = Math.PI * 0.5;
-    if (isHalfFrontLeft) {
+    if (zone === 'jacket-front-left' || zone === 'cape-front-left') {
       thetaStart = 0;
       thetaEnd = Math.PI * 0.5;
-    } else if (isHalfFrontRight) {
+    } else if (zone === 'jacket-front-right' || zone === 'cape-front-right') {
       thetaStart = -Math.PI * 0.5;
       thetaEnd = 0;
     } else if (zone === 'bodice-back' || zone === 'jacket-back' || zone === 'cape-back') {
@@ -921,20 +934,25 @@ function map2DPointToAvatar3D(
       thetaStart = Math.PI;
       thetaEnd = Math.PI * 1.5;
     }
+    if (pSpan) {
+      const spanRange = thetaEnd - thetaStart;
+      thetaEnd = thetaStart + pSpan.uEnd * spanRange;
+      thetaStart = thetaStart + pSpan.uStart * spanRange;
+    }
 
     // Isometric upper-chest preservation: NEVER stretch narrow armhole/lapel cutout rows across the full [-π/2..+π/2] arc!
     // Reference the true full-chest span at armpit depth so cutouts stay authentically carved with minimal initial strain.
     const armholeDropM = isCapeZone ? 0.18 : 0.20;
     let uTorso = uRow;
     let torsoWidthForEaseM = rowWidthM;
-    if (yDropM < armholeDropM) {
+    if (yDropM < armholeDropM && (!pSpan || (pSpan.vStart ?? 0) < 0.05)) {
       const armholeRefYCm = Math.min(bounds.maxY - 1, bounds.minY + armholeDropM * 100);
       const armSpan = computeRowSpanAtY(contourPoly, armholeRefYCm, bounds);
-      const armRefW = Math.max(12, armSpan.maxX - armSpan.minX);
+      const armRefW = Math.max(10, armSpan.maxX - armSpan.minX);
       const uFullChest = isHalfFrontLeft
-        ? Math.max(0, Math.min(1, (localX - bounds.minX) / Math.max(12, armSpan.maxX - bounds.minX)))
+        ? Math.max(0, Math.min(1, (localX - bounds.minX) / Math.max(10, armSpan.maxX - bounds.minX)))
         : isHalfFrontRight
-          ? Math.max(0, Math.min(1, (localX - armSpan.minX) / Math.max(12, bounds.maxX - armSpan.minX)))
+          ? Math.max(0, Math.min(1, (localX - armSpan.minX) / Math.max(10, bounds.maxX - armSpan.minX)))
           : Math.max(0, Math.min(1, (localX - armSpan.minX) / armRefW));
       const cutBlend = Math.max(0, Math.min(1, 1 - yDropM / armholeDropM));
       const sCut = cutBlend * cutBlend * (3 - 2 * cutBlend);
@@ -2511,9 +2529,268 @@ export function compilePattern2DDocumentTo3DMesh(
     globalVertOffset += localVCount;
   }
 
-  // 6. Compile EVERY 2D Segment Sewing & Free Sewing Line into Exact Paired 3D Sewing Springs + Cross-Seam Fold Hinges!
+  // 5b. Real Surface-Sewn 3D Pockets & Patches (placed flush on host panel surface + 3-sided XPBD sewing + open top mouth!)
   const sewingPairs: Compiled2DTo3DSewingPair[] = [];
   const sewingThreadEdgeList: number[] = [];
+  const surfacePocketStitchAnchors: CompiledFeature3DAnchor[] = [];
+  const panelByPieceIdEarly = new Map(panels.map(p => [p.pieceId, p]));
+  const pieceIdxByIdEarly = new Map(doc.pieces.map((p, idx) => [p.id, idx]));
+
+  for (let pIdx = 0; pIdx < doc.pieces.length; pIdx++) {
+    const piece = doc.pieces[pIdx];
+    const hostSpec = piece.surfaceSewnHost;
+    if (!hostSpec) continue;
+    const hostPanel = panelByPieceIdEarly.get(hostSpec.hostPieceId);
+    const pocketPanel = panelByPieceIdEarly.get(piece.id);
+    const hostIdx = pieceIdxByIdEarly.get(hostSpec.hostPieceId);
+    if (!hostPanel || !pocketPanel || hostIdx === undefined || hostPanel.vertexCount < 3) continue;
+
+    // Compute smooth outward normals on hostPanel from its compiled triangles
+    const hStart = hostPanel.vertexStart;
+    const hCount = hostPanel.vertexCount;
+    const hostNormals = new Float32Array(hCount * 3);
+    const hTriStart = hostPanel.triangleStart * 3;
+    const hTriEnd = hTriStart + hostPanel.triangleCount * 3;
+    for (let t = hTriStart; t < hTriEnd; t += 3) {
+      const a = allIndices[t];
+      const b = allIndices[t + 1];
+      const c = allIndices[t + 2];
+      const a3 = a * 3;
+      const b3 = b * 3;
+      const c3 = c * 3;
+      const abx = allPos3D[b3] - allPos3D[a3];
+      const aby = allPos3D[b3 + 1] - allPos3D[a3 + 1];
+      const abz = allPos3D[b3 + 2] - allPos3D[a3 + 2];
+      const acx = allPos3D[c3] - allPos3D[a3];
+      const acy = allPos3D[c3 + 1] - allPos3D[a3 + 1];
+      const acz = allPos3D[c3 + 2] - allPos3D[a3 + 2];
+      const nx = aby * acz - abz * acy;
+      const ny = abz * acx - abx * acz;
+      const nz = abx * acy - aby * acx;
+      for (const gv of [a, b, c]) {
+        const lv = gv - hStart;
+        if (lv >= 0 && lv < hCount) {
+          hostNormals[lv * 3] += nx;
+          hostNormals[lv * 3 + 1] += ny;
+          hostNormals[lv * 3 + 2] += nz;
+        }
+      }
+    }
+    for (let i = 0; i < hCount; i++) {
+      const i3 = i * 3;
+      const nLen = Math.hypot(hostNormals[i3], hostNormals[i3 + 1], hostNormals[i3 + 2]);
+      if (nLen > 1e-6) {
+        hostNormals[i3] /= nLen;
+        hostNormals[i3 + 1] /= nLen;
+        hostNormals[i3 + 2] /= nLen;
+      } else {
+        const gv = hStart + i;
+        hostNormals[i3] = allOutDirs[gv * 2] ?? 0;
+        hostNormals[i3 + 1] = 0;
+        hostNormals[i3 + 2] = allOutDirs[gv * 2 + 1] ?? 1;
+      }
+    }
+
+    const sampleHostSurfaceAt2D = (
+      hxCm: number,
+      hyCm: number
+    ): { x: number; y: number; z: number; nx: number; ny: number; nz: number; nearestHostV: number } => {
+      const tx = hxCm / 100 + hostIdx * 2.0;
+      const ty = -hyCm / 100;
+      // 1. Exact barycentric lookup inside host 2D triangles
+      for (let t = hTriStart; t < hTriEnd; t += 3) {
+        const ia = allIndices[t];
+        const ib = allIndices[t + 1];
+        const ic = allIndices[t + 2];
+        const ax = allPlanarRest[ia * 3];
+        const ay = allPlanarRest[ia * 3 + 1];
+        const bx = allPlanarRest[ib * 3];
+        const by = allPlanarRest[ib * 3 + 1];
+        const cx = allPlanarRest[ic * 3];
+        const cy = allPlanarRest[ic * 3 + 1];
+        const v0x = bx - ax;
+        const v0y = by - ay;
+        const v1x = cx - ax;
+        const v1y = cy - ay;
+        const v2x = tx - ax;
+        const v2y = ty - ay;
+        const denom = v0x * v1y - v1x * v0y;
+        if (Math.abs(denom) < 1e-10) continue;
+        const v = (v2x * v1y - v1x * v2y) / denom;
+        const w = (v0x * v2y - v2x * v0y) / denom;
+        const u = 1 - v - w;
+        if (u >= -0.02 && v >= -0.02 && w >= -0.02) {
+          const la = ia - hStart;
+          const lb = ib - hStart;
+          const lc = ic - hStart;
+          const px = allPos3D[ia * 3] * u + allPos3D[ib * 3] * v + allPos3D[ic * 3] * w;
+          const py = allPos3D[ia * 3 + 1] * u + allPos3D[ib * 3 + 1] * v + allPos3D[ic * 3 + 1] * w;
+          const pz = allPos3D[ia * 3 + 2] * u + allPos3D[ib * 3 + 2] * v + allPos3D[ic * 3 + 2] * w;
+          let nx = hostNormals[la * 3] * u + hostNormals[lb * 3] * v + hostNormals[lc * 3] * w;
+          let ny = hostNormals[la * 3 + 1] * u + hostNormals[lb * 3 + 1] * v + hostNormals[lc * 3 + 1] * w;
+          let nz = hostNormals[la * 3 + 2] * u + hostNormals[lb * 3 + 2] * v + hostNormals[lc * 3 + 2] * w;
+          const nLen = Math.hypot(nx, ny, nz) || 1;
+          nx /= nLen;
+          ny /= nLen;
+          nz /= nLen;
+          const nearestHostV = u >= v && u >= w ? ia : v >= w ? ib : ic;
+          return { x: px, y: py, z: pz, nx, ny, nz, nearestHostV };
+        }
+      }
+      // 2. Fallback: nearest vertex on host panel
+      let bestV = hStart;
+      let bestD2 = Infinity;
+      for (let v = hStart; v < hStart + hCount; v++) {
+        const dx = allPlanarRest[v * 3] - tx;
+        const dy = allPlanarRest[v * 3 + 1] - ty;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestV = v;
+        }
+      }
+      const lv = bestV - hStart;
+      return {
+        x: allPos3D[bestV * 3],
+        y: allPos3D[bestV * 3 + 1],
+        z: allPos3D[bestV * 3 + 2],
+        nx: hostNormals[lv * 3],
+        ny: hostNormals[lv * 3 + 1],
+        nz: hostNormals[lv * 3 + 2],
+        nearestHostV: bestV
+      };
+    };
+
+    const pocketBounds = getPieceLocalBoundsCm(piece);
+    const openEdgeSet = new Set(hostSpec.openEdgeIndices);
+    const hasOpenMouth = openEdgeSet.size > 0;
+    const baseOffsetM = Math.max(0.0072, (hostSpec.offsetMm ?? 7.5) / 1000);
+    const pkStart = pocketPanel.vertexStart;
+    const pkCount = pocketPanel.vertexCount;
+    let avgNx = 0;
+    let avgNy = 0;
+    let avgNz = 0;
+
+    for (let lv = 0; lv < pkCount; lv++) {
+      const gv = pkStart + lv;
+      const pxCm = (allPlanarRest[gv * 3] - pIdx * 2.0) * 100;
+      const pyCm = -allPlanarRest[gv * 3 + 1] * 100;
+      const hxCm = hostSpec.localXCm + pxCm;
+      const hyCm = hostSpec.localYCm + pyCm;
+      const sample = sampleHostSurfaceAt2D(hxCm, hyCm);
+      const yFrac = Math.max(0, Math.min(1, (pyCm - pocketBounds.minY) / Math.max(1e-3, pocketBounds.height)));
+      // Open top mouth gently puffs +5.5mm outward so the real 3D pocket opening cavity is immediately visible!
+      const mouthPuffM = hasOpenMouth && yFrac < 0.42 ? (1 - yFrac / 0.42) * 0.0055 : 0;
+      const totalLiftM = baseOffsetM + mouthPuffM;
+
+      allPos3D[gv * 3] = sample.x + sample.nx * totalLiftM;
+      allPos3D[gv * 3 + 1] = sample.y + sample.ny * totalLiftM;
+      allPos3D[gv * 3 + 2] = sample.z + sample.nz * totalLiftM;
+      allOutDirs[gv * 2] = sample.nx;
+      allOutDirs[gv * 2 + 1] = sample.nz;
+      avgNx += sample.nx;
+      avgNy += sample.ny;
+      avgNz += sample.nz;
+
+      // Strictly higher layer offset (+9.5mm) + exact host anatomical limb/torso tracking so host never pokes through!
+      const nh = sample.nearestHostV;
+      allLayerOffset[gv] = (allLayerOffset[nh] ?? 0) + 0.0095;
+      allVertexRegion[gv] = allVertexRegion[nh];
+      allVertexBoneA[gv] = allVertexBoneA[nh];
+      allVertexBoneB[gv] = allVertexBoneB[nh];
+      allVertexBoneWeightA[gv] = allVertexBoneWeightA[nh];
+      allVertexMaxDrift[gv] = allVertexMaxDrift[nh];
+    }
+
+    // Re-verify pocket triangle winding so its FrontSide faces strictly outward along host normal
+    const pkTriStart = pocketPanel.triangleStart * 3;
+    const pkTriEnd = pkTriStart + pocketPanel.triangleCount * 3;
+    let windingDot = 0;
+    for (let t = pkTriStart; t < pkTriEnd; t += 3) {
+      const a3 = allIndices[t] * 3;
+      const b3 = allIndices[t + 1] * 3;
+      const c3 = allIndices[t + 2] * 3;
+      const abx = allPos3D[b3] - allPos3D[a3];
+      const aby = allPos3D[b3 + 1] - allPos3D[a3 + 1];
+      const abz = allPos3D[b3 + 2] - allPos3D[a3 + 2];
+      const acx = allPos3D[c3] - allPos3D[a3];
+      const acy = allPos3D[c3 + 1] - allPos3D[a3 + 1];
+      const acz = allPos3D[c3 + 2] - allPos3D[a3 + 2];
+      windingDot +=
+        (aby * acz - abz * acy) * avgNx +
+        (abz * acx - abx * acz) * avgNy +
+        (abx * acy - aby * acx) * avgNz;
+    }
+    if (windingDot < 0) {
+      for (let t = pkTriStart; t < pkTriEnd; t += 3) {
+        const tmp = allIndices[t + 1];
+        allIndices[t + 1] = allIndices[t + 2];
+        allIndices[t + 2] = tmp;
+      }
+    }
+
+    // Sew EVERY non-open pocket perimeter edge directly to its matching interior host panel vertices via real XPBD sewingPairs!
+    const sewnPerimeterVerts: number[] = [];
+    const seenSewPair = new Set<string>();
+    for (let eIdx = 0; eIdx < piece.vertices.length; eIdx++) {
+      if (openEdgeSet.has(eIdx)) continue; // Leave Top Mouth OPEN!
+      const recs = edgeBoundaryMap.get(`${piece.id}:${eIdx}`);
+      if (!recs || recs.length === 0) continue;
+      for (let r = 0; r < recs.length; r++) {
+        const gv = recs[r].globalVertexIndex;
+        sewnPerimeterVerts.push(gv);
+        const pxCm = (allPlanarRest[gv * 3] - pIdx * 2.0) * 100;
+        const pyCm = -allPlanarRest[gv * 3 + 1] * 100;
+        const sample = sampleHostSurfaceAt2D(hostSpec.localXCm + pxCm, hostSpec.localYCm + pyCm);
+        const hv = sample.nearestHostV;
+        if (hv === gv) continue;
+        const pKey = `${gv}:${hv}`;
+        if (seenSewPair.has(pKey)) continue;
+        seenSewPair.add(pKey);
+        const dx = allPos3D[hv * 3] - allPos3D[gv * 3];
+        const dy = allPos3D[hv * 3 + 1] - allPos3D[gv * 3 + 1];
+        const dz = allPos3D[hv * 3 + 2] - allPos3D[gv * 3 + 2];
+        sewingPairs.push({
+          a: gv,
+          b: hv,
+          initialGap: Math.max(0.0025, Math.hypot(dx, dy, dz)),
+          sewingId: `sew-pocket-${piece.id}`,
+          gatherRatio: 1.0,
+          seamType: 'flat-felled',
+          strength: 86,
+          stiffnessMult: 1.45,
+          foldAngleDeg: 180,
+          foldStrength: 12,
+          gatherRatioPct: 100,
+          stayTape: true,
+          seamPress: 'flat',
+          puckering: 0,
+          tAlongSeam: 0.5,
+          zipperOpenRatio: 0
+        });
+      }
+    }
+    if (sewnPerimeterVerts.length >= 2) {
+      surfacePocketStitchAnchors.push({
+        id: `pkt-perim-${piece.id}`,
+        kind: 'stitch-line',
+        vertexIndices: sewnPerimeterVerts,
+        sizeMm: 3.5,
+        stitchLengthMm: 3.5,
+        openRatio: 0,
+        finish: 'double-needle',
+        subStyle: 'double-needle',
+        colorHex: piece.topstitchHex ?? '#D4A039',
+        widthMm: 4.0
+      });
+    }
+  }
+
+  // 6. Compile EVERY 2D Segment Sewing & Free Sewing Line into Exact Paired 3D Sewing Springs + Cross-Seam Fold Hinges!
+  const seamCompiledEdges = new Map<
+    string,
+    { readonly vertsA: readonly number[]; readonly vertsB: readonly number[] }
+  >();
 
   const sliceBoundaryVerts = (
     pieceId: string,
@@ -2593,22 +2870,30 @@ export function compilePattern2DDocumentTo3DMesh(
       : 1;
     const gatherRatio = Math.max(0.5, Math.min(2.5, lenA / Math.max(0.5, lenB)));
 
-    // Check if an authored Zipper feature is mounted on this seam so its openRatio physically unzips the 3D seam
-    // AND its zipper tape stiffens the closed seam!
+    // Check if an authored Zipper OR Button Placket feature is mounted on this seam so its openRatio
+    // physically unzips / unbuttons the 3D seam AND its tape/placket stiffens the closed edge!
     let seamZipperOpen = 0;
     let seamZipperTapeStiff = 1.0;
+    let hasOpeningHardware = false;
     const docFeatures = doc.features ?? [];
     for (let fIdx = 0; fIdx < docFeatures.length; fIdx++) {
       const feat = docFeatures[fIdx];
-      if (feat.kind !== 'zipper') continue;
+      if (feat.kind !== 'zipper' && feat.kind !== 'button-row') continue;
       const matchById = feat.sewingId === seam.id;
       const matchByEdge =
-        (feat.pieceId === seam.a.pieceId && feat.edgeIndex === seam.a.edgeIndex) ||
-        (feat.pieceId === seam.b.pieceId && feat.edgeIndex === seam.b.edgeIndex);
+        !feat.sewingId &&
+        feat.edgeIndex !== undefined &&
+        ((feat.pieceId === seam.a.pieceId && feat.edgeIndex === seam.a.edgeIndex) ||
+          (feat.pieceId === seam.b.pieceId && feat.edgeIndex === seam.b.edgeIndex));
       if (matchById || matchByEdge) {
+        hasOpeningHardware = true;
         seamZipperOpen = Math.max(seamZipperOpen, Math.max(0, Math.min(1, feat.openRatio ?? 0)));
-        const zSpec = ZIPPER_STYLE_CATALOG[feat.zipperStyle ?? 'metal-exposed'];
-        seamZipperTapeStiff = Math.max(seamZipperTapeStiff, zSpec.tapeStiffnessMult);
+        if (feat.kind === 'zipper') {
+          const zSpec = ZIPPER_STYLE_CATALOG[feat.zipperStyle ?? 'metal-exposed'];
+          seamZipperTapeStiff = Math.max(seamZipperTapeStiff, zSpec.tapeStiffnessMult);
+        } else {
+          seamZipperTapeStiff = Math.max(seamZipperTapeStiff, 1.35);
+        }
       }
     }
     if (seamZipperTapeStiff > 1.01) {
@@ -2629,14 +2914,29 @@ export function compilePattern2DDocumentTo3DMesh(
       stiffenZipChain(orderedB);
     }
 
+    // Orient opening seams strictly TOP-TO-BOTTOM in 3D Y so openRatio ALWAYS unzips/unbuttons from top down!
+    const vAFirst = vertsA[0].globalVertexIndex;
+    const vALast = vertsA[vertsA.length - 1].globalVertexIndex;
+    const vBFirst = orderedB[0].globalVertexIndex;
+    const vBLast = orderedB[orderedB.length - 1].globalVertexIndex;
+    const yStartAvg = (allPos3D[vAFirst * 3 + 1] + allPos3D[vBFirst * 3 + 1]) * 0.5;
+    const yEndAvg = (allPos3D[vALast * 3 + 1] + allPos3D[vBLast * 3 + 1]) * 0.5;
+    const flipTopToBottom = hasOpeningHardware && yStartAvg < yEndAvg - 0.002;
+    const topDownA = flipTopToBottom ? [...vertsA].reverse() : vertsA;
+    const topDownB = flipTopToBottom ? [...orderedB].reverse() : orderedB;
+    seamCompiledEdges.set(seam.id, {
+      vertsA: topDownA.map(v => v.globalVertexIndex),
+      vertsB: topDownB.map(v => v.globalVertexIndex)
+    });
+
     const seenPair = new Set<string>();
     const pairedSeq: Array<{ readonly vA: number; readonly vB: number }> = [];
     for (let k = 0; k < pairCount; k++) {
       const frac = pairCount === 1 ? 0.5 : k / (pairCount - 1);
-      const idxA = Math.min(vertsA.length - 1, Math.round(frac * (vertsA.length - 1)));
-      const idxB = Math.min(orderedB.length - 1, Math.round(frac * (orderedB.length - 1)));
-      const vA = vertsA[idxA].globalVertexIndex;
-      const vB = orderedB[idxB].globalVertexIndex;
+      const idxA = Math.min(topDownA.length - 1, Math.round(frac * (topDownA.length - 1)));
+      const idxB = Math.min(topDownB.length - 1, Math.round(frac * (topDownB.length - 1)));
+      const vA = topDownA[idxA].globalVertexIndex;
+      const vB = topDownB[idxB].globalVertexIndex;
       if (vA === vB) continue;
       const pKey = vA < vB ? `${vA}:${vB}` : `${vB}:${vA}`;
       if (seenPair.has(pKey)) continue;
@@ -2970,6 +3270,10 @@ export function compilePattern2DDocumentTo3DMesh(
     }
   }
 
+  for (const pktAnchor of surfacePocketStitchAnchors) {
+    featureAnchors.push(pktAnchor);
+  }
+
   // Emit 3D Stitch Lines along seams that carry decorative/structural stitch styles (flat-felled, Hong Kong, serged-facing, piped, or custom stitchStyle)
   for (const seam of doc.sewingLines) {
     const seamStitch =
@@ -2987,16 +3291,18 @@ export function compilePattern2DDocumentTo3DMesh(
     const vertsA = sliceBoundaryVerts(seam.a.pieceId, seam.a.edgeIndex, seam.a.tStart, seam.a.tEnd);
     if (vertsA.length < 2) continue;
     const stSpec = COUTURE_STITCH_STYLE_CATALOG[seamStitch] ?? COUTURE_STITCH_STYLE_CATALOG.single;
+    const pitchMm = seam.stitchLengthMm ?? stSpec.defaultPitchMm;
     featureAnchors.push({
       id: `seam-st-${seam.id}`,
       kind: 'stitch-line',
       vertexIndices: vertsA.map(v => v.globalVertexIndex),
-      sizeMm: stSpec.defaultPitchMm,
+      sizeMm: pitchMm,
+      stitchLengthMm: pitchMm,
       openRatio: 0,
       finish: seamStitch,
       subStyle: seamStitch,
       colorHex: seam.threadColorHex ?? stSpec.defaultColorHex,
-      widthMm: stSpec.defaultWidthMm
+      widthMm: seam.stitchWidthMm ?? stSpec.defaultWidthMm
     });
   }
 
@@ -3027,31 +3333,72 @@ export function compilePattern2DDocumentTo3DMesh(
       return bestIdx;
     };
 
+    const sampleChainEvenly = (chain: readonly number[], count: number): number[] => {
+      if (chain.length === 0) return [];
+      if (count <= 1) return [chain[Math.floor(chain.length * 0.5)]];
+      const out: number[] = [];
+      for (let i = 0; i < count; i++) {
+        const t = i / (count - 1);
+        const idx = Math.min(chain.length - 1, Math.round(t * (chain.length - 1)));
+        out.push(chain[idx]);
+      }
+      return out;
+    };
+
     for (const feat of docFeaturesList) {
       const piece = pieceById.get(feat.pieceId);
       if (!piece) continue;
-      const indices: number[] = [];
+      let indices: number[] = [];
+      let partnerIndices: number[] | undefined;
+      const linkedSeamEdges = feat.sewingId ? seamCompiledEdges.get(feat.sewingId) : undefined;
+
       if (feat.kind === 'zipper') {
-        const x1 = feat.localX;
-        const y1 = feat.localY;
-        const x2 = feat.localX2 ?? feat.localX;
-        const y2 = feat.localY2 ?? feat.localY + 18;
-        const steps = 12;
-        for (let i = 0; i <= steps; i++) {
-          const t = i / steps;
-          const vIdx = findNearestVertexOnPiece(feat.pieceId, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
-          if (vIdx >= 0) indices.push(vIdx);
+        if (linkedSeamEdges && linkedSeamEdges.vertsA.length >= 2 && linkedSeamEdges.vertsB.length >= 2) {
+          const steps = Math.max(8, Math.min(18, Math.max(linkedSeamEdges.vertsA.length, linkedSeamEdges.vertsB.length)));
+          indices = sampleChainEvenly(linkedSeamEdges.vertsA, steps);
+          partnerIndices = sampleChainEvenly(linkedSeamEdges.vertsB, steps);
+        } else {
+          const x1 = feat.localX;
+          const y1 = feat.localY;
+          const x2 = feat.localX2 ?? feat.localX;
+          const y2 = feat.localY2 ?? feat.localY + 18;
+          const steps = 12;
+          for (let i = 0; i <= steps; i++) {
+            const t = i / steps;
+            const vIdx = findNearestVertexOnPiece(feat.pieceId, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
+            if (vIdx >= 0) indices.push(vIdx);
+          }
         }
       } else if (feat.kind === 'button-row' || feat.kind === 'belt-loop') {
         const cnt = Math.max(1, Math.min(12, Math.round(feat.count ?? (feat.kind === 'button-row' ? 5 : 2))));
-        const x1 = feat.localX;
-        const y1 = feat.localY;
-        const x2 = feat.localX2 ?? feat.localX;
-        const y2 = feat.localY2 ?? (feat.kind === 'button-row' ? feat.localY + 28 : feat.localY);
-        for (let i = 0; i < cnt; i++) {
-          const t = cnt === 1 ? 0 : i / (cnt - 1);
-          const vIdx = findNearestVertexOnPiece(feat.pieceId, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
-          if (vIdx >= 0) indices.push(vIdx);
+        if (
+          feat.kind === 'button-row' &&
+          linkedSeamEdges &&
+          linkedSeamEdges.vertsA.length >= 1 &&
+          linkedSeamEdges.vertsB.length >= 1
+        ) {
+          // Place buttons evenly inside the top-to-bottom placket edge, and buttonholes on the partner edge!
+          const aChain = linkedSeamEdges.vertsA;
+          const bChain = linkedSeamEdges.vertsB;
+          const partnerOut: number[] = [];
+          for (let i = 0; i < cnt; i++) {
+            const t = cnt === 1 ? 0.5 : 0.08 + (i / (cnt - 1)) * 0.84;
+            const idxA = Math.min(aChain.length - 1, Math.round(t * (aChain.length - 1)));
+            const idxB = Math.min(bChain.length - 1, Math.round(t * (bChain.length - 1)));
+            indices.push(aChain[idxA]);
+            partnerOut.push(bChain[idxB]);
+          }
+          partnerIndices = partnerOut;
+        } else {
+          const x1 = feat.localX;
+          const y1 = feat.localY;
+          const x2 = feat.localX2 ?? feat.localX;
+          const y2 = feat.localY2 ?? (feat.kind === 'button-row' ? feat.localY + 28 : feat.localY);
+          for (let i = 0; i < cnt; i++) {
+            const t = cnt === 1 ? 0 : i / (cnt - 1);
+            const vIdx = findNearestVertexOnPiece(feat.pieceId, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
+            if (vIdx >= 0) indices.push(vIdx);
+          }
         }
         // Button placket physical stabilization: reinforce springs connecting adjacent button vertices
         if (feat.kind === 'button-row' && indices.length >= 2) {
@@ -3110,6 +3457,9 @@ export function compilePattern2DDocumentTo3DMesh(
           id: feat.id,
           kind: feat.kind === 'topstitch' ? 'stitch-line' : feat.kind,
           vertexIndices: indices,
+          ...(partnerIndices && partnerIndices.length === indices.length
+            ? { partnerVertexIndices: partnerIndices }
+            : {}),
           sizeMm: feat.sizeMm ?? (feat.kind === 'drawstring' ? 160 : 14),
           openRatio: Math.max(0, Math.min(1, feat.openRatio ?? 0)),
           finish: feat.kind === 'topstitch' ? stStyle : (feat.finish ?? 'brass'),
@@ -3186,16 +3536,18 @@ export function compilePattern2DDocumentTo3DMesh(
             }
           }
         }
+        const pitchMm = line.stitchLengthMm ?? stSpec.defaultPitchMm;
         featureAnchors.push({
           id: line.id,
           kind: line.kind === 'fold' ? 'fold-line' : 'stitch-line',
           vertexIndices: indices,
-          sizeMm: line.stitchLengthMm ?? stSpec.defaultPitchMm,
+          sizeMm: pitchMm,
+          stitchLengthMm: pitchMm,
           openRatio: line.foldAngleDeg / 180,
           finish: line.stitchStyle,
           subStyle: line.stitchStyle,
           colorHex: line.colorHex,
-          widthMm: stSpec.defaultWidthMm
+          widthMm: line.stitchWidthMm ?? stSpec.defaultWidthMm
         });
       }
     }

@@ -3849,9 +3849,11 @@ export class ClothSimKernel {
         this.solveTacksSubstep(pos, invM, nVerts, invSubDtSq);
       }
 
-      // 2c. NeDO Divide and Truncate (DAT) Separating-Plane Self-Collision (honors fabric physical thickness!)
+      // 2c. NeDO Divide and Truncate (DAT) Separating-Plane Self-Collision (honors fabric physical thickness & mesh density!)
       if (cons.selfCollision && s === substeps - 1 && !this.isSplitPanelTopology) {
-        const selfMinDist = spParams.selfCollisionOffsetMm * 0.001 + (ov.thicknessMm || 0.6) * 0.0012;
+        const rawSelfMinDist = spParams.selfCollisionOffsetMm * 0.001 + (ov.thicknessMm || 0.6) * 0.0012;
+        const meshScaleCap = Math.max(0.0028, (this.particleDistanceMm || 10) * 0.00075);
+        const selfMinDist = Math.min(rawSelfMinDist, meshScaleCap);
         if (spParams.datCollision !== false) {
           this.datTruncator.truncateAndSeparate(
             prev,

@@ -27,6 +27,7 @@ import {
   applyPattern2DEdgeFinishPreset,
   buildTailored2DPatternDocument,
   setPattern2DPieceMaterial,
+  splitPieceForOpening,
   splitPieceIntoPatchworkGrid,
   updatePattern2DGarmentFeature,
   updatePattern2DSewingLine
@@ -372,3 +373,226 @@ test('ClothSimKernel simulates multi-fabric patchwork garment with zipper, butto
   assert.equal(nonFinite, 0, 'Multi-fabric patchwork cloth simulation must have zero NaN/Inf positions');
   assert.ok(maxCoord < 5.0, `Cloth positions must remain physically bounded (max=${maxCoord.toFixed(2)}m)`);
 });
+
+test('splitPieceForOpening splits unbroken single panel and genuinely opens in 3D XPBD physics for zippers & buttons', () => {
+  const baseDoc = buildTailored2DPatternDocument(
+    'crew-tshirt',
+    TEST_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const front = baseDoc.pieces.find(p => p.arrangementZone === 'bodice-front')!;
+  assert.ok(front, 'crew-tshirt must have bodice-front');
+
+  const splitZip = splitPieceForOpening(baseDoc, front.id, 'zipper', {
+    openRatio: 0.6,
+    zipperStyle: 'metal-exposed'
+  });
+  assert.equal(splitZip.didSplit, true, 'Unbroken bodice-front must be split into L/R halves');
+  assert.equal(splitZip.doc.pieces.length, baseDoc.pieces.length + 1);
+  const splitPieces = splitZip.doc.pieces.filter(p => p.sectorSpan !== undefined);
+  assert.ok(splitPieces.length >= 2, 'Split halves must carry sectorSpan so they never overlap in 3D');
+
+  const compiledOpen = compilePattern2DDocumentTo3DMesh(
+    splitZip.doc,
+    null,
+    TEST_MEASUREMENTS,
+    22,
+    false
+  );
+  const zipAnchor = compiledOpen.featureAnchors.find(a => a.id === splitZip.featureId);
+  assert.ok(zipAnchor, 'Zipper anchor must be compiled');
+  assert.ok(
+    zipAnchor.vertexIndices.length >= 3 && (zipAnchor.partnerVertexIndices?.length ?? 0) >= 3,
+    'Split zipper must emit both primary and partner seam-edge vertex strips'
+  );
+
+  // Run ClothSimKernel for Closed (openRatio=0) vs Open (openRatio=0.6) and measure top-of-seam 3D gap
+  const closedDoc = updatePattern2DGarmentFeature(splitZip.doc, splitZip.featureId, { openRatio: 0 });
+  const baseFabric = FABRIC_BY_ID.get('cotton-jersey') ?? EXTENDED_SIMULATION_FABRICS[0];
+
+  const measureTopSeamGapM = (docToRun: typeof splitZip.doc): number => {
+    const kernel = new ClothSimKernel();
+    const compiled = compilePattern2DDocumentTo3DMesh(docToRun, null, TEST_MEASUREMENTS, 22, false);
+    const anc = compiled.featureAnchors.find(a => a.id === splitZip.featureId)!;
+    const init = kernel.initialize(
+      {
+        revisionId: 1,
+        garmentCategory: 'bodice',
+        silhouette: 'crew-tshirt',
+        poseId: 'TAILORED_STAND',
+        fabric: baseFabric,
+        pieces: [],
+        gravityY: -9.81,
+        substeps: 6,
+        meshSource: 'baseline',
+        measurements: TEST_MEASUREMENTS,
+        construction: DEFAULT_GARMENT_CONSTRUCTION,
+        wind: DEFAULT_WIND_CONFIG,
+        physicsEnv: DEFAULT_PHYSICS_ENVIRONMENT,
+        pattern2DDocument: docToRun
+      },
+      []
+    );
+    let frame = init;
+    for (let i = 0; i < 36; i++) {
+      frame = kernel.step(1, 1 / 60) ?? frame;
+    }
+    const idxA = anc.vertexIndices[0];
+    const idxB = anc.partnerVertexIndices![0];
+    const dx = frame.positions[idxA * 3] - frame.positions[idxB * 3];
+    const dy = frame.positions[idxA * 3 + 1] - frame.positions[idxB * 3 + 1];
+    const dz = frame.positions[idxA * 3 + 2] - frame.positions[idxB * 3 + 2];
+    return Math.hypot(dx, dy, dz);
+  };
+
+  const closedGap = measureTopSeamGapM(closedDoc);
+  const openGap = measureTopSeamGapM(splitZip.doc);
+  assert.ok(
+    openGap > closedGap + 0.015,
+    `Unzipped opening must physically part the cloth (closed=${(closedGap * 100).toFixed(2)}cm, open=${(openGap * 100).toFixed(2)}cm)`
+  );
+
+  // Also test Selvedge Denim Jeans built-in split waistband button + brass fly zipper opening
+  const jeansDoc = buildTailored2DPatternDocument(
+    'selvedge-jeans',
+    TEST_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  assert.ok(jeansDoc.pieces.some(p => p.code === 'WB-FR'), 'Selvedge jeans must split front waistband into WB-FR');
+  assert.ok(jeansDoc.pieces.some(p => p.code === 'WB-FL'), 'Selvedge jeans must split front waistband into WB-FL');
+  const waistBtn = jeansDoc.features?.find(f => f.id === 'feat-denim-shank-btn');
+  const flyZip = jeansDoc.features?.find(f => f.id === 'feat-denim-fly-zip');
+  assert.ok(waistBtn?.sewingId === 'sew-tr-wb-cf', 'Copper Tack Button must link to front waistband seam');
+  assert.ok(flyZip?.sewingId === 'sew-cf-rise', 'Brass Fly Zipper must link to front rise fly seam');
+
+  let openJeans = updatePattern2DGarmentFeature(jeansDoc, waistBtn!.id, { openRatio: 1.0 });
+  openJeans = updatePattern2DGarmentFeature(openJeans, flyZip!.id, { openRatio: 0.75 });
+  const compiledJeans = compilePattern2DDocumentTo3DMesh(openJeans, null, TEST_MEASUREMENTS, 20, false);
+  const flyPairs = compiledJeans.sewingPairs.filter(p => p.sewingId === 'sew-cf-rise');
+  const wbPairs = compiledJeans.sewingPairs.filter(p => p.sewingId === 'sew-tr-wb-cf');
+  assert.ok(flyPairs.length > 0 && flyPairs[0].zipperOpenRatio === 0.75, 'Jeans fly pairs must receive openRatio');
+  assert.ok(wbPairs.length > 0 && wbPairs[0].zipperOpenRatio === 1.0, 'Jeans waist button seam must receive openRatio');
+});
+
+test('addGarmentCraftPart patch-pocket sews 3 sides directly onto host panel while keeping top mouth open in 3D physics', () => {
+  const baseDoc = buildTailored2DPatternDocument(
+    'selvedge-jeans',
+    TEST_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const hostPiece = baseDoc.pieces.find(p => p.code === 'TR-FR') ?? baseDoc.pieces[0];
+  const { doc, pieceId } = addGarmentCraftPart(baseDoc, 'patch-pocket', {
+    hostPieceId: hostPiece.id
+  });
+
+  const pocket = doc.pieces.find(p => p.id === pieceId);
+  assert.ok(pocket?.surfaceSewnHost, 'Patch pocket must carry surfaceSewnHost binding');
+  assert.equal(pocket!.surfaceSewnHost!.hostPieceId, hostPiece.id);
+  assert.deepEqual(pocket!.surfaceSewnHost!.openEdgeIndices, [0], 'Top edge 0 must remain open');
+
+  const compiled = compilePattern2DDocumentTo3DMesh(doc, null, TEST_MEASUREMENTS, 20, false);
+  const pocketPairs = compiled.sewingPairs.filter(p => p.sewingId === `sew-pocket-${pieceId}`);
+  assert.ok(pocketPairs.length >= 6, `Patch pocket must compile 3-sided XPBD sewingPairs onto host (got ${pocketPairs.length})`);
+
+  const kernel = new ClothSimKernel();
+  const denim = FABRIC_BY_ID.get('selvedge-denim') ?? EXTENDED_SIMULATION_FABRICS[0];
+  let frame = kernel.initialize(
+    {
+      revisionId: 1,
+      garmentCategory: 'trouser',
+      silhouette: 'selvedge-jeans',
+      poseId: 'TAILORED_STAND',
+      fabric: denim,
+      pieces: [],
+      gravityY: -9.81,
+      substeps: 6,
+      meshSource: 'baseline',
+      measurements: TEST_MEASUREMENTS,
+      construction: DEFAULT_GARMENT_CONSTRUCTION,
+      wind: DEFAULT_WIND_CONFIG,
+      physicsEnv: DEFAULT_PHYSICS_ENVIRONMENT,
+      pattern2DDocument: doc
+    },
+    []
+  );
+  for (let i = 0; i < 30; i++) {
+    frame = kernel.step(1, 1 / 60) ?? frame;
+  }
+
+  // Sewn edges must stay tightly bonded to the host panel (< 1.8cm mean distance)
+  let sumDist = 0;
+  for (const pair of pocketPairs) {
+    const a = pair.a * 3;
+    const b = pair.b * 3;
+    sumDist += Math.hypot(
+      frame.positions[a] - frame.positions[b],
+      frame.positions[a + 1] - frame.positions[b + 1],
+      frame.positions[a + 2] - frame.positions[b + 2]
+    );
+  }
+  const avgSeamGapM = sumDist / pocketPairs.length;
+  assert.ok(
+    avgSeamGapM < 0.018,
+    `3-sided sewn pocket edges must stay attached to host panel (avgGap=${(avgSeamGapM * 100).toFixed(2)}cm)`
+  );
+});
+
+test('high-res 3mm bralette-briefs stays numerically stable with low frame-to-frame vertex jitter', () => {
+  const doc = buildTailored2DPatternDocument(
+    'bralette-briefs',
+    TEST_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const jersey = FABRIC_BY_ID.get('cotton-jersey') ?? EXTENDED_SIMULATION_FABRICS[0];
+  const kernel = new ClothSimKernel();
+  let frame = kernel.initialize(
+    {
+      revisionId: 1,
+      garmentCategory: 'lingerie',
+      silhouette: 'bralette-briefs',
+      poseId: 'TAILORED_STAND',
+      fabric: jersey,
+      pieces: [],
+      gravityY: -9.81,
+      substeps: 6,
+      meshSource: 'baseline',
+      measurements: TEST_MEASUREMENTS,
+      construction: DEFAULT_GARMENT_CONSTRUCTION,
+      wind: DEFAULT_WIND_CONFIG,
+      physicsEnv: DEFAULT_PHYSICS_ENVIRONMENT,
+      particleDistanceMm: 6,
+      pattern2DDocument: doc
+    },
+    []
+  );
+  for (let i = 0; i < 20; i++) {
+    frame = kernel.step(1, 1 / 60) ?? frame;
+  }
+  const prevPos = new Float32Array(frame.positions);
+  frame = kernel.step(1, 1 / 60) ?? frame;
+
+  let nonFinite = 0;
+  let sumDelta = 0;
+  const vCount = frame.positions.length / 3;
+  for (let i = 0; i < vCount; i++) {
+    const x = frame.positions[i * 3];
+    const y = frame.positions[i * 3 + 1];
+    const z = frame.positions[i * 3 + 2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      nonFinite++;
+      continue;
+    }
+    sumDelta += Math.hypot(
+      x - prevPos[i * 3],
+      y - prevPos[i * 3 + 1],
+      z - prevPos[i * 3 + 2]
+    );
+  }
+  const meanStepDispMm = (sumDelta / Math.max(1, vCount)) * 1000;
+  assert.equal(nonFinite, 0, 'High-res briefs must produce zero NaNs');
+  assert.ok(
+    meanStepDispMm < 2.5,
+    `High-res briefs settled frame-to-frame jitter must be low (mean=${meanStepDispMm.toFixed(2)}mm)`
+  );
+});
+

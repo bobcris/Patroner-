@@ -1084,7 +1084,11 @@ export interface CompiledFeature3DAnchor {
     | 'stitch-line'
     | 'edge-finish-line';
   readonly vertexIndices: readonly number[];
+  /** Partner seam edge vertices for split-opening hardware (Right zipper teeth / Buttonhole placket) */
+  readonly partnerVertexIndices?: readonly number[];
   readonly sizeMm: number;
+  /** Physical stitch length in mm (controls real-world 3D stitch spacing along seams & internal lines) */
+  readonly stitchLengthMm?: number;
   readonly openRatio: number;
   readonly finish: string;
   readonly colorHex: string;

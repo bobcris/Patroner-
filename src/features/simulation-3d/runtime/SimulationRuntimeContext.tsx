@@ -131,12 +131,15 @@ import {
   MULTI_GARMENT_OUTFIT_PRESETS,
   resolveFabricSeamRecommendation,
   setPattern2DPieceMaterial,
+  splitPieceForOpening,
   splitPieceIntoPatchworkGrid,
   updatePattern2DGarmentFeature,
+  updatePattern2DSewingLine,
   type Pattern2DArrangementZone,
   type Pattern2DDocument,
   type Pattern2DEdgeFinishPreset,
   type Pattern2DGarmentFeature,
+  type Pattern2DHardwareFinish,
   type Pattern2DInternalLine,
   type Pattern2DInternalLineKind,
   type Pattern2DSelection,
@@ -359,6 +362,8 @@ export interface SimulationRuntimeContextValue {
   readonly activeInternalFoldStrength: number;
   readonly activeStitchStyle: Pattern2DStitchStyle;
   readonly activeStitchColorHex: string;
+  readonly activeStitchLengthMm: number;
+  readonly activeStitchWidthMm: number;
   readonly selectedPieceId3D: string | null;
   readonly studioNotice: string | null;
   readonly pending3DSewPieceId: string | null;
@@ -566,6 +571,8 @@ export interface SimulationRuntimeContextValue {
   readonly setActiveInternalFoldStrength: (strength: number) => void;
   readonly setActiveStitchStyle: (style: Pattern2DStitchStyle) => void;
   readonly setActiveStitchColorHex: (hex: string) => void;
+  readonly setActiveStitchLengthMm: (mm: number) => void;
+  readonly setActiveStitchWidthMm: (mm: number) => void;
   readonly activeButtonThreadStyle: ButtonThreadStyleId;
   readonly setActiveButtonThreadStyle: (style: ButtonThreadStyleId) => void;
   readonly activeZipperStyle: ZipperStyleId;
@@ -593,6 +600,7 @@ export interface SimulationRuntimeContextValue {
   readonly addCraftPart: (
     partKind: GarmentCraftPartKind,
     overrides?: {
+      readonly hostPieceId?: string;
       readonly fabricId?: string;
       readonly colorHex?: string;
       readonly printFinish?: import('../ports/simulation-ports').TextilePrintFinishId;
@@ -600,6 +608,40 @@ export interface SimulationRuntimeContextValue {
       readonly customHeightM?: number;
     }
   ) => string;
+  readonly addOpeningHardware: (
+    kind: 'zipper' | 'button-row',
+    pieceId: string,
+    options?: {
+      readonly splitFractionX?: number;
+      readonly label?: string;
+      readonly openRatio?: number;
+      readonly finish?: Pattern2DHardwareFinish;
+      readonly colorHex?: string;
+      readonly sizeMm?: number;
+      readonly count?: number;
+      readonly zipperStyle?: ZipperStyleId;
+      readonly tapeColorHex?: string;
+      readonly buttonThreadStyle?: ButtonThreadStyleId;
+      readonly buttonHoles?: 2 | 4;
+      readonly shankMm?: number;
+      readonly threadColorHex?: string;
+    }
+  ) => string;
+  readonly applyStitchToAllSeams: (options?: {
+    readonly stitchStyle?: Pattern2DStitchStyle;
+    readonly colorHex?: string;
+    readonly stitchLengthMm?: number;
+    readonly stitchWidthMm?: number;
+  }) => void;
+  readonly applyStitchToPiecePerimeter: (
+    pieceId: string,
+    options?: {
+      readonly stitchStyle?: Pattern2DStitchStyle;
+      readonly colorHex?: string;
+      readonly stitchLengthMm?: number;
+      readonly stitchWidthMm?: number;
+    }
+  ) => void;
   readonly addGarmentFeature: (
     feature: Omit<Pattern2DGarmentFeature, 'id'>
   ) => string;
@@ -662,6 +704,8 @@ export interface SimulationRuntimeContextValue {
     readonly foldAngleDeg?: number;
     readonly foldStrength?: number;
     readonly stitchStyle?: Pattern2DStitchStyle;
+    readonly stitchLengthMm?: number;
+    readonly stitchWidthMm?: number;
     readonly colorHex?: string;
   }) => string;
   readonly updateInternalLine: (
@@ -1363,7 +1407,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const [activeInternalFoldAngle, setActiveInternalFoldAngle] = useState<number>(45);
   const [activeInternalFoldStrength, setActiveInternalFoldStrength] = useState<number>(80);
   const [activeStitchStyle, setActiveStitchStyle] = useState<Pattern2DStitchStyle>('double-needle');
-  const [activeStitchColorHex, setActiveStitchColorHex] = useState<string>('#C2593F');
+  const [activeStitchColorHex, setActiveStitchColorHex] = useState<string>('#D4A039');
+  const [activeStitchLengthMm, setActiveStitchLengthMm] = useState<number>(3.5);
+  const [activeStitchWidthMm, setActiveStitchWidthMm] = useState<number>(5.0);
   const [activeButtonThreadStyle, setActiveButtonThreadStyle] = useState<ButtonThreadStyleId>('x-cross');
   const [activeZipperStyle, setActiveZipperStyle] = useState<ZipperStyleId>('metal-exposed');
   const [activeCordonStyle, setActiveCordonStyle] = useState<CordonStyleId>('round-braided');
@@ -3357,6 +3403,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       readonly foldAngleDeg?: number;
       readonly foldStrength?: number;
       readonly stitchStyle?: Pattern2DStitchStyle;
+      readonly stitchLengthMm?: number;
+      readonly stitchWidthMm?: number;
       readonly colorHex?: string;
     }): string => {
       let lineId = '';
@@ -3367,6 +3415,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
             foldAngleDeg: params.foldAngleDeg ?? activeInternalFoldAngle,
             foldStrength: params.foldStrength ?? activeInternalFoldStrength,
             stitchStyle: params.stitchStyle ?? activeStitchStyle,
+            stitchLengthMm: params.stitchLengthMm ?? activeStitchLengthMm,
+            stitchWidthMm: params.stitchWidthMm ?? activeStitchWidthMm,
             colorHex:
               params.colorHex ?? (params.kind === 'fold' ? '#D97706' : activeStitchColorHex)
           });
@@ -3392,6 +3442,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       activeInternalFoldAngle,
       activeInternalFoldStrength,
       activeStitchStyle,
+      activeStitchLengthMm,
+      activeStitchWidthMm,
       activeStitchColorHex,
       updatePattern2DDocument,
       flashStudioNotice
@@ -3482,6 +3534,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     (
       partKind: GarmentCraftPartKind,
       overrides?: {
+        readonly hostPieceId?: string;
         readonly fabricId?: string;
         readonly colorHex?: string;
         readonly printFinish?: import('../ports/simulation-ports').TextilePrintFinishId;
@@ -3492,7 +3545,15 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       let createdId = '';
       updatePattern2DDocument(
         prev => {
-          const res = addGarmentCraftPart(prev, partKind, overrides);
+          const resolvedOverrides =
+            overrides?.hostPieceId ||
+            (partKind !== 'patch-pocket' && partKind !== 'decorative-patch')
+              ? overrides
+              : {
+                  ...overrides,
+                  hostPieceId: selectedPieceId3D ?? undefined
+                };
+          const res = addGarmentCraftPart(prev, partKind, resolvedOverrides);
           createdId = res.pieceId;
           return res.doc;
         },
@@ -3501,11 +3562,180 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       if (createdId) {
         setSelectedPieceId3D(createdId);
         setPattern2DSelection({ kind: 'face', pieceId: createdId });
-        flashStudioNotice(`Added ${partKind.replace('-', ' ')} with independent fabric & stitching.`);
+        flashStudioNotice(
+          partKind === 'patch-pocket'
+            ? 'Sewed 3D patch pocket (left, bottom & right sewn, open top mouth).'
+            : `Added ${partKind.replace('-', ' ')} with independent fabric & stitching.`
+        );
       }
       return createdId;
     },
-    [updatePattern2DDocument, setSelectedPieceId3D, flashStudioNotice]
+    [selectedPieceId3D, updatePattern2DDocument, setSelectedPieceId3D, flashStudioNotice]
+  );
+
+  const addOpeningHardware = useCallback(
+    (
+      kind: 'zipper' | 'button-row',
+      pieceId: string,
+      options?: {
+        readonly splitFractionX?: number;
+        readonly label?: string;
+        readonly openRatio?: number;
+        readonly finish?: Pattern2DHardwareFinish;
+        readonly colorHex?: string;
+        readonly sizeMm?: number;
+        readonly count?: number;
+        readonly zipperStyle?: ZipperStyleId;
+        readonly tapeColorHex?: string;
+        readonly buttonThreadStyle?: ButtonThreadStyleId;
+        readonly buttonHoles?: 2 | 4;
+        readonly shankMm?: number;
+        readonly threadColorHex?: string;
+      }
+    ): string => {
+      let createdFeatureId = '';
+      let primaryPieceId = pieceId;
+      let didSplit = false;
+      updatePattern2DDocument(
+        prev => {
+          const res = splitPieceForOpening(prev, pieceId, kind, {
+            zipperStyle: kind === 'zipper' ? (options?.zipperStyle ?? activeZipperStyle) : undefined,
+            buttonThreadStyle:
+              kind === 'button-row'
+                ? (options?.buttonThreadStyle ?? activeButtonThreadStyle)
+                : undefined,
+            ...options
+          });
+          createdFeatureId = res.featureId;
+          primaryPieceId = res.primaryPieceId;
+          didSplit = res.didSplit;
+          return res.doc;
+        },
+        {
+          immediateSync: true,
+          historyLabel: kind === 'zipper' ? 'Add Opening Zipper' : 'Add Opening Button Placket'
+        }
+      );
+      if (createdFeatureId) {
+        setSelectedPieceId3D(primaryPieceId);
+        setPattern2DSelection({ kind: 'feature', featureId: createdFeatureId });
+        flashStudioNotice(
+          didSplit
+            ? `Split panel into Left/Right halves & installed opening ${kind === 'zipper' ? 'zipper' : 'button placket'}.`
+            : `Installed opening ${kind === 'zipper' ? 'zipper' : 'button placket'} along center seam.`
+        );
+      }
+      return createdFeatureId;
+    },
+    [
+      activeZipperStyle,
+      activeButtonThreadStyle,
+      updatePattern2DDocument,
+      setSelectedPieceId3D,
+      flashStudioNotice
+    ]
+  );
+
+  const applyStitchToAllSeams = useCallback(
+    (options?: {
+      readonly stitchStyle?: Pattern2DStitchStyle;
+      readonly colorHex?: string;
+      readonly stitchLengthMm?: number;
+      readonly stitchWidthMm?: number;
+    }) => {
+      const style = options?.stitchStyle ?? activeStitchStyle;
+      const color = options?.colorHex ?? activeStitchColorHex;
+      const lengthMm = options?.stitchLengthMm ?? activeStitchLengthMm;
+      const widthMm = options?.stitchWidthMm ?? activeStitchWidthMm;
+      updatePattern2DDocument(
+        prev =>
+          prev.sewingLines.reduce(
+            (acc, s) =>
+              updatePattern2DSewingLine(acc, s.id, {
+                stitchStyle: style,
+                threadColorHex: color,
+                stitchLengthMm: lengthMm,
+                stitchWidthMm: widthMm
+              }),
+            prev
+          ),
+        { immediateSync: true, historyLabel: 'Style All Seam Stitches' }
+      );
+      flashStudioNotice(`Applied ${style} stitch (${lengthMm}mm) to all seams.`);
+    },
+    [
+      activeStitchStyle,
+      activeStitchColorHex,
+      activeStitchLengthMm,
+      activeStitchWidthMm,
+      updatePattern2DDocument,
+      flashStudioNotice
+    ]
+  );
+
+  const applyStitchToPiecePerimeter = useCallback(
+    (
+      pieceId: string,
+      options?: {
+        readonly stitchStyle?: Pattern2DStitchStyle;
+        readonly colorHex?: string;
+        readonly stitchLengthMm?: number;
+        readonly stitchWidthMm?: number;
+      }
+    ) => {
+      const style = options?.stitchStyle ?? activeStitchStyle;
+      const color = options?.colorHex ?? activeStitchColorHex;
+      const lengthMm = options?.stitchLengthMm ?? activeStitchLengthMm;
+      const widthMm = options?.stitchWidthMm ?? activeStitchWidthMm;
+      updatePattern2DDocument(
+        prev => {
+          const piece = prev.pieces.find(p => p.id === pieceId);
+          if (!piece || piece.vertices.length < 3) return prev;
+          const n = piece.vertices.length;
+          let cx = 0;
+          let cy = 0;
+          for (const v of piece.vertices) {
+            cx += v.x;
+            cy += v.y;
+          }
+          cx /= n;
+          cy /= n;
+          let nextDoc = prev;
+          for (let i = 0; i < n; i++) {
+            const a = piece.vertices[i];
+            const b = piece.vertices[(i + 1) % n];
+            const inset = 0.08;
+            const ax = a.x + (cx - a.x) * inset;
+            const ay = a.y + (cy - a.y) * inset;
+            const bx = b.x + (cx - b.x) * inset;
+            const by = b.y + (cy - b.y) * inset;
+            nextDoc = addPattern2DInternalLine(nextDoc, {
+              pieceId: piece.id,
+              kind: 'stitch',
+              x1: ax,
+              y1: ay,
+              x2: bx,
+              y2: by,
+              stitchStyle: style,
+              stitchLengthMm: lengthMm,
+              stitchWidthMm: widthMm,
+              colorHex: color
+            }).doc;
+          }
+          return nextDoc;
+        },
+        { immediateSync: true, historyLabel: 'Stitch Panel Perimeter' }
+      );
+      flashStudioNotice(`Added ${style} topstitching around panel perimeter.`);
+    },
+    [
+      activeStitchStyle,
+      activeStitchColorHex,
+      activeStitchLengthMm,
+      activeStitchWidthMm,
+      updatePattern2DDocument,
+      flashStudioNotice
+    ]
   );
 
   const addGarmentFeature = useCallback(
@@ -5142,6 +5372,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       activeInternalFoldStrength,
       activeStitchStyle,
       activeStitchColorHex,
+      activeStitchLengthMm,
+      activeStitchWidthMm,
       selectedPieceId3D,
       studioNotice,
       pending3DSewPieceId,
@@ -5411,6 +5643,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setActiveInternalFoldStrength,
       setActiveStitchStyle,
       setActiveStitchColorHex,
+      setActiveStitchLengthMm,
+      setActiveStitchWidthMm,
       activeButtonThreadStyle,
       setActiveButtonThreadStyle,
       activeZipperStyle,
@@ -5428,6 +5662,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setPieceMaterialOverride,
       splitPieceToPatchwork,
       addCraftPart,
+      addOpeningHardware,
+      applyStitchToAllSeams,
+      applyStitchToPiecePerimeter,
       addGarmentFeature,
       updateGarmentFeature,
       deleteGarmentFeature,
@@ -5692,6 +5929,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       activeInternalFoldStrength,
       activeStitchStyle,
       activeStitchColorHex,
+      activeStitchLengthMm,
+      activeStitchWidthMm,
       activeButtonThreadStyle,
       activeZipperStyle,
       activeCordonStyle,
@@ -5720,6 +5959,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setPieceMaterialOverride,
       splitPieceToPatchwork,
       addCraftPart,
+      addOpeningHardware,
+      applyStitchToAllSeams,
+      applyStitchToPiecePerimeter,
       addGarmentFeature,
       updateGarmentFeature,
       deleteGarmentFeature,

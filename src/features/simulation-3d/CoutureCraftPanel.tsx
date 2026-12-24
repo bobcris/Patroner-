@@ -123,24 +123,9 @@ export const CoutureCraftPanel: React.FC<CoutureCraftPanelProps> = React.memo(
 
     const quickAddZipper = () => {
       if (!targetPiece) return;
-      const b = getPieceLocalBoundsCm(targetPiece);
-      const cx = (b.minX + b.maxX) * 0.5;
-      const linkedSeam = doc.sewingLines.find(
-        s => s.a.pieceId === targetPiece.id || s.b.pieceId === targetPiece.id
-      );
-      sim.addGarmentFeature({
-        kind: 'zipper',
+      sim.addOpeningHardware('zipper', targetPiece.id, {
         label: 'Couture Zipper',
-        pieceId: targetPiece.id,
-        localX: cx,
-        localY: b.minY + b.height * 0.08,
-        localX2: cx,
-        localY2: b.minY + b.height * 0.72,
-        sewingId: linkedSeam?.id,
-        openRatio: 0.25,
-        finish: 'brass',
-        colorHex: '#D6A94F',
-        sizeMm: 14,
+        openRatio: 0.35,
         zipperStyle: sim.activeZipperStyle,
         tapeColorHex: '#1E2025'
       });
@@ -148,20 +133,10 @@ export const CoutureCraftPanel: React.FC<CoutureCraftPanelProps> = React.memo(
 
     const quickAddButtons = () => {
       if (!targetPiece) return;
-      const b = getPieceLocalBoundsCm(targetPiece);
-      const cx = (b.minX + b.maxX) * 0.5;
-      sim.addGarmentFeature({
-        kind: 'button-row',
+      sim.addOpeningHardware('button-row', targetPiece.id, {
         label: 'Button Placket',
-        pieceId: targetPiece.id,
-        localX: cx,
-        localY: b.minY + b.height * 0.14,
-        localX2: cx,
-        localY2: b.maxY - b.height * 0.16,
+        openRatio: 0.25,
         count: 5,
-        finish: 'horn',
-        colorHex: '#4A3628',
-        sizeMm: 15,
         buttonThreadStyle: sim.activeButtonThreadStyle,
         buttonHoles: 4,
         shankMm: 2.2,
@@ -205,6 +180,8 @@ export const CoutureCraftPanel: React.FC<CoutureCraftPanelProps> = React.memo(
         x2: b.maxX - b.width * 0.08,
         y2: y,
         stitchStyle: sim.activeStitchStyle,
+        stitchLengthMm: sim.activeStitchLengthMm,
+        stitchWidthMm: sim.activeStitchWidthMm,
         colorHex: sim.activeStitchColorHex
       });
     };
@@ -400,31 +377,62 @@ export const CoutureCraftPanel: React.FC<CoutureCraftPanelProps> = React.memo(
                         </div>
                       )}
 
-                      {feat.kind === 'button-row' && (
-                        <div className="flex flex-wrap items-center gap-1">
-                          {BUTTON_THREAD_STYLE_LIST.map(bt => (
-                            <button
-                              key={bt.id}
-                              type="button"
-                              onClick={() =>
-                                sim.updateGarmentFeature(feat.id, {
-                                  buttonThreadStyle: bt.id as ButtonThreadStyleId
-                                })
-                              }
-                              className={`h-5 px-1.5 rounded-xs border text-[9px] font-mono cursor-pointer ${
-                                (feat.buttonThreadStyle ?? 'x-cross') === bt.id
-                                  ? 'bg-[#C2593F] text-white border-[#C2593F]'
-                                  : tileIdleCls
-                              }`}
-                            >
-                              {bt.shortLabel}
-                            </button>
-                          ))}
-                          <span className={`text-[9px] font-mono ml-auto ${mutedCls}`}>
-                            ×{feat.count ?? 5}
-                          </span>
-                        </div>
-                      )}
+                      {feat.kind === 'button-row' && (() => {
+                        const btnCount = Math.max(1, feat.count ?? 5);
+                        const openRatio = Math.max(0, Math.min(1, feat.openRatio ?? 0));
+                        const openCount = Math.round(openRatio * btnCount);
+                        return (
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1">
+                              {BUTTON_THREAD_STYLE_LIST.map(bt => (
+                                <button
+                                  key={bt.id}
+                                  type="button"
+                                  onClick={() =>
+                                    sim.updateGarmentFeature(feat.id, {
+                                      buttonThreadStyle: bt.id as ButtonThreadStyleId
+                                    })
+                                  }
+                                  className={`h-5 px-1.5 rounded-xs border text-[9px] font-mono cursor-pointer ${
+                                    (feat.buttonThreadStyle ?? 'x-cross') === bt.id
+                                      ? 'bg-[#C2593F] text-white border-[#C2593F]'
+                                      : tileIdleCls
+                                  }`}
+                                >
+                                  {bt.shortLabel}
+                                </button>
+                              ))}
+                              <span className={`text-[9px] font-mono ml-auto ${mutedCls}`}>
+                                ×{btnCount}
+                              </span>
+                            </div>
+                            <label className="flex items-center gap-1.5 text-[9.5px] font-mono">
+                              <span className={mutedCls}>Unbutton</span>
+                              <input
+                                type="range"
+                                data-testid={`sim3d-craft-unbutton-${feat.id}`}
+                                min={0}
+                                max={1}
+                                step={btnCount === 1 ? 0.5 : 1 / btnCount}
+                                value={openRatio}
+                                onChange={e =>
+                                  sim.updateGarmentFeature(feat.id, {
+                                    openRatio: Number(e.target.value)
+                                  })
+                                }
+                                className="flex-1 h-1 accent-[#C2593F] cursor-pointer"
+                              />
+                              <span className="tabular-nums w-12 text-right">
+                                {btnCount === 1
+                                  ? openRatio >= 0.4
+                                    ? 'Open'
+                                    : 'Closed'
+                                  : `${openCount}/${btnCount}`}
+                              </span>
+                            </label>
+                          </div>
+                        );
+                      })()}
 
                       {feat.kind === 'drawstring' && (
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -474,7 +482,7 @@ export const CoutureCraftPanel: React.FC<CoutureCraftPanelProps> = React.memo(
           </div>
         )}
 
-        {/* SUB-TAB 2: 14 DECORATIVE & STRUCTURAL STITCHING STYLES */}
+        {/* SUB-TAB 2: 14 DECORATIVE & STRUCTURAL STITCHING STYLES + LENGTH/WIDTH + SEAM CONTROL */}
         {subTab === 'stitches' && (
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-1">
@@ -500,56 +508,216 @@ export const CoutureCraftPanel: React.FC<CoutureCraftPanelProps> = React.memo(
                 );
               })}
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
+
+            {/* Thread Color Swatches + Stitch Length & Stitch Width Live Physics Controls */}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1">
                 <input
                   type="color"
                   aria-label="Stitch thread color"
+                  data-testid="sim3d-craft-stitch-color"
                   value={sim.activeStitchColorHex}
                   onChange={e => sim.setActiveStitchColorHex(e.target.value)}
                   className="h-6 w-7 rounded-xs border border-neutral-500 cursor-pointer"
                 />
-                <button
-                  type="button"
-                  data-testid="sim3d-craft-add-stitchline"
-                  onClick={quickAddStitchLine}
-                  className="h-6 px-2.5 rounded-xs bg-[#C2593F] hover:bg-[#AA4A33] text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Sparkles className="w-3 h-3" />
-                  <span>Apply Hem Stitch to {targetPiece?.code ?? 'Panel'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => sim.setStudioTool('stitch-line-3d')}
-                  className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${tileIdleCls}`}
-                >
-                  Draw in 3D
-                </button>
+                {['#D4A039', '#F4F1EA', '#1F2937', '#C2593F', '#0F766E', '#9A3412'].map(hex => (
+                  <button
+                    key={hex}
+                    type="button"
+                    aria-label={`Thread swatch ${hex}`}
+                    onClick={() => sim.setActiveStitchColorHex(hex)}
+                    style={{ backgroundColor: hex }}
+                    className={`w-4 h-4 rounded-xs border cursor-pointer ${
+                      sim.activeStitchColorHex.toLowerCase() === hex.toLowerCase()
+                        ? 'border-white ring-1 ring-[#C2593F]'
+                        : 'border-neutral-500/60'
+                    }`}
+                  />
+                ))}
               </div>
-              {internalLines.filter(l => l.kind === 'stitch').length > 0 && (
-                <div className="flex items-center gap-1 flex-wrap">
-                  {internalLines
-                    .filter(l => l.kind === 'stitch')
-                    .slice(0, 4)
-                    .map(line => (
-                      <span
-                        key={line.id}
-                        className={`h-5 px-1.5 rounded-xs border text-[9.5px] font-mono inline-flex items-center gap-1 ${inputCls}`}
-                      >
-                        <span>{line.stitchStyle ?? 'single'}</span>
-                        <button
-                          type="button"
-                          aria-label={`Delete stitch line ${line.id}`}
-                          onClick={() => sim.deleteInternalLine(line.id)}
-                          className="text-rose-500 cursor-pointer"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ))}
-                </div>
-              )}
+
+              <label className="inline-flex items-center gap-1 text-[9.5px] font-mono">
+                <span className={mutedCls}>Length</span>
+                <input
+                  type="range"
+                  data-testid="sim3d-craft-stitch-length"
+                  min={2}
+                  max={10}
+                  step={0.5}
+                  value={sim.activeStitchLengthMm}
+                  onChange={e => sim.setActiveStitchLengthMm(Number(e.target.value))}
+                  className="w-16 h-1 accent-[#C2593F] cursor-pointer"
+                />
+                <span className="tabular-nums w-9">{sim.activeStitchLengthMm.toFixed(1)}mm</span>
+              </label>
+
+              <label className="inline-flex items-center gap-1 text-[9.5px] font-mono">
+                <span className={mutedCls}>Width</span>
+                <input
+                  type="range"
+                  data-testid="sim3d-craft-stitch-width"
+                  min={1.5}
+                  max={12}
+                  step={0.5}
+                  value={sim.activeStitchWidthMm}
+                  onChange={e => sim.setActiveStitchWidthMm(Number(e.target.value))}
+                  className="w-16 h-1 accent-[#C2593F] cursor-pointer"
+                />
+                <span className="tabular-nums w-9">{sim.activeStitchWidthMm.toFixed(1)}mm</span>
+              </label>
             </div>
+
+            {/* Action Row: Apply to All Seams, Perimeter Stitch, Hem Stitch, Draw in 3D, CAD Seam Guides */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="sim3d-craft-stitch-all-seams"
+                onClick={() => sim.applyStitchToAllSeams()}
+                className="h-6 px-2.5 rounded-xs bg-[#C2593F] hover:bg-[#AA4A33] text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Sparkles className="w-3 h-3" />
+                <span>Apply to All Seams ({doc.sewingLines.length})</span>
+              </button>
+              <button
+                type="button"
+                data-testid="sim3d-craft-stitch-perimeter"
+                disabled={!targetPiece}
+                onClick={() => targetPiece && sim.applyStitchToPiecePerimeter(targetPiece.id)}
+                className={`h-6 px-2 rounded-xs border text-[10px] font-medium cursor-pointer ${tileIdleCls}`}
+              >
+                Stitch {targetPiece?.code ?? 'Panel'} Perimeter
+              </button>
+              <button
+                type="button"
+                data-testid="sim3d-craft-add-stitchline"
+                disabled={!targetPiece}
+                onClick={quickAddStitchLine}
+                className={`h-6 px-2 rounded-xs border text-[10px] font-medium cursor-pointer ${tileIdleCls}`}
+              >
+                + Hem Stitch Line
+              </button>
+              <button
+                type="button"
+                onClick={() => sim.setStudioTool('stitch-line-3d')}
+                className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${tileIdleCls}`}
+              >
+                Draw in 3D
+              </button>
+              <button
+                type="button"
+                data-testid="sim3d-craft-toggle-seam-guides"
+                aria-pressed={sim.sceneVisibility.showSeamLines}
+                onClick={() => sim.toggleSceneFlag('showSeamLines')}
+                className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ml-auto ${
+                  sim.sceneVisibility.showSeamLines
+                    ? 'bg-neutral-700 text-white border-neutral-600'
+                    : tileIdleCls
+                }`}
+              >
+                Seam Guides {sim.sceneVisibility.showSeamLines ? 'ON' : 'OFF'}
+              </button>
+            </div>
+
+            {/* Active Stitch Lines & Styled Seams Live Editor */}
+            {(internalLines.some(l => l.kind === 'stitch') || doc.sewingLines.length > 0) && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-1 max-h-[96px] overflow-y-auto pr-1 pt-1 border-t border-neutral-500/20">
+                {internalLines
+                  .filter(l => l.kind === 'stitch')
+                  .map(line => (
+                    <div
+                      key={line.id}
+                      className={`h-6 px-1.5 rounded-xs border text-[9.5px] font-mono flex items-center gap-1.5 ${inputCls}`}
+                    >
+                      <span className="truncate font-semibold">Line</span>
+                      <select
+                        aria-label={`Style for stitch line ${line.id}`}
+                        value={line.stitchStyle ?? 'double-needle'}
+                        onChange={e =>
+                          sim.updateInternalLine(line.id, {
+                            stitchStyle: e.target.value as CoutureStitchStyleId
+                          })
+                        }
+                        className={`h-4.5 px-1 rounded-xs border text-[9px] flex-1 min-w-0 ${inputCls}`}
+                      >
+                        {COUTURE_STITCH_STYLE_LIST.map(s => (
+                          <option key={s.id} value={s.id}>
+                            {s.shortLabel}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="color"
+                        aria-label={`Color for stitch line ${line.id}`}
+                        value={line.colorHex ?? '#D4A039'}
+                        onChange={e =>
+                          sim.updateInternalLine(line.id, { colorHex: e.target.value })
+                        }
+                        className="h-4 w-5 rounded-xs border border-neutral-500 cursor-pointer shrink-0"
+                      />
+                      <button
+                        type="button"
+                        aria-label={`Delete stitch line ${line.id}`}
+                        onClick={() => sim.deleteInternalLine(line.id)}
+                        className="text-rose-500 hover:text-rose-400 cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                {doc.sewingLines.slice(0, 8).map(seam => (
+                  <div
+                    key={seam.id}
+                    className={`h-6 px-1.5 rounded-xs border text-[9.5px] font-mono flex items-center gap-1.5 ${inputCls}`}
+                  >
+                    <span className="truncate max-w-[92px]" title={seam.label}>
+                      {seam.label}
+                    </span>
+                    <select
+                      aria-label={`Stitch style for seam ${seam.label}`}
+                      value={seam.stitchStyle ?? ''}
+                      onChange={e => {
+                        const stitchStyle = (e.target.value || undefined) as
+                          | CoutureStitchStyleId
+                          | undefined;
+                        sim.updatePattern2DDocument(
+                          prev =>
+                            updatePattern2DSewingLine(prev, seam.id, {
+                              stitchStyle,
+                              stitchLengthMm: sim.activeStitchLengthMm,
+                              stitchWidthMm: sim.activeStitchWidthMm
+                            }),
+                          { immediateSync: true }
+                        );
+                      }}
+                      className={`h-4.5 px-1 rounded-xs border text-[9px] flex-1 min-w-0 ${inputCls}`}
+                    >
+                      <option value="">Default</option>
+                      {COUTURE_STITCH_STYLE_LIST.map(s => (
+                        <option key={s.id} value={s.id}>
+                          {s.shortLabel}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="color"
+                      aria-label={`Thread color for seam ${seam.label}`}
+                      value={seam.threadColorHex ?? sim.activeStitchColorHex}
+                      onChange={e =>
+                        sim.updatePattern2DDocument(
+                          prev =>
+                            updatePattern2DSewingLine(prev, seam.id, {
+                              threadColorHex: e.target.value,
+                              stitchStyle: seam.stitchStyle ?? sim.activeStitchStyle
+                            }),
+                          { immediateSync: true }
+                        )
+                      }
+                      className="h-4 w-5 rounded-xs border border-neutral-500 cursor-pointer shrink-0"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -739,7 +907,11 @@ export const CoutureCraftPanel: React.FC<CoutureCraftPanelProps> = React.memo(
                   type="button"
                   data-testid={`sim3d-craft-add-part-${part.id}`}
                   title={part.description}
-                  onClick={() => sim.addCraftPart(part.id)}
+                  onClick={() =>
+                    sim.addCraftPart(part.id, {
+                      hostPieceId: targetPiece?.id
+                    })
+                  }
                   className={`h-6 px-2 rounded-xs border text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer ${tileIdleCls}`}
                 >
                   <Plus className="w-2.5 h-2.5" />

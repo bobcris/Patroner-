@@ -1412,8 +1412,10 @@ export interface GarmentFeatureUnitMeshOptions {
 export function buildGarmentFeatureUnitMesh(
   unitKind:
     | 'zipper-tooth'
+    | 'zipper-tooth-half'
     | 'zipper-slider'
     | 'button'
+    | 'buttonhole'
     | 'snap'
     | 'belt-loop'
     | 'cordon-eyelet'
@@ -1444,6 +1446,71 @@ export function buildGarmentFeatureUnitMesh(
     metalness: isMetal ? 0.88 : 0.08,
     clearcoat: finish === 'pearl' || finish === 'horn' ? 0.85 : 0.28
   });
+
+  if (unitKind === 'zipper-tooth-half') {
+    const zStyle =
+      options?.subStyle && options.subStyle in ZIPPER_STYLE_CATALOG
+        ? ZIPPER_STYLE_CATALOG[options.subStyle as ZipperStyleId]
+        : ZIPPER_STYLE_CATALOG['metal-exposed'];
+    const halfTapeW = (zStyle.tapeWidthMm / 1000) * 0.52 * Math.max(0.8, Math.min(1.3, s));
+    const tapeMat = new THREE.MeshStandardMaterial({
+      color: options?.secondaryColorHex || '#1E2025',
+      roughness: 0.88,
+      metalness: 0.02
+    });
+    const tape = new THREE.Mesh(
+      new THREE.BoxGeometry(halfTapeW, 0.0085 * s, zStyle.showExposedTeeth ? 0.0012 * s : 0.0008 * s),
+      tapeMat
+    );
+    tape.position.z = 0.0007 * s;
+    group.add(tape);
+
+    if (zStyle.showExposedTeeth) {
+      const ts = s * zStyle.toothScale;
+      const toothMat =
+        zStyle.id === 'chunky-vislon'
+          ? new THREE.MeshPhysicalMaterial({
+              color: finish === 'matte' ? colorHex || '#23262D' : finishColor,
+              roughness: 0.34,
+              metalness: isMetal ? 0.35 : 0.05,
+              clearcoat: 0.6
+            })
+          : mat;
+      const tooth = new THREE.Mesh(
+        new THREE.BoxGeometry(0.0042 * ts, 0.0031 * ts, 0.0026 * ts),
+        toothMat
+      );
+      tooth.position.set(0, 0, 0.0021 * s);
+      group.add(tooth);
+    }
+    return group;
+  }
+
+  if (unitKind === 'buttonhole') {
+    // Stitched tailored welt buttonhole slit seated flush on the partner placket edge
+    const holeW = 0.014 * s;
+    const holeH = 0.0034 * s;
+    const stitchMat = new THREE.MeshStandardMaterial({
+      color: options?.secondaryColorHex || '#EFE8DC',
+      roughness: 0.82,
+      metalness: 0.02
+    });
+    const slitMat = new THREE.MeshStandardMaterial({
+      color: '#141518',
+      roughness: 0.96,
+      metalness: 0.0
+    });
+    const topLip = new THREE.Mesh(new THREE.BoxGeometry(holeW, holeH * 0.38, 0.0012 * s), stitchMat);
+    topLip.position.set(0, holeH * 0.42, 0.0012 * s);
+    group.add(topLip);
+    const botLip = new THREE.Mesh(new THREE.BoxGeometry(holeW, holeH * 0.38, 0.0012 * s), stitchMat);
+    botLip.position.set(0, -holeH * 0.42, 0.0012 * s);
+    group.add(botLip);
+    const slit = new THREE.Mesh(new THREE.BoxGeometry(holeW * 0.84, holeH * 0.36, 0.0009 * s), slitMat);
+    slit.position.set(0, 0, 0.0010 * s);
+    group.add(slit);
+    return group;
+  }
 
   if (unitKind === 'zipper-tooth') {
     const zStyle =

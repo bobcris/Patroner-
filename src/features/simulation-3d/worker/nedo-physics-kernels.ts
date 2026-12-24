@@ -1144,8 +1144,8 @@ export class DatCollisionTruncator {
     const pairCross = this.pairIsCrossLayer;
     const pairNeedsPush = this.pairNeedsPush;
     const eps = contactRadius * 0.12;
-    const sameLayerPushDist = Math.min(contactRadius, 0.008);
-    const crossLayerPushDist = Math.min(contactRadius, 0.0042);
+    const sameLayerPushDist = Math.max(0.0016, Math.min(0.0042, contactRadius * 0.45));
+    const crossLayerPushDist = Math.max(0.0018, Math.min(0.0042, contactRadius * 0.55));
 
     let pushCandidates = 0;
     for (let k = 0; k < pCount; k++) {
@@ -1385,6 +1385,10 @@ export class DatCollisionTruncator {
         proposedPos[i3] += dx;
         proposedPos[i3 + 1] = Math.max(0.02, proposedPos[i3 + 1] + dy);
         proposedPos[i3 + 2] += dz;
+        // Position-damp Verlet previous position so self-collision separation never injects rebound jitter
+        currentPos[i3] += dx * 0.65;
+        currentPos[i3 + 1] = Math.max(0.02, currentPos[i3 + 1] + dy * 0.65);
+        currentPos[i3 + 2] += dz * 0.65;
       }
     }
 

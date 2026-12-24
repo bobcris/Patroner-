@@ -276,13 +276,69 @@ export function solveSewingPairsPass(
     const rawStr = sewStrength[k];
     if (rawStr <= 0) continue;
     const zipOpen = sewZipOpen[k];
-    if (zipOpen > 0.02 && sewTAlong[k] <= zipOpen) continue;
     const a = sewA[k];
     const b = sewB[k];
     const wa = invM[a];
     const wb = invM[b];
     const wSum = wa + wb;
     if (wSum <= 0) continue;
+    if (zipOpen > 0.02 && sewTAlong[k] <= zipOpen) {
+      // Gently part unzipped / unbuttoned split edges into a clean V-opening without jitter!
+      if (!solveExplodedSewing) {
+        const openFrac = 1 - sewTAlong[k] / Math.max(0.05, zipOpen);
+        const targetOpenGap = openFrac * Math.min(0.052, 0.016 + zipOpen * 0.042);
+        const a3 = a * 3;
+        const b3 = b * 3;
+        let dx = pos[b3] - pos[a3];
+        let dy = pos[b3 + 1] - pos[a3 + 1];
+        let dz = pos[b3 + 2] - pos[a3 + 2];
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist < targetOpenGap) {
+          let dirX: number;
+          let dirY: number;
+          let dirZ: number;
+          if (dist > 1e-4) {
+            const invD = 1 / dist;
+            dirX = dx * invD;
+            dirY = dy * invD * 0.25;
+            dirZ = dz * invD;
+            const dLen = Math.hypot(dirX, dirY, dirZ) || 1;
+            dirX /= dLen;
+            dirY /= dLen;
+            dirZ /= dLen;
+          } else {
+            // Coincident cut edges: peel horizontally tangent to the body surface!
+            const mx = (pos[a3] + pos[b3]) * 0.5;
+            const mz = (pos[a3 + 2] + pos[b3 + 2]) * 0.5;
+            const r = Math.hypot(mx, mz);
+            if (r > 1e-4) {
+              dirX = mz / r;
+              dirY = 0;
+              dirZ = -mx / r;
+            } else {
+              dirX = 1;
+              dirY = 0;
+              dirZ = 0;
+            }
+          }
+          const push = Math.min(0.0014, (targetOpenGap - dist) * 0.1);
+          const invWSum = 1 / wSum;
+          if (wa > 0) {
+            const sa = push * wa * invWSum;
+            pos[a3] -= dirX * sa;
+            pos[a3 + 1] -= dirY * sa;
+            pos[a3 + 2] -= dirZ * sa;
+          }
+          if (wb > 0) {
+            const sb = push * wb * invWSum;
+            pos[b3] += dirX * sb;
+            pos[b3 + 1] += dirY * sb;
+            pos[b3 + 2] += dirZ * sb;
+          }
+        }
+      }
+      continue;
+    }
 
     let effStr = (rawStr * 0.01) * globalSeamStr * sewStiffMult[k];
     if (effStr < 0.04) effStr = 0.04;

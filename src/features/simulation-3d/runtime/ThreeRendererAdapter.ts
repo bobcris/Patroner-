@@ -550,6 +550,9 @@ export class ThreeRendererAdapter implements RendererPort {
   private activeFeatureAnchors: readonly CompiledFeature3DAnchor[] = [];
   private activeFeatureUnits: Array<{
     readonly vertexIndex: number;
+    readonly partnerVertexIndex?: number;
+    readonly tangentPrevIdx?: number;
+    readonly tangentNextIdx?: number;
     readonly obj: THREE.Object3D;
     readonly pullPivot?: THREE.Object3D;
     readonly pullSim?: ZipperPullPendulumSim;
@@ -917,6 +920,9 @@ export class ThreeRendererAdapter implements RendererPort {
       sheen: 0.35,
       sheenRoughness: 0.7,
       bumpScale: 0.004,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
       side: THREE.FrontSide
     });
     // Fallback interior lining material (warm lit, never dark/blackface)
@@ -928,8 +934,8 @@ export class ThreeRendererAdapter implements RendererPort {
       emissive: '#181614',
       emissiveIntensity: 0.12,
       polygonOffset: true,
-      polygonOffsetFactor: 1.5,
-      polygonOffsetUnits: 1.5,
+      polygonOffsetFactor: 3,
+      polygonOffsetUnits: 4,
       side: THREE.BackSide
     });
     this.garmentThickMaterial = new THREE.MeshPhysicalMaterial({
@@ -942,6 +948,9 @@ export class ThreeRendererAdapter implements RendererPort {
       clearcoat: 0.14,
       clearcoatRoughness: 0.62,
       bumpScale: 0.0075,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
       side: THREE.FrontSide
     });
     this.garmentMonochromeMaterial = new THREE.MeshStandardMaterial({
@@ -1003,8 +1012,8 @@ export class ThreeRendererAdapter implements RendererPort {
       emissive: '#141312',
       emissiveIntensity: 0.08,
       polygonOffset: true,
-      polygonOffsetFactor: 3,
-      polygonOffsetUnits: 4,
+      polygonOffsetFactor: 4,
+      polygonOffsetUnits: 6,
       envMapIntensity: 0.95,
       side: THREE.FrontSide
     });
@@ -1027,6 +1036,9 @@ export class ThreeRendererAdapter implements RendererPort {
       metalness: 0.02,
       emissive: '#121110',
       emissiveIntensity: 0.06,
+      polygonOffset: true,
+      polygonOffsetFactor: 2,
+      polygonOffsetUnits: 2,
       side: THREE.DoubleSide
     });
     const edgeRim = new THREE.Mesh(this.garmentEdgeRimGeo, this.garmentEdgeRimMaterial);
@@ -1046,10 +1058,15 @@ export class ThreeRendererAdapter implements RendererPort {
       dashSize: 0.011,
       gapSize: 0.005,
       transparent: true,
-      opacity: 0.88
+      opacity: 0.48,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2
     });
     this.seamLines = new THREE.LineSegments(this.seamGeo, this.seamMat);
     this.seamLines.name = 'garment-seam-lines';
+    this.seamLines.renderOrder = 3;
     this.seamLines.visible = this.visibility.showSeamLines;
     scene.add(this.seamLines);
 
@@ -1924,7 +1941,7 @@ export class ThreeRendererAdapter implements RendererPort {
       );
     }
 
-    this.updateSeamLinesGeometry(frame.positions);
+    this.updateSeamLinesGeometry(frame.positions, frame.normals);
     this.updateSewingThreadGeometry(frame.positions, frame.metrics.sewingClosurePct);
     this.updateTackLinesGeometry(frame.positions);
     this.updateTrimPositions(frame.positions, frame.normals);
@@ -1980,7 +1997,7 @@ export class ThreeRendererAdapter implements RendererPort {
       );
     }
 
-    this.updateSeamLinesGeometry(positions);
+    this.updateSeamLinesGeometry(positions, normals);
     this.updateTackLinesGeometry(positions);
     this.updateTrimPositions(positions, normals);
     this.updateGarmentFeatureHardwarePositions(positions, normals);
@@ -2079,9 +2096,12 @@ export class ThreeRendererAdapter implements RendererPort {
 
     // Physical 3D fabric thickness offset (true mm -> meters, per-garment aware when multiple garments are worn!)
     const rawMm = Math.max(0.1, this.appearance.thicknessMm);
-    const visualScale = this.visualizationMode === 'thick-surface' ? 1.45 : 1.0;
-    // Keep at least 1.4mm separation (+ polygonOffset on inner shell) so outer & reversed inner shells NEVER z-fight!
-    const defaultThickOffsetM = Math.max(0.0014, rawMm * 0.001 * visualScale);
+    const isThickMode = this.visualizationMode === 'thick-surface';
+    const visualScale = isThickMode ? 1.45 : 0.65;
+    // Cap PBR inner-shell offset <= 0.65mm so tight garments never poke inner shell into avatar skin or z-fight 3mm folds!
+    const defaultThickOffsetM = isThickMode
+      ? Math.max(0.0014, rawMm * 0.001 * visualScale)
+      : Math.min(0.00065, Math.max(0.0003, rawMm * 0.001 * visualScale));
     const nVerts = frame.positions.length / 3;
 
     let posAttr = this.garmentInnerShellGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
@@ -2131,7 +2151,9 @@ export class ThreeRendererAdapter implements RendererPort {
         const gId = panel.garmentInstanceId;
         const st = gId ? this.garmentLayerStyles[gId] : undefined;
         const pThickM = st
-          ? Math.max(0.0014, Math.max(0.1, st.thicknessMm) * 0.001 * visualScale)
+          ? isThickMode
+            ? Math.max(0.0014, Math.max(0.1, st.thicknessMm) * 0.001 * visualScale)
+            : Math.min(0.00065, Math.max(0.0003, Math.max(0.1, st.thicknessMm) * 0.001 * visualScale))
           : defaultThickOffsetM;
         const start = Math.max(0, panel.vertexStart);
         const end = Math.min(nVerts, panel.vertexStart + panel.vertexCount);
@@ -2370,7 +2392,7 @@ export class ThreeRendererAdapter implements RendererPort {
     }
   }
 
-  private updateSeamLinesGeometry(positions: Float32Array): void {
+  private updateSeamLinesGeometry(positions: Float32Array, normals?: Float32Array): void {
     if (
       !this.visibility.showSeamLines ||
       !this.visibility.showGarment ||
@@ -2383,6 +2405,7 @@ export class ThreeRendererAdapter implements RendererPort {
     }
     const edgeVertCount = this.seamEdgeIndices.length;
     const nVerts = positions.length / 3;
+    const hasNormals = Boolean(normals && normals.length >= positions.length);
     let attr = this.seamGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
     let needsDistances = false;
     if (!attr || attr.count !== edgeVertCount) {
@@ -2397,10 +2420,23 @@ export class ThreeRendererAdapter implements RendererPort {
       const x = positions[vIdx];
       const y = positions[vIdx + 1];
       const z = positions[vIdx + 2];
+      if (hasNormals && normals) {
+        const nx = normals[vIdx];
+        const ny = normals[vIdx + 1];
+        const nz = normals[vIdx + 2];
+        const nLen = Math.hypot(nx, ny, nz);
+        if (nLen > 1e-5) {
+          const s = 0.0009 / nLen;
+          out[i * 3] = x + nx * s;
+          out[i * 3 + 1] = y + ny * s;
+          out[i * 3 + 2] = z + nz * s;
+          continue;
+        }
+      }
       const r = Math.hypot(x, z) || 1;
-      out[i * 3] = x + (x / r) * 0.0016;
+      out[i * 3] = x + (x / r) * 0.0009;
       out[i * 3 + 1] = y;
-      out[i * 3 + 2] = z + (z / r) * 0.0016;
+      out[i * 3 + 2] = z + (z / r) * 0.0009;
     }
     attr.needsUpdate = true;
     if (needsDistances) {
@@ -2506,54 +2542,116 @@ export class ThreeRendererAdapter implements RendererPort {
     for (const anchor of anchors) {
       if (anchor.kind === 'zipper') {
         const verts = anchor.vertexIndices;
+        const partner = anchor.partnerVertexIndices;
         if (verts.length === 0) continue;
         const sliderIdx = Math.min(verts.length - 1, Math.max(0, Math.round(anchor.openRatio * (verts.length - 1))));
         const secondSliderIdx = anchor.dualSliders
           ? Math.max(0, Math.min(verts.length - 1, Math.round((1 - anchor.openRatio * 0.35) * (verts.length - 1))))
           : -1;
-        for (let i = 0; i < verts.length; i++) {
-          const isSlider = i === sliderIdx || (secondSliderIdx >= 0 && i === secondSliderIdx && secondSliderIdx !== sliderIdx);
-          const unit = buildGarmentFeatureUnitMesh(
-            isSlider ? 'zipper-slider' : 'zipper-tooth',
-            anchor.finish,
-            anchor.colorHex,
-            anchor.sizeMm,
-            {
-              subStyle: anchor.subStyle,
-              secondaryColorHex: anchor.secondaryColorHex
+
+        if (partner && partner.length === verts.length) {
+          // Split-edge zipper: smooth half-teeth along BOTH parted edges + hinged slider at the V-junction midpoint!
+          const addHalfTeeth = (chain: readonly number[]) => {
+            for (let i = 0; i < chain.length; i++) {
+              const unit = buildGarmentFeatureUnitMesh(
+                'zipper-tooth-half',
+                anchor.finish,
+                anchor.colorHex,
+                anchor.sizeMm,
+                {
+                  subStyle: anchor.subStyle,
+                  secondaryColorHex: anchor.secondaryColorHex
+                }
+              );
+              this.featureGroup!.add(unit);
+              this.activeFeatureUnits.push({
+                vertexIndex: chain[i],
+                tangentPrevIdx: chain[Math.max(0, i - 1)],
+                tangentNextIdx: chain[Math.min(chain.length - 1, i + 1)],
+                obj: unit
+              });
             }
-          );
-          this.featureGroup.add(unit);
-          const pullPivot = isSlider ? (unit.userData.pullPivot as THREE.Object3D | undefined) : undefined;
-          this.activeFeatureUnits.push({
-            vertexIndex: verts[i],
-            obj: unit,
-            ...(pullPivot ? { pullPivot, pullSim: new ZipperPullPendulumSim() } : {})
-          });
+          };
+          addHalfTeeth(verts);
+          addHalfTeeth(partner);
+
+          const sliderIndices = [sliderIdx];
+          if (secondSliderIdx >= 0 && secondSliderIdx !== sliderIdx) sliderIndices.push(secondSliderIdx);
+          for (const sIdx of sliderIndices) {
+            const sliderObj = buildGarmentFeatureUnitMesh(
+              'zipper-slider',
+              anchor.finish,
+              anchor.colorHex,
+              anchor.sizeMm,
+              {
+                subStyle: anchor.subStyle,
+                secondaryColorHex: anchor.secondaryColorHex
+              }
+            );
+            this.featureGroup.add(sliderObj);
+            const pullPivot = sliderObj.userData.pullPivot as THREE.Object3D | undefined;
+            this.activeFeatureUnits.push({
+              vertexIndex: verts[sIdx],
+              partnerVertexIndex: partner[sIdx],
+              tangentPrevIdx: verts[Math.max(0, sIdx - 1)],
+              tangentNextIdx: verts[Math.min(verts.length - 1, sIdx + 1)],
+              obj: sliderObj,
+              ...(pullPivot ? { pullPivot, pullSim: new ZipperPullPendulumSim() } : {})
+            });
+          }
+        } else {
+          for (let i = 0; i < verts.length; i++) {
+            const isSlider = i === sliderIdx || (secondSliderIdx >= 0 && i === secondSliderIdx && secondSliderIdx !== sliderIdx);
+            const unit = buildGarmentFeatureUnitMesh(
+              isSlider ? 'zipper-slider' : 'zipper-tooth',
+              anchor.finish,
+              anchor.colorHex,
+              anchor.sizeMm,
+              {
+                subStyle: anchor.subStyle,
+                secondaryColorHex: anchor.secondaryColorHex
+              }
+            );
+            this.featureGroup.add(unit);
+            const pullPivot = isSlider ? (unit.userData.pullPivot as THREE.Object3D | undefined) : undefined;
+            this.activeFeatureUnits.push({
+              vertexIndex: verts[i],
+              tangentPrevIdx: verts[Math.max(0, i - 1)],
+              tangentNextIdx: verts[Math.min(verts.length - 1, i + 1)],
+              obj: unit,
+              ...(pullPivot ? { pullPivot, pullSim: new ZipperPullPendulumSim() } : {})
+            });
+          }
         }
-        // Render parallel zipper placket topstitching along the zipper line
-        if (verts.length >= 2) {
-          const motifSegs = getStitchMotifLocalSegments('double-needle');
+        // Render placket topstitching along zipper edge(s)
+        const stitchChains = partner && partner.length >= 2 ? [verts, partner] : [verts];
+        for (const chain of stitchChains) {
+          if (chain.length < 2) continue;
+          const motifSegs = getStitchMotifLocalSegments('single');
           const repeatsPerSpan = 3;
-          const totalSegs = (verts.length - 1) * repeatsPerSpan * motifSegs.length;
+          const totalSegs = (chain.length - 1) * repeatsPerSpan * motifSegs.length;
           const posArr = new Float32Array(totalSegs * 2 * 3);
           const geo = new THREE.BufferGeometry();
           geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
           const mat = new THREE.LineBasicMaterial({
             color: anchor.secondaryColorHex || '#2E2B28',
             transparent: true,
-            opacity: 0.85
+            opacity: 0.78,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+            polygonOffsetUnits: -2
           });
           const segObj = new THREE.LineSegments(geo, mat);
           segObj.renderOrder = 4;
           this.featureGroup.add(segObj);
           this.activeFeatureLines.push({
-            vertexIndices: verts,
+            vertexIndices: chain,
             line: segObj,
             posArr,
             isDashed: false,
             motifSegments: motifSegs,
-            motifWidthM: Math.max(0.012, (anchor.widthMm ?? 14) / 1000),
+            motifWidthM: Math.max(0.005, (anchor.widthMm ?? 12) / 2000),
             repeatsPerSpan
           });
         }
@@ -2627,6 +2725,15 @@ export class ThreeRendererAdapter implements RendererPort {
           this.featureGroup.add(unit);
           this.activeFeatureUnits.push({ vertexIndex: vIdx, obj: unit });
         }
+        if (anchor.partnerVertexIndices && anchor.partnerVertexIndices.length > 0) {
+          for (const pvIdx of anchor.partnerVertexIndices) {
+            const holeUnit = buildGarmentFeatureUnitMesh('buttonhole', anchor.finish, anchor.colorHex, anchor.sizeMm, {
+              secondaryColorHex: anchor.secondaryColorHex
+            });
+            this.featureGroup.add(holeUnit);
+            this.activeFeatureUnits.push({ vertexIndex: pvIdx, obj: holeUnit });
+          }
+        }
       } else if (anchor.kind === 'snap-rivet') {
         for (const vIdx of anchor.vertexIndices) {
           const unit = buildGarmentFeatureUnitMesh('snap', anchor.finish, anchor.colorHex, anchor.sizeMm);
@@ -2662,7 +2769,8 @@ export class ThreeRendererAdapter implements RendererPort {
         const rawStyle = (anchor.finish || anchor.subStyle || 'single') as CoutureStitchStyleId;
         const stSpec = COUTURE_STITCH_STYLE_CATALOG[rawStyle] ?? COUTURE_STITCH_STYLE_CATALOG.single;
         const motifSegs = getStitchMotifLocalSegments(stSpec.id);
-        const repeatsPerSpan = stSpec.id === 'baste' ? 2 : stSpec.id === 'overlock' || stSpec.id === 'flatlock' ? 5 : 4;
+        const pitchMm = Math.max(2.0, Math.min(10.0, anchor.stitchLengthMm ?? anchor.sizeMm ?? stSpec.defaultPitchMm));
+        const repeatsPerSpan = Math.max(1, Math.min(8, Math.round(14 / pitchMm)));
         const totalSegs = (verts.length - 1) * repeatsPerSpan * motifSegs.length;
         const posArr = new Float32Array(totalSegs * 2 * 3);
         const geo = new THREE.BufferGeometry();
@@ -2670,7 +2778,11 @@ export class ThreeRendererAdapter implements RendererPort {
         const mat = new THREE.LineBasicMaterial({
           color: anchor.colorHex || stSpec.defaultColorHex,
           transparent: true,
-          opacity: 0.96
+          opacity: 0.96,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2
         });
         const segObj = new THREE.LineSegments(geo, mat);
         segObj.renderOrder = 5;
@@ -2681,7 +2793,7 @@ export class ThreeRendererAdapter implements RendererPort {
           posArr,
           isDashed: false,
           motifSegments: motifSegs,
-          motifWidthM: Math.max(0.004, ((anchor.widthMm ?? stSpec.defaultWidthMm) / 1000) * 1.35),
+          motifWidthM: Math.max(0.003, ((anchor.widthMm ?? stSpec.defaultWidthMm) / 1000) * 1.25),
           repeatsPerSpan
         });
 
@@ -2700,7 +2812,11 @@ export class ThreeRendererAdapter implements RendererPort {
           const bindMat = new THREE.LineBasicMaterial({
             color: anchor.secondaryColorHex || '#0F766E',
             transparent: true,
-            opacity: 0.9
+            opacity: 0.9,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+            polygonOffsetUnits: -2
           });
           const bindObj = new THREE.LineSegments(bindGeo, bindMat);
           bindObj.renderOrder = 4;
@@ -2733,25 +2849,67 @@ export class ThreeRendererAdapter implements RendererPort {
     this.hardwareWindTimeSec += dtSec;
     const windVec = computeHardwareWindVector(this.windConfig, this.hardwareWindTimeSec);
 
+    const basisMat = new THREE.Matrix4();
+    const tangentVec = new THREE.Vector3();
+    const rightVec = new THREE.Vector3();
+
     for (let i = 0; i < this.activeFeatureUnits.length; i++) {
       const unit = this.activeFeatureUnits[i];
       const vIdx = Math.min(nVerts - 1, Math.max(0, unit.vertexIndex)) * 3;
+      let ax = positions[vIdx];
+      let ay = positions[vIdx + 1];
+      let az = positions[vIdx + 2];
       this.tmpVecC.set(normals[vIdx], normals[vIdx + 1], normals[vIdx + 2]);
+
+      if (unit.partnerVertexIndex !== undefined) {
+        const pIdx = Math.min(nVerts - 1, Math.max(0, unit.partnerVertexIndex)) * 3;
+        ax = (ax + positions[pIdx]) * 0.5;
+        ay = (ay + positions[pIdx + 1]) * 0.5;
+        az = (az + positions[pIdx + 2]) * 0.5;
+        this.tmpVecC.x += normals[pIdx];
+        this.tmpVecC.y += normals[pIdx + 1];
+        this.tmpVecC.z += normals[pIdx + 2];
+      }
+
       if (this.tmpVecC.lengthSq() < 1e-6) {
         this.tmpVecC.set(0, 0, 1);
       } else {
         this.tmpVecC.normalize();
       }
-      const ax = positions[vIdx];
-      const ay = positions[vIdx + 1];
-      const az = positions[vIdx + 2];
       unit.obj.position.set(
-        ax + this.tmpVecC.x * 0.0025,
-        ay + this.tmpVecC.y * 0.0025,
-        az + this.tmpVecC.z * 0.0025
+        ax + this.tmpVecC.x * 0.0024,
+        ay + this.tmpVecC.y * 0.0024,
+        az + this.tmpVecC.z * 0.0024
       );
-      this.tmpQuat.setFromUnitVectors(this.tmpZAxis, this.tmpVecC);
-      unit.obj.quaternion.copy(this.tmpQuat);
+
+      if (
+        unit.tangentPrevIdx !== undefined &&
+        unit.tangentNextIdx !== undefined &&
+        unit.tangentPrevIdx !== unit.tangentNextIdx
+      ) {
+        const prevI = Math.min(nVerts - 1, Math.max(0, unit.tangentPrevIdx)) * 3;
+        const nextI = Math.min(nVerts - 1, Math.max(0, unit.tangentNextIdx)) * 3;
+        // Seam runs top -> bottom, so local +Y points upward along seam (prev - next)
+        tangentVec.set(
+          positions[prevI] - positions[nextI],
+          positions[prevI + 1] - positions[nextI + 1],
+          positions[prevI + 2] - positions[nextI + 2]
+        );
+        // Project tangent perpendicular to outward normal
+        tangentVec.addScaledVector(this.tmpVecC, -tangentVec.dot(this.tmpVecC));
+        if (tangentVec.lengthSq() > 1e-7) {
+          tangentVec.normalize();
+          rightVec.crossVectors(tangentVec, this.tmpVecC).normalize();
+          basisMat.makeBasis(rightVec, tangentVec, this.tmpVecC);
+          unit.obj.quaternion.setFromRotationMatrix(basisMat);
+        } else {
+          this.tmpQuat.setFromUnitVectors(this.tmpZAxis, this.tmpVecC);
+          unit.obj.quaternion.copy(this.tmpQuat);
+        }
+      } else {
+        this.tmpQuat.setFromUnitVectors(this.tmpZAxis, this.tmpVecC);
+        unit.obj.quaternion.copy(this.tmpQuat);
+      }
 
       // Step physical pendulum swing on zipper pull-tab pivot!
       if (unit.pullPivot && unit.pullSim) {
@@ -4374,7 +4532,7 @@ export class ThreeRendererAdapter implements RendererPort {
     if (this.seamLines) {
       this.seamLines.visible = flags.showSeamLines && showCloth;
       if (this.seamLines.visible && this.lastFrame) {
-        this.updateSeamLinesGeometry(this.lastFrame.positions);
+        this.updateSeamLinesGeometry(this.lastFrame.positions, this.lastFrame.normals);
       }
     }
     if (this.arrangementGroup) this.arrangementGroup.visible = flags.showArrangementPoints;

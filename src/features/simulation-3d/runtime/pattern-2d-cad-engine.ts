@@ -594,6 +594,22 @@ export interface Pattern2DPiece {
   readonly printFinish?: TextilePrintFinishId;
   /** Optional per-piece topstitch color hex override */
   readonly topstitchHex?: string;
+  /** Optional normalized sub-sector of the parent arrangement zone (used by split openings & patchwork grids so halves never overlap!) */
+  readonly sectorSpan?: {
+    readonly uStart: number;
+    readonly uEnd: number;
+    readonly vStart?: number;
+    readonly vEnd?: number;
+    readonly fullHeightCm?: number;
+  };
+  /** Optional surface-sewn attachment onto a host garment panel (used by real 3-sided sewn Patch Pockets with open top mouths!) */
+  readonly surfaceSewnHost?: {
+    readonly hostPieceId: string;
+    readonly localXCm: number;
+    readonly localYCm: number;
+    readonly openEdgeIndices: readonly number[];
+    readonly offsetMm?: number;
+  };
 }
 
 export interface Pattern2DTransform3D {
@@ -632,8 +648,10 @@ export interface Pattern2DInternalLine {
   readonly stitchStyle: Pattern2DStitchStyle;
   /** Thread or fold indicator color hex */
   readonly colorHex: string;
-  /** Stitch length in mm (1.5..8.0) */
+  /** Stitch length in mm (1.5..10.0) */
   readonly stitchLengthMm?: number;
+  /** Stitch motif width in mm (1.5..12.0) */
+  readonly stitchWidthMm?: number;
 }
 
 export interface Pattern2DSewingRef {
@@ -675,6 +693,10 @@ export interface Pattern2DSewingLine {
   readonly stitchStyle?: Pattern2DStitchStyle;
   /** Optional topstitch thread color hex along this seam */
   readonly threadColorHex?: string;
+  /** Optional stitch length in mm (2.0..10.0) along this seam */
+  readonly stitchLengthMm?: number;
+  /** Optional stitch motif width in mm (1.5..12.0) along this seam */
+  readonly stitchWidthMm?: number;
 }
 
 export type Pattern2DGarmentFeatureKind =
@@ -1802,6 +1824,8 @@ export function updatePattern2DSewingLine(
       | 'label'
       | 'stitchStyle'
       | 'threadColorHex'
+      | 'stitchLengthMm'
+      | 'stitchWidthMm'
     >
   >
 ): Pattern2DDocument {
@@ -1833,7 +1857,9 @@ export function updatePattern2DSewingLine(
           ...(patch.reversed !== undefined ? { reversed: patch.reversed } : {}),
           ...(patch.label !== undefined ? { label: patch.label } : {}),
           ...(patch.stitchStyle !== undefined ? { stitchStyle: patch.stitchStyle } : {}),
-          ...(patch.threadColorHex !== undefined ? { threadColorHex: patch.threadColorHex } : {})
+          ...(patch.threadColorHex !== undefined ? { threadColorHex: patch.threadColorHex } : {}),
+          ...(patch.stitchLengthMm !== undefined ? { stitchLengthMm: patch.stitchLengthMm } : {}),
+          ...(patch.stitchWidthMm !== undefined ? { stitchWidthMm: patch.stitchWidthMm } : {})
         };
       }
       return { ...s, ...patch };
@@ -4486,8 +4512,25 @@ export function buildTailored2DPatternDocument(
     const backR = makeBackLeg('pat-leg-br', 'Back Right Leg', 'TR-BR', 120, false);
 
     // Real Contoured Front & Back Trouser Waistband Panels (Stay-Taped 360° Waist Hold!)
+    // For Denim Jeans, split the front waistband into Right (`WB-FR`) & Left (`WB-FL`) halves so the
+    // Copper Tack Button & Brass Fly Zipper truly unbutton & unzip the front of the jeans!
     const wbFrontW = Number((waistQuarter * 2).toFixed(1));
+    const wbHalfW = Number(waistQuarter.toFixed(1));
     const wbBackW = Number(((waistQuarter + 1.2) * 2).toFixed(1));
+    const wbElasticFinishes: Readonly<Record<number, Pattern2DEdgeFinish>> = {
+      0: {
+        ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+        elasticRatioPct: isJoggers ? 80 : 85,
+        elasticStrength: 97,
+        contactGrip: 97
+      },
+      2: {
+        ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
+        elasticRatioPct: isJoggers ? 84 : 88,
+        elasticStrength: 94,
+        contactGrip: 94
+      }
+    };
     const wbFront: Pattern2DPiece = {
       id: 'pat-tr-wb-f',
       name: isJoggers ? 'Elastic Waistband Front' : 'Tailored Waistband Front',
@@ -4508,20 +4551,47 @@ export function buildTailored2DPatternDocument(
       arrangementZone: 'waistband-front',
       layerIndex: 0,
       anchorEdgeIndices: [0],
-      edgeFinishes: {
-        0: {
-          ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
-          elasticRatioPct: isJoggers ? 80 : 85,
-          elasticStrength: 97,
-          contactGrip: 97
-        },
-        2: {
-          ...EDGE_FINISH_PRESETS['waist-hip-elastic'].finish,
-          elasticRatioPct: isJoggers ? 84 : 88,
-          elasticStrength: 94,
-          contactGrip: 94
-        }
-      }
+      edgeFinishes: wbElasticFinishes
+    };
+    const wbFrontR: Pattern2DPiece = {
+      id: 'pat-tr-wb-fr',
+      name: 'Denim Waistband Front Right',
+      code: 'WB-FR',
+      fillHex: '#EAE4D7',
+      boardX: 10,
+      boardY: 6,
+      vertices: makeVerts([
+        [0, 0],
+        [wbHalfW, 0],
+        [wbHalfW, wbHeightCm],
+        [0, wbHeightCm]
+      ]),
+      edgeCurves: {},
+      arrangementZone: 'waistband-front',
+      sectorSpan: { uStart: 0, uEnd: 0.5 },
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: wbElasticFinishes
+    };
+    const wbFrontL: Pattern2DPiece = {
+      id: 'pat-tr-wb-fl',
+      name: 'Denim Waistband Front Left',
+      code: 'WB-FL',
+      fillHex: '#EAE4D7',
+      boardX: Number((10 + wbHalfW + 1.4).toFixed(1)),
+      boardY: 6,
+      vertices: makeVerts([
+        [0, 0],
+        [wbHalfW, 0],
+        [wbHalfW, wbHeightCm],
+        [0, wbHeightCm]
+      ]),
+      edgeCurves: {},
+      arrangementZone: 'waistband-front',
+      sectorSpan: { uStart: 0.5, uEnd: 1.0 },
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: wbElasticFinishes
     };
     const wbBack: Pattern2DPiece = {
       id: 'pat-tr-wb-b',
@@ -4560,7 +4630,9 @@ export function buildTailored2DPatternDocument(
       }
     };
 
-    const pieces: Pattern2DPiece[] = [frontR, frontL, backL, backR, wbFront, wbBack];
+    const pieces: Pattern2DPiece[] = isDenimJeans
+      ? [frontR, frontL, backL, backR, wbFrontR, wbFrontL, wbBack]
+      : [frontR, frontL, backL, backR, wbFront, wbBack];
     const sewingLines: Pattern2DSewingLine[] = [
       // Center Front Fly & Rise (Stay-Taped)
       {
@@ -4700,35 +4772,82 @@ export function buildTailored2DPatternDocument(
         strength: 95,
         seamPress: 'flat'
       },
-      // Waistband to Trouser Waist Joins (Free Sewing 2-to-1 Front & Back + Side Closures)
-      {
-        id: 'sew-tr-wb-fl',
-        label: 'Waistband Front Left',
-        kind: 'free',
-        colorHex: CLO_SEWING_PALETTE[1],
-        a: { pieceId: wbFront.id, edgeIndex: 2, tStart: 0, tEnd: 0.5 },
-        b: { pieceId: frontL.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
-        reversed: true,
-        seamType: 'turned',
-        foldAngleDeg: 176,
-        strength: 99,
-        stayTape: true,
-        seamPress: 'flat'
-      },
-      {
-        id: 'sew-tr-wb-fr',
-        label: 'Waistband Front Right',
-        kind: 'free',
-        colorHex: CLO_SEWING_PALETTE[1],
-        a: { pieceId: wbFront.id, edgeIndex: 2, tStart: 0.5, tEnd: 1 },
-        b: { pieceId: frontR.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
-        reversed: true,
-        seamType: 'turned',
-        foldAngleDeg: 176,
-        strength: 99,
-        stayTape: true,
-        seamPress: 'flat'
-      },
+      // Waistband to Trouser Waist Joins (Split Front Waistband on Denim Jeans so Tack Button + Fly Zipper truly open!)
+      ...(isDenimJeans
+        ? [
+            {
+              id: 'sew-tr-wb-cf',
+              label: 'Waistband Front Button Closure',
+              kind: 'segment' as const,
+              colorHex: CLO_SEWING_PALETTE[1],
+              a: { pieceId: wbFrontR.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+              b: { pieceId: wbFrontL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+              reversed: true,
+              seamType: 'standard' as const,
+              foldAngleDeg: 180,
+              strength: 99,
+              stayTape: true,
+              seamPress: 'flat' as const
+            },
+            {
+              id: 'sew-tr-wb-fl',
+              label: 'Waistband Front Left',
+              kind: 'segment' as const,
+              colorHex: CLO_SEWING_PALETTE[1],
+              a: { pieceId: wbFrontL.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+              b: { pieceId: frontL.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+              reversed: true,
+              seamType: 'turned' as const,
+              foldAngleDeg: 176,
+              strength: 99,
+              stayTape: true,
+              seamPress: 'flat' as const
+            },
+            {
+              id: 'sew-tr-wb-fr',
+              label: 'Waistband Front Right',
+              kind: 'segment' as const,
+              colorHex: CLO_SEWING_PALETTE[1],
+              a: { pieceId: wbFrontR.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+              b: { pieceId: frontR.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+              reversed: true,
+              seamType: 'turned' as const,
+              foldAngleDeg: 176,
+              strength: 99,
+              stayTape: true,
+              seamPress: 'flat' as const
+            }
+          ]
+        : [
+            {
+              id: 'sew-tr-wb-fl',
+              label: 'Waistband Front Left',
+              kind: 'free' as const,
+              colorHex: CLO_SEWING_PALETTE[1],
+              a: { pieceId: wbFront.id, edgeIndex: 2, tStart: 0, tEnd: 0.5 },
+              b: { pieceId: frontL.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+              reversed: true,
+              seamType: 'turned' as const,
+              foldAngleDeg: 176,
+              strength: 99,
+              stayTape: true,
+              seamPress: 'flat' as const
+            },
+            {
+              id: 'sew-tr-wb-fr',
+              label: 'Waistband Front Right',
+              kind: 'free' as const,
+              colorHex: CLO_SEWING_PALETTE[1],
+              a: { pieceId: wbFront.id, edgeIndex: 2, tStart: 0.5, tEnd: 1 },
+              b: { pieceId: frontR.id, edgeIndex: 0, tStart: 0, tEnd: 1 },
+              reversed: true,
+              seamType: 'turned' as const,
+              foldAngleDeg: 176,
+              strength: 99,
+              stayTape: true,
+              seamPress: 'flat' as const
+            }
+          ]),
       {
         id: 'sew-tr-wb-br',
         label: 'Waistband Back Right',
@@ -4762,7 +4881,7 @@ export function buildTailored2DPatternDocument(
         label: 'Waistband Left Side',
         kind: 'segment',
         colorHex: CLO_SEWING_PALETTE[0],
-        a: { pieceId: wbFront.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        a: { pieceId: isDenimJeans ? wbFrontL.id : wbFront.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
         b: { pieceId: wbBack.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
@@ -4776,7 +4895,7 @@ export function buildTailored2DPatternDocument(
         label: 'Waistband Right Side',
         kind: 'segment',
         colorHex: CLO_SEWING_PALETTE[4],
-        a: { pieceId: wbFront.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        a: { pieceId: isDenimJeans ? wbFrontR.id : wbFront.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
         b: { pieceId: wbBack.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
         reversed: true,
         seamType: 'standard',
@@ -4906,32 +5025,37 @@ export function buildTailored2DPatternDocument(
     // Authentic tailored trouser / jogger / raw selvedge denim hardware with live physics!
     const trouserFeatures: Pattern2DGarmentFeature[] | undefined = isDenimJeans
       ? [
-          {
-            id: 'feat-denim-shank-btn',
-            kind: 'button-row',
-            label: 'Copper Tack Button',
-            pieceId: wbFront.id,
-            localX: Number((wbFrontW * 0.5).toFixed(1)),
-            localY: Number((wbHeightCm * 0.5).toFixed(1)),
-            count: 1,
-            sizeMm: 16,
-            finish: 'brass',
-            colorHex: '#C5823A'
-          },
-          {
-            id: 'feat-denim-fly-zip',
-            kind: 'zipper',
-            label: 'Brass Fly Zipper',
-            pieceId: frontR.id,
-            localX: Number((4 + waistQuarter - 0.6).toFixed(1)),
-            localY: 1.5,
-            localX2: Number((4 + hipQuarter - 0.6).toFixed(1)),
-            localY2: Number((crotchDrop * 0.68).toFixed(1)),
-            sizeMm: 6,
-            openRatio: 0,
-            finish: 'brass',
-            colorHex: '#B97834'
-          },
+        {
+          id: 'feat-denim-shank-btn',
+          kind: 'button-row',
+          label: 'Copper Tack Button',
+          pieceId: wbFrontR.id,
+          sewingId: 'sew-tr-wb-cf',
+          edgeIndex: 1,
+          localX: Number((wbHalfW - 0.6).toFixed(1)),
+          localY: Number((wbHeightCm * 0.5).toFixed(1)),
+          count: 1,
+          openRatio: 0,
+          sizeMm: 16,
+          finish: 'brass',
+          colorHex: '#C5823A'
+        },
+        {
+          id: 'feat-denim-fly-zip',
+          kind: 'zipper',
+          label: 'Brass Fly Zipper',
+          pieceId: frontR.id,
+          sewingId: 'sew-cf-rise',
+          edgeIndex: 1,
+          localX: Number((4 + waistQuarter - 0.6).toFixed(1)),
+          localY: 1.5,
+          localX2: Number((4 + hipQuarter - 0.6).toFixed(1)),
+          localY2: Number((crotchDrop * 0.68).toFixed(1)),
+          sizeMm: 6,
+          openRatio: 0,
+          finish: 'brass',
+          colorHex: '#B97834'
+        },
           {
             id: 'feat-denim-rivet-r',
             kind: 'snap-rivet',
@@ -8939,6 +9063,12 @@ export function splitPieceIntoPatchworkGrid(
         }
       }
 
+      const parentSpan = source.sectorSpan;
+      const pU0 = parentSpan?.uStart ?? 0;
+      const pU1 = parentSpan?.uEnd ?? 1;
+      const pV0 = parentSpan?.vStart ?? 0;
+      const pV1 = parentSpan?.vEnd ?? 1;
+      const pFullH = parentSpan?.fullHeightCm ?? bounds.height;
       const subPiece: Pattern2DPiece = {
         ...source,
         id: subId,
@@ -8950,6 +9080,13 @@ export function splitPieceIntoPatchworkGrid(
         edgeCurves: {},
         edgeFinishes: undefined,
         anchorEdgeIndices: anchorEdges,
+        sectorSpan: {
+          uStart: pU0 + (c / safeCols) * (pU1 - pU0),
+          uEnd: pU0 + ((c + 1) / safeCols) * (pU1 - pU0),
+          vStart: pV0 + (r / safeRows) * (pV1 - pV0),
+          vEnd: pV0 + ((r + 1) / safeRows) * (pV1 - pV0),
+          fullHeightCm: pFullH
+        },
         fillHex: swatch.colorHex,
         fabricId: swatch.fabricId,
         colorHex: swatch.colorHex,
@@ -9198,9 +9335,409 @@ export function splitPieceIntoPatchworkGrid(
 }
 
 /**
+ * Physically splits an unbroken pattern piece vertically down its center (or binds to an existing
+ * center opening/fly seam) and mounts a real opening Zipper or Button Placket directly onto the
+ * split seam so unzipping / unbuttoning visibly parts the 3D garment open!
+ */
+export function splitPieceForOpening(
+  doc: Pattern2DDocument,
+  pieceId: string,
+  kind: 'zipper' | 'button-row',
+  options?: {
+    readonly splitFractionX?: number;
+    readonly label?: string;
+    readonly openRatio?: number;
+    readonly finish?: Pattern2DHardwareFinish;
+    readonly colorHex?: string;
+    readonly sizeMm?: number;
+    readonly count?: number;
+    readonly zipperStyle?: ZipperStyleId;
+    readonly tapeColorHex?: string;
+    readonly buttonThreadStyle?: ButtonThreadStyleId;
+    readonly buttonHoles?: 2 | 4;
+    readonly shankMm?: number;
+    readonly threadColorHex?: string;
+  }
+): {
+  readonly doc: Pattern2DDocument;
+  readonly featureId: string;
+  readonly sewingId: string;
+  readonly primaryPieceId: string;
+  readonly didSplit: boolean;
+} {
+  const source = doc.pieces.find(p => p.id === pieceId);
+  if (!source) {
+    return { doc, featureId: '', sewingId: '', primaryPieceId: pieceId, didSplit: false };
+  }
+
+  // 1. Check if `pieceId` ALREADY borders a genuine vertical center-opening seam (e.g. TR-FR <-> TR-FL fly, or previously split *-R <-> *-L)
+  const bounds = getPieceLocalBoundsCm(source);
+  const existingCenterSeam = doc.sewingLines.find(s => {
+    const touches = s.a.pieceId === pieceId || s.b.pieceId === pieceId;
+    if (!touches) return false;
+    const isCenterLabel = /(center|fly|rise|opening|placket|zipper|button)/i.test(s.label);
+    if (!isCenterLabel) return false;
+    // Ensure edge is predominantly vertical
+    const ref = s.a.pieceId === pieceId ? s.a : s.b;
+    const p0 = evaluateEdgePointLocal(source, ref.edgeIndex, ref.tStart);
+    const p1 = evaluateEdgePointLocal(source, ref.edgeIndex, ref.tEnd);
+    const dx = Math.abs(p1.x - p0.x);
+    const dy = Math.abs(p1.y - p0.y);
+    return dy >= Math.max(3.0, dx * 1.15);
+  });
+
+  if (existingCenterSeam) {
+    const refA = existingCenterSeam.a.pieceId === pieceId ? existingCenterSeam.a : existingCenterSeam.b;
+    const p0 = evaluateEdgePointLocal(source, refA.edgeIndex, refA.tStart);
+    const p1 = evaluateEdgePointLocal(source, refA.edgeIndex, refA.tEnd);
+    const topPt = p0.y <= p1.y ? p0 : p1;
+    const botPt = p0.y <= p1.y ? p1 : p0;
+    const featId = nextUid(kind === 'zipper' ? 'feat-zip' : 'feat-btn');
+    const newFeature: Pattern2DGarmentFeature = {
+      id: featId,
+      kind,
+      label: options?.label ?? (kind === 'zipper' ? `${source.code} Opening Zipper` : `${source.code} Button Placket`),
+      pieceId: source.id,
+      sewingId: existingCenterSeam.id,
+      edgeIndex: refA.edgeIndex,
+      localX: Number(topPt.x.toFixed(2)),
+      localY: Number(topPt.y.toFixed(2)),
+      localX2: Number(botPt.x.toFixed(2)),
+      localY2: Number(botPt.y.toFixed(2)),
+      openRatio: options?.openRatio ?? (kind === 'zipper' ? 0.35 : 0.25),
+      count: kind === 'button-row' ? (options?.count ?? 5) : undefined,
+      finish: options?.finish ?? (kind === 'zipper' ? 'brass' : 'horn'),
+      colorHex: options?.colorHex ?? (kind === 'zipper' ? '#D6A94F' : '#4A3628'),
+      sizeMm: options?.sizeMm ?? (kind === 'zipper' ? 14 : 15),
+      ...(kind === 'zipper'
+        ? {
+            zipperStyle: options?.zipperStyle ?? 'metal-exposed',
+            tapeColorHex: options?.tapeColorHex ?? '#1E2025'
+          }
+        : {
+            buttonThreadStyle: options?.buttonThreadStyle ?? 'x-cross',
+            buttonHoles: options?.buttonHoles ?? 4,
+            shankMm: options?.shankMm ?? 2.2,
+            threadColorHex: options?.threadColorHex ?? '#EFE8DC'
+          })
+    };
+    return {
+      doc: {
+        ...doc,
+        version: doc.version + 1,
+        features: [...(doc.features ?? []), newFeature]
+      },
+      featureId: featId,
+      sewingId: existingCenterSeam.id,
+      primaryPieceId: source.id,
+      didSplit: false
+    };
+  }
+
+  // 2. Physically split the unbroken panel vertically at `cutX` into Right (uStart..uMid) and Left (uMid..uEnd) halves!
+  const contour = samplePieceContourLocal(source, 4);
+  if (contour.length < 3 || bounds.width < 3.0) {
+    return { doc, featureId: '', sewingId: '', primaryPieceId: pieceId, didSplit: false };
+  }
+  const fracX = Math.max(0.25, Math.min(0.75, options?.splitFractionX ?? 0.5));
+  const cutX = bounds.minX + bounds.width * fracX;
+  const polyRight = clipPolygonToRect(contour, bounds.minX, cutX, bounds.minY, bounds.maxY);
+  const polyLeft = clipPolygonToRect(contour, cutX, bounds.maxX, bounds.minY, bounds.maxY);
+  if (polyRight.length < 3 || polyLeft.length < 3) {
+    return { doc, featureId: '', sewingId: '', primaryPieceId: pieceId, didSplit: false };
+  }
+
+  const parentSpan = source.sectorSpan;
+  const pU0 = parentSpan?.uStart ?? 0;
+  const pU1 = parentSpan?.uEnd ?? 1;
+  const pUMid = pU0 + fracX * (pU1 - pU0);
+  const pV0 = parentSpan?.vStart ?? 0;
+  const pV1 = parentSpan?.vEnd ?? 1;
+  const pFullH = parentSpan?.fullHeightCm ?? bounds.height;
+
+  const makeHalf = (
+    poly: readonly Pattern2DPoint[],
+    suffix: 'R' | 'L',
+    uStart: number,
+    uEnd: number,
+    boardOffsetX: number
+  ): Pattern2DPiece => {
+    const subId = nextUid(`${source.id}-${suffix.toLowerCase()}`);
+    const verts: Pattern2DVertex[] = poly.map((pt, vi) => ({
+      id: `${subId}-v${vi}`,
+      x: pt.x,
+      y: pt.y
+    }));
+    const anchorEdges: number[] = [];
+    for (let ei = 0; ei < verts.length; ei++) {
+      const va = verts[ei];
+      const vb = verts[(ei + 1) % verts.length];
+      if (Math.abs(va.y - bounds.minY) <= 0.8 && Math.abs(vb.y - bounds.minY) <= 0.8) {
+        anchorEdges.push(ei);
+      }
+    }
+    return {
+      ...source,
+      id: subId,
+      code: `${source.code}-${suffix}`,
+      name: `${source.name} (${suffix === 'R' ? 'Right' : 'Left'})`,
+      boardX: Number((source.boardX + boardOffsetX).toFixed(2)),
+      vertices: verts,
+      edgeCurves: {},
+      edgeFinishes: undefined,
+      anchorEdgeIndices: anchorEdges,
+      sectorSpan: { uStart, uEnd, vStart: pV0, vEnd: pV1, fullHeightCm: pFullH }
+    };
+  };
+
+  const pieceR = makeHalf(polyRight, 'R', pU0, pUMid, 0);
+  const pieceL = makeHalf(polyLeft, 'L', pUMid, pU1, 1.4);
+  const createdPieces = [pieceR, pieceL];
+
+  const findCutEdge = (p: Pattern2DPiece): number => {
+    let bestIdx = -1;
+    let bestLen = 0;
+    for (let i = 0; i < p.vertices.length; i++) {
+      const a = p.vertices[i];
+      const b = p.vertices[(i + 1) % p.vertices.length];
+      if (Math.abs(a.x - cutX) <= 0.3 && Math.abs(b.x - cutX) <= 0.3) {
+        const len = Math.hypot(b.x - a.x, b.y - a.y);
+        if (len > bestLen) {
+          bestLen = len;
+          bestIdx = i;
+        }
+      }
+    }
+    return bestIdx;
+  };
+
+  const eR = findCutEdge(pieceR);
+  const eL = findCutEdge(pieceL);
+  if (eR < 0 || eL < 0) {
+    return { doc, featureId: '', sewingId: '', primaryPieceId: pieceId, didSplit: false };
+  }
+
+  const rA0 = pieceR.vertices[eR];
+  const rA1 = pieceR.vertices[(eR + 1) % pieceR.vertices.length];
+  const lB0 = pieceL.vertices[eL];
+  const lB1 = pieceL.vertices[(eL + 1) % pieceL.vertices.length];
+  const dirR = rA1.y - rA0.y;
+  const dirL = lB1.y - lB0.y;
+
+  const openingSeamId = nextUid(kind === 'zipper' ? 'sew-zip' : 'sew-btn');
+  const openingSeam: Pattern2DSewingLine = {
+    id: openingSeamId,
+    label: kind === 'zipper' ? `${source.code} Zipper Opening` : `${source.code} Button Placket Opening`,
+    kind: 'segment',
+    colorHex: CLO_SEWING_PALETTE[1],
+    a: { pieceId: pieceR.id, edgeIndex: eR, tStart: 0, tEnd: 1 },
+    b: { pieceId: pieceL.id, edgeIndex: eL, tStart: 0, tEnd: 1 },
+    reversed: dirR * dirL < 0,
+    seamType: 'standard',
+    foldAngleDeg: 180,
+    strength: 96,
+    foldStrength: 32,
+    stayTape: true,
+    seamPress: 'flat'
+  };
+
+  // Re-bind all external sewing lines that referenced `pieceId` to the two new halves
+  const rebindExternalRef = (
+    seam: Pattern2DSewingLine,
+    side: 'a' | 'b'
+  ): Pattern2DSewingLine[] => {
+    const ref = side === 'a' ? seam.a : seam.b;
+    const otherRef = side === 'a' ? seam.b : seam.a;
+    if (ref.pieceId !== pieceId) return [seam];
+    const SAMPLE_N = 24;
+    const curvePts: Array<{ readonly x: number; readonly y: number; readonly t: number }> = [];
+    for (let s = 0; s <= SAMPLE_N; s++) {
+      const frac = s / SAMPLE_N;
+      const t = ref.tStart + (ref.tEnd - ref.tStart) * frac;
+      const pt = evaluateEdgePointLocal(source, ref.edgeIndex, t);
+      curvePts.push({ x: pt.x, y: pt.y, t: frac });
+    }
+    const projectCurve = (pt: { x: number; y: number }): { dist: number; frac: number } => {
+      let bestDist = Infinity;
+      let bestFrac = 0;
+      for (let i = 0; i + 1 < curvePts.length; i++) {
+        const c0 = curvePts[i];
+        const c1 = curvePts[i + 1];
+        const dx = c1.x - c0.x;
+        const dy = c1.y - c0.y;
+        const lenSq = Math.max(1e-6, dx * dx + dy * dy);
+        const u = clamp01(((pt.x - c0.x) * dx + (pt.y - c0.y) * dy) / lenSq);
+        const px = c0.x + dx * u;
+        const py = c0.y + dy * u;
+        const d = Math.hypot(pt.x - px, pt.y - py);
+        if (d < bestDist) {
+          bestDist = d;
+          bestFrac = c0.t + (c1.t - c0.t) * u;
+        }
+      }
+      return { dist: bestDist, frac: bestFrac };
+    };
+    const rebound: Pattern2DSewingLine[] = [];
+    for (const sub of createdPieces) {
+      for (let ei = 0; ei < sub.vertices.length; ei++) {
+        const va = sub.vertices[ei];
+        const vb = sub.vertices[(ei + 1) % sub.vertices.length];
+        if (Math.hypot(vb.x - va.x, vb.y - va.y) < 0.6) continue;
+        // Skip the new internal cut edge itself
+        if (Math.abs(va.x - cutX) <= 0.3 && Math.abs(vb.x - cutX) <= 0.3) continue;
+        const pa = projectCurve(va);
+        const pb = projectCurve(vb);
+        const pm = projectCurve({ x: (va.x + vb.x) * 0.5, y: (va.y + vb.y) * 0.5 });
+        if (pa.dist <= 1.25 && pb.dist <= 1.25 && pm.dist <= 1.25) {
+          const tA = pa.frac;
+          const tB = pb.frac;
+          if (Math.abs(tB - tA) < 0.025) continue;
+          const lo = Math.min(tA, tB);
+          const hi = Math.max(tA, tB);
+          const oSpan = otherRef.tEnd - otherRef.tStart;
+          const oStart = seam.reversed
+            ? otherRef.tEnd - oSpan * hi
+            : otherRef.tStart + oSpan * lo;
+          const oEnd = seam.reversed
+            ? otherRef.tEnd - oSpan * lo
+            : otherRef.tStart + oSpan * hi;
+          const segReversed = tB < tA ? !seam.reversed : seam.reversed;
+          const newSubRef: Pattern2DSewingRef = { pieceId: sub.id, edgeIndex: ei, tStart: 0, tEnd: 1 };
+          const newOtherRef: Pattern2DSewingRef = {
+            ...otherRef,
+            tStart: clamp01(Math.min(oStart, oEnd)),
+            tEnd: clamp01(Math.max(oStart, oEnd))
+          };
+          rebound.push({
+            ...seam,
+            id: nextUid(seam.id),
+            a: side === 'a' ? newSubRef : newOtherRef,
+            b: side === 'b' ? newSubRef : newOtherRef,
+            reversed: segReversed
+          });
+        }
+      }
+    }
+    return rebound;
+  };
+
+  const nextSewingLines: Pattern2DSewingLine[] = [];
+  for (const seam of doc.sewingLines) {
+    if (seam.a.pieceId === pieceId && seam.b.pieceId === pieceId) continue;
+    else if (seam.a.pieceId === pieceId) nextSewingLines.push(...rebindExternalRef(seam, 'a'));
+    else if (seam.b.pieceId === pieceId) nextSewingLines.push(...rebindExternalRef(seam, 'b'));
+    else nextSewingLines.push(seam);
+  }
+  nextSewingLines.push(openingSeam);
+
+  const findHalf = (lx: number): Pattern2DPiece => (lx <= cutX ? pieceR : pieceL);
+  const remappedFeatures = (doc.features ?? []).map(f =>
+    f.pieceId === pieceId ? { ...f, pieceId: findHalf(f.localX).id } : f
+  );
+  const remappedInternalLines = (doc.internalLines ?? []).map(il =>
+    il.pieceId === pieceId ? { ...il, pieceId: findHalf((il.x1 + il.x2) * 0.5).id } : il
+  );
+
+  const topY = Math.min(rA0.y, rA1.y);
+  const botY = Math.max(rA0.y, rA1.y);
+  const featId = nextUid(kind === 'zipper' ? 'feat-zip' : 'feat-btn');
+  const newFeature: Pattern2DGarmentFeature = {
+    id: featId,
+    kind,
+    label: options?.label ?? (kind === 'zipper' ? `${source.code} Opening Zipper` : `${source.code} Button Placket`),
+    pieceId: pieceR.id,
+    sewingId: openingSeamId,
+    edgeIndex: eR,
+    localX: Number(cutX.toFixed(2)),
+    localY: Number(topY.toFixed(2)),
+    localX2: Number(cutX.toFixed(2)),
+    localY2: Number(botY.toFixed(2)),
+    openRatio: options?.openRatio ?? (kind === 'zipper' ? 0.35 : 0.25),
+    count: kind === 'button-row' ? (options?.count ?? 5) : undefined,
+    finish: options?.finish ?? (kind === 'zipper' ? 'brass' : 'horn'),
+    colorHex: options?.colorHex ?? (kind === 'zipper' ? '#D6A94F' : '#4A3628'),
+    sizeMm: options?.sizeMm ?? (kind === 'zipper' ? 14 : 15),
+    ...(kind === 'zipper'
+      ? {
+          zipperStyle: options?.zipperStyle ?? 'metal-exposed',
+          tapeColorHex: options?.tapeColorHex ?? '#1E2025'
+        }
+      : {
+          buttonThreadStyle: options?.buttonThreadStyle ?? 'x-cross',
+          buttonHoles: options?.buttonHoles ?? 4,
+          shankMm: options?.shankMm ?? 2.2,
+          threadColorHex: options?.threadColorHex ?? '#EFE8DC'
+        })
+  };
+
+  // Remap any surface-sewn pockets hosted on `pieceId` to the matching split half
+  const nextPieces = doc.pieces.flatMap(p => {
+    if (p.id === pieceId) return createdPieces;
+    if (p.surfaceSewnHost && p.surfaceSewnHost.hostPieceId === pieceId) {
+      const nextHost = findHalf(p.surfaceSewnHost.localXCm);
+      return [{ ...p, surfaceSewnHost: { ...p.surfaceSewnHost, hostPieceId: nextHost.id } }];
+    }
+    return [p];
+  });
+
+  let resultDoc: Pattern2DDocument = {
+    ...doc,
+    version: doc.version + 1,
+    pieces: nextPieces,
+    sewingLines: nextSewingLines,
+    features: [...remappedFeatures, newFeature],
+    internalLines: remappedInternalLines.length > 0 ? remappedInternalLines : undefined
+  };
+
+  // If an unbroken front waistband (`waistband-front`) is sewn directly to the top of this split piece
+  // (e.g. Midi Skirt / Pencil Skirt), also split that waistband so unzipping/unbuttoning opens cleanly
+  // right through the top waistband into a true V-opening instead of pinching shut at the waist!
+  if (
+    (source.arrangementZone === 'skirt-front' || source.arrangementZone === 'bodice-front') &&
+    !options?.label?.includes('Waistband')
+  ) {
+    const attachedWb = resultDoc.pieces.find(
+      p =>
+        p.id !== pieceR.id &&
+        p.id !== pieceL.id &&
+        p.arrangementZone === 'waistband-front' &&
+        !p.sectorSpan &&
+        p.garmentInstanceId === source.garmentInstanceId &&
+        resultDoc.sewingLines.some(
+          s =>
+            (s.a.pieceId === p.id && (s.b.pieceId === pieceR.id || s.b.pieceId === pieceL.id)) ||
+            (s.b.pieceId === p.id && (s.a.pieceId === pieceR.id || s.a.pieceId === pieceL.id))
+        )
+    );
+    if (attachedWb) {
+      const wbSplit = splitPieceForOpening(resultDoc, attachedWb.id, 'button-row', {
+        splitFractionX: splitFrac,
+        label: `${attachedWb.code} Waistband Closure`,
+        openRatio: Math.min(1, (options?.openRatio ?? 0.35) > 0.05 ? 1 : 0),
+        count: 1,
+        finish: options?.finish ?? 'brass',
+        colorHex: options?.colorHex ?? '#D6A94F',
+        sizeMm: 16
+      });
+      resultDoc = wbSplit.doc;
+    }
+  }
+
+  return {
+    doc: resultDoc,
+    featureId: featId,
+    sewingId: openingSeamId,
+    primaryPieceId: pieceR.id,
+    didSplit: true
+  };
+}
+
+/**
  * Creates a ready-to-simulate garment craft part (Patch Pocket, Contrast Collar, Contrast Cuff,
  * Contrast Yoke, or Quilted Patch) with its own independent fabric, print finish, edge finishes,
  * and decorative topstitching in both 2D and 3D!
+ * For `patch-pocket` & `decorative-patch`, physically mounts & sews the part directly onto a host
+ * garment panel (Left/Bottom/Right edges sewn via XPBD, Top mouth edge 0 left OPEN for a real 3D pocket!).
  */
 export function addGarmentCraftPart(
   doc: Pattern2DDocument,
@@ -9211,14 +9748,45 @@ export function addGarmentCraftPart(
     readonly printFinish?: TextilePrintFinishId;
     readonly customAzimuthDeg?: number;
     readonly customHeightM?: number;
+    readonly hostPieceId?: string;
   }
 ): { readonly doc: Pattern2DDocument; readonly pieceId: string } {
   const preset = GARMENT_CRAFT_PART_PRESETS[partKind];
   const pieceId = nextUid(`part-${partKind}`);
-  const w = preset.widthCm;
-  const h = preset.heightCm;
-  const hw = w * 0.5;
-  const hh = h * 0.5;
+
+  // Pick host panel for surface-sewn pockets / patches (preferring explicitly selected outer piece)
+  const isSurfacePart = partKind === 'patch-pocket' || partKind === 'decorative-patch';
+  const eligibleHosts = doc.pieces.filter(p => !p.surfaceSewnHost);
+  const hostPiece = isSurfacePart
+    ? eligibleHosts.find(p => p.id === overrides?.hostPieceId) ??
+      eligibleHosts.find(
+        p =>
+          (p.layerIndex ?? 0) > 0 &&
+          (p.arrangementZone === 'bodice-front' ||
+            p.arrangementZone === 'jacket-front-left' ||
+            p.arrangementZone === 'jacket-front-right' ||
+            p.arrangementZone === 'skirt-front' ||
+            p.arrangementZone === 'leg-front-right' ||
+            p.arrangementZone === 'leg-front-left')
+      ) ??
+      eligibleHosts.find(
+        p =>
+          p.arrangementZone === 'bodice-front' ||
+          p.arrangementZone === 'skirt-front' ||
+          p.arrangementZone === 'leg-front-right' ||
+          p.arrangementZone === 'leg-front-left'
+      ) ??
+      eligibleHosts[0]
+    : undefined;
+
+  const hostBounds = hostPiece ? getPieceLocalBoundsCm(hostPiece) : null;
+  // Scale pocket nicely to fit cleanly inside the host panel if host is narrow (e.g. trouser leg or split half)
+  const rawW = preset.widthCm;
+  const rawH = preset.heightCm;
+  const w = hostBounds ? Math.min(rawW, Math.max(8, hostBounds.width * 0.56)) : rawW;
+  const h = hostBounds ? Math.min(rawH, Math.max(9, hostBounds.height * 0.32)) : rawH;
+  const hw = Number((w * 0.5).toFixed(2));
+  const hh = Number((h * 0.5).toFixed(2));
 
   // Position to the right of existing pieces on 2D drafting board
   let maxX = 12;
@@ -9236,9 +9804,9 @@ export function addGarmentCraftPart(
       ? [
           { id: `${pieceId}-v0`, x: -hw, y: -hh },
           { id: `${pieceId}-v1`, x: hw, y: -hh },
-          { id: `${pieceId}-v2`, x: hw, y: hh * 0.55 },
+          { id: `${pieceId}-v2`, x: hw, y: Number((hh * 0.58).toFixed(2)) },
           { id: `${pieceId}-v3`, x: 0, y: hh },
-          { id: `${pieceId}-v4`, x: -hw, y: hh * 0.55 }
+          { id: `${pieceId}-v4`, x: -hw, y: Number((hh * 0.58).toFixed(2)) }
         ]
       : [
           { id: `${pieceId}-v0`, x: -hw, y: -hh },
@@ -9251,7 +9819,7 @@ export function addGarmentCraftPart(
   const colorHex = overrides?.colorHex ?? preset.defaultColorHex;
   const printFinish = overrides?.printFinish ?? preset.defaultPrintFinish;
 
-  const baseLayer = doc.pieces[0]?.layerIndex ?? 1;
+  const baseLayer = hostPiece?.layerIndex ?? doc.pieces[0]?.layerIndex ?? 1;
   const zoneMap: Record<GarmentCraftPartKind, Pattern2DArrangementZone> = {
     'patch-pocket': 'custom-front',
     'contrast-collar': 'neck-band',
@@ -9274,9 +9842,34 @@ export function addGarmentCraftPart(
     'decorative-patch': -18
   };
 
+  // Compute clean non-overlapping placement inside host panel bounds
+  let surfaceSewnHost: Pattern2DPiece['surfaceSewnHost'];
+  if (isSurfacePart && hostPiece && hostBounds) {
+    const existingOnHost = doc.pieces.filter(p => p.surfaceSewnHost?.hostPieceId === hostPiece.id).length;
+    const isFullFront =
+      hostBounds.width > 24 &&
+      (hostPiece.arrangementZone === 'bodice-front' || hostPiece.arrangementZone === 'skirt-front');
+    const xFrac = isFullFront
+      ? existingOnHost % 2 === 0
+        ? 0.28
+        : 0.72
+      : 0.5;
+    const isLeg = hostPiece.arrangementZone.startsWith('leg-');
+    const yFrac = isLeg ? 0.24 : hostPiece.arrangementZone === 'bodice-front' ? 0.42 : 0.34;
+    const localXCm = Number((hostBounds.minX + hostBounds.width * xFrac).toFixed(2));
+    const localYCm = Number((hostBounds.minY + hostBounds.height * yFrac).toFixed(2));
+    surfaceSewnHost = {
+      hostPieceId: hostPiece.id,
+      localXCm,
+      localYCm,
+      openEdgeIndices: partKind === 'patch-pocket' ? [0] : [],
+      offsetMm: 7.5
+    };
+  }
+
   const edgeFinishes: Record<number, Pattern2DEdgeFinish> = {};
   if (partKind === 'patch-pocket') {
-    edgeFinishes[0] = { ...EDGE_FINISH_PRESETS['folded-hem'].finish };
+    edgeFinishes[0] = { ...EDGE_FINISH_PRESETS['folded-hem'].finish, stitchStyle: 'double-needle', threadColorHex: '#D4A039' };
   } else if (partKind === 'contrast-collar') {
     edgeFinishes[0] = { ...EDGE_FINISH_PRESETS['serged-folded-facing'].finish };
     edgeFinishes[2] = { ...EDGE_FINISH_PRESETS['neck-band'].finish };
@@ -9301,7 +9894,7 @@ export function addGarmentCraftPart(
             : partKind === 'contrast-yoke'
               ? 'YOK'
               : 'PAT',
-    name: preset.label,
+    name: hostPiece && isSurfacePart ? `${preset.label} (${hostPiece.code})` : preset.label,
     fillHex: colorHex,
     boardX,
     boardY,
@@ -9309,40 +9902,43 @@ export function addGarmentCraftPart(
     edgeCurves: {},
     edgeFinishes: Object.keys(edgeFinishes).length > 0 ? edgeFinishes : undefined,
     arrangementZone: zoneMap[partKind],
-    layerIndex: baseLayer + (partKind === 'patch-pocket' || partKind === 'decorative-patch' ? 1 : 0),
-    garmentInstanceId: doc.pieces[0]?.garmentInstanceId,
+    layerIndex: baseLayer + (isSurfacePart ? 1 : 0),
+    garmentInstanceId: hostPiece?.garmentInstanceId ?? doc.pieces[0]?.garmentInstanceId,
     anchorEdgeIndices: [0],
     customAzimuthDeg: overrides?.customAzimuthDeg ?? azMap[partKind],
     customHeightM: overrides?.customHeightM ?? heightMap[partKind],
-    customRadiusEaseM: partKind === 'patch-pocket' || partKind === 'decorative-patch' ? 0.018 : 0.012,
+    customRadiusEaseM: isSurfacePart ? 0.012 : 0.012,
     fabricId,
     colorHex,
-    printFinish
+    printFinish,
+    ...(surfaceSewnHost ? { surfaceSewnHost } : {})
   };
 
-  // Add decorative topstitch line along pocket/patch mouth
+  // Add decorative topstitch line along pocket mouth
   const extraLines: Pattern2DInternalLine[] = [];
   if (partKind === 'patch-pocket') {
     extraLines.push({
       id: nextUid('il-pkt'),
       pieceId,
       kind: 'stitch',
-      label: 'Pocket Twin Topstitch',
-      x1: -hw + 1.0,
-      y1: -hh + 1.4,
-      x2: hw - 1.0,
-      y2: -hh + 1.4,
+      label: 'Pocket Mouth Twin Topstitch',
+      x1: Number((-hw + 0.8).toFixed(2)),
+      y1: Number((-hh + 1.2).toFixed(2)),
+      x2: Number((hw - 0.8).toFixed(2)),
+      y2: Number((-hh + 1.2).toFixed(2)),
       foldAngleDeg: 180,
       foldStrength: 0,
       stitchStyle: 'double-needle',
       colorHex: '#D4A039',
-      stitchLengthMm: 3.5
+      stitchLengthMm: 3.5,
+      stitchWidthMm: 4.5
     });
   }
 
   return {
     doc: {
       ...doc,
+      version: doc.version + 1,
       pieces: [...doc.pieces, piece],
       internalLines:
         extraLines.length > 0 ? [...(doc.internalLines ?? []), ...extraLines] : doc.internalLines

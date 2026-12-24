@@ -1137,6 +1137,8 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
               foldAngleDeg: sim.activeInternalFoldAngle,
               foldStrength: sim.activeInternalFoldStrength,
               stitchStyle: sim.activeStitchStyle,
+              stitchLengthMm: sim.activeStitchLengthMm,
+              stitchWidthMm: sim.activeStitchWidthMm,
               colorHex:
                 effectiveTool === 'fold-line-3d' ? '#F59E0B' : sim.activeStitchColorHex
             });
@@ -1157,7 +1159,7 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
         return;
       }
 
-      // 3D Craft: Zipper Installer (places live zipper along clicked UV column, linking to nearest seam if present)
+      // 3D Craft: Zipper Installer (splits unbroken panels vertically so the zipper genuinely opens in 3D)
       if (
         effectiveTool === 'zipper-3d' &&
         hit.hitType === 'garment-panel' &&
@@ -1166,24 +1168,10 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
       ) {
         const piece = sim.pattern2DDocument.pieces.find(p => p.id === hit.pieceId);
         if (piece) {
-          const b = getPieceLocalBoundsCm(piece);
-          const localX = b.minX + hit.uv[0] * b.width;
-          const linkedSeam = sim.pattern2DDocument.sewingLines.find(
-            s => s.a.pieceId === piece.id || s.b.pieceId === piece.id
-          );
-          sim.addGarmentFeature({
-            kind: 'zipper',
+          sim.addOpeningHardware('zipper', piece.id, {
+            splitFractionX: hit.uv[0],
             label: '3D Zipper',
-            pieceId: piece.id,
-            localX: localX,
-            localY: b.minY + b.height * 0.08,
-            localX2: localX,
-            localY2: b.minY + b.height * 0.72,
-            sewingId: linkedSeam?.id,
-            openRatio: 0.25,
-            finish: 'brass',
-            colorHex: '#D6A94F',
-            sizeMm: 14,
+            openRatio: 0.35,
             zipperStyle: sim.activeZipperStyle,
             tapeColorHex: '#1E2025'
           });
@@ -1191,7 +1179,7 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
         return;
       }
 
-      // 3D Craft: Couture Button Row Installer (4 Button Thread Styles + shank)
+      // 3D Craft: Couture Button Row Installer (splits unbroken panels into real unbuttonable plackets)
       if (
         effectiveTool === 'button-3d' &&
         hit.hitType === 'garment-panel' &&
@@ -1200,20 +1188,11 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
       ) {
         const piece = sim.pattern2DDocument.pieces.find(p => p.id === hit.pieceId);
         if (piece) {
-          const b = getPieceLocalBoundsCm(piece);
-          const localX = b.minX + hit.uv[0] * b.width;
-          sim.addGarmentFeature({
-            kind: 'button-row',
+          sim.addOpeningHardware('button-row', piece.id, {
+            splitFractionX: hit.uv[0],
             label: 'Button Placket',
-            pieceId: piece.id,
-            localX: localX,
-            localY: b.minY + b.height * 0.14,
-            localX2: localX,
-            localY2: b.maxY - b.height * 0.16,
+            openRatio: 0.25,
             count: 5,
-            finish: 'horn',
-            colorHex: '#4A3628',
-            sizeMm: 15,
             buttonThreadStyle: sim.activeButtonThreadStyle,
             buttonHoles: 4,
             shankMm: 2.2,

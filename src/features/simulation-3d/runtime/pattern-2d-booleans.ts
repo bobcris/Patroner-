@@ -562,6 +562,7 @@ export function addPattern2DInternalLine(
     readonly stitchStyle?: Pattern2DStitchStyle;
     readonly colorHex?: string;
     readonly stitchLengthMm?: number;
+    readonly stitchWidthMm?: number;
     readonly label?: string;
   }
 ): { readonly doc: Pattern2DDocument; readonly lineId: string } {
@@ -581,7 +582,8 @@ export function addPattern2DInternalLine(
     foldStrength: Math.max(0, Math.min(100, params.foldStrength ?? (params.kind === 'fold' ? 78 : 15))),
     stitchStyle: params.stitchStyle ?? 'single',
     colorHex: params.colorHex ?? (params.kind === 'fold' ? '#D97706' : '#C2593F'),
-    stitchLengthMm: params.stitchLengthMm ?? 3.0
+    stitchLengthMm: params.stitchLengthMm ?? 3.5,
+    ...(params.stitchWidthMm !== undefined ? { stitchWidthMm: params.stitchWidthMm } : {})
   };
   return {
     lineId,

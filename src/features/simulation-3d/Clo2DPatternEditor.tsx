@@ -1175,6 +1175,21 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
           }
         }
 
+        if (activeFeatureKind === 'zipper' || activeFeatureKind === 'button-row') {
+          const splitFrac = Math.max(
+            0.18,
+            Math.min(0.82, (localClick.x - bounds.minX) / Math.max(1e-4, bounds.width))
+          );
+          sim.addOpeningHardware(activeFeatureKind, targetPiece.id, {
+            splitFractionX: splitFrac,
+            openRatio: activeFeatureKind === 'zipper' ? 0.35 : 0.25,
+            zipperStyle: activeFeatureKind === 'zipper' ? sim.activeZipperStyle : undefined,
+            buttonThreadStyle:
+              activeFeatureKind === 'button-row' ? sim.activeButtonThreadStyle : undefined
+          });
+          return;
+        }
+
         const spec = GARMENT_FEATURE_SPECS[activeFeatureKind];
         const added = addPattern2DGarmentFeature(doc, {
           kind: activeFeatureKind,
@@ -1188,7 +1203,7 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
           sewingId: attachedSewingId,
           count: spec.defaultCount,
           sizeMm: spec.defaultSizeMm,
-          openRatio: activeFeatureKind === 'zipper' ? 0 : undefined,
+          openRatio: undefined,
           finish: spec.defaultFinish,
           colorHex: spec.defaultColorHex
         });
@@ -2615,6 +2630,27 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
             onChange={e => sim.setActiveStitchColorHex(e.target.value)}
             className="h-5.5 w-6 rounded-xs border border-neutral-300 cursor-pointer"
           />
+          <label className="inline-flex items-center gap-1 text-[9px] text-neutral-700 ml-1">
+            <span>Len</span>
+            <input
+              type="range"
+              min={2}
+              max={10}
+              step={0.5}
+              value={sim.activeStitchLengthMm}
+              onChange={e => sim.setActiveStitchLengthMm(Number(e.target.value))}
+              className="w-12 h-1 accent-[#C2593F] cursor-pointer"
+            />
+            <span className="tabular-nums">{sim.activeStitchLengthMm.toFixed(1)}mm</span>
+          </label>
+          <button
+            type="button"
+            data-testid="sim3d-2d-stitch-apply-seams"
+            onClick={() => sim.applyStitchToAllSeams()}
+            className="h-5.5 px-2 rounded-xs border border-neutral-400 bg-white hover:bg-neutral-100 text-neutral-800 font-semibold cursor-pointer"
+          >
+            Apply All Seams
+          </button>
           <button
             type="button"
             data-testid="sim3d-2d-stitch-quick-add"
@@ -2632,6 +2668,8 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                 x2: b.maxX - b.width * 0.1,
                 y2: cy,
                 stitchStyle: sim.activeStitchStyle,
+                stitchLengthMm: sim.activeStitchLengthMm,
+                stitchWidthMm: sim.activeStitchWidthMm,
                 colorHex: sim.activeStitchColorHex
               });
               sim.setPattern2DSelection({ kind: 'internal-line', lineId });
@@ -4316,7 +4354,9 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                   type="button"
                   data-testid={`sim3d-2d-add-part-${part.id}`}
                   title={part.description}
-                  onClick={() => sim.addCraftPart(part.id)}
+                  onClick={() =>
+                    sim.addCraftPart(part.id, { hostPieceId: selectedPiece.id })
+                  }
                   className="h-6 px-1.5 rounded-xs border border-neutral-300 bg-neutral-50 hover:bg-neutral-100 text-neutral-800 text-[9.5px] font-medium cursor-pointer"
                 >
                   +{part.shortLabel}
@@ -4765,6 +4805,28 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                     className="h-6 w-6 rounded-xs border border-neutral-300 cursor-pointer"
                   />
 
+                  <label className="inline-flex items-center gap-1 text-[9.5px] font-mono text-neutral-600">
+                    <span>Len</span>
+                    <input
+                      type="range"
+                      min={2}
+                      max={10}
+                      step={0.5}
+                      value={selectedSewing.stitchLengthMm ?? 3.5}
+                      onChange={e =>
+                        sim.updatePattern2DDocument(
+                          prev =>
+                            updatePattern2DSewingLine(prev, selectedSewing.id, {
+                              stitchLengthMm: Number(e.target.value)
+                            }),
+                          { immediateSync: true }
+                        )
+                      }
+                      className="w-12 h-1 accent-[#C2593F] cursor-pointer"
+                    />
+                    <span className="tabular-nums">{(selectedSewing.stitchLengthMm ?? 3.5).toFixed(1)}mm</span>
+                  </label>
+
                   <button
                     type="button"
                     data-testid="sim3d-2d-seam-stay-tape"
@@ -5204,6 +5266,30 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                         className="w-12 h-1 accent-[#C2593F] cursor-pointer"
                       />
                       <span className="tabular-nums">{(selectedFeature.shankMm ?? 2.0).toFixed(1)}mm</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1 text-[9.5px] font-mono text-neutral-700 font-semibold">
+                      <span>Unbutton</span>
+                      <input
+                        type="range"
+                        data-testid="sim3d-2d-button-open-slider"
+                        min={0}
+                        max={1}
+                        step={(selectedFeature.count ?? 5) <= 1 ? 0.5 : 1 / Math.max(1, selectedFeature.count ?? 5)}
+                        value={selectedFeature.openRatio ?? 0}
+                        onChange={e =>
+                          sim.updatePattern2DDocument(
+                            prev =>
+                              updatePattern2DGarmentFeature(prev, selectedFeature.id, {
+                                openRatio: Number(e.target.value)
+                              }),
+                            { immediateSync: true }
+                          )
+                        }
+                        className="w-16 h-1 accent-[#C2593F] cursor-pointer"
+                      />
+                      <span className="tabular-nums text-[#C2593F]">
+                        {Math.round((selectedFeature.openRatio ?? 0) * 100)}%
+                      </span>
                     </label>
                     <label className="inline-flex items-center gap-1 text-[9.5px] font-mono text-neutral-600">
                       <span>Thread</span>
