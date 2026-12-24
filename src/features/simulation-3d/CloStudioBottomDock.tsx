@@ -65,6 +65,7 @@ import {
   type RiggedAvatarPresetMeta
 } from './runtime/avatar-rig-math';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
+import { CoutureCraftPanel } from './CoutureCraftPanel';
 import {
   FABRIC_LIBRARY_CATEGORIES,
   getSimulationFabricById,
@@ -603,7 +604,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
     { id: 'garment', label: 'Garment', Icon: Scissors },
     { id: 'fabric', label: 'Fabric', Icon: Layers },
     { id: 'physics', label: 'Physics', Icon: Orbit },
-    { id: 'trims', label: 'Bands', Icon: Gem },
+    { id: 'trims', label: 'Craft', Icon: Gem },
     { id: 'fit', label: 'Fit', Icon: Activity },
     { id: 'avatar', label: 'Avatar', Icon: User },
     { id: 'stage', label: 'Stage', Icon: Sun }
@@ -1881,14 +1882,19 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
               );
             };
             return (
-            <div className="space-y-2.5">
-              {/* Anatomical Contact Bands & Physics (Waistband / Neck / Hands / Feet) */}
-              <div
-                data-testid="sim3d-contact-bands-panel"
-                className={`rounded-xs border px-2.5 py-2 space-y-2 ${
-                  isDarkStage ? 'bg-[#1D1F24] border-neutral-700' : 'bg-neutral-50/90 border-neutral-200'
-                }`}
-              >
+            <CoutureCraftPanel
+              isDarkStage={isDarkStage}
+              tileIdleCls={tileIdleCls}
+              mutedCls={mutedCls}
+              bandsAndTrimsSlot={
+                <div className="space-y-2">
+                  {/* Anatomical Contact Bands & Physics (Waistband / Neck / Hands / Feet) */}
+                  <div
+                    data-testid="sim3d-contact-bands-panel"
+                    className={`rounded-xs border px-2 py-1.5 space-y-1.5 ${
+                      isDarkStage ? 'bg-[#181A20] border-neutral-700' : 'bg-white border-neutral-200'
+                    }`}
+                  >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1 flex-wrap">
                     <span className={`text-[9.5px] font-mono uppercase tracking-wider mr-1 ${mutedCls}`}>
@@ -2153,7 +2159,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
               {/* 4 Visual 3D Hardware Trims */}
               <div className="flex items-center gap-1.5">
                 {TRIM_CARDS.map(trim => {
@@ -2277,7 +2283,9 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                 </button>
               </div>
             </div>
-            </div>
+                </div>
+              }
+            />
             );
           })()}
 

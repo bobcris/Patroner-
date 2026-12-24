@@ -737,7 +737,7 @@ test('Dress shoulder seams close cleanly over clavicle and sewing types + streng
   );
 
   // 3. Verify all 7 seam types exist and elastic-gather contracts seam-adjacent springs vs standard
-  assert.equal(Object.keys(SEAM_TYPE_SPECS).length, 7);
+  assert.equal(Object.keys(SEAM_TYPE_SPECS).length, 9);
   const firstSeam = dressDoc.sewingLines[0];
   const gatherDoc = updatePattern2DSewingLine(dressDoc, firstSeam.id, {
     seamType: 'elastic-gather',
@@ -811,7 +811,7 @@ test('Edge folding, elastic cuffs/bands, and Auto-Bind hold contact zones via ph
     pieces: docPlain.pieces.map((p, idx) => (idx === 0 ? { ...p, edgeFinishes: undefined } : p))
   };
   const docCuffed = applyPattern2DEdgeFinishPreset(docPlain, docPlain.pieces[0].id, 0, 'wrist-cuff');
-  assert.equal(Object.keys(EDGE_FINISH_PRESETS).length, 9);
+  assert.equal(Object.keys(EDGE_FINISH_PRESETS).length, 15);
 
   const rawMesh = compilePattern2DDocumentTo3DMesh(docPlain, null, SAMPLE_MEASUREMENTS, 20, false);
   const cuffMesh = compilePattern2DDocumentTo3DMesh(docCuffed, null, SAMPLE_MEASUREMENTS, 20, false);

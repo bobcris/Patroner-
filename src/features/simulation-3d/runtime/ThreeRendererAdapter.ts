@@ -62,6 +62,14 @@ import {
   createCoutureTextileMaps,
   type ProceduralTextileTextures
 } from './CoutureMaterialsFactory';
+import {
+  CORDON_STYLE_CATALOG,
+  COUTURE_STITCH_STYLE_CATALOG,
+  getStitchMotifLocalSegments,
+  type CordonStyleId,
+  type CoutureStitchStyleId,
+  type StitchMotifSegLocal3D
+} from './couture-craft-specs';
 import { RiggedAvatarEngine } from './RiggedAvatarEngine';
 import { FashionRunwayStage } from './FashionRunwayStage';
 import {
@@ -548,9 +556,12 @@ export class ThreeRendererAdapter implements RendererPort {
   }> = [];
   private activeFeatureLines: Array<{
     readonly vertexIndices: readonly number[];
-    readonly line: THREE.Line;
+    readonly line: THREE.Line | THREE.LineSegments;
     readonly posArr: Float32Array;
     readonly isDashed: boolean;
+    readonly motifSegments?: readonly StitchMotifSegLocal3D[];
+    readonly motifWidthM?: number;
+    readonly repeatsPerSpan?: number;
   }> = [];
   private activeCordonPairs: Array<{
     readonly strands: Array<{
@@ -559,6 +570,7 @@ export class ThreeRendererAdapter implements RendererPort {
       readonly agletObj: THREE.Object3D;
       readonly segMeshes: THREE.Mesh[];
       readonly sim: CordonStrandSim;
+      readonly flatAspect: number;
     }>;
   }> = [];
   private lastHardwarePhysicsMs = 0;
@@ -2496,13 +2508,20 @@ export class ThreeRendererAdapter implements RendererPort {
         const verts = anchor.vertexIndices;
         if (verts.length === 0) continue;
         const sliderIdx = Math.min(verts.length - 1, Math.max(0, Math.round(anchor.openRatio * (verts.length - 1))));
+        const secondSliderIdx = anchor.dualSliders
+          ? Math.max(0, Math.min(verts.length - 1, Math.round((1 - anchor.openRatio * 0.35) * (verts.length - 1))))
+          : -1;
         for (let i = 0; i < verts.length; i++) {
-          const isSlider = i === sliderIdx;
+          const isSlider = i === sliderIdx || (secondSliderIdx >= 0 && i === secondSliderIdx && secondSliderIdx !== sliderIdx);
           const unit = buildGarmentFeatureUnitMesh(
             isSlider ? 'zipper-slider' : 'zipper-tooth',
             anchor.finish,
             anchor.colorHex,
-            anchor.sizeMm
+            anchor.sizeMm,
+            {
+              subStyle: anchor.subStyle,
+              secondaryColorHex: anchor.secondaryColorHex
+            }
           );
           this.featureGroup.add(unit);
           const pullPivot = isSlider ? (unit.userData.pullPivot as THREE.Object3D | undefined) : undefined;
@@ -2512,15 +2531,44 @@ export class ThreeRendererAdapter implements RendererPort {
             ...(pullPivot ? { pullPivot, pullSim: new ZipperPullPendulumSim() } : {})
           });
         }
+        // Render parallel zipper placket topstitching along the zipper line
+        if (verts.length >= 2) {
+          const motifSegs = getStitchMotifLocalSegments('double-needle');
+          const repeatsPerSpan = 3;
+          const totalSegs = (verts.length - 1) * repeatsPerSpan * motifSegs.length;
+          const posArr = new Float32Array(totalSegs * 2 * 3);
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+          const mat = new THREE.LineBasicMaterial({
+            color: anchor.secondaryColorHex || '#2E2B28',
+            transparent: true,
+            opacity: 0.85
+          });
+          const segObj = new THREE.LineSegments(geo, mat);
+          segObj.renderOrder = 4;
+          this.featureGroup.add(segObj);
+          this.activeFeatureLines.push({
+            vertexIndices: verts,
+            line: segObj,
+            posArr,
+            isDashed: false,
+            motifSegments: motifSegs,
+            motifWidthM: Math.max(0.012, (anchor.widthMm ?? 14) / 1000),
+            repeatsPerSpan
+          });
+        }
       } else if (anchor.kind === 'drawstring') {
         const verts = anchor.vertexIndices;
         if (verts.length === 0) continue;
+        const cordStyleId = (anchor.subStyle as CordonStyleId | undefined) ?? 'round-braided';
+        const cordSpec = CORDON_STYLE_CATALOG[cordStyleId] ?? CORDON_STYLE_CATALOG['round-braided'];
         const cordLenM = Math.max(0.08, Math.min(0.32, (anchor.sizeMm || 160) / 1000));
+        const cordRadM = Math.max(0.0016, Math.min(0.006, ((anchor.thicknessMm ?? cordSpec.radiusMm) / 1000)));
         const nodeCount = 8;
         const cordMat = new THREE.MeshStandardMaterial({
-          color: anchor.colorHex || '#EDE6D8',
-          roughness: 0.86,
-          metalness: 0.02
+          color: anchor.colorHex || cordSpec.defaultColorHex,
+          roughness: cordSpec.roughness,
+          metalness: cordSpec.metalness
         });
         const strands: Array<{
           readonly vertexIndex: number;
@@ -2528,6 +2576,7 @@ export class ThreeRendererAdapter implements RendererPort {
           readonly agletObj: THREE.Object3D;
           readonly segMeshes: THREE.Mesh[];
           readonly sim: CordonStrandSim;
+          readonly flatAspect: number;
         }> = [];
         for (let sIdx = 0; sIdx < Math.min(2, verts.length); sIdx++) {
           const vIdx = verts[sIdx];
@@ -2547,7 +2596,7 @@ export class ThreeRendererAdapter implements RendererPort {
           this.featureGroup.add(agletObj);
           const segMeshes: THREE.Mesh[] = [];
           for (let seg = 0; seg < nodeCount - 1; seg++) {
-            const segGeo = new THREE.CylinderGeometry(0.0033, 0.0033, 1.0, 8, 1, false);
+            const segGeo = new THREE.CylinderGeometry(cordRadM, cordRadM, 1.0, 8, 1, false);
             const segMesh = new THREE.Mesh(segGeo, cordMat.clone());
             segMesh.castShadow = true;
             segMesh.receiveShadow = true;
@@ -2559,7 +2608,8 @@ export class ThreeRendererAdapter implements RendererPort {
             eyeletObj,
             agletObj,
             segMeshes,
-            sim: new CordonStrandSim(cordLenM, nodeCount, 0.011)
+            sim: new CordonStrandSim(cordLenM, nodeCount, 0.011),
+            flatAspect: cordSpec.flatAspect
           });
         }
         cordMat.dispose();
@@ -2568,7 +2618,12 @@ export class ThreeRendererAdapter implements RendererPort {
         }
       } else if (anchor.kind === 'button-row') {
         for (const vIdx of anchor.vertexIndices) {
-          const unit = buildGarmentFeatureUnitMesh('button', anchor.finish, anchor.colorHex, anchor.sizeMm);
+          const unit = buildGarmentFeatureUnitMesh('button', anchor.finish, anchor.colorHex, anchor.sizeMm, {
+            subStyle: anchor.subStyle,
+            secondaryColorHex: anchor.secondaryColorHex,
+            shankMm: anchor.shankMm,
+            buttonHoles: anchor.buttonHoles
+          });
           this.featureGroup.add(unit);
           this.activeFeatureUnits.push({ vertexIndex: vIdx, obj: unit });
         }
@@ -2584,30 +2639,82 @@ export class ThreeRendererAdapter implements RendererPort {
           this.featureGroup.add(unit);
           this.activeFeatureUnits.push({ vertexIndex: vIdx, obj: unit });
         }
-      } else if (anchor.kind === 'fold-line' || anchor.kind === 'stitch-line') {
+      } else if (anchor.kind === 'fold-line') {
         const verts = anchor.vertexIndices;
         if (verts.length < 2) continue;
         const posArr = new Float32Array(verts.length * 3);
         const geo = new THREE.BufferGeometry();
         geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
-        const isDashed = anchor.kind === 'fold-line' || anchor.finish === 'baste' || anchor.finish === 'single';
-        const mat = isDashed
-          ? new THREE.LineDashedMaterial({
-              color: anchor.colorHex || (anchor.kind === 'fold-line' ? '#F59E0B' : '#C2593F'),
-              dashSize: anchor.kind === 'fold-line' ? 0.014 : 0.008,
-              gapSize: anchor.kind === 'fold-line' ? 0.008 : 0.005,
-              transparent: true,
-              opacity: 0.95
-            })
-          : new THREE.LineBasicMaterial({
-              color: anchor.colorHex || '#C2593F',
-              transparent: true,
-              opacity: 0.95
-            });
+        const mat = new THREE.LineDashedMaterial({
+          color: anchor.colorHex || '#F59E0B',
+          dashSize: 0.014,
+          gapSize: 0.008,
+          transparent: true,
+          opacity: 0.95
+        });
         const line = new THREE.Line(geo, mat);
         line.renderOrder = 4;
         this.featureGroup.add(line);
-        this.activeFeatureLines.push({ vertexIndices: verts, line, posArr, isDashed });
+        this.activeFeatureLines.push({ vertexIndices: verts, line, posArr, isDashed: true });
+      } else if (anchor.kind === 'stitch-line' || anchor.kind === 'edge-finish-line') {
+        const verts = anchor.vertexIndices;
+        if (verts.length < 2) continue;
+        const rawStyle = (anchor.finish || anchor.subStyle || 'single') as CoutureStitchStyleId;
+        const stSpec = COUTURE_STITCH_STYLE_CATALOG[rawStyle] ?? COUTURE_STITCH_STYLE_CATALOG.single;
+        const motifSegs = getStitchMotifLocalSegments(stSpec.id);
+        const repeatsPerSpan = stSpec.id === 'baste' ? 2 : stSpec.id === 'overlock' || stSpec.id === 'flatlock' ? 5 : 4;
+        const totalSegs = (verts.length - 1) * repeatsPerSpan * motifSegs.length;
+        const posArr = new Float32Array(totalSegs * 2 * 3);
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+        const mat = new THREE.LineBasicMaterial({
+          color: anchor.colorHex || stSpec.defaultColorHex,
+          transparent: true,
+          opacity: 0.96
+        });
+        const segObj = new THREE.LineSegments(geo, mat);
+        segObj.renderOrder = 5;
+        this.featureGroup.add(segObj);
+        this.activeFeatureLines.push({
+          vertexIndices: verts,
+          line: segObj,
+          posArr,
+          isDashed: false,
+          motifSegments: motifSegs,
+          motifWidthM: Math.max(0.004, ((anchor.widthMm ?? stSpec.defaultWidthMm) / 1000) * 1.35),
+          repeatsPerSpan
+        });
+
+        // For Hong Kong bound / bias-binding / serged-folded-facing edge finishes, add a contrasting edge binding track!
+        if (
+          anchor.kind === 'edge-finish-line' &&
+          (anchor.subStyle === 'hong-kong-bound' ||
+            anchor.subStyle === 'bias-binding' ||
+            anchor.subStyle === 'serged-folded-facing')
+        ) {
+          const bindSegs = getStitchMotifLocalSegments('piping');
+          const bindRepeats = 2;
+          const bindPosArr = new Float32Array((verts.length - 1) * bindRepeats * bindSegs.length * 2 * 3);
+          const bindGeo = new THREE.BufferGeometry();
+          bindGeo.setAttribute('position', new THREE.BufferAttribute(bindPosArr, 3));
+          const bindMat = new THREE.LineBasicMaterial({
+            color: anchor.secondaryColorHex || '#0F766E',
+            transparent: true,
+            opacity: 0.9
+          });
+          const bindObj = new THREE.LineSegments(bindGeo, bindMat);
+          bindObj.renderOrder = 4;
+          this.featureGroup.add(bindObj);
+          this.activeFeatureLines.push({
+            vertexIndices: verts,
+            line: bindObj,
+            posArr: bindPosArr,
+            isDashed: false,
+            motifSegments: bindSegs,
+            motifWidthM: Math.max(0.008, ((anchor.widthMm ?? 12) / 1000)),
+            repeatsPerSpan: bindRepeats
+          });
+        }
       }
     }
   }
@@ -2724,7 +2831,9 @@ export class ThreeRendererAdapter implements RendererPort {
           const segLen = this.tmpVecD.length();
           const mesh = st.segMeshes[k];
           mesh.position.set((p0x + p1x) * 0.5, (p0y + p1y) * 0.5, (p0z + p1z) * 0.5);
-          mesh.scale.set(1, Math.max(0.002, segLen * 1.06), 1);
+          const flatX = st.flatAspect > 1.05 ? st.flatAspect : 1;
+          const flatZ = st.flatAspect > 1.05 ? 0.42 : 1;
+          mesh.scale.set(flatX, Math.max(0.002, segLen * 1.06), flatZ);
           if (segLen > 1e-5) {
             this.tmpVecD.divideScalar(segLen);
             this.tmpQuat.setFromUnitVectors(this.tmpYAxis, this.tmpVecD);
@@ -2744,20 +2853,85 @@ export class ThreeRendererAdapter implements RendererPort {
       const entry = this.activeFeatureLines[i];
       const verts = entry.vertexIndices;
       const arr = entry.posArr;
-      for (let k = 0; k < verts.length; k++) {
-        const vIdx = Math.min(nVerts - 1, Math.max(0, verts[k])) * 3;
-        const nx = normals[vIdx] ?? 0;
-        const ny = normals[vIdx + 1] ?? 0;
-        const nz = normals[vIdx + 2] ?? 1;
-        const nLen = Math.hypot(nx, ny, nz) || 1;
-        arr[k * 3] = positions[vIdx] + (nx / nLen) * 0.0035;
-        arr[k * 3 + 1] = positions[vIdx + 1] + (ny / nLen) * 0.0035;
-        arr[k * 3 + 2] = positions[vIdx + 2] + (nz / nLen) * 0.0035;
+      if (entry.motifSegments && entry.motifSegments.length > 0 && verts.length >= 2) {
+        // Transform 3D procedural stitch motif segments into each deforming cloth span's (tangent, bitangent, normal) frame!
+        const motif = entry.motifSegments;
+        const repeats = entry.repeatsPerSpan ?? 4;
+        const widthM = entry.motifWidthM ?? 0.008;
+        let outPtr = 0;
+        for (let k = 0; k + 1 < verts.length; k++) {
+          const iA = Math.min(nVerts - 1, Math.max(0, verts[k])) * 3;
+          const iB = Math.min(nVerts - 1, Math.max(0, verts[k + 1])) * 3;
+          const ax = positions[iA];
+          const ay = positions[iA + 1];
+          const az = positions[iA + 2];
+          const bx = positions[iB];
+          const by = positions[iB + 1];
+          const bz = positions[iB + 2];
+          const tx = bx - ax;
+          const ty = by - ay;
+          const tz = bz - az;
+          const tLen = Math.hypot(tx, ty, tz) || 1e-5;
+          const ux = tx / tLen;
+          const uy = ty / tLen;
+          const uz = tz / tLen;
+
+          let nx = (normals[iA] ?? 0) + (normals[iB] ?? 0);
+          let ny = (normals[iA + 1] ?? 0) + (normals[iB + 1] ?? 0);
+          let nz = (normals[iA + 2] ?? 1) + (normals[iB + 2] ?? 1);
+          const nLen = Math.hypot(nx, ny, nz) || 1;
+          nx /= nLen;
+          ny /= nLen;
+          nz /= nLen;
+
+          // Bitangent = normal x tangent (lies across the cloth surface perpendicular to the stitch track)
+          let btx = ny * uz - nz * uy;
+          let bty = nz * ux - nx * uz;
+          let btz = nx * uy - ny * ux;
+          const btLen = Math.hypot(btx, bty, btz) || 1;
+          btx /= btLen;
+          bty /= btLen;
+          btz /= btLen;
+
+          for (let r = 0; r < repeats; r++) {
+            const baseU = r / repeats;
+            const spanU = 1 / repeats;
+            for (let m = 0; m < motif.length; m++) {
+              if (outPtr + 6 > arr.length) break;
+              const seg = motif[m];
+              const f0 = baseU + seg.u0 * spanU;
+              const f1 = baseU + seg.u1 * spanU;
+              const o0 = seg.v0 * widthM;
+              const o1 = seg.v1 * widthM;
+              const l0 = Math.max(0.0022, seg.lift0Mm / 1000);
+              const l1 = Math.max(0.0022, seg.lift1Mm / 1000);
+
+              arr[outPtr++] = ax + tx * f0 + btx * o0 + nx * l0;
+              arr[outPtr++] = ay + ty * f0 + bty * o0 + ny * l0;
+              arr[outPtr++] = az + tz * f0 + btz * o0 + nz * l0;
+
+              arr[outPtr++] = ax + tx * f1 + btx * o1 + nx * l1;
+              arr[outPtr++] = ay + ty * f1 + bty * o1 + ny * l1;
+              arr[outPtr++] = az + tz * f1 + btz * o1 + nz * l1;
+            }
+          }
+        }
+      } else {
+        for (let k = 0; k < verts.length; k++) {
+          const vIdx = Math.min(nVerts - 1, Math.max(0, verts[k])) * 3;
+          const nx = normals[vIdx] ?? 0;
+          const ny = normals[vIdx + 1] ?? 0;
+          const nz = normals[vIdx + 2] ?? 1;
+          const nLen = Math.hypot(nx, ny, nz) || 1;
+          arr[k * 3] = positions[vIdx] + (nx / nLen) * 0.0035;
+          arr[k * 3 + 1] = positions[vIdx + 1] + (ny / nLen) * 0.0035;
+          arr[k * 3 + 2] = positions[vIdx + 2] + (nz / nLen) * 0.0035;
+        }
       }
       const posAttr = entry.line.geometry.getAttribute('position') as THREE.BufferAttribute;
       posAttr.needsUpdate = true;
       entry.line.geometry.computeBoundingSphere();
-      if (entry.isDashed) {
+      if (entry.isDashed && 'computeLineDistances' in entry.line) {
         entry.line.computeLineDistances();
       }
     }
@@ -3232,9 +3406,9 @@ export class ThreeRendererAdapter implements RendererPort {
     const sigParts: string[] = [String(idxArr.length), thickMode ? 'T' : 'P'];
 
     for (let p = 0; p < panels.length; p++) {
-      const gId = panels[p].garmentInstanceId ?? '__default';
+      const gId = panels[p].materialKey ?? panels[p].garmentInstanceId ?? '__default';
       if (instanceToMatIdx.has(gId)) continue;
-      const st = this.garmentLayerStyles[gId];
+      const st = this.garmentLayerStyles[gId] ?? (panels[p].garmentInstanceId ? this.garmentLayerStyles[panels[p].garmentInstanceId!] : undefined);
       if (st) {
         const entry = this.getOrBuildLayerMaterialEntry(gId, st, thickMode);
         instanceToMatIdx.set(gId, outerMats.length);
@@ -3256,7 +3430,7 @@ export class ThreeRendererAdapter implements RendererPort {
       this.garmentInnerShellMesh.material = innerMats;
     }
 
-    const nextGroupSig = `${sigParts.join(';')}|${panels.map(p => `${p.vertexStart}:${p.vertexCount}:${p.garmentInstanceId ?? ''}`).join(',')}`;
+    const nextGroupSig = `${sigParts.join(';')}|${panels.map(p => `${p.vertexStart}:${p.vertexCount}:${p.materialKey ?? p.garmentInstanceId ?? ''}`).join(',')}`;
     if (nextGroupSig === this.garmentGroupsSig && this.garmentGeo.groups.length > 0) {
       if (this.garmentInnerShellMesh) {
         this.garmentInnerShellMesh.visible =
@@ -3266,14 +3440,14 @@ export class ThreeRendererAdapter implements RendererPort {
     }
     this.garmentGroupsSig = nextGroupSig;
 
-    // Map each vertex to its panel's garmentInstanceId
+    // Map each vertex to its panel's materialKey / garmentInstanceId
     const nVerts = this.lastFrame ? this.lastFrame.positions.length / 3 : 0;
     const vertMatIdx = new Int16Array(nVerts);
     const vertSkipInner = new Uint8Array(nVerts);
     vertMatIdx.fill(-1);
     for (let p = 0; p < panels.length; p++) {
       const panel = panels[p];
-      const gId = panel.garmentInstanceId ?? '__default';
+      const gId = panel.materialKey ?? panel.garmentInstanceId ?? '__default';
       const isHidden = instanceHidden.has(gId) || this.visibility.hiddenPieceIds.has(panel.pieceId);
       const mIdx = isHidden ? -1 : (instanceToMatIdx.get(gId) ?? 0);
       const skipInner = isHidden || instanceSheer.has(gId) ? 1 : 0;

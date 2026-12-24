@@ -21,12 +21,14 @@ import {
   Waves,
   Upload
 } from 'lucide-react';
+import { EXTENDED_SIMULATION_FABRICS } from '../../engine/fabric/simulation-fabric-library';
 import type {
   CutoutShapeId,
   PaintBrushMode,
   SeamDrawStyle,
   SimulationStudioTool,
-  StampMotifId
+  StampMotifId,
+  TextilePrintFinishId
 } from './ports/simulation-ports';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
 import {
@@ -34,7 +36,23 @@ import {
   PATTERN_2D_FORM_LIST,
   type BooleanOperationKind
 } from './runtime/pattern-2d-booleans';
-import { getPieceLocalBoundsCm, type Pattern2DStitchStyle } from './runtime/pattern-2d-cad-engine';
+import {
+  BUTTON_THREAD_STYLE_LIST,
+  CORDON_STYLE_LIST,
+  COUTURE_STITCH_STYLE_LIST,
+  GARMENT_CRAFT_PART_LIST,
+  ZIPPER_STYLE_LIST,
+  type ButtonThreadStyleId,
+  type CordonStyleId,
+  type ZipperStyleId
+} from './runtime/couture-craft-specs';
+import {
+  EDGE_FINISH_PRESETS,
+  applyPattern2DEdgeFinishPreset,
+  getPieceLocalBoundsCm,
+  type Pattern2DEdgeFinishPreset,
+  type Pattern2DStitchStyle
+} from './runtime/pattern-2d-cad-engine';
 
 const PAINT_SWATCHES: readonly string[] = [
   '#C2593F',
@@ -94,6 +112,11 @@ const CREATIVE_BRUSH_TOOLS = new Set<SimulationStudioTool>([
   'sew-3d',
   'fold-line-3d',
   'stitch-line-3d',
+  'fabric-part-3d',
+  'zipper-3d',
+  'button-3d',
+  'cordon-3d',
+  'edge-finish-3d',
   'grab',
   'push-cloth',
   'smooth-unfold',
@@ -117,12 +140,22 @@ const CREATIVE_BRUSH_TOOLS = new Set<SimulationStudioTool>([
   'steam'
 ]);
 
-const STITCH_LINE_STYLES: ReadonlyArray<{ readonly id: Pattern2DStitchStyle; readonly label: string }> = [
-  { id: 'single', label: 'Single' },
-  { id: 'double-needle', label: 'Double' },
-  { id: 'zigzag', label: 'Zigzag' },
-  { id: 'piping', label: 'Piping' },
-  { id: 'baste', label: 'Baste' }
+const STITCH_LINE_STYLES: ReadonlyArray<{ readonly id: Pattern2DStitchStyle; readonly label: string }> =
+  COUTURE_STITCH_STYLE_LIST.map(s => ({ id: s.id, label: s.shortLabel }));
+
+const EDGE_FINISH_3D_PRESETS: ReadonlyArray<{
+  readonly id: Pattern2DEdgeFinishPreset;
+  readonly label: string;
+}> = [
+  { id: 'serged-overlock', label: 'Serged' },
+  { id: 'serged-folded-facing', label: 'Serged Facing' },
+  { id: 'hong-kong-bound', label: 'Hong Kong' },
+  { id: 'french-enclosed', label: 'French' },
+  { id: 'zigzag-overcast', label: 'Zigzag' },
+  { id: 'blanket-edge', label: 'Blanket' },
+  { id: 'folded-hem', label: 'Fold Hem' },
+  { id: 'bias-binding', label: 'Binding' },
+  { id: 'piping', label: 'Piping' }
 ];
 
 /**
@@ -646,11 +679,24 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
         </div>
       )}
 
-      {/* 3D INTERNAL STITCH / TOPSTITCH LINE CONTROLS */}
+      {/* 3D INTERNAL STITCH / TOPSTITCH LINE CONTROLS (ALL 14 COUTURE STITCHES) */}
       {tool === 'stitch-line-3d' && (
         <div className="flex items-center gap-1.5 flex-wrap">
+          <select
+            aria-label="3D Stitch Style"
+            data-testid="sim3d-stitch-style-select"
+            value={sim.activeStitchStyle}
+            onChange={e => sim.setActiveStitchStyle(e.target.value as Pattern2DStitchStyle)}
+            className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono ${tileIdleCls}`}
+          >
+            {COUTURE_STITCH_STYLE_LIST.map(st => (
+              <option key={st.id} value={st.id}>
+                {st.label}
+              </option>
+            ))}
+          </select>
           <div className="flex items-center gap-0.5">
-            {STITCH_LINE_STYLES.map(st => {
+            {STITCH_LINE_STYLES.slice(0, 6).map(st => {
               const active = sim.activeStitchStyle === st.id;
               return (
                 <button
@@ -710,6 +756,200 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
           <span className={`text-[10px] font-mono ${mutedCls}`}>
             {sim.pending3DLineStart ? 'Click 2nd point on panel' : 'Click 2 pts on cloth'}
           </span>
+        </div>
+      )}
+
+      {/* 3D MULTI-FABRIC PART & PATCHWORK TOOL */}
+      {tool === 'fabric-part-3d' && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <select
+            aria-label="3D Panel Fabric"
+            data-testid="sim3d-part-fabric-select"
+            value={sim.activePartFabricId}
+            onChange={e => sim.setActivePartFabricId(e.target.value)}
+            className={`h-6 px-1.5 rounded-xs border text-[10px] max-w-[140px] ${tileIdleCls}`}
+          >
+            {EXTENDED_SIMULATION_FABRICS.map(f => (
+              <option key={f.id} value={f.id}>
+                {f.name}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="3D Panel Print"
+            data-testid="sim3d-part-print-select"
+            value={sim.activePartPrintFinish}
+            onChange={e => sim.setActivePartPrintFinish(e.target.value as TextilePrintFinishId)}
+            className={`h-6 px-1.5 rounded-xs border text-[10px] ${tileIdleCls}`}
+          >
+            <option value="solid">Solid</option>
+            <option value="houndstooth">Houndstooth</option>
+            <option value="pinstripe">Pinstripe</option>
+            <option value="tartan">Tartan</option>
+            <option value="velvet">Velvet</option>
+            <option value="metallic-lame">Metallic Lamé</option>
+            <option value="quilted-puffer">Quilted</option>
+            <option value="algerian-fetla">Fetla Gold</option>
+            <option value="royal-brocade">Brocade</option>
+          </select>
+          <input
+            type="color"
+            aria-label="3D Panel Swatch Color"
+            value={sim.activePartColorHex}
+            onChange={e => sim.setActivePartColorHex(e.target.value)}
+            className="h-6 w-6 rounded-xs border border-neutral-500 cursor-pointer"
+          />
+          <button
+            type="button"
+            data-testid="sim3d-brush-patchwork-2x2"
+            disabled={!activePiece3D}
+            onClick={() => activePiece3D && sim.splitPieceToPatchwork(activePiece3D.id, 2, 2)}
+            className="h-6 px-2 rounded-xs bg-[#C2593F] hover:bg-[#AA4A33] text-white text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+          >
+            Patchwork 2×2
+          </button>
+          {GARMENT_CRAFT_PART_LIST.slice(0, 3).map(part => (
+            <button
+              key={part.id}
+              type="button"
+              onClick={() => sim.addCraftPart(part.id)}
+              className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono cursor-pointer ${tileIdleCls}`}
+            >
+              +{part.shortLabel}
+            </button>
+          ))}
+          <span className={`text-[10px] font-mono ${mutedCls}`}>Click any 3D panel to assign</span>
+        </div>
+      )}
+
+      {/* 3D ZIPPER INSTALLER TOOL */}
+      {tool === 'zipper-3d' && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {ZIPPER_STYLE_LIST.map(z => (
+            <button
+              key={z.id}
+              type="button"
+              data-testid={`sim3d-brush-zipper-${z.id}`}
+              aria-pressed={sim.activeZipperStyle === z.id}
+              onClick={() => sim.setActiveZipperStyle(z.id as ZipperStyleId)}
+              className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${
+                sim.activeZipperStyle === z.id
+                  ? 'bg-amber-600 text-white border-amber-600'
+                  : tileIdleCls
+              }`}
+            >
+              {z.shortLabel}
+            </button>
+          ))}
+          <span className={`text-[10px] font-mono ${mutedCls}`}>
+            Click panel in 3D to install zipper
+          </span>
+        </div>
+      )}
+
+      {/* 3D COUTURE BUTTONS TOOL (4 BUTTON THREAD STYLES) */}
+      {tool === 'button-3d' && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {BUTTON_THREAD_STYLE_LIST.map(bt => (
+            <button
+              key={bt.id}
+              type="button"
+              data-testid={`sim3d-brush-button-${bt.id}`}
+              aria-pressed={sim.activeButtonThreadStyle === bt.id}
+              onClick={() => sim.setActiveButtonThreadStyle(bt.id as ButtonThreadStyleId)}
+              className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${
+                sim.activeButtonThreadStyle === bt.id
+                  ? 'bg-amber-700 text-white border-amber-700'
+                  : tileIdleCls
+              }`}
+            >
+              {bt.shortLabel}
+            </button>
+          ))}
+          <span className={`text-[10px] font-mono ${mutedCls}`}>
+            Click panel in 3D to place button row
+          </span>
+        </div>
+      )}
+
+      {/* 3D CORDON / DRAWSTRING TOOL */}
+      {tool === 'cordon-3d' && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {CORDON_STYLE_LIST.map(cs => (
+            <button
+              key={cs.id}
+              type="button"
+              data-testid={`sim3d-brush-cordon-${cs.id}`}
+              aria-pressed={sim.activeCordonStyle === cs.id}
+              onClick={() => sim.setActiveCordonStyle(cs.id as CordonStyleId)}
+              className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${
+                sim.activeCordonStyle === cs.id
+                  ? 'bg-teal-700 text-white border-teal-700'
+                  : tileIdleCls
+              }`}
+            >
+              {cs.shortLabel}
+            </button>
+          ))}
+          <span className={`text-[10px] font-mono ${mutedCls}`}>
+            Click neckline/waist in 3D to attach cordon
+          </span>
+        </div>
+      )}
+
+      {/* 3D SEAM & EDGE FINISHING TOOL */}
+      {tool === 'edge-finish-3d' && (
+        <div className="flex items-center gap-1 flex-wrap">
+          {EDGE_FINISH_3D_PRESETS.map(p => (
+            <button
+              key={p.id}
+              type="button"
+              data-testid={`sim3d-brush-edge-${p.id}`}
+              aria-pressed={sim.activeEdgeFinishPreset === p.id}
+              onClick={() => sim.setActiveEdgeFinishPreset(p.id)}
+              className={`h-6 px-1.5 rounded-xs border text-[10px] font-mono cursor-pointer ${
+                sim.activeEdgeFinishPreset === p.id
+                  ? 'bg-emerald-700 text-white border-emerald-700'
+                  : tileIdleCls
+              }`}
+            >
+              {p.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            disabled={!activePiece3D}
+            onClick={() => {
+              if (!activePiece3D || activePiece3D.vertices.length < 3) return;
+              let bestEdge = 0;
+              let bestY = -Infinity;
+              for (let i = 0; i < activePiece3D.vertices.length; i++) {
+                const a = activePiece3D.vertices[i];
+                const b = activePiece3D.vertices[(i + 1) % activePiece3D.vertices.length];
+                const avgY = (a.y + b.y) * 0.5;
+                if (avgY > bestY) {
+                  bestY = avgY;
+                  bestEdge = i;
+                }
+              }
+              sim.updatePattern2DDocument(
+                prev =>
+                  applyPattern2DEdgeFinishPreset(
+                    prev,
+                    activePiece3D.id,
+                    bestEdge,
+                    sim.activeEdgeFinishPreset
+                  ),
+                { immediateSync: true }
+              );
+              sim.flashStudioNotice(
+                `Applied ${EDGE_FINISH_PRESETS[sim.activeEdgeFinishPreset].label} to ${activePiece3D.code}`
+              );
+            }}
+            className="h-6 px-2 rounded-xs bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+          >
+            Apply to Hem
+          </button>
         </div>
       )}
 

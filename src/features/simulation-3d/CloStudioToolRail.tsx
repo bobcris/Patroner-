@@ -85,7 +85,8 @@ const TOOL_CATEGORIES: readonly ToolCategorySpec[] = [
     tools: [
       { id: 'sew-3d', label: '3D Panel Sewing', Icon: Link2, accent: 'bg-sky-600 text-white' },
       { id: 'fold-line-3d', label: '3D Fold / Crease Line', Icon: FoldVertical, accent: 'bg-amber-600 text-white' },
-      { id: 'stitch-line-3d', label: '3D Topstitch Line', Icon: Spline, accent: 'bg-[#C2593F] text-white' },
+      { id: 'stitch-line-3d', label: '3D Stitch Styles (14)', Icon: Spline, accent: 'bg-[#C2593F] text-white' },
+      { id: 'edge-finish-3d', label: '3D Seam & Edge Finish', Icon: GitCommitHorizontal, accent: 'bg-emerald-700 text-white' },
       { id: 'seam-draw', label: 'Draw Piping / Embroidery', hotkey: '1', Icon: Spline, accent: 'bg-amber-600 text-white' },
       { id: 'tack', label: 'Tack / Baste Stitch', hotkey: 'T', Icon: Link2 }
     ]
@@ -110,12 +111,16 @@ const TOOL_CATEGORIES: readonly ToolCategorySpec[] = [
   },
   {
     id: 'cut-trim',
-    label: 'Cut, Belt & Trim',
+    label: 'Parts, Hardware & Cut',
     tools: [
-      { id: 'cut', label: 'Scissor Slash Cut', hotkey: 'X', Icon: Scissors, accent: 'bg-rose-600 text-white' },
-      { id: 'cutout', label: 'Aperture Cutout Punch', hotkey: 'Z', Icon: Aperture, accent: 'bg-rose-500 text-white' },
+      { id: 'fabric-part-3d', label: 'Multi-Fabric / Patchwork', Icon: Grid3x3, accent: 'bg-[#C2593F] text-white' },
+      { id: 'zipper-3d', label: '3D Zipper Installer', Icon: ArrowUpDown, accent: 'bg-amber-600 text-white' },
+      { id: 'button-3d', label: '3D Couture Buttons', Icon: CircleDot, accent: 'bg-amber-700 text-white' },
+      { id: 'cordon-3d', label: '3D Cordon / Drawstring', Icon: Waves, accent: 'bg-teal-700 text-white' },
       { id: 'trim', label: 'Attach 3D Hardware', hotkey: 'B', Icon: Gem },
-      { id: 'cinch', label: 'Cinch / Corset Belt', hotkey: 'N', Icon: CircleDot, accent: 'bg-yellow-600 text-white' }
+      { id: 'cinch', label: 'Cinch / Corset Belt', hotkey: 'N', Icon: CircleDot, accent: 'bg-yellow-600 text-white' },
+      { id: 'cut', label: 'Scissor Slash Cut', hotkey: 'X', Icon: Scissors, accent: 'bg-rose-600 text-white' },
+      { id: 'cutout', label: 'Aperture Cutout Punch', hotkey: 'Z', Icon: Aperture, accent: 'bg-rose-500 text-white' }
     ]
   },
   {

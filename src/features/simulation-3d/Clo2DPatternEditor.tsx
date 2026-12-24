@@ -42,6 +42,22 @@ import {
   Upload,
   X
 } from 'lucide-react';
+import { EXTENDED_SIMULATION_FABRICS } from '../../engine/fabric/simulation-fabric-library';
+import type { TextilePrintFinishId } from './ports/simulation-ports';
+import {
+  BUTTON_THREAD_STYLE_CATALOG,
+  BUTTON_THREAD_STYLE_LIST,
+  CORDON_STYLE_LIST,
+  COUTURE_STITCH_STYLE_LIST,
+  GARMENT_CRAFT_PART_LIST,
+  ZIPPER_STYLE_CATALOG,
+  ZIPPER_STYLE_LIST,
+  generate2DStitchMotifSegments,
+  type ButtonThreadStyleId,
+  type CordonStyleId,
+  type CoutureStitchStyleId,
+  type ZipperStyleId
+} from './runtime/couture-craft-specs';
 import {
   ANATOMICAL_BAND_SPECS,
   EDGE_FINISH_PRESETS,
@@ -508,12 +524,23 @@ const TOOL_GROUPS: ReadonlyArray<{
   }
 ];
 
-const STITCH_STYLES_2D: ReadonlyArray<{ readonly id: Pattern2DStitchStyle; readonly label: string }> = [
-  { id: 'single', label: 'Single' },
-  { id: 'double-needle', label: 'Double' },
-  { id: 'zigzag', label: 'Zigzag' },
-  { id: 'piping', label: 'Piping' },
-  { id: 'baste', label: 'Baste' }
+const STITCH_STYLES_2D: ReadonlyArray<{ readonly id: Pattern2DStitchStyle; readonly label: string }> =
+  COUTURE_STITCH_STYLE_LIST.map(s => ({ id: s.id, label: s.shortLabel }));
+
+const PIECE_PRINT_OPTIONS: ReadonlyArray<{
+  readonly id: TextilePrintFinishId;
+  readonly label: string;
+}> = [
+  { id: 'solid', label: 'Solid' },
+  { id: 'houndstooth', label: 'Houndstooth' },
+  { id: 'pinstripe', label: 'Pinstripe' },
+  { id: 'tartan', label: 'Tartan' },
+  { id: 'velvet', label: 'Velvet' },
+  { id: 'metallic-lame', label: 'Metallic Lamé' },
+  { id: 'silk-organza', label: 'Silk Organza' },
+  { id: 'quilted-puffer', label: 'Quilted' },
+  { id: 'algerian-fetla', label: 'Fetla Gold' },
+  { id: 'royal-brocade', label: 'Brocade' }
 ];
 
 /**
@@ -2954,6 +2981,14 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                   strokeWidth={isFaceSelected ? strokeUnit * 2.1 : strokeUnit * 1.15}
                   strokeLinejoin="round"
                 />
+                {piece.colorHex && (
+                  <path
+                    d={pathD}
+                    fill={piece.colorHex}
+                    fillOpacity={isFaceSelected ? 0.24 : 0.16}
+                    pointerEvents="none"
+                  />
+                )}
 
                 {/* Tailoring Grainline Arrow (omitted on thin bands like waistbands) */}
                 {!isThinBand && (
@@ -2995,10 +3030,25 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                     {piece.name}
                   </text>
                 )}
+                {(piece.fabricId || piece.printFinish) && !isThinBand && (
+                  <text
+                    x={cx}
+                    y={cy + strokeUnit * 14.5}
+                    textAnchor="middle"
+                    fontSize={Math.max(1.8, strokeUnit * 4.8)}
+                    fontWeight="700"
+                    fontFamily="ui-monospace, monospace"
+                    fill="#9E3E26"
+                    pointerEvents="none"
+                  >
+                    {(piece.fabricId ?? 'custom').slice(0, 11)}
+                    {piece.printFinish && piece.printFinish !== 'solid' ? ` · ${piece.printFinish.split('-')[0]}` : ''}
+                  </text>
+                )}
                 {isFlipped && !isThinBand && (
                   <text
                     x={cx}
-                    y={cy + strokeUnit * 15.2}
+                    y={cy + strokeUnit * (piece.fabricId ? 20.5 : 15.2)}
                     textAnchor="middle"
                     fontSize={Math.max(1.9, strokeUnit * 5.2)}
                     fontWeight="700"
@@ -3028,6 +3078,26 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                   const spec = EDGE_FINISH_PRESETS[fin.preset] ?? EDGE_FINISH_PRESETS.none;
                   const pathD = buildEdgeSubPath(piece, eIdx, 0, 1);
                   const mid = evaluateEdgePointBoard(piece, eIdx, 0.5);
+                  const edgeColor = fin.threadColorHex || spec.colorHex;
+                  const motifStyle = fin.stitchStyle;
+                  const edgePts = motifStyle
+                    ? Array.from({ length: 7 }, (_, si) => evaluateEdgePointBoard(piece, eIdx, si / 6))
+                    : null;
+                  const motifSegs =
+                    motifStyle && edgePts
+                      ? edgePts.slice(0, -1).flatMap((pa, si) => {
+                          const pb = edgePts[si + 1];
+                          return generate2DStitchMotifSegments(
+                            motifStyle,
+                            pa.x,
+                            pa.y,
+                            pb.x,
+                            pb.y,
+                            Math.max(0.45, strokeUnit * 3.6),
+                            Math.max(0.32, strokeUnit * 2.5)
+                          );
+                        })
+                      : [];
                   return (
                     <g
                       key={`ef-${piece.id}-${eIdx}`}
@@ -3036,16 +3106,31 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                       <path
                         d={pathD}
                         fill="none"
-                        stroke={spec.colorHex}
-                        strokeWidth={strokeUnit * 3.1}
+                        stroke={edgeColor}
+                        strokeWidth={strokeUnit * (motifSegs.length > 0 ? 1.7 : 3.1)}
                         strokeLinecap="round"
                         strokeDasharray={
                           fin.elasticEnabled
                             ? `${(strokeUnit * 2.4).toFixed(2)} ${(strokeUnit * 1.5).toFixed(2)}`
                             : undefined
                         }
-                        opacity={0.92}
+                        opacity={motifSegs.length > 0 ? 0.55 : 0.92}
                       />
+                      {motifSegs.length > 0 && (
+                        <path
+                          d={motifSegs
+                            .map(
+                              s =>
+                                `M${s.x1.toFixed(2)},${s.y1.toFixed(2)}L${s.x2.toFixed(2)},${s.y2.toFixed(2)}`
+                            )
+                            .join('')}
+                          fill="none"
+                          stroke={edgeColor}
+                          strokeWidth={strokeUnit * 1.05}
+                          strokeLinecap="round"
+                          opacity={0.95}
+                        />
+                      )}
                       {spec.badge && (
                         <text
                           x={mid.x}
@@ -3054,7 +3139,7 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                           fontSize={Math.max(1.8, strokeUnit * 5.2)}
                           fontFamily="ui-monospace, monospace"
                           fontWeight="700"
-                          fill={spec.colorHex}
+                          fill={edgeColor}
                         >
                           {spec.badge}
                         </text>
@@ -3512,10 +3597,12 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                 className="cursor-pointer"
               >
                 {feat.kind === 'zipper' && (() => {
-                  const teethCount = Math.max(5, Math.min(24, Math.round(len / 1.4)));
+                  const zSpec = ZIPPER_STYLE_CATALOG[feat.zipperStyle ?? 'metal-exposed'];
+                  const teethCount = Math.max(5, Math.min(26, Math.round(len / (1.4 / zSpec.toothScale))));
                   const openRatio = Math.max(0, Math.min(1, feat.openRatio ?? 0));
                   const sx = ax + dx * openRatio;
                   const sy = ay + dy * openRatio;
+                  const tapeColor = feat.tapeColorHex || '#27292E';
                   return (
                     <g>
                       <line
@@ -3523,29 +3610,41 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                         y1={ay}
                         x2={bx}
                         y2={by}
-                        stroke={isSel ? '#C2593F' : '#404040'}
-                        strokeWidth={strokeUnit * 3.0}
+                        stroke={isSel ? '#C2593F' : tapeColor}
+                        strokeWidth={strokeUnit * (zSpec.tapeWidthMm * 0.24)}
                         strokeLinecap="round"
-                        opacity={0.35}
+                        opacity={0.42}
                       />
-                      {Array.from({ length: teethCount }).map((_, idx) => {
-                        const t = idx / Math.max(1, teethCount - 1);
-                        const tx = ax + dx * t;
-                        const ty = ay + dy * t;
-                        const split = t < openRatio ? strokeUnit * 2.2 : strokeUnit * 0.7;
-                        return (
-                          <line
-                            key={idx}
-                            x1={tx - nx * (strokeUnit * 1.4 + split)}
-                            y1={ty - ny * (strokeUnit * 1.4 + split)}
-                            x2={tx + nx * (strokeUnit * 1.4 + split)}
-                            y2={ty + ny * (strokeUnit * 1.4 + split)}
-                            stroke={color}
-                            strokeWidth={strokeUnit * 1.15}
-                          />
-                        );
-                      })}
-                      {/* Zipper Slider Pull */}
+                      {zSpec.showExposedTeeth ? (
+                        Array.from({ length: teethCount }).map((_, idx) => {
+                          const t = idx / Math.max(1, teethCount - 1);
+                          const tx = ax + dx * t;
+                          const ty = ay + dy * t;
+                          const split = t < openRatio ? strokeUnit * 2.3 : strokeUnit * 0.7;
+                          return (
+                            <line
+                              key={idx}
+                              x1={tx - nx * (strokeUnit * 1.4 * zSpec.toothScale + split)}
+                              y1={ty - ny * (strokeUnit * 1.4 * zSpec.toothScale + split)}
+                              x2={tx + nx * (strokeUnit * 1.4 * zSpec.toothScale + split)}
+                              y2={ty + ny * (strokeUnit * 1.4 * zSpec.toothScale + split)}
+                              stroke={color}
+                              strokeWidth={strokeUnit * (1.15 * zSpec.toothScale)}
+                            />
+                          );
+                        })
+                      ) : (
+                        <line
+                          x1={ax}
+                          y1={ay}
+                          x2={bx}
+                          y2={by}
+                          stroke={color}
+                          strokeWidth={strokeUnit * 0.9}
+                          strokeDasharray={`${(strokeUnit * 1.6).toFixed(2)} ${(strokeUnit * 1.2).toFixed(2)}`}
+                        />
+                      )}
+                      {/* Primary Zipper Slider Pull */}
                       <rect
                         x={sx - strokeUnit * 2.6}
                         y={sy - strokeUnit * 2.6}
@@ -3556,13 +3655,31 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                         stroke={isSel ? '#C2593F' : '#1F1D1B'}
                         strokeWidth={strokeUnit * 1.1}
                       />
+                      {/* Second opposing slider for Two-Way Separating Zippers */}
+                      {zSpec.dualSliders && (
+                        <rect
+                          x={bx - strokeUnit * 2.4}
+                          y={by - strokeUnit * 2.4}
+                          width={strokeUnit * 4.8}
+                          height={strokeUnit * 4.8}
+                          rx={strokeUnit * 0.9}
+                          fill={color}
+                          stroke={isSel ? '#C2593F' : '#1F1D1B'}
+                          strokeWidth={strokeUnit * 1.0}
+                        />
+                      )}
                     </g>
                   );
                 })()}
 
                 {feat.kind === 'button-row' && (() => {
                   const count = Math.max(1, Math.min(12, feat.count ?? 5));
-                  const rad = Math.max(strokeUnit * 2.4, ((feat.sizeMm ?? 14) / 10) * 0.52);
+                  const rad = Math.max(strokeUnit * 2.6, ((feat.sizeMm ?? 14) / 10) * 0.56);
+                  const holes = feat.buttonHoles === 2 ? 2 : 4;
+                  const threadStyle = BUTTON_THREAD_STYLE_CATALOG[feat.buttonThreadStyle ?? 'x-cross'];
+                  const threadColor = feat.threadColorHex || '#292524';
+                  const bars: ReadonlyArray<readonly [number, number, number, number]> =
+                    holes === 2 ? [[-0.28, 0, 0.28, 0]] : threadStyle.threadBars;
                   return (
                     <g>
                       {Array.from({ length: count }).map((_, idx) => {
@@ -3587,8 +3704,38 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                               stroke={isSel ? '#C2593F' : '#292524'}
                               strokeWidth={strokeUnit * 0.95}
                             />
-                            <circle cx={cx - rad * 0.25} cy={cy - rad * 0.25} r={rad * 0.14} fill="#292524" />
-                            <circle cx={cx + rad * 0.25} cy={cy + rad * 0.25} r={rad * 0.14} fill="#292524" />
+                            {(holes === 2
+                              ? [
+                                  [-0.28, 0],
+                                  [0.28, 0]
+                                ]
+                              : [
+                                  [-0.28, -0.28],
+                                  [0.28, -0.28],
+                                  [-0.28, 0.28],
+                                  [0.28, 0.28]
+                                ]
+                            ).map(([hx, hy], hi) => (
+                              <circle
+                                key={hi}
+                                cx={cx + hx * rad}
+                                cy={cy + hy * rad}
+                                r={rad * 0.13}
+                                fill="#1C1917"
+                              />
+                            ))}
+                            {bars.map(([x0, y0, x1, y1], bi) => (
+                              <line
+                                key={bi}
+                                x1={cx + x0 * rad}
+                                y1={cy + y0 * rad}
+                                x2={cx + x1 * rad}
+                                y2={cy + y1 * rad}
+                                stroke={threadColor}
+                                strokeWidth={Math.max(strokeUnit * 0.72, rad * 0.18)}
+                                strokeLinecap="round"
+                              />
+                            ))}
                           </g>
                         );
                       })}
@@ -3721,28 +3868,31 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                   </g>
                 )}
 
-                {feat.kind === 'topstitch' && (
-                  <g>
-                    <line
-                      x1={ax + nx * strokeUnit * 1.4}
-                      y1={ay + ny * strokeUnit * 1.4}
-                      x2={bx + nx * strokeUnit * 1.4}
-                      y2={by + ny * strokeUnit * 1.4}
-                      stroke={color}
-                      strokeWidth={strokeUnit * 1.25}
-                      strokeDasharray={`${(strokeUnit * 2.4).toFixed(2)} ${(strokeUnit * 1.6).toFixed(2)}`}
+                {feat.kind === 'topstitch' && (() => {
+                  const motifSegs = generate2DStitchMotifSegments(
+                    feat.stitchStyle ?? 'double-needle',
+                    ax,
+                    ay,
+                    bx,
+                    by,
+                    Math.max(0.55, strokeUnit * 4.2),
+                    Math.max(0.45, strokeUnit * 3.0)
+                  );
+                  return (
+                    <path
+                      d={motifSegs
+                        .map(
+                          s =>
+                            `M${s.x1.toFixed(2)},${s.y1.toFixed(2)}L${s.x2.toFixed(2)},${s.y2.toFixed(2)}`
+                        )
+                        .join('')}
+                      fill="none"
+                      stroke={isSel ? '#0284C7' : color}
+                      strokeWidth={strokeUnit * 1.2}
+                      strokeLinecap="round"
                     />
-                    <line
-                      x1={ax + nx * strokeUnit * 3.0}
-                      y1={ay + ny * strokeUnit * 3.0}
-                      x2={bx + nx * strokeUnit * 3.0}
-                      y2={by + ny * strokeUnit * 3.0}
-                      stroke={color}
-                      strokeWidth={strokeUnit * 1.15}
-                      strokeDasharray={`${(strokeUnit * 2.4).toFixed(2)} ${(strokeUnit * 1.6).toFixed(2)}`}
-                    />
-                  </g>
-                )}
+                  );
+                })()}
               </g>
             );
           })}
@@ -3802,6 +3952,18 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
             const nx = -dy / len;
             const ny = dx / len;
             const color = line.colorHex || (line.kind === 'fold' ? '#F59E0B' : '#C2593F');
+            const motifSegs =
+              line.kind === 'stitch'
+                ? generate2DStitchMotifSegments(
+                    line.stitchStyle ?? 'single',
+                    ax,
+                    ay,
+                    bx,
+                    by,
+                    Math.max(0.55, strokeUnit * 4.2),
+                    Math.max(0.45, strokeUnit * 3.1)
+                  )
+                : null;
             return (
               <g
                 key={line.id}
@@ -3813,31 +3975,40 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                 }}
                 className="cursor-pointer"
               >
-                <line
-                  x1={ax}
-                  y1={ay}
-                  x2={bx}
-                  y2={by}
-                  stroke={isSel ? '#0284C7' : color}
-                  strokeWidth={strokeUnit * (isSel ? 2.6 : 1.7)}
-                  strokeDasharray={
-                    line.kind === 'fold'
-                      ? `${(strokeUnit * 3.8).toFixed(2)} ${(strokeUnit * 2.2).toFixed(2)}`
-                      : line.stitchStyle === 'baste'
-                        ? `${(strokeUnit * 4.5).toFixed(2)} ${(strokeUnit * 3.0).toFixed(2)}`
-                        : `${(strokeUnit * 2.0).toFixed(2)} ${(strokeUnit * 1.4).toFixed(2)}`
-                  }
-                />
-                {line.kind === 'stitch' && line.stitchStyle === 'double-needle' && (
+                {line.kind === 'fold' ? (
                   <line
-                    x1={ax + nx * strokeUnit * 2.4}
-                    y1={ay + ny * strokeUnit * 2.4}
-                    x2={bx + nx * strokeUnit * 2.4}
-                    y2={by + ny * strokeUnit * 2.4}
+                    x1={ax}
+                    y1={ay}
+                    x2={bx}
+                    y2={by}
                     stroke={isSel ? '#0284C7' : color}
-                    strokeWidth={strokeUnit * 1.3}
-                    strokeDasharray={`${(strokeUnit * 2.0).toFixed(2)} ${(strokeUnit * 1.4).toFixed(2)}`}
+                    strokeWidth={strokeUnit * (isSel ? 2.6 : 1.7)}
+                    strokeDasharray={`${(strokeUnit * 3.8).toFixed(2)} ${(strokeUnit * 2.2).toFixed(2)}`}
                   />
+                ) : (
+                  <>
+                    {/* Hit-area invisible guide for easy clicking */}
+                    <line
+                      x1={ax}
+                      y1={ay}
+                      x2={bx}
+                      y2={by}
+                      stroke="transparent"
+                      strokeWidth={strokeUnit * 5.0}
+                    />
+                    <path
+                      d={(motifSegs ?? [])
+                        .map(
+                          s =>
+                            `M${s.x1.toFixed(2)},${s.y1.toFixed(2)}L${s.x2.toFixed(2)},${s.y2.toFixed(2)}`
+                        )
+                        .join('')}
+                      fill="none"
+                      stroke={isSel ? '#0284C7' : color}
+                      strokeWidth={strokeUnit * (isSel ? 1.9 : 1.25)}
+                      strokeLinecap="round"
+                    />
+                  </>
                 )}
                 {line.kind === 'fold' && (
                   <text
@@ -4066,6 +4237,92 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                 </button>
               )}
             </div>
+
+            {/* Per-Piece Multi-Fabric Physics, Print, Patchwork Split & Craft Parts */}
+            <div className="w-full flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-neutral-200">
+              <label className="inline-flex items-center gap-1 text-[10px] text-neutral-600">
+                <span className="font-mono uppercase text-[9.5px]">Fabric</span>
+                <select
+                  data-testid="sim3d-2d-piece-fabric"
+                  value={selectedPiece.fabricId ?? ''}
+                  onChange={e =>
+                    sim.setPieceMaterialOverride(selectedPiece.id, {
+                      fabricId: e.target.value || undefined
+                    })
+                  }
+                  className="h-6 px-1.5 rounded-xs border border-neutral-300 bg-neutral-50 text-[10px] text-neutral-900 max-w-[130px]"
+                >
+                  <option value="">Garment Default</option>
+                  {EXTENDED_SIMULATION_FABRICS.map(f => (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="inline-flex items-center gap-1 text-[10px] text-neutral-600">
+                <span className="font-mono uppercase text-[9.5px]">Print</span>
+                <select
+                  data-testid="sim3d-2d-piece-print"
+                  value={selectedPiece.printFinish ?? 'solid'}
+                  onChange={e =>
+                    sim.setPieceMaterialOverride(selectedPiece.id, {
+                      printFinish: e.target.value as TextilePrintFinishId
+                    })
+                  }
+                  className="h-6 px-1.5 rounded-xs border border-neutral-300 bg-neutral-50 text-[10px] text-neutral-900"
+                >
+                  {PIECE_PRINT_OPTIONS.map(p => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <input
+                type="color"
+                aria-label="Piece fabric swatch color"
+                data-testid="sim3d-2d-piece-color"
+                value={selectedPiece.colorHex ?? '#C2593F'}
+                onChange={e =>
+                  sim.setPieceMaterialOverride(selectedPiece.id, { colorHex: e.target.value })
+                }
+                className="h-6 w-7 rounded-xs border border-neutral-300 cursor-pointer"
+              />
+
+              <button
+                type="button"
+                data-testid="sim3d-2d-patchwork-2x2"
+                onClick={() => sim.splitPieceToPatchwork(selectedPiece.id, 2, 2)}
+                className="h-6 px-2 rounded-xs bg-[#C2593F] hover:bg-[#AA4A33] text-white text-[10px] font-medium cursor-pointer"
+              >
+                Patchwork 2×2
+              </button>
+              <button
+                type="button"
+                data-testid="sim3d-2d-patchwork-3x2"
+                onClick={() => sim.splitPieceToPatchwork(selectedPiece.id, 3, 2)}
+                className="h-6 px-2 rounded-xs border border-neutral-300 bg-white hover:bg-neutral-100 text-neutral-800 text-[10px] font-medium cursor-pointer"
+              >
+                3×2
+              </button>
+
+              <span className="text-[9.5px] font-mono text-neutral-400 ml-1">+ Part:</span>
+              {GARMENT_CRAFT_PART_LIST.map(part => (
+                <button
+                  key={part.id}
+                  type="button"
+                  data-testid={`sim3d-2d-add-part-${part.id}`}
+                  title={part.description}
+                  onClick={() => sim.addCraftPart(part.id)}
+                  className="h-6 px-1.5 rounded-xs border border-neutral-300 bg-neutral-50 hover:bg-neutral-100 text-neutral-800 text-[9.5px] font-medium cursor-pointer"
+                >
+                  +{part.shortLabel}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
@@ -4096,14 +4353,20 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
             readonly short: string;
           }> = [
             { id: 'none', short: 'Raw' },
-            { id: 'neck-band', short: 'Neck' },
-            { id: 'wrist-cuff', short: 'Wrist' },
-            { id: 'waist-hip-elastic', short: 'Waist/Hip' },
-            { id: 'ankle-foot-cuff', short: 'Ankle' },
+            { id: 'serged-overlock', short: 'Serged' },
+            { id: 'serged-folded-facing', short: 'Serged Facing' },
+            { id: 'hong-kong-bound', short: 'Hong Kong' },
+            { id: 'french-enclosed', short: 'French' },
+            { id: 'zigzag-overcast', short: 'Zigzag' },
+            { id: 'blanket-edge', short: 'Blanket' },
             { id: 'folded-hem', short: 'Fold Hem' },
             { id: 'rolled-hem', short: 'Rolled' },
             { id: 'bias-binding', short: 'Binding' },
-            { id: 'piping', short: 'Piping' }
+            { id: 'piping', short: 'Piping' },
+            { id: 'neck-band', short: 'Neck' },
+            { id: 'wrist-cuff', short: 'Wrist' },
+            { id: 'waist-hip-elastic', short: 'Waist/Hip' },
+            { id: 'ankle-foot-cuff', short: 'Ankle' }
           ];
 
           return (
@@ -4188,6 +4451,31 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                     </button>
                   );
                 })}
+                <select
+                  aria-label="Edge finish stitch style"
+                  data-testid="sim3d-2d-edge-stitch-style"
+                  value={activeFinish.stitchStyle ?? ''}
+                  onChange={e =>
+                    patchFinish({
+                      stitchStyle: (e.target.value || undefined) as CoutureStitchStyleId | undefined
+                    })
+                  }
+                  className="h-5.5 px-1 rounded-xs border border-neutral-300 bg-white text-[9.5px] text-neutral-800 ml-1"
+                >
+                  <option value="">Default Stitch</option>
+                  {COUTURE_STITCH_STYLE_LIST.map(s => (
+                    <option key={s.id} value={s.id}>
+                      {s.shortLabel}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="color"
+                  aria-label="Edge finish thread color"
+                  value={activeFinish.threadColorHex ?? EDGE_FINISH_PRESETS[activeFinish.preset]?.colorHex ?? '#C2593F'}
+                  onChange={e => patchFinish({ threadColorHex: e.target.value })}
+                  className="h-5.5 w-6 rounded-xs border border-neutral-300 cursor-pointer"
+                />
               </div>
 
               {/* Fine Elastic, Fold Angle, Hem Width & Skin Contact Grip Sliders */}
@@ -4439,6 +4727,43 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                       </option>
                     ))}
                   </select>
+
+                  <select
+                    aria-label="Seam stitch style"
+                    data-testid="sim3d-2d-seam-stitch-style"
+                    value={selectedSewing.stitchStyle ?? ''}
+                    onChange={e => {
+                      const stitchStyle = (e.target.value || undefined) as CoutureStitchStyleId | undefined;
+                      sim.updatePattern2DDocument(
+                        prev => updatePattern2DSewingLine(prev, selectedSewing.id, { stitchStyle }),
+                        { immediateSync: true }
+                      );
+                    }}
+                    className="h-6 px-1.5 rounded-xs border border-neutral-300 bg-neutral-50 text-[10px] text-neutral-900"
+                  >
+                    <option value="">Auto Stitch</option>
+                    {COUTURE_STITCH_STYLE_LIST.map(s => (
+                      <option key={s.id} value={s.id}>
+                        {s.shortLabel}
+                      </option>
+                    ))}
+                  </select>
+
+                  <input
+                    type="color"
+                    aria-label="Seam thread color"
+                    value={selectedSewing.threadColorHex || '#D4A039'}
+                    onChange={e =>
+                      sim.updatePattern2DDocument(
+                        prev =>
+                          updatePattern2DSewingLine(prev, selectedSewing.id, {
+                            threadColorHex: e.target.value
+                          }),
+                        { immediateSync: true }
+                      )
+                    }
+                    className="h-6 w-6 rounded-xs border border-neutral-300 cursor-pointer"
+                  />
 
                   <button
                     type="button"
@@ -4733,33 +5058,285 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
 
               <div className="grid grid-cols-3 gap-2.5 pt-1 border-t border-neutral-200">
                 {selectedFeature.kind === 'zipper' && (
-                  <label className="flex flex-col gap-0.5 col-span-2">
-                    <div className="flex items-center justify-between text-[9.5px] font-mono">
-                      <span className="text-neutral-700 font-semibold">
-                        Zipper Open / Unzip (Live 3D)
-                      </span>
-                      <span className="tabular-nums font-bold text-[#C2593F]">
-                        {Math.round((selectedFeature.openRatio ?? 0) * 100)}% Open
-                      </span>
+                  <>
+                    <div className="col-span-3 flex flex-wrap items-center gap-1">
+                      <span className="text-[9.5px] font-mono text-neutral-500 mr-1">Zipper Style:</span>
+                      {ZIPPER_STYLE_LIST.map(z => {
+                        const active = (selectedFeature.zipperStyle ?? 'metal-exposed') === z.id;
+                        return (
+                          <button
+                            key={z.id}
+                            type="button"
+                            data-testid={`sim3d-2d-zipper-style-${z.id}`}
+                            aria-pressed={active}
+                            onClick={() =>
+                              sim.updatePattern2DDocument(
+                                prev =>
+                                  updatePattern2DGarmentFeature(prev, selectedFeature.id, {
+                                    zipperStyle: z.id as ZipperStyleId
+                                  }),
+                                { immediateSync: true }
+                              )
+                            }
+                            className={`h-5.5 px-2 rounded-xs border text-[9.5px] font-medium cursor-pointer ${
+                              active
+                                ? 'bg-[#C2593F] text-white border-[#C2593F]'
+                                : 'bg-neutral-50 border-neutral-300 text-neutral-700 hover:bg-neutral-100'
+                            }`}
+                          >
+                            {z.shortLabel}
+                          </button>
+                        );
+                      })}
+                      <label className="inline-flex items-center gap-1 ml-2 text-[9.5px] font-mono text-neutral-600">
+                        <span>Tape</span>
+                        <input
+                          type="color"
+                          aria-label="Zipper tape color"
+                          value={selectedFeature.tapeColorHex || '#1E2025'}
+                          onChange={e =>
+                            sim.updatePattern2DDocument(
+                              prev =>
+                                updatePattern2DGarmentFeature(prev, selectedFeature.id, {
+                                  tapeColorHex: e.target.value
+                                }),
+                              { immediateSync: true }
+                            )
+                          }
+                          className="h-5.5 w-6 rounded-xs border border-neutral-300 cursor-pointer"
+                        />
+                      </label>
                     </div>
-                    <input
-                      type="range"
-                      data-testid="sim3d-2d-zipper-open-slider"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={selectedFeature.openRatio ?? 0}
-                      onChange={e =>
+                    <label className="flex flex-col gap-0.5 col-span-2">
+                      <div className="flex items-center justify-between text-[9.5px] font-mono">
+                        <span className="text-neutral-700 font-semibold">
+                          Zipper Open / Unzip (Live 3D)
+                        </span>
+                        <span className="tabular-nums font-bold text-[#C2593F]">
+                          {Math.round((selectedFeature.openRatio ?? 0) * 100)}% Open
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="sim3d-2d-zipper-open-slider"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={selectedFeature.openRatio ?? 0}
+                        onChange={e =>
+                          sim.updatePattern2DDocument(
+                            prev =>
+                              updatePattern2DGarmentFeature(prev, selectedFeature.id, {
+                                openRatio: Number(e.target.value)
+                              }),
+                            { immediateSync: true }
+                          )
+                        }
+                        className="w-full h-1.5 accent-[#C2593F] cursor-pointer"
+                      />
+                    </label>
+                  </>
+                )}
+
+                {selectedFeature.kind === 'button-row' && (
+                  <div className="col-span-3 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[9.5px] font-mono text-neutral-500">Thread Style:</span>
+                    {BUTTON_THREAD_STYLE_LIST.map(bt => {
+                      const active = (selectedFeature.buttonThreadStyle ?? 'x-cross') === bt.id;
+                      return (
+                        <button
+                          key={bt.id}
+                          type="button"
+                          data-testid={`sim3d-2d-btn-thread-${bt.id}`}
+                          aria-pressed={active}
+                          onClick={() =>
+                            sim.updatePattern2DDocument(
+                              prev =>
+                                updatePattern2DGarmentFeature(prev, selectedFeature.id, {
+                                  buttonThreadStyle: bt.id as ButtonThreadStyleId
+                                }),
+                              { immediateSync: true }
+                            )
+                          }
+                          className={`h-5.5 px-2 rounded-xs border text-[9.5px] font-medium cursor-pointer ${
+                            active
+                              ? 'bg-[#C2593F] text-white border-[#C2593F]'
+                              : 'bg-neutral-50 border-neutral-300 text-neutral-700 hover:bg-neutral-100'
+                          }`}
+                        >
+                          {bt.shortLabel}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      data-testid="sim3d-2d-btn-holes-toggle"
+                      onClick={() =>
                         sim.updatePattern2DDocument(
                           prev =>
                             updatePattern2DGarmentFeature(prev, selectedFeature.id, {
-                              openRatio: Number(e.target.value)
+                              buttonHoles: selectedFeature.buttonHoles === 2 ? 4 : 2
                             }),
                           { immediateSync: true }
                         )
                       }
-                      className="w-full h-1.5 accent-[#C2593F] cursor-pointer"
-                    />
+                      className="h-5.5 px-2 rounded-xs border border-neutral-300 bg-white text-[9.5px] font-mono cursor-pointer"
+                    >
+                      {selectedFeature.buttonHoles === 2 ? '2-Hole' : '4-Hole'}
+                    </button>
+                    <label className="inline-flex items-center gap-1 text-[9.5px] font-mono text-neutral-600">
+                      <span>Shank</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={5}
+                        step={0.5}
+                        value={selectedFeature.shankMm ?? 2.0}
+                        onChange={e =>
+                          sim.updatePattern2DDocument(
+                            prev =>
+                              updatePattern2DGarmentFeature(prev, selectedFeature.id, {
+                                shankMm: Number(e.target.value)
+                              }),
+                            { immediateSync: true }
+                          )
+                        }
+                        className="w-12 h-1 accent-[#C2593F] cursor-pointer"
+                      />
+                      <span className="tabular-nums">{(selectedFeature.shankMm ?? 2.0).toFixed(1)}mm</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1 text-[9.5px] font-mono text-neutral-600">
+                      <span>Thread</span>
+                      <input
+                        type="color"
+                        aria-label="Button thread color"
+                        value={selectedFeature.threadColorHex || '#D8D2C5'}
+                        onChange={e =>
+                          sim.updatePattern2DDocument(
+                            prev =>
+                              updatePattern2DGarmentFeature(prev, selectedFeature.id, {
+                                threadColorHex: e.target.value
+                              }),
+                            { immediateSync: true }
+                          )
+                        }
+                        className="h-5.5 w-6 rounded-xs border border-neutral-300 cursor-pointer"
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {selectedFeature.kind === 'drawstring' && (
+                  <>
+                    <div className="col-span-3 flex flex-wrap items-center gap-1">
+                      <span className="text-[9.5px] font-mono text-neutral-500 mr-1">Cordon Style:</span>
+                      {CORDON_STYLE_LIST.map(cs => {
+                        const active = (selectedFeature.cordonStyle ?? 'round-braided') === cs.id;
+                        return (
+                          <button
+                            key={cs.id}
+                            type="button"
+                            data-testid={`sim3d-2d-cordon-style-${cs.id}`}
+                            aria-pressed={active}
+                            onClick={() =>
+                              sim.updatePattern2DDocument(
+                                prev =>
+                                  updatePattern2DGarmentFeature(prev, selectedFeature.id, {
+                                    cordonStyle: cs.id as CordonStyleId,
+                                    colorHex: cs.defaultColorHex,
+                                    cordonThicknessMm: cs.radiusMm * 2
+                                  }),
+                                { immediateSync: true }
+                              )
+                            }
+                            className={`h-5.5 px-2 rounded-xs border text-[9.5px] font-medium cursor-pointer ${
+                              active
+                                ? 'bg-[#C2593F] text-white border-[#C2593F]'
+                                : 'bg-neutral-50 border-neutral-300 text-neutral-700 hover:bg-neutral-100'
+                            }`}
+                          >
+                            {cs.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <label className="flex flex-col gap-0.5">
+                      <div className="flex items-center justify-between text-[9.5px] font-mono">
+                        <span className="text-neutral-600">Cinch Grip</span>
+                        <span className="tabular-nums font-semibold">
+                          {selectedFeature.cinchRatioPct ?? 100}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="sim3d-2d-cordon-cinch"
+                        min={70}
+                        max={105}
+                        step={1}
+                        value={selectedFeature.cinchRatioPct ?? 100}
+                        onChange={e =>
+                          sim.updatePattern2DDocument(
+                            prev =>
+                              updatePattern2DGarmentFeature(prev, selectedFeature.id, {
+                                cinchRatioPct: Number(e.target.value)
+                              }),
+                            { immediateSync: true }
+                          )
+                        }
+                        className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <div className="flex items-center justify-between text-[9.5px] font-mono">
+                        <span className="text-neutral-600">Cord Ø</span>
+                        <span className="tabular-nums font-semibold">
+                          {(selectedFeature.cordonThicknessMm ?? 6.4).toFixed(1)} mm
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={3}
+                        max={12}
+                        step={0.5}
+                        value={selectedFeature.cordonThicknessMm ?? 6.4}
+                        onChange={e =>
+                          sim.updatePattern2DDocument(
+                            prev =>
+                              updatePattern2DGarmentFeature(prev, selectedFeature.id, {
+                                cordonThicknessMm: Number(e.target.value)
+                              }),
+                            { immediateSync: true }
+                          )
+                        }
+                        className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                      />
+                    </label>
+                  </>
+                )}
+
+                {selectedFeature.kind === 'topstitch' && (
+                  <label className="flex flex-col gap-0.5 col-span-2">
+                    <span className="text-[9.5px] font-mono text-neutral-600">Stitch Style</span>
+                    <select
+                      aria-label="Topstitch style"
+                      value={selectedFeature.stitchStyle ?? 'double-needle'}
+                      onChange={e =>
+                        sim.updatePattern2DDocument(
+                          prev =>
+                            updatePattern2DGarmentFeature(prev, selectedFeature.id, {
+                              stitchStyle: e.target.value as CoutureStitchStyleId
+                            }),
+                          { immediateSync: true }
+                        )
+                      }
+                      className="h-6 px-1.5 rounded-xs border border-neutral-300 bg-neutral-50 text-[10px]"
+                    >
+                      {COUTURE_STITCH_STYLE_LIST.map(s => (
+                        <option key={s.id} value={s.id}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
                   </label>
                 )}
 

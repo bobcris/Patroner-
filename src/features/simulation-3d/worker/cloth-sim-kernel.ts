@@ -2847,7 +2847,8 @@ export class ClothSimKernel {
     if (instanceToSlot.size > 0) {
       for (let p = 0; p < this.panels.length; p++) {
         const panel = this.panels[p];
-        const slotIdx = panel.garmentInstanceId ? instanceToSlot.get(panel.garmentInstanceId) : undefined;
+        const slotKey = panel.materialKey ?? panel.garmentInstanceId;
+        const slotIdx = slotKey ? instanceToSlot.get(slotKey) : undefined;
         if (slotIdx === undefined) continue;
         const start = Math.max(0, panel.vertexStart);
         const end = Math.min(nVerts, panel.vertexStart + panel.vertexCount);

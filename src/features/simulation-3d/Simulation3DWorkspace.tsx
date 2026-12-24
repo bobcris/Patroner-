@@ -8,7 +8,12 @@ import { AlertTriangle, Ruler, Scissors } from 'lucide-react';
 import { useProjectWorkspace } from '../../state/ProjectWorkspaceContext';
 import { useViewportInteraction } from '../../state/ViewportInteractionContext';
 import type { SimulationStudioTool } from './ports/simulation-ports';
-import { getPieceLocalBoundsCm } from './runtime/pattern-2d-cad-engine';
+import {
+  EDGE_FINISH_PRESETS,
+  applyPattern2DEdgeFinishPreset,
+  getPieceLocalBoundsCm
+} from './runtime/pattern-2d-cad-engine';
+import { CORDON_STYLE_CATALOG } from './runtime/couture-craft-specs';
 import { DEFAULT_TRANSFORM_3D } from './runtime/pattern-2d-booleans';
 import { ThreeRendererAdapter } from './runtime/ThreeRendererAdapter';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
@@ -1137,6 +1142,153 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
             });
             sim.setPending3DLineStart(null);
           }
+        }
+        return;
+      }
+
+      // 3D Craft: Multi-Fabric Panel Painter (assigns independent KES-F physics + PBR swatch/print)
+      if (effectiveTool === 'fabric-part-3d' && hit.hitType === 'garment-panel' && hit.pieceId) {
+        sim.setSelectedPieceId3D(hit.pieceId);
+        sim.setPieceMaterialOverride(hit.pieceId, {
+          fabricId: sim.activePartFabricId,
+          colorHex: sim.activePartColorHex,
+          printFinish: sim.activePartPrintFinish
+        });
+        return;
+      }
+
+      // 3D Craft: Zipper Installer (places live zipper along clicked UV column, linking to nearest seam if present)
+      if (
+        effectiveTool === 'zipper-3d' &&
+        hit.hitType === 'garment-panel' &&
+        hit.pieceId &&
+        hit.uv
+      ) {
+        const piece = sim.pattern2DDocument.pieces.find(p => p.id === hit.pieceId);
+        if (piece) {
+          const b = getPieceLocalBoundsCm(piece);
+          const localX = b.minX + hit.uv[0] * b.width;
+          const linkedSeam = sim.pattern2DDocument.sewingLines.find(
+            s => s.a.pieceId === piece.id || s.b.pieceId === piece.id
+          );
+          sim.addGarmentFeature({
+            kind: 'zipper',
+            label: '3D Zipper',
+            pieceId: piece.id,
+            localX: localX,
+            localY: b.minY + b.height * 0.08,
+            localX2: localX,
+            localY2: b.minY + b.height * 0.72,
+            sewingId: linkedSeam?.id,
+            openRatio: 0.25,
+            finish: 'brass',
+            colorHex: '#D6A94F',
+            sizeMm: 14,
+            zipperStyle: sim.activeZipperStyle,
+            tapeColorHex: '#1E2025'
+          });
+        }
+        return;
+      }
+
+      // 3D Craft: Couture Button Row Installer (4 Button Thread Styles + shank)
+      if (
+        effectiveTool === 'button-3d' &&
+        hit.hitType === 'garment-panel' &&
+        hit.pieceId &&
+        hit.uv
+      ) {
+        const piece = sim.pattern2DDocument.pieces.find(p => p.id === hit.pieceId);
+        if (piece) {
+          const b = getPieceLocalBoundsCm(piece);
+          const localX = b.minX + hit.uv[0] * b.width;
+          sim.addGarmentFeature({
+            kind: 'button-row',
+            label: 'Button Placket',
+            pieceId: piece.id,
+            localX: localX,
+            localY: b.minY + b.height * 0.14,
+            localX2: localX,
+            localY2: b.maxY - b.height * 0.16,
+            count: 5,
+            finish: 'horn',
+            colorHex: '#4A3628',
+            sizeMm: 15,
+            buttonThreadStyle: sim.activeButtonThreadStyle,
+            buttonHoles: 4,
+            shankMm: 2.2,
+            threadColorHex: '#EFE8DC'
+          });
+        }
+        return;
+      }
+
+      // 3D Craft: Cordon / Drawstring Installer (with twin eyelets & hanging dynamic cords)
+      if (
+        effectiveTool === 'cordon-3d' &&
+        hit.hitType === 'garment-panel' &&
+        hit.pieceId &&
+        hit.uv
+      ) {
+        const piece = sim.pattern2DDocument.pieces.find(p => p.id === hit.pieceId);
+        if (piece) {
+          const b = getPieceLocalBoundsCm(piece);
+          const localX = b.minX + hit.uv[0] * b.width;
+          const localY = b.minY + (1 - hit.uv[1]) * b.height;
+          const cSpec = CORDON_STYLE_CATALOG[sim.activeCordonStyle];
+          const sep = Math.min(2.6, b.width * 0.09);
+          sim.addGarmentFeature({
+            kind: 'drawstring',
+            label: 'Cordon Drawstring',
+            pieceId: piece.id,
+            localX: Math.max(b.minX + 1, localX - sep),
+            localY: localY,
+            localX2: Math.min(b.maxX - 1, localX + sep),
+            localY2: localY,
+            finish: 'silver',
+            colorHex: cSpec.defaultColorHex,
+            sizeMm: 175,
+            cordonStyle: cSpec.id,
+            cordonThicknessMm: cSpec.radiusMm * 2,
+            cinchRatioPct: 92
+          });
+        }
+        return;
+      }
+
+      // 3D Craft: Seam & Edge Finishing Painter (applies finish to nearest boundary edge of clicked panel)
+      if (
+        effectiveTool === 'edge-finish-3d' &&
+        hit.hitType === 'garment-panel' &&
+        hit.pieceId &&
+        hit.uv
+      ) {
+        const piece = sim.pattern2DDocument.pieces.find(p => p.id === hit.pieceId);
+        if (piece && piece.vertices.length >= 3) {
+          const b = getPieceLocalBoundsCm(piece);
+          const px = b.minX + hit.uv[0] * b.width;
+          const py = b.minY + (1 - hit.uv[1]) * b.height;
+          let bestEdge = 0;
+          let bestDist = Infinity;
+          for (let i = 0; i < piece.vertices.length; i++) {
+            const va = piece.vertices[i];
+            const vb = piece.vertices[(i + 1) % piece.vertices.length];
+            const mx = (va.x + vb.x) * 0.5;
+            const my = (va.y + vb.y) * 0.5;
+            const d = Math.hypot(px - mx, py - my);
+            if (d < bestDist) {
+              bestDist = d;
+              bestEdge = i;
+            }
+          }
+          sim.updatePattern2DDocument(
+            prev =>
+              applyPattern2DEdgeFinishPreset(prev, piece.id, bestEdge, sim.activeEdgeFinishPreset),
+            { immediateSync: true }
+          );
+          sim.flashStudioNotice(
+            `Applied ${EDGE_FINISH_PRESETS[sim.activeEdgeFinishPreset].label} to ${piece.code} edge #${bestEdge + 1}`
+          );
         }
         return;
       }

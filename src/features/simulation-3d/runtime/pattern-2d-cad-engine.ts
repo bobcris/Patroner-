@@ -19,6 +19,17 @@ import type {
   GarmentConstructionOverride,
   TextilePrintFinishId
 } from '../ports/simulation-ports';
+import {
+  clipPolygonToRect,
+  GARMENT_CRAFT_PART_PRESETS,
+  PATCHWORK_SWATCH_PRESETS,
+  type ButtonThreadStyleId,
+  type CordonStyleId,
+  type CoutureStitchStyleId,
+  type GarmentCraftPartKind,
+  type PatchworkSwatchSpec,
+  type ZipperStyleId
+} from './couture-craft-specs';
 
 export type Pattern2DToolId =
   | 'select-face'
@@ -82,7 +93,9 @@ export type Pattern2DSeamType =
   | 'french'
   | 'elastic-gather'
   | 'overlock-stretch'
-  | 'piped-welted';
+  | 'piped-welted'
+  | 'hong-kong-bound'
+  | 'serged-facing';
 
 export interface SeamTypeSpec {
   readonly id: Pattern2DSeamType;
@@ -173,6 +186,28 @@ export const SEAM_TYPE_SPECS: Readonly<Record<Pattern2DSeamType, SeamTypeSpec>> 
     defaultGatherRatioPct: 100,
     stiffnessMult: 1.65,
     description: 'Corded couture welt holding crisp architectural seam ridges.'
+  },
+  'hong-kong-bound': {
+    id: 'hong-kong-bound',
+    label: 'Hong Kong Bias-Bound',
+    shortLabel: 'Hong Kong',
+    defaultStrength: 96,
+    defaultFoldAngleDeg: 165,
+    defaultFoldStrength: 74,
+    defaultGatherRatioPct: 100,
+    stiffnessMult: 1.42,
+    description: 'Haute-couture open seam encased in folded contrast bias silk/cotton tape.'
+  },
+  'serged-facing': {
+    id: 'serged-facing',
+    label: 'Serged & Folded Facing',
+    shortLabel: 'Serged Facing',
+    defaultStrength: 90,
+    defaultFoldAngleDeg: 155,
+    defaultFoldStrength: 56,
+    defaultGatherRatioPct: 99,
+    stiffnessMult: 1.12,
+    description: '4-thread overlock serged seam turned cleanly with stabilized facing fold.'
   }
 };
 
@@ -185,7 +220,13 @@ export type Pattern2DEdgeFinishPreset =
   | 'folded-hem'
   | 'rolled-hem'
   | 'bias-binding'
-  | 'piping';
+  | 'piping'
+  | 'serged-overlock'
+  | 'serged-folded-facing'
+  | 'hong-kong-bound'
+  | 'french-enclosed'
+  | 'zigzag-overcast'
+  | 'blanket-edge';
 
 export interface Pattern2DEdgeFinish {
   readonly preset: Pattern2DEdgeFinishPreset;
@@ -205,6 +246,10 @@ export interface Pattern2DEdgeFinish {
   readonly foldWidthMm: number;
   /** Localized Coulomb contact grip on skin contact (0..100; strictly proportional to real normal pressure, ZERO pins) */
   readonly contactGrip: number;
+  /** Optional visible edge stitch motif rendered in 2D & 3D */
+  readonly stitchStyle?: Pattern2DStitchStyle;
+  /** Optional contrast thread or bias-binding tape color hex */
+  readonly threadColorHex?: string;
 }
 
 export interface EdgeFinishPresetSpec {
@@ -366,7 +411,123 @@ export const EDGE_FINISH_PRESETS: Readonly<Record<Pattern2DEdgeFinishPreset, Edg
       foldAngleDeg: 130,
       foldStrength: 88,
       foldWidthMm: 10,
-      contactGrip: 55
+      contactGrip: 55,
+      stitchStyle: 'piping',
+      threadColorHex: '#C59A45'
+    }
+  },
+  'serged-overlock': {
+    preset: 'serged-overlock',
+    label: 'Overlock / Serged Edge',
+    badge: 'SERGE',
+    colorHex: '#64748B',
+    finish: {
+      preset: 'serged-overlock',
+      elasticEnabled: false,
+      elasticRatioPct: 100,
+      elasticStrength: 24,
+      foldEnabled: true,
+      foldAngleDeg: 175,
+      foldStrength: 28,
+      foldWidthMm: 7,
+      contactGrip: 18,
+      stitchStyle: 'overlock',
+      threadColorHex: '#F4F1EA'
+    }
+  },
+  'serged-folded-facing': {
+    preset: 'serged-folded-facing',
+    label: 'Serged & Folded Facing',
+    badge: 'FACE',
+    colorHex: '#BE185D',
+    finish: {
+      preset: 'serged-folded-facing',
+      elasticEnabled: false,
+      elasticRatioPct: 99,
+      elasticStrength: 34,
+      foldEnabled: true,
+      foldAngleDeg: 35,
+      foldStrength: 78,
+      foldWidthMm: 18,
+      contactGrip: 36,
+      stitchStyle: 'overlock',
+      threadColorHex: '#F3E8EE'
+    }
+  },
+  'hong-kong-bound': {
+    preset: 'hong-kong-bound',
+    label: 'Hong Kong Bias-Bound',
+    badge: 'HK',
+    colorHex: '#0F766E',
+    finish: {
+      preset: 'hong-kong-bound',
+      elasticEnabled: false,
+      elasticRatioPct: 99,
+      elasticStrength: 42,
+      foldEnabled: true,
+      foldAngleDeg: 150,
+      foldStrength: 82,
+      foldWidthMm: 14,
+      contactGrip: 32,
+      stitchStyle: 'double-needle',
+      threadColorHex: '#1E3A5F'
+    }
+  },
+  'french-enclosed': {
+    preset: 'french-enclosed',
+    label: 'French Enclosed Edge',
+    badge: 'FRENCH',
+    colorHex: '#0369A1',
+    finish: {
+      preset: 'french-enclosed',
+      elasticEnabled: false,
+      elasticRatioPct: 100,
+      elasticStrength: 28,
+      foldEnabled: true,
+      foldAngleDeg: 20,
+      foldStrength: 84,
+      foldWidthMm: 12,
+      contactGrip: 24,
+      stitchStyle: 'single',
+      threadColorHex: '#E2E8F0'
+    }
+  },
+  'zigzag-overcast': {
+    preset: 'zigzag-overcast',
+    label: 'Zigzag Overcast Edge',
+    badge: 'ZIGZAG',
+    colorHex: '#E07A5F',
+    finish: {
+      preset: 'zigzag-overcast',
+      elasticEnabled: true,
+      elasticRatioPct: 97,
+      elasticStrength: 38,
+      foldEnabled: true,
+      foldAngleDeg: 175,
+      foldStrength: 26,
+      foldWidthMm: 6,
+      contactGrip: 22,
+      stitchStyle: 'zigzag',
+      threadColorHex: '#E07A5F'
+    }
+  },
+  'blanket-edge': {
+    preset: 'blanket-edge',
+    label: 'Blanket Hand-Stitched',
+    badge: 'BLNK',
+    colorHex: '#1E4E8C',
+    finish: {
+      preset: 'blanket-edge',
+      elasticEnabled: false,
+      elasticRatioPct: 100,
+      elasticStrength: 32,
+      foldEnabled: true,
+      foldAngleDeg: 165,
+      foldStrength: 58,
+      foldWidthMm: 9,
+      contactGrip: 26,
+      stitchStyle: 'blanket',
+      threadColorHex: '#1E4E8C'
     }
   }
 };
@@ -425,6 +586,14 @@ export interface Pattern2DPiece {
   readonly flippedNormal?: boolean;
   /** Optional interactive 3D arrangement transform (Move / Scale / Rotate in 3D Viewport) */
   readonly transform3D?: Pattern2DTransform3D;
+  /** Optional per-piece fabric ID override (multi-fabric / patchwork garments with true per-piece KES-F physics & PBR!) */
+  readonly fabricId?: string;
+  /** Optional per-piece colorway hex override */
+  readonly colorHex?: string;
+  /** Optional per-piece textile print finish override (solid, polka-dots, botanical-floral, gingham-check, tartan-plaid, etc.) */
+  readonly printFinish?: TextilePrintFinishId;
+  /** Optional per-piece topstitch color hex override */
+  readonly topstitchHex?: string;
 }
 
 export interface Pattern2DTransform3D {
@@ -443,7 +612,7 @@ export interface Pattern2DTransform3D {
 
 export type Pattern2DInternalLineKind = 'fold' | 'stitch';
 
-export type Pattern2DStitchStyle = 'single' | 'double-needle' | 'zigzag' | 'piping' | 'baste';
+export type Pattern2DStitchStyle = CoutureStitchStyleId;
 
 export interface Pattern2DInternalLine {
   readonly id: string;
@@ -502,6 +671,10 @@ export interface Pattern2DSewingLine {
   readonly seamPress?: Pattern2DSeamPress;
   /** Physical seam puckering / stitch tension micro-gathering intensity (0..100, default 0) */
   readonly puckering?: number;
+  /** Optional visible stitch style along this seam in 2D & 3D */
+  readonly stitchStyle?: Pattern2DStitchStyle;
+  /** Optional topstitch thread color hex along this seam */
+  readonly threadColorHex?: string;
 }
 
 export type Pattern2DGarmentFeatureKind =
@@ -545,6 +718,26 @@ export interface Pattern2DGarmentFeature {
   readonly finish?: Pattern2DHardwareFinish;
   /** Accent / thread / tape color hex */
   readonly colorHex?: string;
+  /** Button sewing thread pattern (x-cross, parallel, square-box, crowfoot) */
+  readonly buttonThreadStyle?: ButtonThreadStyleId;
+  /** Button hole count (2 or 4) */
+  readonly buttonHoles?: 2 | 4;
+  /** Button thread shank standoff height in mm (0..6) */
+  readonly shankMm?: number;
+  /** Contrast thread color for button stitching or zipper topstitch */
+  readonly threadColorHex?: string;
+  /** Zipper style (metal-exposed, invisible, chunky-vislon, two-way) */
+  readonly zipperStyle?: ZipperStyleId;
+  /** Zipper cloth tape color hex */
+  readonly tapeColorHex?: string;
+  /** Cordon / drawstring material & shape style */
+  readonly cordonStyle?: CordonStyleId;
+  /** Cordon cross-section thickness in mm (1.8..6.0) */
+  readonly cordonThicknessMm?: number;
+  /** Cordon waistband/neckline cinch ratio % (65..100; physically tightens elastic channel!) */
+  readonly cinchRatioPct?: number;
+  /** Stitch style when kind === 'topstitch' */
+  readonly stitchStyle?: Pattern2DStitchStyle;
 }
 
 export interface Pattern2DDocument {
@@ -1607,6 +1800,8 @@ export function updatePattern2DSewingLine(
       | 'seamPress'
       | 'puckering'
       | 'label'
+      | 'stitchStyle'
+      | 'threadColorHex'
     >
   >
 ): Pattern2DDocument {
@@ -1636,7 +1831,9 @@ export function updatePattern2DSewingLine(
           ...(patch.stayTape !== undefined ? { stayTape: patch.stayTape } : {}),
           ...(patch.puckering !== undefined ? { puckering: patch.puckering } : {}),
           ...(patch.reversed !== undefined ? { reversed: patch.reversed } : {}),
-          ...(patch.label !== undefined ? { label: patch.label } : {})
+          ...(patch.label !== undefined ? { label: patch.label } : {}),
+          ...(patch.stitchStyle !== undefined ? { stitchStyle: patch.stitchStyle } : {}),
+          ...(patch.threadColorHex !== undefined ? { threadColorHex: patch.threadColorHex } : {})
         };
       }
       return { ...s, ...patch };
@@ -8639,5 +8836,520 @@ export function composeMultiGarmentPatternDocument(
     internalLines: mergedInternal.length > 0 ? mergedInternal : undefined
   };
 }
+
+/**
+ * Updates per-piece multi-fabric / colorway / print finish overrides on a single Pattern2DPiece.
+ * Passing `undefined` inside a field leaves it unchanged; passing `null` clears the override back to garment default.
+ */
+export function setPattern2DPieceMaterial(
+  doc: Pattern2DDocument,
+  pieceId: string,
+  patch: {
+    readonly fabricId?: string | null;
+    readonly colorHex?: string | null;
+    readonly printFinish?: TextilePrintFinishId | null;
+    readonly topstitchHex?: string | null;
+  }
+): Pattern2DDocument {
+  return {
+    ...doc,
+    pieces: doc.pieces.map(p => {
+      if (p.id !== pieceId) return p;
+      const nextFabric = patch.fabricId === null ? undefined : (patch.fabricId ?? p.fabricId);
+      const nextColor = patch.colorHex === null ? undefined : (patch.colorHex ?? p.colorHex);
+      const nextPrint = patch.printFinish === null ? undefined : (patch.printFinish ?? p.printFinish);
+      const nextTop = patch.topstitchHex === null ? undefined : (patch.topstitchHex ?? p.topstitchHex);
+      return {
+        ...p,
+        fabricId: nextFabric,
+        colorHex: nextColor,
+        printFinish: nextPrint,
+        topstitchHex: nextTop,
+        fillHex: nextColor ?? p.fillHex
+      };
+    })
+  };
+}
+
+/**
+ * Splits a pattern piece into a `cols × rows` patchwork grid of sewn multi-fabric sub-panels.
+ * Preserves external sewing lines by re-binding them to the split outer boundary segments,
+ * and automatically creates structural internal sewing lines between every adjacent patch pair.
+ */
+export function splitPieceIntoPatchworkGrid(
+  doc: Pattern2DDocument,
+  pieceId: string,
+  cols: number,
+  rows: number,
+  swatches: readonly PatchworkSwatchSpec[] = PATCHWORK_SWATCH_PRESETS
+): { readonly doc: Pattern2DDocument; readonly createdPieceIds: readonly string[] } {
+  const safeCols = Math.max(1, Math.min(4, Math.round(cols)));
+  const safeRows = Math.max(1, Math.min(4, Math.round(rows)));
+  if (safeCols === 1 && safeRows === 1) {
+    return { doc, createdPieceIds: [pieceId] };
+  }
+  const source = doc.pieces.find(p => p.id === pieceId);
+  if (!source) {
+    return { doc, createdPieceIds: [] };
+  }
+
+  // Sample closed contour (with curves flattened cleanly) in piece-local cm
+  const contour = samplePieceContourLocal(source, 4);
+  if (contour.length < 3) {
+    return { doc, createdPieceIds: [] };
+  }
+  const bounds = getPieceLocalBoundsCm(source);
+  const cellW = bounds.width / safeCols;
+  const cellH = bounds.height / safeRows;
+
+  // Build grid of clipped sub-pieces
+  const cellPieces: Array<Array<Pattern2DPiece | null>> = Array.from({ length: safeRows }, () =>
+    Array.from({ length: safeCols }, () => null)
+  );
+  const createdPieces: Pattern2DPiece[] = [];
+  const swatchList = swatches.length > 0 ? swatches : PATCHWORK_SWATCH_PRESETS;
+  const gapCm = 1.4;
+
+  for (let r = 0; r < safeRows; r++) {
+    const y0 = bounds.minY + r * cellH;
+    const y1 = r === safeRows - 1 ? bounds.maxY : bounds.minY + (r + 1) * cellH;
+    for (let c = 0; c < safeCols; c++) {
+      const x0 = bounds.minX + c * cellW;
+      const x1 = c === safeCols - 1 ? bounds.maxX : bounds.minX + (c + 1) * cellW;
+      const clipped = clipPolygonToRect(contour, x0, x1, y0, y1);
+      if (clipped.length < 3) continue;
+
+      const swatch = swatchList[(r * safeCols + c) % swatchList.length];
+      const subId = nextUid(`${source.id}-pw`);
+      const verts: Pattern2DVertex[] = clipped.map((pt, vi) => ({
+        id: `${subId}-v${vi}`,
+        x: pt.x,
+        y: pt.y
+      }));
+
+      // Preserve top anchor edges on the top row
+      const anchorEdges: number[] = [];
+      if (r === 0) {
+        for (let ei = 0; ei < verts.length; ei++) {
+          const va = verts[ei];
+          const vb = verts[(ei + 1) % verts.length];
+          if (Math.abs(va.y - y0) <= 0.6 && Math.abs(vb.y - y0) <= 0.6) {
+            anchorEdges.push(ei);
+          }
+        }
+      }
+
+      const subPiece: Pattern2DPiece = {
+        ...source,
+        id: subId,
+        code: `${source.code}${r + 1}${c + 1}`,
+        name: `${source.name} Patch ${r + 1}×${c + 1}`,
+        boardX: Number((source.boardX + c * gapCm).toFixed(2)),
+        boardY: Number((source.boardY + r * gapCm).toFixed(2)),
+        vertices: verts,
+        edgeCurves: {},
+        edgeFinishes: undefined,
+        anchorEdgeIndices: anchorEdges,
+        fillHex: swatch.colorHex,
+        fabricId: swatch.fabricId,
+        colorHex: swatch.colorHex,
+        printFinish: swatch.printFinish
+      };
+      cellPieces[r][c] = subPiece;
+      createdPieces.push(subPiece);
+    }
+  }
+
+  if (createdPieces.length < 2) {
+    return { doc, createdPieceIds: [pieceId] };
+  }
+
+  const findEdgeOnAxis = (
+    p: Pattern2DPiece,
+    axis: 'x' | 'y',
+    coord: number,
+    tol = 0.25
+  ): number => {
+    let bestIdx = -1;
+    let bestLen = 0;
+    for (let i = 0; i < p.vertices.length; i++) {
+      const a = p.vertices[i];
+      const b = p.vertices[(i + 1) % p.vertices.length];
+      const dA = Math.abs((axis === 'x' ? a.x : a.y) - coord);
+      const dB = Math.abs((axis === 'x' ? b.x : b.y) - coord);
+      if (dA <= tol && dB <= tol) {
+        const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+        if (segLen > bestLen) {
+          bestLen = segLen;
+          bestIdx = i;
+        }
+      }
+    }
+    return bestIdx;
+  };
+
+  // Internal patchwork sewing lines between adjacent cells
+  const internalSeams: Pattern2DSewingLine[] = [];
+  for (let r = 0; r < safeRows; r++) {
+    for (let c = 0; c < safeCols; c++) {
+      const curr = cellPieces[r][c];
+      if (!curr) continue;
+      // Right neighbor (vertical cut line x = bounds.minX + (c+1)*cellW)
+      if (c + 1 < safeCols && cellPieces[r][c + 1]) {
+        const right = cellPieces[r][c + 1]!;
+        const cutX = bounds.minX + (c + 1) * cellW;
+        const eA = findEdgeOnAxis(curr, 'x', cutX);
+        const eB = findEdgeOnAxis(right, 'x', cutX);
+        if (eA >= 0 && eB >= 0) {
+          const a0 = curr.vertices[eA];
+          const a1 = curr.vertices[(eA + 1) % curr.vertices.length];
+          const b0 = right.vertices[eB];
+          const b1 = right.vertices[(eB + 1) % right.vertices.length];
+          const dirA = a1.y - a0.y;
+          const dirB = b1.y - b0.y;
+          internalSeams.push({
+            id: nextUid('pw-sew'),
+            label: `Patchwork ${curr.code} ↔ ${right.code}`,
+            kind: 'segment',
+            colorHex: CLO_SEWING_PALETTE[internalSeams.length % CLO_SEWING_PALETTE.length],
+            a: { pieceId: curr.id, edgeIndex: eA, tStart: 0, tEnd: 1 },
+            b: { pieceId: right.id, edgeIndex: eB, tStart: 0, tEnd: 1 },
+            reversed: dirA * dirB < 0,
+            seamType: 'standard',
+            foldAngleDeg: 180,
+            strength: 95,
+            foldStrength: 34,
+            seamPress: 'flat',
+            stitchStyle: 'single'
+          });
+        }
+      }
+      // Bottom neighbor (horizontal cut line y = bounds.minY + (r+1)*cellH)
+      if (r + 1 < safeRows && cellPieces[r + 1][c]) {
+        const below = cellPieces[r + 1][c]!;
+        const cutY = bounds.minY + (r + 1) * cellH;
+        const eA = findEdgeOnAxis(curr, 'y', cutY);
+        const eB = findEdgeOnAxis(below, 'y', cutY);
+        if (eA >= 0 && eB >= 0) {
+          const a0 = curr.vertices[eA];
+          const a1 = curr.vertices[(eA + 1) % curr.vertices.length];
+          const b0 = below.vertices[eB];
+          const b1 = below.vertices[(eB + 1) % below.vertices.length];
+          const dirA = a1.x - a0.x;
+          const dirB = b1.x - b0.x;
+          internalSeams.push({
+            id: nextUid('pw-sew'),
+            label: `Patchwork ${curr.code} ↔ ${below.code}`,
+            kind: 'segment',
+            colorHex: CLO_SEWING_PALETTE[internalSeams.length % CLO_SEWING_PALETTE.length],
+            a: { pieceId: curr.id, edgeIndex: eA, tStart: 0, tEnd: 1 },
+            b: { pieceId: below.id, edgeIndex: eB, tStart: 0, tEnd: 1 },
+            reversed: dirA * dirB < 0,
+            seamType: 'standard',
+            foldAngleDeg: 180,
+            strength: 95,
+            foldStrength: 34,
+            seamPress: 'flat',
+            stitchStyle: 'single'
+          });
+        }
+      }
+    }
+  }
+
+  // Re-bind existing external sewing lines that referenced `pieceId` to matching boundary edges of split sub-pieces
+  const rebindExternalRef = (
+    seam: Pattern2DSewingLine,
+    side: 'a' | 'b'
+  ): Pattern2DSewingLine[] => {
+    const ref = side === 'a' ? seam.a : seam.b;
+    const otherRef = side === 'a' ? seam.b : seam.a;
+    if (ref.pieceId !== pieceId) return [seam];
+    // Sample true evaluated edge curve (handles Bezier armholes, necklines, and curved side seams!)
+    const SAMPLE_N = 24;
+    const curvePts: Array<{ readonly x: number; readonly y: number; readonly t: number }> = [];
+    for (let s = 0; s <= SAMPLE_N; s++) {
+      const frac = s / SAMPLE_N;
+      const t = ref.tStart + (ref.tEnd - ref.tStart) * frac;
+      const pt = evaluateEdgePointLocal(source, ref.edgeIndex, t);
+      curvePts.push({ x: pt.x, y: pt.y, t: frac });
+    }
+    const projectCurve = (pt: { x: number; y: number }): { dist: number; frac: number } => {
+      let bestDist = Infinity;
+      let bestFrac = 0;
+      for (let i = 0; i + 1 < curvePts.length; i++) {
+        const c0 = curvePts[i];
+        const c1 = curvePts[i + 1];
+        const dx = c1.x - c0.x;
+        const dy = c1.y - c0.y;
+        const lenSq = Math.max(1e-6, dx * dx + dy * dy);
+        const u = clamp01(((pt.x - c0.x) * dx + (pt.y - c0.y) * dy) / lenSq);
+        const px = c0.x + dx * u;
+        const py = c0.y + dy * u;
+        const d = Math.hypot(pt.x - px, pt.y - py);
+        if (d < bestDist) {
+          bestDist = d;
+          bestFrac = c0.t + (c1.t - c0.t) * u;
+        }
+      }
+      return { dist: bestDist, frac: bestFrac };
+    };
+
+    const rebound: Pattern2DSewingLine[] = [];
+    for (const sub of createdPieces) {
+      for (let ei = 0; ei < sub.vertices.length; ei++) {
+        const va = sub.vertices[ei];
+        const vb = sub.vertices[(ei + 1) % sub.vertices.length];
+        const segLen = Math.hypot(vb.x - va.x, vb.y - va.y);
+        if (segLen < 0.6) continue;
+        const pa = projectCurve(va);
+        const pb = projectCurve(vb);
+        const pm = projectCurve({ x: (va.x + vb.x) * 0.5, y: (va.y + vb.y) * 0.5 });
+        if (pa.dist <= 1.25 && pb.dist <= 1.25 && pm.dist <= 1.25) {
+          const tA = pa.frac;
+          const tB = pb.frac;
+          if (Math.abs(tB - tA) < 0.025) continue;
+          const lo = Math.min(tA, tB);
+          const hi = Math.max(tA, tB);
+          const oSpan = otherRef.tEnd - otherRef.tStart;
+          const oStart = seam.reversed
+            ? otherRef.tEnd - oSpan * hi
+            : otherRef.tStart + oSpan * lo;
+          const oEnd = seam.reversed
+            ? otherRef.tEnd - oSpan * lo
+            : otherRef.tStart + oSpan * hi;
+          const segReversed = tB < tA ? !seam.reversed : seam.reversed;
+          const newSubRef: Pattern2DSewingRef = {
+            pieceId: sub.id,
+            edgeIndex: ei,
+            tStart: 0,
+            tEnd: 1
+          };
+          const newOtherRef: Pattern2DSewingRef = {
+            ...otherRef,
+            tStart: clamp01(Math.min(oStart, oEnd)),
+            tEnd: clamp01(Math.max(oStart, oEnd))
+          };
+          rebound.push({
+            ...seam,
+            id: nextUid(seam.id),
+            a: side === 'a' ? newSubRef : newOtherRef,
+            b: side === 'b' ? newSubRef : newOtherRef,
+            reversed: segReversed
+          });
+        }
+      }
+    }
+    return rebound;
+  };
+
+  const nextSewingLines: Pattern2DSewingLine[] = [];
+  for (const seam of doc.sewingLines) {
+    if (seam.a.pieceId === pieceId && seam.b.pieceId === pieceId) {
+      continue;
+    } else if (seam.a.pieceId === pieceId) {
+      nextSewingLines.push(...rebindExternalRef(seam, 'a'));
+    } else if (seam.b.pieceId === pieceId) {
+      nextSewingLines.push(...rebindExternalRef(seam, 'b'));
+    } else {
+      nextSewingLines.push(seam);
+    }
+  }
+  nextSewingLines.push(...internalSeams);
+
+  // Remap features & internal lines to the sub-piece containing their anchor
+  const findContainingSub = (lx: number, ly: number): Pattern2DPiece => {
+    let best = createdPieces[0];
+    let bestD = Infinity;
+    for (const sub of createdPieces) {
+      const sb = getPieceLocalBoundsCm(sub);
+      const cx = (sb.minX + sb.maxX) * 0.5;
+      const cy = (sb.minY + sb.maxY) * 0.5;
+      const d = Math.hypot(lx - cx, ly - cy);
+      if (d < bestD) {
+        bestD = d;
+        best = sub;
+      }
+    }
+    return best;
+  };
+
+  const nextFeatures = (doc.features ?? []).map(f =>
+    f.pieceId === pieceId ? { ...f, pieceId: findContainingSub(f.localX, f.localY).id } : f
+  );
+  const nextInternalLines = (doc.internalLines ?? []).map(il =>
+    il.pieceId === pieceId
+      ? { ...il, pieceId: findContainingSub((il.x1 + il.x2) * 0.5, (il.y1 + il.y2) * 0.5).id }
+      : il
+  );
+
+  const nextPieces = doc.pieces.flatMap(p => (p.id === pieceId ? createdPieces : [p]));
+
+  return {
+    doc: {
+      ...doc,
+      pieces: nextPieces,
+      sewingLines: nextSewingLines,
+      features: nextFeatures.length > 0 ? nextFeatures : undefined,
+      internalLines: nextInternalLines.length > 0 ? nextInternalLines : undefined
+    },
+    createdPieceIds: createdPieces.map(p => p.id)
+  };
+}
+
+/**
+ * Creates a ready-to-simulate garment craft part (Patch Pocket, Contrast Collar, Contrast Cuff,
+ * Contrast Yoke, or Quilted Patch) with its own independent fabric, print finish, edge finishes,
+ * and decorative topstitching in both 2D and 3D!
+ */
+export function addGarmentCraftPart(
+  doc: Pattern2DDocument,
+  partKind: GarmentCraftPartKind,
+  overrides?: {
+    readonly fabricId?: string;
+    readonly colorHex?: string;
+    readonly printFinish?: TextilePrintFinishId;
+    readonly customAzimuthDeg?: number;
+    readonly customHeightM?: number;
+  }
+): { readonly doc: Pattern2DDocument; readonly pieceId: string } {
+  const preset = GARMENT_CRAFT_PART_PRESETS[partKind];
+  const pieceId = nextUid(`part-${partKind}`);
+  const w = preset.widthCm;
+  const h = preset.heightCm;
+  const hw = w * 0.5;
+  const hh = h * 0.5;
+
+  // Position to the right of existing pieces on 2D drafting board
+  let maxX = 12;
+  let minY = 12;
+  for (const p of doc.pieces) {
+    const b = getPieceLocalBoundsCm(p);
+    maxX = Math.max(maxX, p.boardX + b.maxX);
+    minY = Math.min(minY, p.boardY + b.minY);
+  }
+  const boardX = Number((maxX + hw + 10).toFixed(1));
+  const boardY = Number((minY + hh + 6).toFixed(1));
+
+  const vertices: Pattern2DVertex[] =
+    partKind === 'patch-pocket'
+      ? [
+          { id: `${pieceId}-v0`, x: -hw, y: -hh },
+          { id: `${pieceId}-v1`, x: hw, y: -hh },
+          { id: `${pieceId}-v2`, x: hw, y: hh * 0.55 },
+          { id: `${pieceId}-v3`, x: 0, y: hh },
+          { id: `${pieceId}-v4`, x: -hw, y: hh * 0.55 }
+        ]
+      : [
+          { id: `${pieceId}-v0`, x: -hw, y: -hh },
+          { id: `${pieceId}-v1`, x: hw, y: -hh },
+          { id: `${pieceId}-v2`, x: hw, y: hh },
+          { id: `${pieceId}-v3`, x: -hw, y: hh }
+        ];
+
+  const fabricId = overrides?.fabricId ?? preset.defaultFabricId;
+  const colorHex = overrides?.colorHex ?? preset.defaultColorHex;
+  const printFinish = overrides?.printFinish ?? preset.defaultPrintFinish;
+
+  const baseLayer = doc.pieces[0]?.layerIndex ?? 1;
+  const zoneMap: Record<GarmentCraftPartKind, Pattern2DArrangementZone> = {
+    'patch-pocket': 'custom-front',
+    'contrast-collar': 'neck-band',
+    'contrast-cuff': 'cuff-left',
+    'contrast-yoke': 'custom-back',
+    'decorative-patch': 'custom-front'
+  };
+  const heightMap: Record<GarmentCraftPartKind, number> = {
+    'patch-pocket': 1.24,
+    'contrast-collar': 1.44,
+    'contrast-cuff': 1.02,
+    'contrast-yoke': 1.38,
+    'decorative-patch': 1.18
+  };
+  const azMap: Record<GarmentCraftPartKind, number> = {
+    'patch-pocket': 18,
+    'contrast-collar': 0,
+    'contrast-cuff': -78,
+    'contrast-yoke': 180,
+    'decorative-patch': -18
+  };
+
+  const edgeFinishes: Record<number, Pattern2DEdgeFinish> = {};
+  if (partKind === 'patch-pocket') {
+    edgeFinishes[0] = { ...EDGE_FINISH_PRESETS['folded-hem'].finish };
+  } else if (partKind === 'contrast-collar') {
+    edgeFinishes[0] = { ...EDGE_FINISH_PRESETS['serged-folded-facing'].finish };
+    edgeFinishes[2] = { ...EDGE_FINISH_PRESETS['neck-band'].finish };
+  } else if (partKind === 'contrast-cuff') {
+    edgeFinishes[2] = { ...EDGE_FINISH_PRESETS['wrist-cuff'].finish };
+  } else if (partKind === 'decorative-patch') {
+    edgeFinishes[0] = { ...EDGE_FINISH_PRESETS['blanket-edge'].finish };
+    edgeFinishes[1] = { ...EDGE_FINISH_PRESETS['blanket-edge'].finish };
+    edgeFinishes[2] = { ...EDGE_FINISH_PRESETS['blanket-edge'].finish };
+    edgeFinishes[3] = { ...EDGE_FINISH_PRESETS['blanket-edge'].finish };
+  }
+
+  const piece: Pattern2DPiece = {
+    id: pieceId,
+    code:
+      partKind === 'patch-pocket'
+        ? 'PKT'
+        : partKind === 'contrast-collar'
+          ? 'CLR'
+          : partKind === 'contrast-cuff'
+            ? 'CUF'
+            : partKind === 'contrast-yoke'
+              ? 'YOK'
+              : 'PAT',
+    name: preset.label,
+    fillHex: colorHex,
+    boardX,
+    boardY,
+    vertices,
+    edgeCurves: {},
+    edgeFinishes: Object.keys(edgeFinishes).length > 0 ? edgeFinishes : undefined,
+    arrangementZone: zoneMap[partKind],
+    layerIndex: baseLayer + (partKind === 'patch-pocket' || partKind === 'decorative-patch' ? 1 : 0),
+    garmentInstanceId: doc.pieces[0]?.garmentInstanceId,
+    anchorEdgeIndices: [0],
+    customAzimuthDeg: overrides?.customAzimuthDeg ?? azMap[partKind],
+    customHeightM: overrides?.customHeightM ?? heightMap[partKind],
+    customRadiusEaseM: partKind === 'patch-pocket' || partKind === 'decorative-patch' ? 0.018 : 0.012,
+    fabricId,
+    colorHex,
+    printFinish
+  };
+
+  // Add decorative topstitch line along pocket/patch mouth
+  const extraLines: Pattern2DInternalLine[] = [];
+  if (partKind === 'patch-pocket') {
+    extraLines.push({
+      id: nextUid('il-pkt'),
+      pieceId,
+      kind: 'stitch',
+      label: 'Pocket Twin Topstitch',
+      x1: -hw + 1.0,
+      y1: -hh + 1.4,
+      x2: hw - 1.0,
+      y2: -hh + 1.4,
+      foldAngleDeg: 180,
+      foldStrength: 0,
+      stitchStyle: 'double-needle',
+      colorHex: '#D4A039',
+      stitchLengthMm: 3.5
+    });
+  }
+
+  return {
+    doc: {
+      ...doc,
+      pieces: [...doc.pieces, piece],
+      internalLines:
+        extraLines.length > 0 ? [...(doc.internalLines ?? []), ...extraLines] : doc.internalLines
+    },
+    pieceId
+  };
+}
+
 
 

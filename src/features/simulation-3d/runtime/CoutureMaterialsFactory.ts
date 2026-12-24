@@ -9,6 +9,12 @@ import type {
   TextilePrintFinishId,
   TrimHardwareKind
 } from '../ports/simulation-ports';
+import {
+  BUTTON_THREAD_STYLE_CATALOG,
+  ZIPPER_STYLE_CATALOG,
+  type ButtonThreadStyleId,
+  type ZipperStyleId
+} from './couture-craft-specs';
 
 export interface FabricVisualStyle {
   readonly baseHex: string;
@@ -1396,6 +1402,13 @@ export function buildTrimHardwareMesh(kind: TrimHardwareKind, scale = 1): THREE.
  * - Sculpted 4-hole couture buttons with beveled rim & cross-stitched thread
  * - Metallic snaps/rivets, fabric belt loops, cordon metal eyelets, and tapered metallic aglet tips.
  */
+export interface GarmentFeatureUnitMeshOptions {
+  readonly subStyle?: string;
+  readonly secondaryColorHex?: string;
+  readonly shankMm?: number;
+  readonly buttonHoles?: 2 | 4;
+}
+
 export function buildGarmentFeatureUnitMesh(
   unitKind:
     | 'zipper-tooth'
@@ -1407,7 +1420,8 @@ export function buildGarmentFeatureUnitMesh(
     | 'cordon-aglet',
   finish: string,
   colorHex: string,
-  sizeMm: number
+  sizeMm: number,
+  options?: GarmentFeatureUnitMeshOptions
 ): THREE.Group {
   const group = new THREE.Group();
   const s = Math.max(0.5, Math.min(2.2, sizeMm / 12));
@@ -1432,47 +1446,91 @@ export function buildGarmentFeatureUnitMesh(
   });
 
   if (unitKind === 'zipper-tooth') {
-    // Interlocking twin metal tooth pair seated on a dark stitched zipper tape backing
+    const zStyle =
+      options?.subStyle && options.subStyle in ZIPPER_STYLE_CATALOG
+        ? ZIPPER_STYLE_CATALOG[options.subStyle as ZipperStyleId]
+        : ZIPPER_STYLE_CATALOG['metal-exposed'];
+    const tapeW = (zStyle.tapeWidthMm / 1000) * Math.max(0.85, Math.min(1.4, s));
     const tapeMat = new THREE.MeshStandardMaterial({
-      color: '#1E2025',
+      color: options?.secondaryColorHex || '#1E2025',
       roughness: 0.88,
       metalness: 0.02
     });
-    const tape = new THREE.Mesh(new THREE.BoxGeometry(0.0135 * s, 0.0082 * s, 0.0014 * s), tapeMat);
-    tape.position.z = 0.0009 * s;
+    const tape = new THREE.Mesh(
+      new THREE.BoxGeometry(tapeW, 0.0084 * s, zStyle.showExposedTeeth ? 0.0014 * s : 0.0009 * s),
+      tapeMat
+    );
+    tape.position.z = 0.0008 * s;
     group.add(tape);
 
-    const toothL = new THREE.Mesh(new THREE.BoxGeometry(0.0046 * s, 0.0032 * s, 0.0028 * s), mat);
-    toothL.position.set(-0.0022 * s, 0.0016 * s, 0.0023 * s);
-    group.add(toothL);
+    if (zStyle.showExposedTeeth) {
+      const ts = s * zStyle.toothScale;
+      const toothMat =
+        zStyle.id === 'chunky-vislon'
+          ? new THREE.MeshPhysicalMaterial({
+              color: finish === 'matte' ? colorHex || '#23262D' : finishColor,
+              roughness: 0.34,
+              metalness: isMetal ? 0.35 : 0.05,
+              clearcoat: 0.6
+            })
+          : mat;
+      const toothL = new THREE.Mesh(
+        new THREE.BoxGeometry(0.0046 * ts, 0.0033 * ts, 0.0029 * ts),
+        toothMat
+      );
+      toothL.position.set(-0.0022 * ts, 0.0016 * ts, 0.0023 * s);
+      group.add(toothL);
 
-    const toothR = new THREE.Mesh(new THREE.BoxGeometry(0.0046 * s, 0.0032 * s, 0.0028 * s), mat);
-    toothR.position.set(0.0022 * s, -0.0016 * s, 0.0023 * s);
-    group.add(toothR);
+      const toothR = new THREE.Mesh(
+        new THREE.BoxGeometry(0.0046 * ts, 0.0033 * ts, 0.0029 * ts),
+        toothMat
+      );
+      toothR.position.set(0.0022 * ts, -0.0016 * ts, 0.0023 * s);
+      group.add(toothR);
+    } else {
+      // Invisible / concealed dressmaker zipper: recessed hair-thin seam shadow line
+      const seamCrack = new THREE.Mesh(
+        new THREE.BoxGeometry(0.0012 * s, 0.0085 * s, 0.0011 * s),
+        new THREE.MeshStandardMaterial({ color: '#141518', roughness: 0.94, metalness: 0.02 })
+      );
+      seamCrack.position.z = 0.0014 * s;
+      group.add(seamCrack);
+    }
     return group;
   }
 
   if (unitKind === 'zipper-slider') {
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.0115 * s, 0.0165 * s, 0.0062 * s), mat);
-    body.position.z = 0.004 * s;
+    const zStyle =
+      options?.subStyle && options.subStyle in ZIPPER_STYLE_CATALOG
+        ? ZIPPER_STYLE_CATALOG[options.subStyle as ZipperStyleId]
+        : ZIPPER_STYLE_CATALOG['metal-exposed'];
+    const ss = s * (zStyle.id === 'invisible' ? 0.68 : zStyle.id === 'chunky-vislon' ? 1.24 : 1.0);
+
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.0115 * ss, 0.0165 * ss, 0.0062 * ss), mat);
+    body.position.z = 0.004 * ss;
     group.add(body);
 
-    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.0034 * s, 0.0034 * s, 0.006 * s, 12), mat);
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.0034 * ss, 0.0034 * ss, 0.006 * ss, 12), mat);
     crown.rotation.z = Math.PI / 2;
-    crown.position.set(0, -0.002 * s, 0.0074 * s);
+    crown.position.set(0, -0.002 * ss, 0.0074 * ss);
     group.add(crown);
 
     // Hinged pivot group driven live each frame by ZipperPullPendulumSim!
     const pullPivot = new THREE.Group();
     pullPivot.name = 'zipper-pull-pivot';
-    pullPivot.position.set(0, -0.002 * s, 0.0076 * s);
+    pullPivot.position.set(0, -0.002 * ss, 0.0076 * ss);
 
-    const pull = new THREE.Mesh(new THREE.BoxGeometry(0.0072 * s, 0.024 * s, 0.0024 * s), mat);
-    pull.position.set(0, -0.013 * s, 0);
+    const pullW = zStyle.id === 'invisible' ? 0.0048 * ss : 0.0074 * ss;
+    const pullH = zStyle.id === 'invisible' ? 0.026 * ss : 0.024 * ss;
+    const pull = new THREE.Mesh(new THREE.BoxGeometry(pullW, pullH, 0.0024 * ss), mat);
+    pull.position.set(0, -pullH * 0.54, 0);
     pullPivot.add(pull);
 
-    const tipLoop = new THREE.Mesh(new THREE.TorusGeometry(0.0032 * s, 0.0011 * s, 8, 14), mat);
-    tipLoop.position.set(0, -0.0245 * s, 0);
+    const tipLoop = new THREE.Mesh(
+      new THREE.TorusGeometry(0.0032 * ss, 0.0011 * ss, 8, 14),
+      mat
+    );
+    tipLoop.position.set(0, -pullH * 1.02, 0);
     pullPivot.add(tipLoop);
 
     group.add(pullPivot);
@@ -1526,42 +1584,85 @@ export function buildGarmentFeatureUnitMesh(
     return group;
   }
 
-  // Sculpted 4-hole Couture Button with raised beveled rim, 4 eyelets & cross-stitch thread
+  // Sculpted Couture Button with wrapped thread shank, 2 or 4 holes & authentic 4 Button Thread Styles
+  const shankM = Math.max(0, Math.min(0.006, (options?.shankMm ?? 2.0) / 1000));
+  const threadMat = new THREE.MeshStandardMaterial({
+    color: options?.secondaryColorHex || '#D8D2C5',
+    roughness: 0.85,
+    metalness: 0.0
+  });
+
+  if (shankM > 0.0004) {
+    const shank = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0018 * s, 0.0022 * s, shankM, 10),
+      threadMat
+    );
+    shank.rotation.x = Math.PI / 2;
+    shank.position.z = shankM * 0.5;
+    group.add(shank);
+  }
+
+  const baseZ = shankM;
   const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.0088 * s, 0.0092 * s, 0.0034 * s, 20), mat);
   disc.rotation.x = Math.PI / 2;
-  disc.position.z = 0.0022 * s;
+  disc.position.z = baseZ + 0.0022 * s;
   group.add(disc);
 
   const rim = new THREE.Mesh(new THREE.TorusGeometry(0.0078 * s, 0.0013 * s, 8, 20), mat);
-  rim.position.z = 0.0036 * s;
+  rim.position.z = baseZ + 0.0036 * s;
   group.add(rim);
 
   const holeMat = new THREE.MeshStandardMaterial({ color: '#151517', roughness: 0.9, metalness: 0.0 });
   const holeGeo = new THREE.CircleGeometry(0.0011 * s, 8);
-  const holeOff = 0.0024 * s;
-  for (const [hx, hy] of [
-    [-holeOff, holeOff],
-    [holeOff, holeOff],
-    [-holeOff, -holeOff],
-    [holeOff, -holeOff]
-  ]) {
+  const holeOff = 0.0025 * s;
+  const holes = options?.buttonHoles === 2 ? 2 : 4;
+  const holeCoords: ReadonlyArray<readonly [number, number]> =
+    holes === 2
+      ? [
+          [-holeOff, 0],
+          [holeOff, 0]
+        ]
+      : [
+          [-holeOff, holeOff],
+          [holeOff, holeOff],
+          [-holeOff, -holeOff],
+          [holeOff, -holeOff]
+        ];
+  for (const [hx, hy] of holeCoords) {
     const h = new THREE.Mesh(holeGeo, holeMat);
-    h.position.set(hx, hy, 0.00405 * s);
+    h.position.set(hx, hy, baseZ + 0.00405 * s);
     group.add(h);
   }
-  const threadMat = new THREE.MeshStandardMaterial({
-    color: colorHex || '#D8D2C5',
-    roughness: 0.85,
-    metalness: 0.0
+
+  // Render exact button thread stitch pattern (x-cross, parallel, square-box, crowfoot)
+  const radiusScale = 0.0088 * s;
+  const threadStyleId: ButtonThreadStyleId =
+    options?.subStyle && options.subStyle in BUTTON_THREAD_STYLE_CATALOG
+      ? (options.subStyle as ButtonThreadStyleId)
+      : 'x-cross';
+  const bars: ReadonlyArray<readonly [number, number, number, number]> =
+    holes === 2
+      ? [[-0.28, 0, 0.28, 0]]
+      : BUTTON_THREAD_STYLE_CATALOG[threadStyleId].threadBars;
+
+  bars.forEach(([x0, y0, x1, y1], barIdx) => {
+    const px0 = x0 * radiusScale;
+    const py0 = y0 * radiusScale;
+    const px1 = x1 * radiusScale;
+    const py1 = y1 * radiusScale;
+    const dx = px1 - px0;
+    const dy = py1 - py0;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-6) return;
+    const bar = new THREE.Mesh(
+      new THREE.BoxGeometry(len, 0.00105 * s, 0.00095 * s),
+      threadMat
+    );
+    bar.position.set((px0 + px1) * 0.5, (py0 + py1) * 0.5, baseZ + (0.0042 + barIdx * 0.00014) * s);
+    bar.rotation.z = Math.atan2(dy, dx);
+    group.add(bar);
   });
-  const threadA = new THREE.Mesh(new THREE.BoxGeometry(0.0056 * s, 0.001 * s, 0.0009 * s), threadMat);
-  threadA.rotation.z = Math.PI / 4;
-  threadA.position.z = 0.0042 * s;
-  group.add(threadA);
-  const threadB = new THREE.Mesh(new THREE.BoxGeometry(0.0056 * s, 0.001 * s, 0.0009 * s), threadMat);
-  threadB.rotation.z = -Math.PI / 4;
-  threadB.position.z = 0.0043 * s;
-  group.add(threadB);
+
   return group;
 }
 

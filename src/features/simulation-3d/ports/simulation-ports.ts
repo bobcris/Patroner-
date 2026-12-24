@@ -62,6 +62,11 @@ export type SimulationStudioTool =
   | 'seam-draw'
   | 'stamp'
   | 'trim'
+  | 'fabric-part-3d'
+  | 'zipper-3d'
+  | 'button-3d'
+  | 'cordon-3d'
+  | 'edge-finish-3d'
   | 'measure';
 
 export type PaintBrushMode = 'ink' | 'gold-foil' | 'splatter' | 'eraser';
@@ -983,6 +988,8 @@ export interface GarmentPanelDescriptor {
   readonly triangleCount: number;
   readonly colorHex: string;
   readonly garmentInstanceId?: string;
+  /** Optional per-piece material/physics key (`piece:${pieceId}`) when a pattern piece overrides fabric/color/print */
+  readonly materialKey?: string;
   readonly layerIndex?: number;
 }
 
@@ -1074,12 +1081,29 @@ export interface CompiledFeature3DAnchor {
     | 'notch'
     | 'topstitch'
     | 'fold-line'
-    | 'stitch-line';
+    | 'stitch-line'
+    | 'edge-finish-line';
   readonly vertexIndices: readonly number[];
   readonly sizeMm: number;
   readonly openRatio: number;
   readonly finish: string;
   readonly colorHex: string;
+  /** Sub-style discriminator: buttonThreadStyle | zipperStyle | cordonStyle | stitchStyle | edgeFinishPreset */
+  readonly subStyle?: string;
+  /** Secondary color (e.g. button thread color, zipper tape color, Hong Kong binding color) */
+  readonly secondaryColorHex?: string;
+  /** Thickness / cord radius or stitch width in mm */
+  readonly thicknessMm?: number;
+  /** Width of stitch motif or edge finish band in mm */
+  readonly widthMm?: number;
+  /** Button shank height in mm (0 = flat sewn, 2..6 = shanked couture button) */
+  readonly shankMm?: number;
+  /** Button hole count (2 or 4) */
+  readonly buttonHoles?: 2 | 4;
+  /** Drawstring cinch ratio % (55..100) */
+  readonly cinchRatioPct?: number;
+  /** Two-way zipper dual slider flag */
+  readonly dualSliders?: boolean;
 }
 
 /**

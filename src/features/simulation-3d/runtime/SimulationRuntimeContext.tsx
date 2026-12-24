@@ -120,15 +120,23 @@ import {
   type BakeSettings
 } from './cloth-bake-cache';
 import {
+  addGarmentCraftPart,
+  addPattern2DGarmentFeature,
   addPattern2DSewingLine,
   applyFabricSeamProfile,
   buildTailored2DPatternDocument,
   composeMultiGarmentPatternDocument,
+  deletePattern2DGarmentFeature,
   GARMENT_ARCHETYPE_CATALOG,
   MULTI_GARMENT_OUTFIT_PRESETS,
   resolveFabricSeamRecommendation,
+  setPattern2DPieceMaterial,
+  splitPieceIntoPatchworkGrid,
+  updatePattern2DGarmentFeature,
   type Pattern2DArrangementZone,
   type Pattern2DDocument,
+  type Pattern2DEdgeFinishPreset,
+  type Pattern2DGarmentFeature,
   type Pattern2DInternalLine,
   type Pattern2DInternalLineKind,
   type Pattern2DSelection,
@@ -136,6 +144,12 @@ import {
   type Pattern2DToolId,
   type Pattern2DTransform3D
 } from './pattern-2d-cad-engine';
+import type {
+  ButtonThreadStyleId,
+  CordonStyleId,
+  GarmentCraftPartKind,
+  ZipperStyleId
+} from './couture-craft-specs';
 import { deriveAvatarFittedMeasurements } from './avatar-autofit';
 import {
   addPattern2DFormPiece,
@@ -552,6 +566,48 @@ export interface SimulationRuntimeContextValue {
   readonly setActiveInternalFoldStrength: (strength: number) => void;
   readonly setActiveStitchStyle: (style: Pattern2DStitchStyle) => void;
   readonly setActiveStitchColorHex: (hex: string) => void;
+  readonly activeButtonThreadStyle: ButtonThreadStyleId;
+  readonly setActiveButtonThreadStyle: (style: ButtonThreadStyleId) => void;
+  readonly activeZipperStyle: ZipperStyleId;
+  readonly setActiveZipperStyle: (style: ZipperStyleId) => void;
+  readonly activeCordonStyle: CordonStyleId;
+  readonly setActiveCordonStyle: (style: CordonStyleId) => void;
+  readonly activeEdgeFinishPreset: Pattern2DEdgeFinishPreset;
+  readonly setActiveEdgeFinishPreset: (preset: Pattern2DEdgeFinishPreset) => void;
+  readonly activePartFabricId: string;
+  readonly setActivePartFabricId: (fabricId: string) => void;
+  readonly activePartColorHex: string;
+  readonly setActivePartColorHex: (hex: string) => void;
+  readonly activePartPrintFinish: import('../ports/simulation-ports').TextilePrintFinishId;
+  readonly setActivePartPrintFinish: (print: import('../ports/simulation-ports').TextilePrintFinishId) => void;
+  readonly setPieceMaterialOverride: (
+    pieceId: string,
+    patch: {
+      readonly fabricId?: string | null;
+      readonly colorHex?: string | null;
+      readonly printFinish?: import('../ports/simulation-ports').TextilePrintFinishId | null;
+      readonly topstitchHex?: string | null;
+    }
+  ) => void;
+  readonly splitPieceToPatchwork: (pieceId: string, cols: number, rows: number) => void;
+  readonly addCraftPart: (
+    partKind: GarmentCraftPartKind,
+    overrides?: {
+      readonly fabricId?: string;
+      readonly colorHex?: string;
+      readonly printFinish?: import('../ports/simulation-ports').TextilePrintFinishId;
+      readonly customAzimuthDeg?: number;
+      readonly customHeightM?: number;
+    }
+  ) => string;
+  readonly addGarmentFeature: (
+    feature: Omit<Pattern2DGarmentFeature, 'id'>
+  ) => string;
+  readonly updateGarmentFeature: (
+    featureId: string,
+    patch: Partial<Omit<Pattern2DGarmentFeature, 'id' | 'kind' | 'pieceId'>>
+  ) => void;
+  readonly deleteGarmentFeature: (featureId: string) => void;
   readonly setSelectedPieceId3D: (pieceId: string | null) => void;
   readonly flashStudioNotice: (msg: string) => void;
   readonly setPending3DSewPieceId: (pieceId: string | null) => void;
@@ -1161,6 +1217,62 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           opacityScale: layer.opacityScale ?? 1
         };
       }
+
+      // Emit per-pattern-piece multi-fabric physics & PBR render styles (`piece:${piece.id}`)
+      // so patchwork panels, contrast collars, leather yokes, and denim pockets get their OWN physics & texture!
+      const docPieces = pattern2DDocumentRef.current?.pieces ?? [];
+      for (const piece of docPieces) {
+        if (!piece.fabricId && !piece.colorHex && !piece.printFinish && !piece.topstitchHex) {
+          continue;
+        }
+        const hostLayer = piece.garmentInstanceId
+          ? layers.find(l => l.instanceId === piece.garmentInstanceId)
+          : layers[0];
+        const pieceFabric =
+          (piece.fabricId
+            ? EXTENDED_SIMULATION_FABRICS.find(f => f.id === piece.fabricId)
+            : undefined) ??
+          (hostLayer?.fabricId
+            ? EXTENDED_SIMULATION_FABRICS.find(f => f.id === hostLayer.fabricId)
+            : undefined) ??
+          fallbackFabric;
+        const pieceSeamRec = resolveFabricSeamRecommendation(pieceFabric);
+        const pieceKey = `piece:${piece.id}`;
+        const pieceOv: FabricPhysicsOverride = {
+          ...DEFAULT_FABRIC_PHYSICS_OVERRIDE,
+          collisionThicknessMm: fallbackOverride.collisionThicknessMm,
+          thicknessMm: pieceFabric.thicknessMm,
+          bucklingRatio: Number(pieceFabric.cloPhysics.bucklingRatio.toFixed(2)),
+          bucklingStiffness: Number(pieceFabric.cloPhysics.bucklingStiffness.toFixed(2)),
+          friction: Number(Math.min(2.0, Math.max(0.0, pieceFabric.cloPhysics.skinFriction)).toFixed(2)),
+          damping: Number(Math.min(3.0, Math.max(0.0, pieceFabric.cloPhysics.internalDamping)).toFixed(2)),
+          globalSeamStrength: pieceSeamRec.globalSeamStrength,
+          topstitchHex: piece.topstitchHex ?? pieceSeamRec.topstitchHex,
+          colorwayHex: piece.colorHex ?? null,
+          printFinish: piece.printFinish ?? 'solid'
+        };
+        physicsSpecs.push({
+          instanceId: pieceKey,
+          layerIndex: piece.layerIndex,
+          fabric: pieceFabric,
+          physicsOverride: pieceOv,
+          frozen: Boolean(hostLayer?.frozen),
+          visible: hostLayer?.visible !== false
+        });
+        renderStyles[pieceKey] = {
+          instanceId: pieceKey,
+          layerIndex: piece.layerIndex,
+          fabric: pieceFabric,
+          colorwayHex: piece.colorHex ?? null,
+          printFinish: piece.printFinish ?? 'solid',
+          topstitchHex: piece.topstitchHex ?? pieceSeamRec.topstitchHex,
+          thicknessMm: pieceFabric.thicknessMm,
+          visible: hostLayer?.visible !== false,
+          frozen: Boolean(hostLayer?.frozen),
+          opacityScale: hostLayer?.opacityScale ?? 1
+        };
+      }
+
       return { physicsSpecs, renderStyles };
     },
     []
@@ -1252,6 +1364,15 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const [activeInternalFoldStrength, setActiveInternalFoldStrength] = useState<number>(80);
   const [activeStitchStyle, setActiveStitchStyle] = useState<Pattern2DStitchStyle>('double-needle');
   const [activeStitchColorHex, setActiveStitchColorHex] = useState<string>('#C2593F');
+  const [activeButtonThreadStyle, setActiveButtonThreadStyle] = useState<ButtonThreadStyleId>('x-cross');
+  const [activeZipperStyle, setActiveZipperStyle] = useState<ZipperStyleId>('metal-exposed');
+  const [activeCordonStyle, setActiveCordonStyle] = useState<CordonStyleId>('round-braided');
+  const [activeEdgeFinishPreset, setActiveEdgeFinishPreset] =
+    useState<Pattern2DEdgeFinishPreset>('serged-overlock');
+  const [activePartFabricId, setActivePartFabricId] = useState<string>('selvedge-denim');
+  const [activePartColorHex, setActivePartColorHex] = useState<string>('#314968');
+  const [activePartPrintFinish, setActivePartPrintFinish] =
+    useState<import('../ports/simulation-ports').TextilePrintFinishId>('tartan');
   const [selectedPieceId3D, setSelectedPieceId3DState] = useState<string | null>(null);
   const [pending3DSewPieceId, setPending3DSewPieceId] = useState<string | null>(null);
   const [pending3DLineStart, setPending3DLineStart] = useState<{
@@ -3316,6 +3437,121 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     [updatePattern2DDocument, flashStudioNotice]
   );
 
+  const setPieceMaterialOverride = useCallback(
+    (
+      pieceId: string,
+      patch: {
+        readonly fabricId?: string | null;
+        readonly colorHex?: string | null;
+        readonly printFinish?: import('../ports/simulation-ports').TextilePrintFinishId | null;
+        readonly topstitchHex?: string | null;
+      }
+    ) => {
+      updatePattern2DDocument(prev => setPattern2DPieceMaterial(prev, pieceId, patch), {
+        immediateSync: true,
+        historyLabel: 'Assign Part Fabric'
+      });
+      flashStudioNotice('Updated part fabric & physics — synced to 2D & 3D.');
+    },
+    [updatePattern2DDocument, flashStudioNotice]
+  );
+
+  const splitPieceToPatchwork = useCallback(
+    (pieceId: string, cols: number, rows: number) => {
+      let createdCount = 0;
+      let firstCreated: string | null = null;
+      updatePattern2DDocument(
+        prev => {
+          const res = splitPieceIntoPatchworkGrid(prev, pieceId, cols, rows);
+          createdCount = res.createdPieceIds.length;
+          firstCreated = res.createdPieceIds[0] ?? null;
+          return res.doc;
+        },
+        { immediateSync: true, historyLabel: `Patchwork Split ${cols}×${rows}` }
+      );
+      if (firstCreated) {
+        setSelectedPieceId3D(firstCreated);
+        setPattern2DSelection({ kind: 'face', pieceId: firstCreated });
+      }
+      flashStudioNotice(`Split panel into ${createdCount} sewn multi-fabric patchwork pieces.`);
+    },
+    [updatePattern2DDocument, setSelectedPieceId3D, flashStudioNotice]
+  );
+
+  const addCraftPart = useCallback(
+    (
+      partKind: GarmentCraftPartKind,
+      overrides?: {
+        readonly fabricId?: string;
+        readonly colorHex?: string;
+        readonly printFinish?: import('../ports/simulation-ports').TextilePrintFinishId;
+        readonly customAzimuthDeg?: number;
+        readonly customHeightM?: number;
+      }
+    ): string => {
+      let createdId = '';
+      updatePattern2DDocument(
+        prev => {
+          const res = addGarmentCraftPart(prev, partKind, overrides);
+          createdId = res.pieceId;
+          return res.doc;
+        },
+        { immediateSync: true, historyLabel: `Add ${partKind}` }
+      );
+      if (createdId) {
+        setSelectedPieceId3D(createdId);
+        setPattern2DSelection({ kind: 'face', pieceId: createdId });
+        flashStudioNotice(`Added ${partKind.replace('-', ' ')} with independent fabric & stitching.`);
+      }
+      return createdId;
+    },
+    [updatePattern2DDocument, setSelectedPieceId3D, flashStudioNotice]
+  );
+
+  const addGarmentFeature = useCallback(
+    (feature: Omit<Pattern2DGarmentFeature, 'id'>): string => {
+      let featureId = '';
+      updatePattern2DDocument(
+        prev => {
+          const res = addPattern2DGarmentFeature(prev, feature);
+          featureId = res.featureId;
+          return res.doc;
+        },
+        { immediateSync: true, historyLabel: `Add ${feature.kind}` }
+      );
+      if (featureId) {
+        setPattern2DSelection({ kind: 'feature', featureId });
+        flashStudioNotice(`Added ${feature.label} — synced to 2D & 3D.`);
+      }
+      return featureId;
+    },
+    [updatePattern2DDocument, flashStudioNotice]
+  );
+
+  const updateGarmentFeature = useCallback(
+    (
+      featureId: string,
+      patch: Partial<Omit<Pattern2DGarmentFeature, 'id' | 'kind' | 'pieceId'>>
+    ) => {
+      updatePattern2DDocument(prev => updatePattern2DGarmentFeature(prev, featureId, patch), {
+        immediateSync: true,
+        historyLabel: 'Edit Hardware Feature'
+      });
+    },
+    [updatePattern2DDocument]
+  );
+
+  const deleteGarmentFeature = useCallback(
+    (featureId: string) => {
+      updatePattern2DDocument(prev => deletePattern2DGarmentFeature(prev, featureId), {
+        immediateSync: true,
+        historyLabel: 'Delete Hardware Feature'
+      });
+      setPattern2DSelection({ kind: 'none' });
+    },
+    [updatePattern2DDocument]
+  );
+
   const resetPattern2DFromArchetype = useCallback(() => {
     const freshDoc = buildTailored2DPatternDocument(
       resolvedPatternArchetype,
@@ -5175,6 +5411,26 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setActiveInternalFoldStrength,
       setActiveStitchStyle,
       setActiveStitchColorHex,
+      activeButtonThreadStyle,
+      setActiveButtonThreadStyle,
+      activeZipperStyle,
+      setActiveZipperStyle,
+      activeCordonStyle,
+      setActiveCordonStyle,
+      activeEdgeFinishPreset,
+      setActiveEdgeFinishPreset,
+      activePartFabricId,
+      setActivePartFabricId,
+      activePartColorHex,
+      setActivePartColorHex,
+      activePartPrintFinish,
+      setActivePartPrintFinish,
+      setPieceMaterialOverride,
+      splitPieceToPatchwork,
+      addCraftPart,
+      addGarmentFeature,
+      updateGarmentFeature,
+      deleteGarmentFeature,
       setSelectedPieceId3D,
       flashStudioNotice,
       setPending3DSewPieceId,
@@ -5436,6 +5692,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       activeInternalFoldStrength,
       activeStitchStyle,
       activeStitchColorHex,
+      activeButtonThreadStyle,
+      activeZipperStyle,
+      activeCordonStyle,
+      activeEdgeFinishPreset,
+      activePartFabricId,
+      activePartColorHex,
+      activePartPrintFinish,
       selectedPieceId3D,
       studioNotice,
       pending3DSewPieceId,
@@ -5454,6 +5717,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       updateInternalLine,
       deleteInternalLine,
       addSewingBetweenPieces,
+      setPieceMaterialOverride,
+      splitPieceToPatchwork,
+      addCraftPart,
+      addGarmentFeature,
+      updateGarmentFeature,
+      deleteGarmentFeature,
       syncPattern2DTo3D,
       resetPattern2DFromArchetype,
       attachRenderer

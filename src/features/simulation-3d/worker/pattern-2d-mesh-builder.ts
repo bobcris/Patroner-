@@ -28,6 +28,7 @@ import type {
 import { sampleAvatarBodyProfile } from '../runtime/avatar-body-profile';
 import { GARMENT_BONE, GARMENT_REGION } from './garment-topology-builder';
 import {
+  EDGE_FINISH_PRESETS,
   SEAM_TYPE_SPECS,
   computeEdgeArcLengthCm,
   evaluateEdgePointLocal,
@@ -42,6 +43,10 @@ import {
   type Pattern2DSeamType,
   type Pattern2DSewingLine
 } from '../runtime/pattern-2d-cad-engine';
+import {
+  COUTURE_STITCH_STYLE_CATALOG,
+  ZIPPER_STYLE_CATALOG
+} from '../runtime/couture-craft-specs';
 
 export interface Compiled2DTo3DSpring {
   readonly a: number;
@@ -2486,6 +2491,9 @@ export function compilePattern2DDocumentTo3DMesh(
       allContactGrip.push(pieceContactGrip[i]);
     }
 
+    const hasPieceMaterialOverride = Boolean(
+      piece.fabricId || piece.colorHex || piece.printFinish || piece.topstitchHex
+    );
     panels.push({
       pieceId: piece.id,
       pieceCode: piece.code,
@@ -2494,9 +2502,10 @@ export function compilePattern2DDocumentTo3DMesh(
       vertexCount: localVCount,
       triangleStart: (allIndices.length - localTris.length) / 3,
       triangleCount: localTris.length / 3,
-      colorHex: piece.fillHex,
+      colorHex: piece.colorHex ?? piece.fillHex,
       layerIndex: piece.layerIndex,
-      garmentInstanceId: piece.garmentInstanceId
+      garmentInstanceId: piece.garmentInstanceId,
+      materialKey: hasPieceMaterialOverride ? `piece:${piece.id}` : piece.garmentInstanceId
     });
 
     globalVertOffset += localVCount;
@@ -2584,8 +2593,10 @@ export function compilePattern2DDocumentTo3DMesh(
       : 1;
     const gatherRatio = Math.max(0.5, Math.min(2.5, lenA / Math.max(0.5, lenB)));
 
-    // Check if an authored Zipper feature is mounted on this seam so its openRatio physically unzips the 3D seam!
+    // Check if an authored Zipper feature is mounted on this seam so its openRatio physically unzips the 3D seam
+    // AND its zipper tape stiffens the closed seam!
     let seamZipperOpen = 0;
+    let seamZipperTapeStiff = 1.0;
     const docFeatures = doc.features ?? [];
     for (let fIdx = 0; fIdx < docFeatures.length; fIdx++) {
       const feat = docFeatures[fIdx];
@@ -2596,7 +2607,26 @@ export function compilePattern2DDocumentTo3DMesh(
         (feat.pieceId === seam.b.pieceId && feat.edgeIndex === seam.b.edgeIndex);
       if (matchById || matchByEdge) {
         seamZipperOpen = Math.max(seamZipperOpen, Math.max(0, Math.min(1, feat.openRatio ?? 0)));
+        const zSpec = ZIPPER_STYLE_CATALOG[feat.zipperStyle ?? 'metal-exposed'];
+        seamZipperTapeStiff = Math.max(seamZipperTapeStiff, zSpec.tapeStiffnessMult);
       }
+    }
+    if (seamZipperTapeStiff > 1.01) {
+      const stiffenZipChain = (chain: readonly PieceBoundaryRecord[]) => {
+        for (let r = 0; r + 1 < chain.length; r++) {
+          const u = chain[r].globalVertexIndex;
+          const v = chain[r + 1].globalVertexIndex;
+          const sIdx = globalBoundarySpringIndex.get(u < v ? `${u}:${v}` : `${v}:${u}`);
+          if (sIdx !== undefined) {
+            allSprings[sIdx].stiffnessScale = Math.max(
+              allSprings[sIdx].stiffnessScale ?? 1.0,
+              seamZipperTapeStiff
+            );
+          }
+        }
+      };
+      stiffenZipChain(vertsA);
+      stiffenZipChain(orderedB);
     }
 
     const seenPair = new Set<string>();
@@ -2880,10 +2910,96 @@ export function compilePattern2DDocumentTo3DMesh(
     }
   }
 
-  // 8. Compile 3D Garment Feature Anchors (Zippers, Buttons, Snaps, Belt Loops, Internal Fold & Stitch Lines)!
+  // 8. Compile 3D Garment Feature Anchors (Zippers, Buttons, Snaps, Belt Loops, Cordons, Stitch Lines & Edge Finishes)!
   const featureAnchors: CompiledFeature3DAnchor[] = [];
   const docFeaturesList = doc.features ?? [];
   const docInternalLinesList = doc.internalLines ?? [];
+
+  // Apply drawstring cinchRatioPct to waist/neck elastic bandHoops if authored on a piece
+  for (const feat of docFeaturesList) {
+    if (feat.kind === 'drawstring' && typeof feat.cinchRatioPct === 'number') {
+      const cinchFactor = Math.max(0.65, Math.min(1.0, feat.cinchRatioPct / 100));
+      for (let h = 0; h < bandHoops.length; h++) {
+        if (bandHoops[h].zone === 'waist' || bandHoops[h].zone === 'neck') {
+          bandHoops[h] = {
+            ...bandHoops[h],
+            targetPerimeterM: Math.max(0.08, bandHoops[h].targetPerimeterM * cinchFactor),
+            stiffness: Math.max(bandHoops[h].stiffness, 0.92)
+          };
+        }
+      }
+    }
+  }
+
+  // Emit 3D Edge-Finish Stitch / Binding Lines for finished pattern edges (serged, folded facing, Hong Kong, French, zigzag, blanket, piping)
+  for (const piece of doc.pieces) {
+    if (!piece.edgeFinishes) continue;
+    for (const [edgeIdxStr, finish] of Object.entries(piece.edgeFinishes)) {
+      if (!finish || finish.preset === 'none') continue;
+      const eIdx = Number(edgeIdxStr);
+      const hasVisibleFinish =
+        Boolean(finish.stitchStyle) ||
+        finish.preset === 'serged-overlock' ||
+        finish.preset === 'serged-folded-facing' ||
+        finish.preset === 'hong-kong-bound' ||
+        finish.preset === 'french-enclosed' ||
+        finish.preset === 'zigzag-overcast' ||
+        finish.preset === 'blanket-edge' ||
+        finish.preset === 'bias-binding' ||
+        finish.preset === 'piping';
+      if (!hasVisibleFinish) continue;
+      const recs = edgeBoundaryMap.get(`${piece.id}:${eIdx}`);
+      if (!recs || recs.length < 2) continue;
+      const presetSpec = EDGE_FINISH_PRESETS[finish.preset];
+      const stitchStyle =
+        finish.stitchStyle ??
+        presetSpec?.finish.stitchStyle ??
+        (finish.preset === 'bias-binding' ? 'double-needle' : 'overlock');
+      featureAnchors.push({
+        id: `ef-${piece.id}-${eIdx}`,
+        kind: 'edge-finish-line',
+        vertexIndices: recs.map(r => r.globalVertexIndex),
+        sizeMm: Math.max(3, finish.foldWidthMm || 8),
+        openRatio: 0,
+        finish: stitchStyle,
+        subStyle: finish.preset,
+        colorHex: finish.threadColorHex ?? presetSpec?.finish.threadColorHex ?? presetSpec?.colorHex ?? '#F4F1EA',
+        secondaryColorHex: presetSpec?.colorHex ?? '#0F766E',
+        widthMm: finish.foldWidthMm || 10
+      });
+    }
+  }
+
+  // Emit 3D Stitch Lines along seams that carry decorative/structural stitch styles (flat-felled, Hong Kong, serged-facing, piped, or custom stitchStyle)
+  for (const seam of doc.sewingLines) {
+    const seamStitch =
+      seam.stitchStyle ??
+      (seam.seamType === 'flat-felled'
+        ? 'double-needle'
+        : seam.seamType === 'hong-kong-bound'
+          ? 'double-needle'
+          : seam.seamType === 'serged-facing' || seam.seamType === 'overlock-stretch'
+            ? 'overlock'
+            : seam.seamType === 'piped-welted'
+              ? 'piping'
+              : undefined);
+    if (!seamStitch) continue;
+    const vertsA = sliceBoundaryVerts(seam.a.pieceId, seam.a.edgeIndex, seam.a.tStart, seam.a.tEnd);
+    if (vertsA.length < 2) continue;
+    const stSpec = COUTURE_STITCH_STYLE_CATALOG[seamStitch] ?? COUTURE_STITCH_STYLE_CATALOG.single;
+    featureAnchors.push({
+      id: `seam-st-${seam.id}`,
+      kind: 'stitch-line',
+      vertexIndices: vertsA.map(v => v.globalVertexIndex),
+      sizeMm: stSpec.defaultPitchMm,
+      openRatio: 0,
+      finish: seamStitch,
+      subStyle: seamStitch,
+      colorHex: seam.threadColorHex ?? stSpec.defaultColorHex,
+      widthMm: stSpec.defaultWidthMm
+    });
+  }
+
   if ((docFeaturesList.length > 0 || docInternalLinesList.length > 0) && panels.length > 0) {
     const panelByPieceId = new Map(panels.map(p => [p.pieceId, p]));
     const pieceIndexById = new Map(doc.pieces.map((p, idx) => [p.id, idx]));
@@ -2920,7 +3036,7 @@ export function compilePattern2DDocumentTo3DMesh(
         const y1 = feat.localY;
         const x2 = feat.localX2 ?? feat.localX;
         const y2 = feat.localY2 ?? feat.localY + 18;
-        const steps = 10;
+        const steps = 12;
         for (let i = 0; i <= steps; i++) {
           const t = i / steps;
           const vIdx = findNearestVertexOnPiece(feat.pieceId, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
@@ -2937,6 +3053,27 @@ export function compilePattern2DDocumentTo3DMesh(
           const vIdx = findNearestVertexOnPiece(feat.pieceId, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
           if (vIdx >= 0) indices.push(vIdx);
         }
+        // Button placket physical stabilization: reinforce springs connecting adjacent button vertices
+        if (feat.kind === 'button-row' && indices.length >= 2) {
+          for (let i = 0; i + 1 < indices.length; i++) {
+            const a = indices[i];
+            const b = indices[i + 1];
+            if (a === b) continue;
+            const dx = allPos3D[b * 3] - allPos3D[a * 3];
+            const dy = allPos3D[b * 3 + 1] - allPos3D[a * 3 + 1];
+            const dz = allPos3D[b * 3 + 2] - allPos3D[a * 3 + 2];
+            const dist = Math.hypot(dx, dy, dz);
+            if (dist > 1e-4) {
+              allSprings.push({
+                a,
+                b,
+                restLength: dist,
+                kind: 'seam',
+                stiffnessScale: 2.2
+              });
+            }
+          }
+        }
       } else if (feat.kind === 'drawstring') {
         // Two eyelet grommet anchors (left & right front center) from which twin physics-driven cordons hang
         const x1 = feat.localX;
@@ -2947,24 +3084,68 @@ export function compilePattern2DDocumentTo3DMesh(
         const vR = findNearestVertexOnPiece(feat.pieceId, x2, y2);
         if (vL >= 0) indices.push(vL);
         if (vR >= 0 && vR !== vL) indices.push(vR);
+      } else if (feat.kind === 'topstitch') {
+        const x1 = feat.localX;
+        const y1 = feat.localY;
+        const x2 = feat.localX2 ?? feat.localX;
+        const y2 = feat.localY2 ?? feat.localY + 18;
+        const steps = 10;
+        let prevIdx = -1;
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps;
+          const vIdx = findNearestVertexOnPiece(feat.pieceId, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
+          if (vIdx >= 0 && vIdx !== prevIdx) {
+            indices.push(vIdx);
+            prevIdx = vIdx;
+          }
+        }
       } else {
         const vIdx = findNearestVertexOnPiece(feat.pieceId, feat.localX, feat.localY);
         if (vIdx >= 0) indices.push(vIdx);
       }
       if (indices.length > 0) {
+        const zStyle = feat.zipperStyle ?? 'metal-exposed';
+        const stStyle = feat.stitchStyle ?? 'double-needle';
         featureAnchors.push({
           id: feat.id,
-          kind: feat.kind,
+          kind: feat.kind === 'topstitch' ? 'stitch-line' : feat.kind,
           vertexIndices: indices,
-          sizeMm: feat.sizeMm ?? (feat.kind === 'drawstring' ? 160 : 12),
+          sizeMm: feat.sizeMm ?? (feat.kind === 'drawstring' ? 160 : 14),
           openRatio: Math.max(0, Math.min(1, feat.openRatio ?? 0)),
-          finish: feat.finish ?? 'brass',
-          colorHex: feat.colorHex ?? '#C59A45'
+          finish: feat.kind === 'topstitch' ? stStyle : (feat.finish ?? 'brass'),
+          colorHex: feat.colorHex ?? '#C59A45',
+          subStyle:
+            feat.kind === 'button-row'
+              ? (feat.buttonThreadStyle ?? 'x-cross')
+              : feat.kind === 'zipper'
+                ? zStyle
+                : feat.kind === 'drawstring'
+                  ? (feat.cordonStyle ?? 'round-braided')
+                  : feat.kind === 'topstitch'
+                    ? stStyle
+                    : undefined,
+          secondaryColorHex:
+            feat.kind === 'button-row'
+              ? (feat.threadColorHex ?? '#2B2522')
+              : feat.kind === 'zipper'
+                ? (feat.tapeColorHex ?? '#2E2B28')
+                : undefined,
+          thicknessMm: feat.kind === 'drawstring' ? (feat.cordonThicknessMm ?? 3.3) : undefined,
+          widthMm:
+            feat.kind === 'topstitch'
+              ? COUTURE_STITCH_STYLE_CATALOG[stStyle]?.defaultWidthMm ?? 4.5
+              : feat.kind === 'zipper'
+                ? ZIPPER_STYLE_CATALOG[zStyle]?.tapeWidthMm ?? 14
+                : undefined,
+          shankMm: feat.kind === 'button-row' ? (feat.shankMm ?? 1.5) : undefined,
+          buttonHoles: feat.kind === 'button-row' ? (feat.buttonHoles ?? 4) : undefined,
+          cinchRatioPct: feat.kind === 'drawstring' ? (feat.cinchRatioPct ?? 88) : undefined,
+          dualSliders: feat.kind === 'zipper' ? zStyle === 'two-way' : undefined
         });
       }
     }
 
-    // Compile Internal Fold Lines & Stitch Lines into 3D vertex polylines
+    // Compile Internal Fold Lines & Stitch Lines into 3D vertex polylines + real stitch-style physics!
     for (const line of docInternalLinesList) {
       const piece = pieceById.get(line.pieceId);
       if (!piece) continue;
@@ -2983,14 +3164,38 @@ export function compilePattern2DDocumentTo3DMesh(
         }
       }
       if (indices.length >= 2) {
+        const stSpec = COUTURE_STITCH_STYLE_CATALOG[line.stitchStyle] ?? COUTURE_STITCH_STYLE_CATALOG.single;
+        // Real physical reinforcement springs along internal stitch lines (piping/double-needle stiffen, baste stays soft, zigzag/overlock allow knit stretch)
+        if (line.kind === 'stitch') {
+          for (let k = 0; k + 1 < indices.length; k++) {
+            const a = indices[k];
+            const b = indices[k + 1];
+            if (a === b) continue;
+            const dx = allPos3D[b * 3] - allPos3D[a * 3];
+            const dy = allPos3D[b * 3 + 1] - allPos3D[a * 3 + 1];
+            const dz = allPos3D[b * 3 + 2] - allPos3D[a * 3 + 2];
+            const segLen = Math.hypot(dx, dy, dz);
+            if (segLen > 1e-4) {
+              allSprings.push({
+                a,
+                b,
+                restLength: segLen,
+                kind: 'seam',
+                stiffnessScale: stSpec.tensileStiffnessMult
+              });
+            }
+          }
+        }
         featureAnchors.push({
           id: line.id,
           kind: line.kind === 'fold' ? 'fold-line' : 'stitch-line',
           vertexIndices: indices,
-          sizeMm: line.stitchLengthMm ?? 3,
+          sizeMm: line.stitchLengthMm ?? stSpec.defaultPitchMm,
           openRatio: line.foldAngleDeg / 180,
           finish: line.stitchStyle,
-          colorHex: line.colorHex
+          subStyle: line.stitchStyle,
+          colorHex: line.colorHex,
+          widthMm: stSpec.defaultWidthMm
         });
       }
     }
