@@ -94,6 +94,7 @@ import {
   type WindVectorConfig
 } from '../ports/simulation-ports';
 import { computeSurfaceArcDistanceCm } from '../worker/cloth-sim-kernel';
+import { buildFabricNativeOverride } from '../worker/physical-constitutive-bridge';
 import {
   CLOTH_SOLVER_PRESETS,
   DEFAULT_CLOTH_SOLVER_PARAMS,
@@ -1222,23 +1223,17 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         const layerSeamRec = resolveFabricSeamRecommendation(layerFabric);
         const layerOv: FabricPhysicsOverride = layer.physicsOverride
           ? {
-              ...DEFAULT_FABRIC_PHYSICS_OVERRIDE,
+              ...buildFabricNativeOverride(layerFabric),
               ...layer.physicsOverride,
               thicknessMm: layer.physicsOverride.thicknessMm ?? layerFabric.thicknessMm
             }
-          : {
-              ...DEFAULT_FABRIC_PHYSICS_OVERRIDE,
+          : buildFabricNativeOverride(layerFabric, {
               collisionThicknessMm: fallbackOverride.collisionThicknessMm,
-              thicknessMm: layerFabric.thicknessMm,
-              bucklingRatio: Number(layerFabric.cloPhysics.bucklingRatio.toFixed(2)),
-              bucklingStiffness: Number(layerFabric.cloPhysics.bucklingStiffness.toFixed(2)),
-              friction: Number(Math.min(2.0, Math.max(0.0, layerFabric.cloPhysics.skinFriction)).toFixed(2)),
-              damping: Number(Math.min(3.0, Math.max(0.0, layerFabric.cloPhysics.internalDamping)).toFixed(2)),
               globalSeamStrength: layerSeamRec.globalSeamStrength,
               topstitchHex: layer.topstitchHex ?? layerSeamRec.topstitchHex,
               colorwayHex: layer.colorHex ?? null,
               printFinish: layer.printFinish ?? 'solid'
-            };
+            });
         physicsSpecs.push({
           instanceId: layer.instanceId,
           layerIndex: layer.layerIndex,
@@ -1282,19 +1277,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           fallbackFabric;
         const pieceSeamRec = resolveFabricSeamRecommendation(pieceFabric);
         const pieceKey = `piece:${piece.id}`;
-        const pieceOv: FabricPhysicsOverride = {
-          ...DEFAULT_FABRIC_PHYSICS_OVERRIDE,
+        const pieceOv: FabricPhysicsOverride = buildFabricNativeOverride(pieceFabric, {
           collisionThicknessMm: fallbackOverride.collisionThicknessMm,
-          thicknessMm: pieceFabric.thicknessMm,
-          bucklingRatio: Number(pieceFabric.cloPhysics.bucklingRatio.toFixed(2)),
-          bucklingStiffness: Number(pieceFabric.cloPhysics.bucklingStiffness.toFixed(2)),
-          friction: Number(Math.min(2.0, Math.max(0.0, pieceFabric.cloPhysics.skinFriction)).toFixed(2)),
-          damping: Number(Math.min(3.0, Math.max(0.0, pieceFabric.cloPhysics.internalDamping)).toFixed(2)),
           globalSeamStrength: pieceSeamRec.globalSeamStrength,
           topstitchHex: piece.topstitchHex ?? pieceSeamRec.topstitchHex,
           colorwayHex: piece.colorHex ?? null,
           printFinish: piece.printFinish ?? 'solid'
-        };
+        });
         physicsSpecs.push({
           instanceId: pieceKey,
           layerIndex: piece.layerIndex,
@@ -1751,19 +1740,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       if (!next) return;
       setSelectedFabricIdState(next.id);
       const seamRec = resolveFabricSeamRecommendation(next);
-      const nextOv: FabricPhysicsOverride = {
-        ...DEFAULT_FABRIC_PHYSICS_OVERRIDE,
+      const nextOv: FabricPhysicsOverride = buildFabricNativeOverride(next, {
         collisionThicknessMm: physicsOverride.collisionThicknessMm,
-        thicknessMm: next.thicknessMm,
-        bucklingRatio: Number(next.cloPhysics.bucklingRatio.toFixed(2)),
-        bucklingStiffness: Number(next.cloPhysics.bucklingStiffness.toFixed(2)),
-        friction: Number(Math.min(2.0, Math.max(0.0, next.cloPhysics.skinFriction)).toFixed(2)),
-        damping: Number(Math.min(3.0, Math.max(0.0, next.cloPhysics.internalDamping)).toFixed(2)),
         globalSeamStrength: seamRec.globalSeamStrength,
         topstitchHex: seamRec.topstitchHex,
         colorwayHex: null,
         printFinish: 'solid'
-      };
+      });
       setPhysicsOverride(nextOv);
 
       const curLayers = equippedGarmentsRef.current;
@@ -1922,18 +1905,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
   const resetPhysicsOverride = useCallback(() => {
     const seamRec = resolveFabricSeamRecommendation(selectedFabric);
-    const fresh: FabricPhysicsOverride = {
-      ...DEFAULT_FABRIC_PHYSICS_OVERRIDE,
-      thicknessMm: selectedFabric.thicknessMm,
-      bucklingRatio: Number(selectedFabric.cloPhysics.bucklingRatio.toFixed(2)),
-      bucklingStiffness: Number(selectedFabric.cloPhysics.bucklingStiffness.toFixed(2)),
-      friction: Number(Math.min(2.0, Math.max(0.0, selectedFabric.cloPhysics.skinFriction)).toFixed(2)),
-      damping: Number(Math.min(3.0, Math.max(0.0, selectedFabric.cloPhysics.internalDamping)).toFixed(2)),
+    const fresh: FabricPhysicsOverride = buildFabricNativeOverride(selectedFabric, {
       globalSeamStrength: seamRec.globalSeamStrength,
       topstitchHex: seamRec.topstitchHex,
       colorwayHex: null,
       printFinish: 'solid'
-    };
+    });
     setPhysicsOverride(fresh);
     const curLayers = equippedGarmentsRef.current;
     const targetId =
@@ -2862,24 +2839,18 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     const seamRec = resolveFabricSeamRecommendation(layerFabric);
     const syncedOv: FabricPhysicsOverride = layer.physicsOverride
       ? {
-          ...DEFAULT_FABRIC_PHYSICS_OVERRIDE,
+          ...buildFabricNativeOverride(layerFabric),
           ...layer.physicsOverride,
           colorwayHex: layer.colorHex ?? layer.physicsOverride.colorwayHex ?? null,
           printFinish: layer.printFinish ?? layer.physicsOverride.printFinish ?? 'solid',
           topstitchHex: layer.topstitchHex ?? layer.physicsOverride.topstitchHex ?? seamRec.topstitchHex
         }
-      : {
-          ...DEFAULT_FABRIC_PHYSICS_OVERRIDE,
-          thicknessMm: layerFabric.thicknessMm,
-          bucklingRatio: Number(layerFabric.cloPhysics.bucklingRatio.toFixed(2)),
-          bucklingStiffness: Number(layerFabric.cloPhysics.bucklingStiffness.toFixed(2)),
-          friction: Number(Math.min(2.0, Math.max(0.0, layerFabric.cloPhysics.skinFriction)).toFixed(2)),
-          damping: Number(Math.min(3.0, Math.max(0.0, layerFabric.cloPhysics.internalDamping)).toFixed(2)),
+      : buildFabricNativeOverride(layerFabric, {
           globalSeamStrength: seamRec.globalSeamStrength,
           topstitchHex: layer.topstitchHex ?? seamRec.topstitchHex,
           colorwayHex: layer.colorHex ?? null,
           printFinish: layer.printFinish ?? 'solid'
-        };
+        });
     setPhysicsOverride(syncedOv);
   }, []);
 

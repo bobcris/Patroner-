@@ -4199,6 +4199,28 @@ export const Clo2DPatternEditor: React.FC = React.memo(() => {
                 </select>
               </label>
 
+              <label className="inline-flex items-center gap-1 text-[10px] text-neutral-600">
+                <span>Grain</span>
+                <select
+                  data-testid="sim3d-2d-grain-select"
+                  aria-label="Piece grainline orientation"
+                  value={Math.round(selectedPiece.grainAngleDeg ?? 0)}
+                  onChange={e => {
+                    const grainAngleDeg = Number(e.target.value);
+                    sim.updatePattern2DDocument(
+                      prev => updatePattern2DPieceMeta(prev, selectedPiece.id, { grainAngleDeg }),
+                      { immediateSync: true }
+                    );
+                  }}
+                  className="h-6 px-1.5 rounded-xs border border-neutral-300 bg-neutral-50 text-[10px] font-mono text-neutral-900"
+                >
+                  <option value={0}>0° Warp</option>
+                  <option value={45}>45° Bias</option>
+                  <option value={-45}>-45° Bias</option>
+                  <option value={90}>90° Weft</option>
+                </select>
+              </label>
+
               <button
                 type="button"
                 data-testid="sim3d-2d-flip-normal-btn"

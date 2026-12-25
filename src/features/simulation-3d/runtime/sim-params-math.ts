@@ -24,7 +24,9 @@ export const DEFAULT_CLOTH_SOLVER_PARAMS: ClothSolverParams = {
   selfCollisionOffsetMm: 11.0,
   adaptiveInit: true,
   femMembrane: true,
-  datCollision: true
+  datCollision: true,
+  edgeEdgeCollision: true,
+  executionProfile: 'interactive'
 };
 
 export const DEFAULT_SIMULATION_SETTINGS: SimulationSettingsConfig = {
@@ -156,7 +158,9 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
       selfCollisionOffsetMm: 10.0,
       adaptiveInit: true,
       femMembrane: true,
-      datCollision: true
+      datCollision: true,
+      edgeEdgeCollision: true,
+      executionProfile: 'interactive'
     },
     recommendedSettings: {
       pixelRatioCap: 1.5,
@@ -166,6 +170,38 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
       bvhContactStride: 1,
       postStepSurfaceProjection: true,
       fitMapUpdateInterval: 4
+    }
+  },
+  engineering: {
+    id: 'engineering',
+    label: 'Engineering SI',
+    description: 'High-accuracy SI XPBD + orthotropic FEM + full VT/EE DAT collision & every-frame metrology',
+    particleDistanceMm: 6,
+    selfCollision: true,
+    collisionThicknessMm: 1.8,
+    params: {
+      substeps: 14,
+      constraintIterations: 8,
+      timeScale: 1.0,
+      gravityY: -9.81,
+      airDrag: 1.0,
+      stretchStiffness: 1.0,
+      selfCollisionOffsetMm: 8.0,
+      adaptiveInit: true,
+      femMembrane: true,
+      datCollision: true,
+      edgeEdgeCollision: true,
+      executionProfile: 'engineering'
+    },
+    recommendedSettings: {
+      pixelRatioCap: 1.5,
+      shadowQuality: 'high',
+      renderQuality: 'pbr',
+      surfaceCollisionMode: 'exact',
+      bvhContactStride: 1,
+      postStepSurfaceProjection: true,
+      adaptiveFpsBoost: false,
+      fitMapUpdateInterval: 1
     }
   }
 };
@@ -331,7 +367,9 @@ export function clampClothSolverParams(
       ),
       adaptiveInit: resolveBool(base.adaptiveInit, true, true),
       femMembrane: resolveBool(base.femMembrane, true, true),
-      datCollision: resolveBool(base.datCollision, true, true)
+      datCollision: resolveBool(base.datCollision, true, true),
+      edgeEdgeCollision: resolveBool(base.edgeEdgeCollision, true, true),
+      executionProfile: base.executionProfile === 'engineering' ? 'engineering' : 'interactive'
     };
   }
 
@@ -351,7 +389,12 @@ export function clampClothSolverParams(
     ),
     adaptiveInit: resolveBool(patch.adaptiveInit, base.adaptiveInit, true),
     femMembrane: resolveBool(patch.femMembrane, base.femMembrane, true),
-    datCollision: resolveBool(patch.datCollision, base.datCollision, true)
+    datCollision: resolveBool(patch.datCollision, base.datCollision, true),
+    edgeEdgeCollision: resolveBool(patch.edgeEdgeCollision, base.edgeEdgeCollision, true),
+    executionProfile:
+      (patch.executionProfile ?? base.executionProfile) === 'engineering'
+        ? 'engineering'
+        : 'interactive'
   };
 }
 

@@ -182,13 +182,14 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                   {sim.solverQualityPreset}
                 </span>
               </div>
-              <div className="grid grid-cols-4 gap-1">
+              <div className="grid grid-cols-5 gap-1">
                 {(
                   [
                     ['turbo', 'Turbo'],
                     ['fast', 'Fast'],
                     ['balanced', 'Balanced'],
-                    ['couture', 'Couture']
+                    ['couture', 'Couture'],
+                    ['engineering', 'Eng SI']
                   ] as ReadonlyArray<readonly [ClothSolverQualityPreset, string]>
                 ).map(([presetId, label]) => {
                   const active = sim.solverQualityPreset === presetId;
@@ -198,8 +199,13 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                       type="button"
                       data-testid={`sim3d-solver-preset-${presetId}`}
                       aria-pressed={active}
+                      title={
+                        presetId === 'engineering'
+                          ? 'Engineering SI profile: full-rate orthotropic FEM + Edge-Edge collision + 12×8 XPBD'
+                          : `${label} solver profile`
+                      }
                       onClick={() => sim.applySolverQualityPreset(presetId)}
-                      className={`h-6.5 rounded-xs border text-[10px] font-medium cursor-pointer transition-colors ${
+                      className={`h-6.5 rounded-xs border text-[9.5px] font-medium cursor-pointer transition-colors ${
                         active
                           ? 'bg-[#C2593F] text-white border-[#C2593F]'
                           : 'bg-neutral-50 border-neutral-200 text-neutral-700 hover:bg-neutral-100'
@@ -372,25 +378,47 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
 
             {/* Collision & Contact */}
             <div className="space-y-2 pt-1.5 border-t border-neutral-100">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-semibold text-neutral-500 uppercase tracking-wide">
-                  Collision &amp; Contact
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[10px] font-semibold text-neutral-500 uppercase tracking-wide whitespace-nowrap">
+                  Collision
                 </span>
-                <button
-                  type="button"
-                  data-testid="sim3d-inspector-self-collision"
-                  aria-pressed={sim.construction.selfCollision}
-                  onClick={() =>
-                    sim.updateConstruction({ selfCollision: !sim.construction.selfCollision })
-                  }
-                  className={`h-5 px-1.5 rounded-xs border text-[9.5px] font-mono cursor-pointer ${
-                    sim.construction.selfCollision
-                      ? 'bg-emerald-600 text-white border-emerald-600'
-                      : 'bg-neutral-50 text-neutral-600 border-neutral-300'
-                  }`}
-                >
-                  Self-Coll: {sim.construction.selfCollision ? 'ON' : 'OFF'}
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  {sim.construction.selfCollision && (
+                    <button
+                      type="button"
+                      data-testid="sim3d-inspector-ee-collision"
+                      aria-pressed={Boolean(sim.solverParams.edgeEdgeCollision)}
+                      title="Toggle Edge-Edge self-collision separator"
+                      onClick={() =>
+                        sim.updateSolverParams({
+                          edgeEdgeCollision: !sim.solverParams.edgeEdgeCollision
+                        })
+                      }
+                      className={`h-5 px-1.5 rounded-xs border text-[9px] font-mono whitespace-nowrap shrink-0 cursor-pointer ${
+                        sim.solverParams.edgeEdgeCollision
+                          ? 'bg-neutral-900 text-white border-neutral-900'
+                          : 'bg-neutral-50 text-neutral-600 border-neutral-300'
+                      }`}
+                    >
+                      EE: {sim.solverParams.edgeEdgeCollision ? 'ON' : 'OFF'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="sim3d-inspector-self-collision"
+                    aria-pressed={sim.construction.selfCollision}
+                    onClick={() =>
+                      sim.updateConstruction({ selfCollision: !sim.construction.selfCollision })
+                    }
+                    className={`h-5 px-1.5 rounded-xs border text-[9px] font-mono whitespace-nowrap shrink-0 cursor-pointer ${
+                      sim.construction.selfCollision
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-neutral-50 text-neutral-600 border-neutral-300'
+                    }`}
+                  >
+                    Self: {sim.construction.selfCollision ? 'ON' : 'OFF'}
+                  </button>
+                </div>
               </div>
 
               <label className="block space-y-0.5">
@@ -620,6 +648,35 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
             {sim.metrics.triangleCount.toLocaleString()} tris
           </span>
         </div>
+        {sim.metrics.totalMassKg !== undefined && (
+          <div className="flex items-center justify-between">
+            <span>SI Mass (2D)</span>
+            <span data-testid="sim3d-inspector-si-mass" className="text-neutral-900 tabular-nums">
+              {sim.metrics.totalMassKg >= 1
+                ? `${sim.metrics.totalMassKg.toFixed(3)} kg`
+                : `${(sim.metrics.totalMassKg * 1000).toFixed(1)} g`}
+            </span>
+          </div>
+        )}
+        {sim.metrics.materialEvidenceTier && (
+          <div className="flex items-center justify-between">
+            <span>Material Data</span>
+            <span data-testid="sim3d-inspector-evidence-tier" className="text-neutral-900">
+              {sim.metrics.materialEvidenceTier === 'TIER_1_LAB' ? 'Lab Measured' : 'Estimated Prior'}
+            </span>
+          </div>
+        )}
+        {sim.metrics.collisionDiagnostics && (
+          <div className="flex items-center justify-between">
+            <span>Collision VT/EE</span>
+            <span data-testid="sim3d-inspector-collision-diag" className="text-neutral-900 tabular-nums">
+              {sim.metrics.collisionDiagnostics.activeVtPairs}/{sim.metrics.collisionDiagnostics.activeEePairs}
+              {sim.metrics.collisionDiagnostics.truncatedPairs > 0
+                ? ` (${sim.metrics.collisionDiagnostics.truncatedPairs} trunc)`
+                : ''}
+            </span>
+          </div>
+        )}
       </section>
     </div>
   );

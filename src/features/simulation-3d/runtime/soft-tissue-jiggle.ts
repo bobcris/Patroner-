@@ -4,6 +4,7 @@
  */
 
 import * as THREE from 'three';
+import type { SoftTissueContactFeedback } from '../ports/simulation-ports';
 
 /**
  * Pure-TypeScript Full-Body Soft-Tissue Secondary Dynamics Engine
@@ -217,6 +218,17 @@ export class SoftTissueJiggleEngine {
   private prevHipsVel: [number, number, number] = [0, 0, 0];
   private prevHipsYaw = 0;
 
+  private readonly garmentCompression: Record<
+    SoftTissueZoneId,
+    { targetZ: number; extraZeta: number; indentMm: number; compressionN: number }
+  > = {
+    bust: { targetZ: 0, extraZeta: 0, indentMm: 0, compressionN: 0 },
+    hips: { targetZ: 0, extraZeta: 0, indentMm: 0, compressionN: 0 },
+    lowerHips: { targetZ: 0, extraZeta: 0, indentMm: 0, compressionN: 0 },
+    legs: { targetZ: 0, extraZeta: 0, indentMm: 0, compressionN: 0 },
+    arms: { targetZ: 0, extraZeta: 0, indentMm: 0, compressionN: 0 }
+  };
+
   private lastOutput: SoftTissueBounceOutput = {
     bust: [0, 0, 0],
     hips: [0, 0, 0],
@@ -240,6 +252,11 @@ export class SoftTissueJiggleEngine {
       s.vx = 0;
       s.vy = 0;
       s.vz = 0;
+      const g = this.garmentCompression[key];
+      g.targetZ = 0;
+      g.extraZeta = 0;
+      g.indentMm = 0;
+      g.compressionN = 0;
     }
     this.prevChestVel = [0, 0, 0];
     this.prevHipsVel = [0, 0, 0];
@@ -255,6 +272,58 @@ export class SoftTissueJiggleEngine {
       legsMagnitudeMm: 0,
       armsMagnitudeMm: 0
     };
+  }
+
+  /**
+   * Two-way garment-to-soft-tissue contact feedback from the live cloth solver.
+   * Normal garment contact forces compress underlying tissue inward (-Z in local morph space)
+   * and add physical confinement damping proportional to contact load.
+   */
+  public applyGarmentCompressionFeedback(feedback: SoftTissueContactFeedback | null | undefined): boolean {
+    let changed = false;
+    const updateZone = (zone: SoftTissueZoneId, forceN: number, indentMm: number) => {
+      const cfg = DEFAULT_SOFT_TISSUE_ZONE_CONFIGS[zone];
+      const g = this.garmentCompression[zone];
+      const safeForce = Number.isFinite(forceN) ? Math.max(0, forceN) : 0;
+      const safeIndent = Number.isFinite(indentMm) ? Math.max(0, indentMm) : 0;
+      const nextTargetZ = -clamp(safeIndent / Math.max(4, cfg.mmPerUnit), 0, 0.45);
+      const nextExtraZeta = clamp(safeForce * 0.04, 0, 0.55);
+      const blendedZ = g.targetZ * 0.65 + nextTargetZ * 0.35;
+      const blendedZeta = g.extraZeta * 0.65 + nextExtraZeta * 0.35;
+      if (Math.abs(blendedZ - g.targetZ) > 1e-4 || Math.abs(blendedZeta - g.extraZeta) > 1e-4) {
+        changed = true;
+      }
+      g.targetZ = Math.abs(blendedZ) < 1e-5 ? 0 : blendedZ;
+      g.extraZeta = Math.abs(blendedZeta) < 1e-5 ? 0 : blendedZeta;
+      g.indentMm = g.indentMm * 0.65 + safeIndent * 0.35;
+      g.compressionN = g.compressionN * 0.65 + safeForce * 0.35;
+    };
+
+    if (!feedback) {
+      for (const zone of ALL_ZONES) {
+        updateZone(zone, 0, 0);
+      }
+      return changed;
+    }
+
+    const meanIndentMm = Number.isFinite(feedback.meanIndentationMm)
+      ? Math.max(0, feedback.meanIndentationMm!)
+      : 0;
+    const deriveIndentMm = (forceN: number) =>
+      Math.max(meanIndentMm * (forceN > 0.01 ? 0.5 : 0), Math.min(8.0, forceN * 0.35));
+
+    updateZone('bust', feedback.bustCompressionN, deriveIndentMm(feedback.bustCompressionN));
+    updateZone('hips', feedback.hipCompressionN + feedback.waistCompressionN * 0.35, deriveIndentMm(feedback.hipCompressionN));
+    updateZone('lowerHips', feedback.lowerHipCompressionN, deriveIndentMm(feedback.lowerHipCompressionN));
+    updateZone('legs', feedback.thighCompressionN, deriveIndentMm(feedback.thighCompressionN));
+    updateZone('arms', feedback.armCompressionN, deriveIndentMm(feedback.armCompressionN));
+    return changed;
+  }
+
+  public getGarmentCompressionState(): Readonly<
+    Record<SoftTissueZoneId, { readonly targetZ: number; readonly extraZeta: number; readonly indentMm: number; readonly compressionN: number }>
+  > {
+    return this.garmentCompression;
   }
 
   public resetVelocityHistoryOnly(): void {
@@ -407,11 +476,13 @@ export class SoftTissueJiggleEngine {
     ) => {
       const cfg = DEFAULT_SOFT_TISSUE_ZONE_CONFIGS[id];
       const s = this.zones[id];
+      const comp = this.garmentCompression[id];
       const effGain = intensity * fullnessMult;
       const omega = cfg.omega / Math.sqrt(Math.max(0.7, Math.min(1.5, fullnessMult)));
       const k = omega * omega;
-      // Lower damping slightly when user dials intensity > 1.5 for radical bounce expression
-      const zeta = cfg.zeta * (intensity > 1.4 ? Math.max(0.55, 1 - (intensity - 1.4) * 0.22) : 1.0);
+      // Garment contact confinement adds physical damping ratio on top of intrinsic tissue damping
+      const baseZeta = cfg.zeta * (intensity > 1.4 ? Math.max(0.55, 1 - (intensity - 1.4) * 0.22) : 1.0);
+      const zeta = clamp(baseZeta + comp.extraZeta, 0.12, 1.25);
       const c = 2 * zeta * omega;
 
       const swirlX = -yawRate * cfg.yawSwirlGain * 36 * effGain;
@@ -420,13 +491,13 @@ export class SoftTissueJiggleEngine {
       const driveY = accY * cfg.accelGainY * 46 * effGain;
       const driveZ = accZ * cfg.accelGainZ * 46 * effGain + swirlZ;
 
-      const maxE = cfg.maxExcursion * Math.max(0.25, Math.min(2.6, intensity));
+      const maxE = cfg.maxExcursion * Math.max(0.45, Math.min(2.6, intensity));
 
       for (let step = 0; step < substeps; step++) {
         if (intensity <= 0.001) {
           s.x *= 0.85;
           s.y *= 0.85;
-          s.z *= 0.85;
+          s.z = s.z * 0.85 + comp.targetZ * 0.15;
           s.vx *= 0.7;
           s.vy *= 0.7;
           s.vz *= 0.7;
@@ -434,7 +505,7 @@ export class SoftTissueJiggleEngine {
         }
         const fx = -k * s.x - c * s.vx + driveX;
         const fy = -k * s.y - c * s.vy + driveY;
-        const fz = -k * s.z - c * s.vz + driveZ;
+        const fz = -k * (s.z - comp.targetZ) - c * s.vz + driveZ;
 
         s.vx += fx * subDt;
         s.vy += fy * subDt;
@@ -470,14 +541,14 @@ export class SoftTissueJiggleEngine {
       if (
         Math.abs(s.x) < 1e-4 &&
         Math.abs(s.y) < 1e-4 &&
-        Math.abs(s.z) < 1e-4 &&
+        Math.abs(s.z - comp.targetZ) < 1e-4 &&
         Math.abs(s.vx) < 1e-3 &&
         Math.abs(s.vy) < 1e-3 &&
         Math.abs(s.vz) < 1e-3
       ) {
         s.x = 0;
         s.y = 0;
-        s.z = 0;
+        s.z = comp.targetZ;
         s.vx = 0;
         s.vy = 0;
         s.vz = 0;

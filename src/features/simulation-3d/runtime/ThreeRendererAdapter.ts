@@ -1674,6 +1674,9 @@ export class ThreeRendererAdapter implements RendererPort {
   ): void {
     if (this.disposed || !this.garmentGeo || !this.garmentMesh || !this.garmentMaterial) return;
     this.lastFrame = frame;
+    if (frame.softTissueFeedback !== undefined) {
+      this.riggedAvatar.applyGarmentCompressionFeedback(frame.softTissueFeedback);
+    }
     if (frame.stressMap.length > 0) {
       this.cachedStressMap = frame.stressMap;
       this.cachedStrainMap = frame.strainMap;

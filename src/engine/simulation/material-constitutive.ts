@@ -69,17 +69,20 @@ export function calibrateConstitutiveMaterial(
   const nu12 = Number(Math.min(rawNu12, maxSafeNu12).toFixed(6));
   const nu21 = Number(((nu12 * eWeftNCm) / eWarpNCm).toFixed(12));
 
-  // Discrete bending rigidity B ≈ E_eff * t^3 / 12 (scaled to N*cm units for cloth drape)
+  // Discrete bending rigidity per unit width: B = (E_3D * t^3)/(12*(1-nu^2)) = (E_mem * t^2)/(12*(1-nu^2)) [N*cm]
+  // where eWarpNCm / eWeftNCm are 2D membrane stiffnesses E_mem = E_3D * t [N/cm] and tCm is thickness in cm.
+  // Woven textiles exhibit yarn-mobility softness relative to homogeneous Kirchhoff plates, modulated by drapeCoeff.
   const tCm = thicknessMm / 10;
   const drapeCoeff = enhanced.directional.bias.drapeCoefficient ?? 0.48;
   const drapeStiffnessScale = Math.max(0.35, Math.min(2.2, drapeCoeff * 2.1));
+  const kirchhoffDenom = Math.max(0.25, 12 * (1 - nu12 * nu21));
   const bWarpNCm = Math.max(
     0.008,
-    Number(((eWarpNCm * Math.pow(tCm, 2) * 0.45 * drapeStiffnessScale)).toFixed(6))
+    Number(((eWarpNCm * Math.pow(tCm, 2) * (1.25 * drapeStiffnessScale)) / kirchhoffDenom).toFixed(6))
   );
   const bWeftNCm = Math.max(
     0.006,
-    Number(((eWeftNCm * Math.pow(tCm, 2) * 0.40 * drapeStiffnessScale)).toFixed(6))
+    Number(((eWeftNCm * Math.pow(tCm, 2) * (1.12 * drapeStiffnessScale)) / kirchhoffDenom).toFixed(6))
   );
 
   const symmetryResidual = Math.abs(nu12 * eWeftNCm - nu21 * eWarpNCm);

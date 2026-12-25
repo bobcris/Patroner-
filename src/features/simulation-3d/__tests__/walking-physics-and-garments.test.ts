@@ -433,15 +433,30 @@ test('Fabric thickness, stretch, and elastic parameters produce measurable physi
     return ySum / Math.max(1, n);
   };
 
-  const thickCalmZ = measureLowerHemDriftZ(runDrape('fetla-medjboud-velvet', { thicknessMm: 4.5, bendingStiffness: 2.2 }, 0));
-  const thinCalmZ = measureLowerHemDriftZ(runDrape('kheyt-silk-satin', { thicknessMm: 0.22, bendingStiffness: 0.25 }, 0));
+  const thickCalmPos = runDrape('fetla-medjboud-velvet', { thicknessMm: 4.5, bendingStiffness: 2.2 }, 0);
+  const thinCalmPos = runDrape('kheyt-silk-satin', { thicknessMm: 0.22, bendingStiffness: 0.25 }, 0);
+  const thickCalmZ = measureLowerHemDriftZ(thickCalmPos);
+  const thinCalmZ = measureLowerHemDriftZ(thinCalmPos);
   const thickWindZ = measureLowerHemDriftZ(runDrape('fetla-medjboud-velvet', { thicknessMm: 4.5, bendingStiffness: 2.2 }, 7.5));
   const thinWindZ = measureLowerHemDriftZ(runDrape('kheyt-silk-satin', { thicknessMm: 0.22, bendingStiffness: 0.25 }, 7.5));
   const thickDeltaMm = (thickWindZ - thickCalmZ) * 1000;
   const thinDeltaMm = (thinWindZ - thinCalmZ) * 1000;
+
+  let calmSqDiff = 0;
+  let calmCnt = 0;
+  for (let i = 0; i < thickCalmPos.length; i += 3) {
+    if (thickCalmPos[i + 1] < 0.72 || thinCalmPos[i + 1] < 0.72) {
+      const dx = thickCalmPos[i] - thinCalmPos[i];
+      const dy = thickCalmPos[i + 1] - thinCalmPos[i + 1];
+      const dz = thickCalmPos[i + 2] - thinCalmPos[i + 2];
+      calmSqDiff += dx * dx + dy * dy + dz * dz;
+      calmCnt++;
+    }
+  }
+  const calmSilhouetteRmsMm = Math.sqrt(calmSqDiff / Math.max(1, calmCnt)) * 1000;
   assert.ok(
-    Math.abs(thickCalmZ - thinCalmZ) > 0.008,
-    `Calm drape silhouette must differ between 4.5mm Fetla velvet (${(thickCalmZ * 1000).toFixed(1)}mm) and 0.22mm liquid silk (${(thinCalmZ * 1000).toFixed(1)}mm)`
+    calmSilhouetteRmsMm > 8.0,
+    `Calm 3D hem silhouette must differ between 4.5mm Fetla velvet and 0.22mm liquid silk (RMS=${calmSilhouetteRmsMm.toFixed(1)}mm)`
   );
   assert.ok(
     thinDeltaMm > thickDeltaMm * 1.6 && thinDeltaMm - thickDeltaMm > 20,

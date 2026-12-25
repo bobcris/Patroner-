@@ -1723,6 +1723,15 @@ export class RiggedAvatarEngine {
     this.softTissueBounceIntensity = Math.max(0, Math.min(3.0, intensity));
   }
 
+  public applyGarmentCompressionFeedback(
+    feedback: import('../ports/simulation-ports').SoftTissueContactFeedback | null | undefined
+  ): void {
+    const changed = this.softTissueEngine.applyGarmentCompressionFeedback(feedback);
+    if (changed) {
+      this.surfaceDirty = true;
+    }
+  }
+
   public getSoftTissueMetrics(): SoftTissueBounceOutput {
     return this.softTissueEngine.getLastOutput();
   }

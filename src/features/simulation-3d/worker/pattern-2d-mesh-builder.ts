@@ -124,6 +124,8 @@ export interface Compiled2DTo3DMesh {
   readonly vertexContactGrip: Float32Array<ArrayBuffer>;
   /** Per-vertex multi-layer garment clearance offset in meters (layerIndex * 0.012m) for clean L0/L1 stacking */
   readonly vertexLayerOffset: Float32Array<ArrayBuffer>;
+  /** Per-vertex grainline rotation angle in radians (0 = vertical warp, pi/4 = bias, pi/2 = crossgrain) */
+  readonly vertexGrainRad: Float32Array<ArrayBuffer>;
   /** Anatomical garment region code (GARMENT_REGION.*) for side-masked capsule collision & limb tracking */
   readonly vertexRegion: Uint8Array<ArrayBuffer>;
   /** Primary & secondary skeleton bone anchor slot IDs (GARMENT_BONE.*) for 2-bone LBS alignment & walking follow-through */
@@ -1580,6 +1582,7 @@ export function compilePattern2DDocumentTo3DMesh(
   const allTetherTop: number[] = [];
   const allContactGrip: number[] = [];
   const allLayerOffset: number[] = [];
+  const allVertexGrainRad: number[] = [];
   const allVertexRegion: number[] = [];
   const allVertexBoneA: number[] = [];
   const allVertexBoneB: number[] = [];
@@ -2271,6 +2274,10 @@ export function compilePattern2DDocumentTo3DMesh(
       }
     }
 
+    const pieceGrainRad = (((piece.grainAngleDeg ?? 0) * Math.PI) / 180);
+    const cosGrain = Math.cos(pieceGrainRad);
+    const sinGrain = Math.sin(pieceGrainRad);
+
     // Map global boundary edge key -> opposite interior global vertex (for cross-seam fold dihedrals!)
     for (const edge of edgeTable.values()) {
       if (edge.isBoundary && edge.opp1 >= 0) {
@@ -2287,11 +2294,16 @@ export function compilePattern2DDocumentTo3DMesh(
       let restLen = Math.max(1e-4, Math.hypot(dx2, dy2));
       const absDx = Math.abs(dx2);
       const absDy = Math.abs(dy2);
+      // Classify warp/weft/shear in the piece's grainline-aligned material frame
+      const gDx = dx2 * cosGrain + dy2 * sinGrain;
+      const gDy = -dx2 * sinGrain + dy2 * cosGrain;
+      const absGx = Math.abs(gDx);
+      const absGy = Math.abs(gDy);
       const kind: Compiled2DTo3DSpring['kind'] = edge.isBoundary
         ? 'seam'
-        : absDy > absDx * 1.4
+        : absGy > absGx * 1.4
           ? 'warp'
-          : absDx > absDy * 1.4
+          : absGx > absGy * 1.4
             ? 'weft'
             : 'shear';
 
@@ -2448,7 +2460,8 @@ export function compilePattern2DDocumentTo3DMesh(
         const p3 = localPts[edge.opp1];
         const p4 = localPts[edge.opp2];
         const bendRest = Math.max(1e-4, Math.hypot(p4.x - p3.x, p4.y - p3.y) / 100);
-        const isWeftBend = absDy >= absDx;
+        // Hinge axis parallel to warp (absGy >= absGx) bends the fabric across the weft direction
+        const isWeftBend = absGy >= absGx;
 
         // If this interior hinge runs adjacent to a folded hem / cuff finish OR an authored Internal Fold Line,
         // reinforce its fold angle & stiffness so creases genuinely fold in 3D XPBD physics!
@@ -2507,6 +2520,7 @@ export function compilePattern2DDocumentTo3DMesh(
 
     for (let i = 0; i < localVCount; i++) {
       allContactGrip.push(pieceContactGrip[i]);
+      allVertexGrainRad.push(pieceGrainRad);
     }
 
     const hasPieceMaterialOverride = Boolean(
@@ -3447,6 +3461,67 @@ export function compilePattern2DDocumentTo3DMesh(
             prevIdx = vIdx;
           }
         }
+      } else if (feat.kind === 'dart') {
+        // Real 2D -> 3D tailoring dart compilation: pair left & right dart legs from base intake toward apex
+        const bx = feat.localX;
+        const by = feat.localY;
+        const ax = feat.localX2 ?? feat.localX;
+        const ay = feat.localY2 ?? feat.localY + 12;
+        const adx = ax - bx;
+        const ady = ay - by;
+        const dartLenCm = Math.max(2.0, Math.hypot(adx, ady));
+        const nx = -ady / dartLenCm;
+        const ny = adx / dartLenCm;
+        const halfIntakeCm = Math.max(0.4, Math.min(4.5, (feat.sizeMm ?? 24) * 0.05));
+        const steps = Math.max(3, Math.min(10, Math.round(dartLenCm / 2.2)));
+        const leftChain: number[] = [];
+        const rightChain: number[] = [];
+        const pairedSet = new Set<string>();
+
+        for (let s = 0; s < steps; s++) {
+          const t = s / steps; // 0 at base mouth -> <1 approaching apex
+          const cx = bx + adx * t;
+          const cy = by + ady * t;
+          const halfW = halfIntakeCm * (1 - t);
+          const vL = findNearestVertexOnPiece(feat.pieceId, cx - nx * halfW, cy - ny * halfW);
+          const vR = findNearestVertexOnPiece(feat.pieceId, cx + nx * halfW, cy + ny * halfW);
+          if (vL >= 0) leftChain.push(vL);
+          if (vR >= 0) rightChain.push(vR);
+          if (vL >= 0 && vR >= 0 && vL !== vR) {
+            const pKey = vL < vR ? `${vL}:${vR}` : `${vR}:${vL}`;
+            if (!pairedSet.has(pKey)) {
+              pairedSet.add(pKey);
+              const dx3 = allPos3D[vR * 3] - allPos3D[vL * 3];
+              const dy3 = allPos3D[vR * 3 + 1] - allPos3D[vL * 3 + 1];
+              const dz3 = allPos3D[vR * 3 + 2] - allPos3D[vL * 3 + 2];
+              sewingPairs.push({
+                a: vL,
+                b: vR,
+                initialGap: Math.hypot(dx3, dy3, dz3),
+                sewingId: feat.id,
+                gatherRatio: 1.0,
+                seamType: 'standard',
+                strength: 95,
+                stiffnessMult: 1.8,
+                foldAngleDeg: 170,
+                foldStrength: 35,
+                gatherRatioPct: 100,
+                stayTape: true,
+                seamPress: 'flat',
+                puckering: 0
+              });
+              seamEdgeList.push(vL, vR);
+            }
+          }
+        }
+        const vApex = findNearestVertexOnPiece(feat.pieceId, ax, ay);
+        indices = [...leftChain];
+        if (vApex >= 0 && indices[indices.length - 1] !== vApex) {
+          indices.push(vApex);
+        }
+        if (rightChain.length > 0) {
+          partnerIndices = rightChain;
+        }
       } else {
         const vIdx = findNearestVertexOnPiece(feat.pieceId, feat.localX, feat.localY);
         if (vIdx >= 0) indices.push(vIdx);
@@ -3565,6 +3640,7 @@ export function compilePattern2DDocumentTo3DMesh(
     tetherTopVertex: new Int32Array(allTetherTop) as Int32Array<ArrayBuffer>,
     vertexContactGrip: new Float32Array(allContactGrip) as Float32Array<ArrayBuffer>,
     vertexLayerOffset: new Float32Array(allLayerOffset) as Float32Array<ArrayBuffer>,
+    vertexGrainRad: new Float32Array(allVertexGrainRad) as Float32Array<ArrayBuffer>,
     vertexRegion: new Uint8Array(allVertexRegion) as Uint8Array<ArrayBuffer>,
     vertexBoneA: new Uint8Array(allVertexBoneA) as Uint8Array<ArrayBuffer>,
     vertexBoneB: new Uint8Array(allVertexBoneB) as Uint8Array<ArrayBuffer>,

@@ -124,11 +124,19 @@ export function solveXpbdSpringIterationPass(
   invSubDtSq: number,
   isFirstIter: boolean,
   hasTouchMask: boolean,
-  touchMask: Uint8Array
+  touchMask: Uint8Array,
+  spLambda?: Float32Array,
+  reverseSweep = false
 ): void {
+  const useAccumulatedXpbd = spLambda !== undefined && spLambda.length >= nTotalSprings;
+
   if (!isFirstIter) {
-    // Ultra-tight branchless TurboFan inner loop for stretch/shear/seam iterations 1..N-1
-    for (let c = 0; c < nStretchSprings; c++) {
+    // True Macklin (2016) Symmetric Gauss-Seidel XPBD inner loop with accumulated Lagrange multipliers
+    // Alternating forward/backward sweeps + under-relaxation prevent closed-loop seam strain pile-up!
+    const cStart = reverseSweep ? nStretchSprings - 1 : 0;
+    const cEnd = reverseSweep ? -1 : nStretchSprings;
+    const cStep = reverseSweep ? -1 : 1;
+    for (let c = cStart; c !== cEnd; c += cStep) {
       const idxA = spA[c];
       const idxB = spB[c];
       const wa = invM[idxA];
@@ -145,10 +153,25 @@ export function solveXpbdSpringIterationPass(
       if (distSq < 1e-12) continue;
 
       const dist = Math.sqrt(distSq);
-      const lambda = (dist - spRest[c]) / ((wSum + spComp[c] * invSubDtSq) * dist);
-      const cx = dx * lambda;
-      const cy = dy * lambda;
-      const cz = dz * lambda;
+      const C = dist - spRest[c];
+      const alphaTilde = spComp[c] * invSubDtSq;
+      const denom = wSum + alphaTilde;
+      if (denom <= 1e-14) continue;
+
+      // Mild SOR under-relaxation for stiff Courant-regime edges (prevents 1-edge seam locking on curved bodies)
+      const relax = wSum > alphaTilde * 4 ? 0.49 : 0.85;
+      let dLambda: number;
+      if (useAccumulatedXpbd) {
+        const prevL = spLambda[c];
+        dLambda = ((-C - alphaTilde * prevL) / denom) * relax;
+        spLambda[c] = prevL + dLambda;
+      } else {
+        dLambda = (-C / denom) * relax;
+      }
+      const scale = -dLambda / dist;
+      const cx = dx * scale;
+      const cy = dy * scale;
+      const cz = dz * scale;
 
       if (wa > 0) {
         pos[a3] += cx * wa;
@@ -164,7 +187,7 @@ export function solveXpbdSpringIterationPass(
     return;
   }
 
-  // First iteration: Pass 1 = stretch/shear/seam springs with Rayleigh damping on structural edges
+  // First iteration: Pass 1 = stretch/shear/seam springs with true XPBD + Rayleigh damping on structural edges
   for (let c = 0; c < nStretchSprings; c++) {
     const idxA = spA[c];
     const idxB = spB[c];
@@ -192,13 +215,28 @@ export function solveXpbdSpringIterationPass(
       const relVx = pos[b3] - prev[b3] - (pos[a3] - prev[a3]);
       const relVy = pos[b3 + 1] - prev[b3 + 1] - (pos[a3 + 1] - prev[a3 + 1]);
       const relVz = pos[b3 + 2] - prev[b3 + 2] - (pos[a3 + 2] - prev[a3 + 2]);
-      rayleigh = (relVx * nx + relVy * ny + relVz * nz) * 0.065;
+      rayleigh = (relVx * nx + relVy * ny + relVz * nz) * 0.05;
     }
 
-    const lambda = (dist - spRest[c] + rayleigh) / (wSum + spComp[c] * invSubDtSq);
-    const cx = nx * lambda;
-    const cy = ny * lambda;
-    const cz = nz * lambda;
+    const C = dist - spRest[c];
+    const alphaTilde = spComp[c] * invSubDtSq;
+    const denom = wSum + alphaTilde;
+    if (denom <= 1e-14) continue;
+
+    const relax = wSum > alphaTilde * 4 ? 0.49 : 0.85;
+    let dLambda: number;
+    if (useAccumulatedXpbd) {
+      const prevL = spLambda[c];
+      dLambda = ((-C - rayleigh - alphaTilde * prevL) / denom) * relax;
+      spLambda[c] = prevL + dLambda;
+    } else {
+      dLambda = ((-C - rayleigh) / denom) * relax;
+    }
+
+    const push = -dLambda;
+    const cx = nx * push;
+    const cy = ny * push;
+    const cz = nz * push;
 
     if (wa > 0) {
       pos[a3] += cx * wa;
@@ -212,7 +250,7 @@ export function solveXpbdSpringIterationPass(
     }
   }
 
-  // First iteration: Pass 2 = distance-2 bending springs (solved once per substep)
+  // First iteration: Pass 2 = distance-2 bending guard springs (true XPBD compliance)
   for (let c = nStretchSprings; c < nTotalSprings; c++) {
     const idxA = spA[c];
     const idxB = spB[c];
@@ -222,7 +260,7 @@ export function solveXpbdSpringIterationPass(
     if (wSum <= 0) continue;
 
     const bendSkinDamp =
-      hasTouchMask && (touchMask[idxA] === 1 || touchMask[idxB] === 1) ? 0.35 : 1.0;
+      hasTouchMask && (touchMask[idxA] === 1 || touchMask[idxB] === 1) ? 0.55 : 1.0;
 
     const a3 = idxA * 3;
     const b3 = idxB * 3;
@@ -233,11 +271,23 @@ export function solveXpbdSpringIterationPass(
     if (distSq < 1e-12) continue;
 
     const dist = Math.sqrt(distSq);
-    const lambda =
-      ((dist - spRest[c]) / ((wSum + spComp[c] * invSubDtSq) * dist)) * bendSkinDamp;
-    const cx = dx * lambda;
-    const cy = dy * lambda;
-    const cz = dz * lambda;
+    const C = dist - spRest[c];
+    const alphaTilde = spComp[c] * invSubDtSq;
+    const denom = wSum + alphaTilde;
+    if (denom <= 1e-14) continue;
+
+    let dLambda: number;
+    if (useAccumulatedXpbd) {
+      const prevL = spLambda[c];
+      dLambda = ((-C - alphaTilde * prevL) / denom) * bendSkinDamp;
+      spLambda[c] = prevL + dLambda;
+    } else {
+      dLambda = (-C / denom) * bendSkinDamp;
+    }
+    const scale = -dLambda / dist;
+    const cx = dx * scale;
+    const cy = dy * scale;
+    const cz = dz * scale;
 
     if (wa > 0) {
       pos[a3] += cx * wa;
@@ -473,7 +523,12 @@ export function solveStayTapeHoopsPass(
 }
 
 /**
- * CLO3D Non-Linear Buckling Dihedral Bending Constraints pass (SoA TypedArrays).
+ * Exact Momentum-Conserving SI Discrete-Shell Dihedral Bending XPBD Pass (Bridson/Grinspun).
+ *
+ * Uses exact dihedral hinge gradients ∇_{x_k} φ (∑ ∇φ = 0 and ∑ x_k × ∇φ = 0 identically),
+ * physical SI compliance α = h_e / (B(θ) * l_e) [rad²/(N·m)], true inverse masses w_k = 1/m_k [kg⁻¹],
+ * accumulated Lagrange multipliers `dLambda`, post-buckling stiffness softening beyond `buckleThresholdRad`,
+ * and viscoplastic rest-angle crease memory when `dCreaseMemory` is provided.
  */
 export function solveDihedralBendingPass(
   pos: Float32Array,
@@ -493,33 +548,26 @@ export function solveDihedralBendingPass(
   invSubDtSq: number,
   hasTouchMask: boolean,
   touchMask: Uint8Array,
-  dGain?: Float32Array
+  dGain?: Float32Array,
+  dLambda?: Float32Array,
+  dCreaseMemory?: Float32Array,
+  subDt = 1 / 360
 ): void {
-  const hasPerDihGain = dGain !== undefined && dGain.length >= nDih;
+  const useAccumulated = dLambda !== undefined && dLambda.length >= nDih;
+  const hasCrease = dCreaseMemory !== undefined && dCreaseMemory.length >= nDih;
+  const safeBuckleStiff = Math.max(0.05, Math.min(1.0, effBucklingStiffness));
+  const maxVertDisp = 0.012;
+
   for (let k = 0; k < nDih; k++) {
     const p1 = dP1[k];
     const p2 = dP2[k];
     const p3 = dP3[k];
     const p4 = dP4[k];
-    const w3 = invM[p3];
-    const w4 = invM[p4];
-    const wSum = w3 + w4;
-    if (wSum <= 0) continue;
-
     const w1 = invM[p1];
     const w2 = invM[p2];
-    const rawDirGain = hasPerDihGain
-      ? dGain[k]
-      : dWarp[k] === 1
-        ? baseWarpBendGain
-        : baseWeftBendGain;
-    // Heavy structural weaves (denim, canvas, velvet, wool suiting) retain crisp fold geometry even over skin contact!
-    const skinBendScale =
-      hasTouchMask && (touchMask[p3] === 1 || touchMask[p4] === 1)
-        ? rawDirGain > 0.52
-          ? 0.68
-          : 0.35
-        : 1.0;
+    const w3 = invM[p3];
+    const w4 = invM[p4];
+    if (w1 <= 0 && w2 <= 0 && w3 <= 0 && w4 <= 0) continue;
 
     const i1 = p1 * 3;
     const i2 = p2 * 3;
@@ -532,6 +580,7 @@ export function solveDihedralBendingPass(
     const eLenSq = ex * ex + ey * ey + ez * ez;
     if (eLenSq < 1e-10) continue;
 
+    // Triangle 1: (p1, p2, p3), raw normal n1 = (p3 - p1) x e
     const a1x = pos[i3] - pos[i1];
     const a1y = pos[i3 + 1] - pos[i1 + 1];
     const a1z = pos[i3 + 2] - pos[i1 + 2];
@@ -541,6 +590,7 @@ export function solveDihedralBendingPass(
     const n1LenSq = n1x * n1x + n1y * n1y + n1z * n1z;
     if (n1LenSq < 1e-14) continue;
 
+    // Triangle 2: (p1, p2, p4), raw normal n2 = e x (p4 - p1)
     const a2x = pos[i4] - pos[i1];
     const a2y = pos[i4 + 1] - pos[i1 + 1];
     const a2z = pos[i4 + 2] - pos[i1 + 2];
@@ -550,11 +600,13 @@ export function solveDihedralBendingPass(
     const n2LenSq = n2x * n2x + n2y * n2y + n2z * n2z;
     if (n2LenSq < 1e-14) continue;
 
-    const invN1 = 1 / Math.sqrt(n1LenSq);
+    const n1Len = Math.sqrt(n1LenSq);
+    const n2Len = Math.sqrt(n2LenSq);
+    const invN1 = 1 / n1Len;
+    const invN2 = 1 / n2Len;
     n1x *= invN1;
     n1y *= invN1;
     n1z *= invN1;
-    const invN2 = 1 / Math.sqrt(n2LenSq);
     n2x *= invN2;
     n2y *= invN2;
     n2z *= invN2;
@@ -563,9 +615,7 @@ export function solveDihedralBendingPass(
     if (dot < -1) dot = -1;
     else if (dot > 1) dot = 1;
     const restAngle = dRest[k];
-    // Fast flat-hinge early-out: when panels are coplanar (dot > 0.999995 => |phi| < 0.0031 rad)
-    // and restAngle is 0, skip Math.sqrt(eLenSq) and Math.atan2 completely!
-    if (dot > 0.9999955 && restAngle > -1e-4 && restAngle < 1e-4) continue;
+    if (dot > 0.999998 && restAngle > -1e-4 && restAngle < 1e-4) continue;
 
     const eLen = Math.sqrt(eLenSq);
     const cx = n1y * n2z - n1z * n2y;
@@ -575,52 +625,100 @@ export function solveDihedralBendingPass(
     const phi = Math.atan2(sinTerm, dot);
     const err = phi - restAngle;
     const absErr = err < 0 ? -err : err;
-    if (absErr < 0.003) continue;
+    if (absErr < 1e-4) continue;
 
-    const dirBendGain = rawDirGain * skinBendScale;
-    const localBendGain =
-      absErr > buckleThresholdRad ? dirBendGain * effBucklingStiffness : dirBendGain;
-
-    const alpha = dComp[k] * invSubDtSq;
-    const wTotal = wSum + 0.5 * (w1 + w2);
-    let disp = (err * eLen * localBendGain) / ((wTotal > 1.0 ? wTotal : 1.0) + alpha * 0.22);
-    const maxStep = rawDirGain > 0.52 ? 0.0115 : 0.0085;
-    if (disp < -maxStep) disp = -maxStep;
-    else if (disp > maxStep) disp = maxStep;
-
-    const invWSum = 1 / wSum;
-    const s3 = w3 > 0 ? disp * w3 * invWSum : 0;
-    const s4 = w4 > 0 ? disp * w4 * invWSum : 0;
-
-    if (s3 !== 0) {
-      pos[i3] -= n1x * s3;
-      pos[i3 + 1] -= n1y * s3;
-      pos[i3 + 2] -= n1z * s3;
-    }
-    if (s4 !== 0) {
-      pos[i4] -= n2x * s4;
-      pos[i4 + 1] -= n2y * s4;
-      pos[i4 + 2] -= n2z * s4;
+    // Viscoplastic crease memory: high-memory weaves (linen, taffeta) retain partial fold beyond buckling threshold
+    if (hasCrease && absErr > buckleThresholdRad) {
+      const mem = dCreaseMemory[k];
+      if (mem > 0.04) {
+        const plasticRate = Math.min(0.08, mem * 0.45 * subDt);
+        const deltaRest = (err - Math.sign(err) * buckleThresholdRad) * plasticRate;
+        const clampedRest = Math.max(-2.6, Math.min(2.6, restAngle + deltaRest));
+        dRest[k] = clampedRest;
+      }
     }
 
-    const wEdge = w1 + w2;
-    if (wEdge > 0) {
-      const rx = n1x * s3 + n2x * s4;
-      const ry = n1y * s3 + n2y * s4;
-      const rz = n1z * s3 + n2z * s4;
-      const invWEdge = 1 / wEdge;
-      if (w1 > 0) {
-        const c1 = w1 * invWEdge;
-        pos[i1] += rx * c1;
-        pos[i1 + 1] += ry * c1;
-        pos[i1 + 2] += rz * c1;
-      }
-      if (w2 > 0) {
-        const c2 = w2 * invWEdge;
-        pos[i2] += rx * c2;
-        pos[i2 + 1] += ry * c2;
-        pos[i2 + 2] += rz * c2;
-      }
+    // Exact Bridson/Grinspun discrete-shell hinge gradients ∇_{x_k} φ [rad/m]
+    // h1 = ||n1_raw|| / |e|, h2 = ||n2_raw|| / |e|
+    const invH1 = eLen / Math.max(1e-7, n1Len);
+    const invH2 = eLen / Math.max(1e-7, n2Len);
+    const g3x = n1x * invH1;
+    const g3y = n1y * invH1;
+    const g3z = n1z * invH1;
+    const g4x = n2x * invH2;
+    const g4y = n2y * invH2;
+    const g4z = n2z * invH2;
+
+    const invELenSq = 1 / eLenSq;
+    const c13 = (a1x * ex + a1y * ey + a1z * ez) * invELenSq;
+    const c23 = 1.0 - c13;
+    const c14 = (a2x * ex + a2y * ey + a2z * ez) * invELenSq;
+    const c24 = 1.0 - c14;
+
+    const g1x = -(c23 * g3x + c24 * g4x);
+    const g1y = -(c23 * g3y + c24 * g4y);
+    const g1z = -(c23 * g3z + c24 * g4z);
+    const g2x = -(c13 * g3x + c14 * g4x);
+    const g2y = -(c13 * g3y + c14 * g4y);
+    const g2z = -(c13 * g3z + c14 * g4z);
+
+    // Weighted inverse-mass gradient sum ∑ w_k ||∇_{x_k} φ||² [rad²/(kg·m²)]
+    const gradMassSum =
+      w1 * (g1x * g1x + g1y * g1y + g1z * g1z) +
+      w2 * (g2x * g2x + g2y * g2y + g2z * g2z) +
+      w3 * (g3x * g3x + g3y * g3y + g3z * g3z) +
+      w4 * (g4x * g4x + g4y * g4y + g4z * g4z);
+
+    // Physical post-buckling compliance softening (lower buckling stiffness => higher compliance beyond buckle angle)
+    const skinSoften =
+      hasTouchMask && (touchMask[p3] === 1 || touchMask[p4] === 1) ? 1.45 : 1.0;
+    const buckleSoften = absErr > buckleThresholdRad ? 1.0 / safeBuckleStiff : 1.0;
+    const alphaTilde = dComp[k] * buckleSoften * skinSoften * invSubDtSq;
+    const denom = gradMassSum + alphaTilde;
+    if (denom <= 1e-14) continue;
+
+    // Preserve unused params compatibility while computing exact SI XPBD Δλ
+    void baseWarpBendGain;
+    void baseWeftBendGain;
+    void dWarp;
+    void dGain;
+
+    let dL: number;
+    if (useAccumulated) {
+      const prevL = dLambda[k];
+      dL = (-err - alphaTilde * prevL) / denom;
+      dLambda[k] = prevL + dL;
+    } else {
+      dL = -err / denom;
+    }
+
+    // Clamp only extreme single-step hinge displacements to prevent transient overshoot on sliver tris
+    const clampDisp = (v: number) =>
+      v > maxVertDisp ? maxVertDisp : v < -maxVertDisp ? -maxVertDisp : v;
+
+    if (w1 > 0) {
+      const s1 = w1 * dL;
+      pos[i1] += clampDisp(g1x * s1);
+      pos[i1 + 1] += clampDisp(g1y * s1);
+      pos[i1 + 2] += clampDisp(g1z * s1);
+    }
+    if (w2 > 0) {
+      const s2 = w2 * dL;
+      pos[i2] += clampDisp(g2x * s2);
+      pos[i2 + 1] += clampDisp(g2y * s2);
+      pos[i2 + 2] += clampDisp(g2z * s2);
+    }
+    if (w3 > 0) {
+      const s3 = w3 * dL;
+      pos[i3] += clampDisp(g3x * s3);
+      pos[i3 + 1] += clampDisp(g3y * s3);
+      pos[i3 + 2] += clampDisp(g3z * s3);
+    }
+    if (w4 > 0) {
+      const s4 = w4 * dL;
+      pos[i4] += clampDisp(g4x * s4);
+      pos[i4 + 1] += clampDisp(g4y * s4);
+      pos[i4 + 2] += clampDisp(g4z * s4);
     }
   }
 }
@@ -924,13 +1022,17 @@ export function applyCalmSleepDampingPass(
   pos: Float32Array,
   prev: Float32Array,
   invM: Float32Array,
-  nVerts: number
+  nVerts: number,
+  touchMask?: Uint8Array
 ): void {
-  const sleepStopSq = 0.00022 * 0.00022;
-  const sleepRampHi = 0.00085;
-  const sleepRampHiSq = sleepRampHi * sleepRampHi;
-  const sleepRampLo = 0.00022;
-  const invSpan = 1 / (sleepRampHi - sleepRampLo);
+  const skinStopSq = 0.00022 * 0.00022;
+  const skinRampHi = 0.00085;
+  const skinRampHiSq = skinRampHi * skinRampHi;
+  const skinRampLo = 0.00022;
+  const invSkinSpan = 1 / (skinRampHi - skinRampLo);
+  // Unsupported mid-air cloth must NEVER have gravity's per-substep acceleration (g*dt² ≈ 7.6e-5 m) zeroed!
+  const airStopSq = 0.00003 * 0.00003;
+  const hasMask = touchMask !== undefined && touchMask.length >= nVerts;
   for (let i = 0; i < nVerts; i++) {
     if (invM[i] <= 0) continue;
     const i3 = i * 3;
@@ -938,25 +1040,213 @@ export function applyCalmSleepDampingPass(
     const dvy = pos[i3 + 1] - prev[i3 + 1];
     const dvz = pos[i3 + 2] - prev[i3 + 2];
     const speedSq = dvx * dvx + dvy * dvy + dvz * dvz;
-    if (speedSq <= sleepStopSq) {
+    const onSkin = !hasMask || touchMask[i] === 1;
+    if (onSkin) {
+      if (speedSq <= skinStopSq) {
+        prev[i3] = pos[i3];
+        prev[i3 + 1] = pos[i3 + 1];
+        prev[i3 + 2] = pos[i3 + 2];
+      } else if (speedSq < skinRampHiSq) {
+        const spd = Math.sqrt(speedSq);
+        const t = (spd - skinRampLo) * invSkinSpan;
+        const retain = t * t;
+        prev[i3] = pos[i3] - dvx * retain;
+        prev[i3 + 1] = pos[i3 + 1] - dvy * retain;
+        prev[i3 + 2] = pos[i3 + 2] - dvz * retain;
+      }
+    } else if (speedSq <= airStopSq && dvy >= -0.00002) {
       prev[i3] = pos[i3];
       prev[i3 + 1] = pos[i3 + 1];
       prev[i3 + 2] = pos[i3 + 2];
-    } else if (speedSq < sleepRampHiSq) {
-      const spd = Math.sqrt(speedSq);
-      const t = (spd - sleepRampLo) * invSpan;
-      const retain = t * t;
-      prev[i3] = pos[i3] - dvx * retain;
-      prev[i3 + 1] = pos[i3 + 1] - dvy * retain;
-      prev[i3 + 2] = pos[i3 + 2] - dvz * retain;
     }
   }
 }
 
 /**
- * Pure TurboFan-compiled Verlet integration + NeDO adaptive warm-start + gravity + wetness +
- * aerodynamic wind / puff / twirl / zero-G / underwater forces pass.
- * Keeps `ClothSimKernel.step()` compact so V8 compiles once with zero OSR deoptimizations.
+ * SI-Unit Per-Triangle Aerodynamics & Internal Pneumatic Pressure Force Integrator.
+ *
+ * Computes exact physical nodal forces [N] summed onto `outForcesXYZ`:
+ * 1. Aerodynamics (relative airflow, air density ρ = 1.225 kg/m³, triangle area A_t):
+ *      v_rel = v_wind(x_c, t) - v_tri
+ *      F_aero = 0.5 * ρ * A_t * ||v_rel|| * [ C_D * (v_rel · n̂) n̂ + C_L * (v_rel - (v_rel · n̂) n̂) ]
+ *    Guarantees F_aero === 0 when cloth moves at ambient wind velocity (v_rel === 0).
+ * 2. Internal Pneumatic Pressure (pressure differential p [Pa] integrated over triangle area A_t):
+ *      F_p = p_tri * A_t * n̂   [N]  (distributed 1/3 per vertex, NO arbitrary Y-attenuation).
+ */
+export function accumulateTriangleAeroAndPressureForces(
+  pos: Float32Array,
+  prev: Float32Array,
+  indices: Uint32Array,
+  nVerts: number,
+  subDt: number,
+  outForcesXYZ: Float32Array,
+  windActive: boolean,
+  windModeCode: number,
+  windX: number,
+  windY: number,
+  windZ: number,
+  windMag: number,
+  windTurb: number,
+  simTimeSec: number,
+  spAirDrag: number,
+  airPorosity: number,
+  vertexAirPorosity: Float32Array,
+  globalPressurePa: number,
+  vertexLayerPressurePa: Float32Array,
+  vertexLocalPressureKpa: Float32Array,
+  rhoAirKgM3 = 1.225
+): void {
+  outForcesXYZ.fill(0, 0, nVerts * 3);
+  const triCount = Math.floor(indices.length / 3);
+  if (triCount === 0) return;
+
+  const invSubDt = 1 / (subDt > 1e-6 ? subDt : 1e-6);
+  const hasVertPorosity = vertexAirPorosity.length >= nVerts;
+  const hasLayerPa = vertexLayerPressurePa.length >= nVerts;
+  const hasLocalPuff = vertexLocalPressureKpa.length >= nVerts;
+  const hasAero = windActive || spAirDrag > 1e-4;
+  const hasGlobalP = Math.abs(globalPressurePa) > 1e-3;
+
+  const halfRho = 0.5 * rhoAirKgM3;
+  const dragScale = Math.max(0, spAirDrag);
+
+  for (let t = 0; t < triCount; t++) {
+    const t3 = t * 3;
+    const i0 = indices[t3];
+    const i1 = indices[t3 + 1];
+    const i2 = indices[t3 + 2];
+    const a3 = i0 * 3;
+    const b3 = i1 * 3;
+    const c3 = i2 * 3;
+
+    const x0 = pos[a3];
+    const y0 = pos[a3 + 1];
+    const z0 = pos[a3 + 2];
+    const e1x = pos[b3] - x0;
+    const e1y = pos[b3 + 1] - y0;
+    const e1z = pos[b3 + 2] - z0;
+    const e2x = pos[c3] - x0;
+    const e2y = pos[c3 + 1] - y0;
+    const e2z = pos[c3 + 2] - z0;
+
+    // Unnormalized face normal (magnitude = 2 * area)
+    const cx = e1y * e2z - e1z * e2y;
+    const cy = e1z * e2x - e1x * e2z;
+    const cz = e1x * e2y - e1y * e2x;
+    const normLen = Math.sqrt(cx * cx + cy * cy + cz * cz);
+    if (normLen < 1e-10) continue;
+
+    const area = 0.5 * normLen;
+    const invN = 1 / normLen;
+    const nx = cx * invN;
+    const ny = cy * invN;
+    const nz = cz * invN;
+
+    let fx = 0;
+    let fy = 0;
+    let fz = 0;
+
+    if (hasAero && dragScale > 1e-5) {
+      // Triangle centroid velocity v_tri = (x_c - prev_c) / subDt
+      const vtx = ((x0 - prev[a3]) + (pos[b3] - prev[b3]) + (pos[c3] - prev[c3])) * (invSubDt / 3);
+      const vty = ((y0 - prev[a3 + 1]) + (pos[b3 + 1] - prev[b3 + 1]) + (pos[c3 + 1] - prev[c3 + 1])) * (invSubDt / 3);
+      const vtz = ((z0 - prev[a3 + 2]) + (pos[b3 + 2] - prev[b3 + 2]) + (pos[c3 + 2] - prev[c3 + 2])) * (invSubDt / 3);
+
+      let lx = 0;
+      let ly = 0;
+      let lz = 0;
+      if (windActive) {
+        lx = windX;
+        ly = windY;
+        lz = windZ;
+        const mcx = (x0 + pos[b3] + pos[c3]) * (1 / 3);
+        const mcy = (y0 + pos[b3 + 1] + pos[c3 + 1]) * (1 / 3);
+        const mcz = (z0 + pos[b3 + 2] + pos[c3 + 2]) * (1 / 3);
+        if (windModeCode === 1) {
+          const rXZ = Math.max(0.06, Math.sqrt(mcx * mcx + mcz * mcz));
+          const invR = 1 / rXZ;
+          lx = -mcz * invR * windMag * 1.1 + mcx * invR * windMag * 0.2;
+          lz = mcx * invR * windMag * 1.1 + mcz * invR * windMag * 0.2;
+          ly = windMag * (0.35 + Math.sin(simTimeSec * 2.6 + mcy * 4.5) * 0.15);
+        } else if (windModeCode === 2) {
+          const rXZ = Math.max(0.04, Math.sqrt(mcx * mcx + mcz * mcz));
+          const invR = 1 / rXZ;
+          lx = windX * 0.35 + mcx * invR * windMag * 0.28;
+          lz = windZ * 0.35 + mcz * invR * windMag * 0.28;
+          ly = windMag * 0.88 > windY ? windMag * 0.88 : windY;
+        }
+        if (windTurb > 0.02) {
+          // Divergence-free spatial-temporal curl turbulence perturbation
+          const curlAmp = windTurb * windMag * 0.32;
+          lx += Math.sin(simTimeSec * 3.7 + mcy * 5.2 + mcz * 4.1) * curlAmp;
+          ly += Math.cos(simTimeSec * 3.1 + mcx * 4.8 + mcz * 3.6) * curlAmp * 0.45;
+          lz += Math.cos(simTimeSec * 4.1 + mcy * 4.9 + mcx * 4.3) * curlAmp;
+        }
+      }
+
+      // True relative airflow v_rel = v_wind - v_cloth [m/s]
+      const rvx = lx - vtx;
+      const rvy = ly - vty;
+      const rvz = lz - vtz;
+      const rvSq = rvx * rvx + rvy * rvy + rvz * rvz;
+      if (rvSq > 1e-8) {
+        const rvMag = Math.sqrt(rvSq);
+        const rvDotN = rvx * nx + rvy * ny + rvz * nz;
+        const por = hasVertPorosity
+          ? (vertexAirPorosity[i0] + vertexAirPorosity[i1] + vertexAirPorosity[i2]) * (1 / 3)
+          : airPorosity;
+        // Normal pressure drag C_D reduced by ASTM D737 air permeability & 3D draped wake shielding; tangential skin friction C_L
+        const cD = 0.072 * (1.0 - por * 0.62) * dragScale;
+        const cL = 0.012 * dragScale;
+        const qArea = halfRho * area;
+        const absRvDotN = rvDotN < 0 ? -rvDotN : rvDotN;
+        const normalF = qArea * cD * absRvDotN * rvDotN;
+        const tangF = qArea * cL * rvMag;
+        fx += tangF * (rvx - rvDotN * nx) + normalF * nx;
+        fy += tangF * (rvy - rvDotN * ny) + normalF * ny;
+        fz += tangF * (rvz - rvDotN * nz) + normalF * nz;
+      }
+    }
+
+    // True SI triangle-integrated internal pressure force F_p = p * A_t * n̂ [N]
+    const layerP = hasLayerPa ? vertexLayerPressurePa[i0] : 0;
+    const localP = hasLocalPuff
+      ? ((vertexLocalPressureKpa[i0] + vertexLocalPressureKpa[i1] + vertexLocalPressureKpa[i2]) *
+          (1000 / 3))
+      : 0;
+    const triPressurePa = (layerP !== 0 ? layerP : hasGlobalP ? globalPressurePa : 0) + localP;
+    if (triPressurePa > 1e-3 || triPressurePa < -1e-3) {
+      const pForce = triPressurePa * area;
+      fx += nx * pForce;
+      fy += ny * pForce;
+      fz += nz * pForce;
+    }
+
+    if (fx !== 0 || fy !== 0 || fz !== 0) {
+      const thirdX = fx * (1 / 3);
+      const thirdY = fy * (1 / 3);
+      const thirdZ = fz * (1 / 3);
+      outForcesXYZ[a3] += thirdX;
+      outForcesXYZ[a3 + 1] += thirdY;
+      outForcesXYZ[a3 + 2] += thirdZ;
+      outForcesXYZ[b3] += thirdX;
+      outForcesXYZ[b3 + 1] += thirdY;
+      outForcesXYZ[b3 + 2] += thirdZ;
+      outForcesXYZ[c3] += thirdX;
+      outForcesXYZ[c3 + 1] += thirdY;
+      outForcesXYZ[c3 + 2] += thirdZ;
+    }
+  }
+}
+
+/**
+ * Pure TurboFan-compiled SI Verlet integration + NeDO adaptive warm-start + universal gravity +
+ * SI nodal aerodynamic/pressure force acceleration (a_i = F_i / m_i) + twirl / zero-G / underwater.
+ *
+ * Enforces:
+ * - Universal gravity g_y (NEVER scaled by GSM or wetness!).
+ * - Wetness water mass already integrated into `invM[i] = 1 / (m_dry + m_water)`.
+ * - Triangle-integrated SI forces `extForcesXYZ` [N] converted to acceleration via `invM[i]`.
  */
 export function integrateVerletSubstepPass(
   pos: Float32Array,
@@ -1001,101 +1291,40 @@ export function integrateVerletSubstepPass(
   isZeroG: boolean,
   isUnderwater: boolean,
   omega: number,
-  omegaSq: number
+  omegaSq: number,
+  extForcesXYZ?: Float32Array | null
 ): void {
   const invSubDt = 1 / (subDt > 1e-6 ? subDt : 1e-6);
-  const hasLayerPuff = vertexLayerPressureAccel.length === nVerts;
-  const hasPerVertPorosity = vertexAirPorosity.length === nVerts;
-  const hasPerVertAirDrag = vertexAeroDragMult.length === nVerts;
-  const hasPerVertGsm = vertexGsmFactor.length === nVerts;
-  const hasGlobalPuff = Math.abs(globalPressureAccel) > 1e-4;
-  const isCalmFastPath = !windActive && !isZeroG && !isUnderwater && omegaSq <= 1e-4;
+  const hasExtForces = extForcesXYZ !== undefined && extForcesXYZ !== null && extForcesXYZ.length >= nVerts * 3;
+  // Silence unused legacy signature params when SI triangle forces are supplied
+  void norm;
+  void vertexPressure;
+  void vertexLayerPressureAccel;
+  void vertexAirPorosity;
+  void vertexAeroDragMult;
+  void vertexGsmFactor;
+  void airNormalDrag;
+  void globalPressureAccel;
+  void windActive;
+  void windModeCode;
+  void windX;
+  void windY;
+  void windZ;
+  void windMag;
+  void windSpeedMps;
+  void windTurb;
+  void airPorosity;
+  void defaultAirDragMult;
+  void spAirDrag;
+  void gsmFactor;
 
-  if (isCalmFastPath) {
-    for (let i = 0; i < nVerts; i++) {
-      if (invM[i] <= 0) continue;
-      const i3 = i * 3;
-      const x = pos[i3];
-      const y = pos[i3 + 1];
-      const z = pos[i3 + 2];
+  const isSimpleEnv = !isZeroG && !isUnderwater && omegaSq <= 1e-4;
+  // Max realistic cloth acceleration cap for transient aerodynamic/pressure impulses (prevents NaN on slivers)
+  const maxExtAccel = 180.0;
 
-      let wet = vertexWetness[i];
-      if (rainWet > wet) wet = rainWet;
-      if (wet > 1) wet = 1;
-      const isTouching = hasTouchMask && touchMask[i] === 1;
-      const baseDamp = wet > 0.05 ? Math.max(0.86, damping - wet * 0.03) : damping;
-      const localDamp = isTouching ? baseDamp * 0.58 : baseDamp;
-
-      const rawStepY = y - prev[i3 + 1];
-      const curVelY = rawStepY * invSubDt;
-      const vxRaw = (x - prev[i3]) * localDamp;
-      const vyRaw = rawStepY * localDamp;
-      const vzRaw = (z - prev[i3 + 2]) * localDamp;
-
-      const nxV = norm[i3];
-      const nyV = norm[i3 + 1];
-      const nzV = norm[i3 + 2];
-      const vDotN = vxRaw * nxV + vyRaw * nyV + vzRaw * nzV;
-      let vx = vxRaw - nxV * vDotN * airNormalDrag;
-      let vy = vyRaw - nyV * vDotN * airNormalDrag;
-      let vz = vzRaw - nzV * vDotN * airNormalDrag;
-      const vSq = vx * vx + vy * vy + vz * vz;
-      if (vSq > 0.0009) {
-        const s = 0.03 / Math.sqrt(vSq);
-        vx *= s;
-        vy *= s;
-        vz *= s;
-      }
-
-      prev[i3] = x;
-      prev[i3 + 1] = y;
-      prev[i3 + 2] = z;
-
-      const ayGrav = gravityY * (1 + wet * 0.65);
-      let gravDispY: number;
-      if (useAdaptiveInit && isTouching) {
-        const prevVy = prevVelYArr[i];
-        if (!hasPrevVelY || Math.abs(ayGrav) < 1e-4) {
-          gravDispY = ayGrav * subDtSq;
-        } else {
-          const aExt = (curVelY - prevVy) * invSubDt;
-          const ratio = aExt / ayGrav;
-          const clamped = ratio > 1 ? 1 : ratio < 0 ? 0 : ratio;
-          gravDispY = clamped * ayGrav * subDtSq;
-        }
-      } else {
-        gravDispY = ayGrav * (isTouching ? 0.14 : 1.0) * subDtSq;
-      }
-      prevVelYArr[i] = curVelY;
-
-      let ax = 0;
-      let ay = 0;
-      let az = 0;
-      const layerPuff = hasLayerPuff ? vertexLayerPressureAccel[i] : 0;
-      const vertPuff = vertexPressure[i];
-      if (layerPuff !== 0 || hasGlobalPuff || vertPuff !== 0) {
-        const localPuffAccel = (layerPuff !== 0 ? layerPuff : globalPressureAccel) + vertPuff * 4.2;
-        if (localPuffAccel > 1e-4 || localPuffAccel < -1e-4) {
-          ax = nxV * localPuffAccel;
-          ay = nyV * localPuffAccel * 0.25;
-          az = nzV * localPuffAccel;
-        }
-      }
-
-      pos[i3] = x + vx + ax * subDtSq;
-      pos[i3 + 1] = y + vy + gravDispY + ay * subDtSq;
-      pos[i3 + 2] = z + vz + az * subDtSq;
-
-      if (isSplitPanelTopology && baseInvMass[i] === 0) {
-        pos[i3 + 1] = restPositions[i3 + 1];
-      }
-    }
-    return;
-  }
-
-  const spAirDragClamped = spAirDrag > 0.15 ? spAirDrag : 0.15;
   for (let i = 0; i < nVerts; i++) {
-    if (invM[i] <= 0) continue;
+    const wi = invM[i];
+    if (wi <= 0) continue;
     const i3 = i * 3;
     const x = pos[i3];
     const y = pos[i3 + 1];
@@ -1104,26 +1333,24 @@ export function integrateVerletSubstepPass(
     let wet = vertexWetness[i];
     if (rainWet > wet) wet = rainWet;
     if (wet > 1) wet = 1;
+
     const isTouching = hasTouchMask && touchMask[i] === 1;
-    const baseDamp = wet > 0.05 ? Math.max(0.86, damping - wet * 0.03) : damping;
-    const localDamp = isTouching ? baseDamp * 0.58 : baseDamp;
+    const baseDamp =
+      wet > 0.05
+        ? Math.max(0.86, 1 - (1 - damping) * (1 + wet * 0.35))
+        : damping;
+    const localDamp = isTouching ? baseDamp * 0.62 : baseDamp;
 
     const rawStepY = y - prev[i3 + 1];
     const curVelY = rawStepY * invSubDt;
-    const vxRaw = (x - prev[i3]) * localDamp;
-    const vyRaw = rawStepY * localDamp;
-    const vzRaw = (z - prev[i3 + 2]) * localDamp;
+    let vx = (x - prev[i3]) * localDamp;
+    let vy = rawStepY * localDamp;
+    let vz = (z - prev[i3 + 2]) * localDamp;
 
-    const nxV = norm[i3];
-    const nyV = norm[i3 + 1];
-    const nzV = norm[i3 + 2];
-    const vDotN = vxRaw * nxV + vyRaw * nyV + vzRaw * nzV;
-    let vx = vxRaw - nxV * vDotN * airNormalDrag;
-    let vy = vyRaw - nyV * vDotN * airNormalDrag;
-    let vz = vzRaw - nzV * vDotN * airNormalDrag;
+    // Velocity safety clamp (<= 18 m/s equivalent at 60Hz/6 substeps -> 0.05 m/substep)
     const vSq = vx * vx + vy * vy + vz * vz;
-    if (vSq > 0.0009) {
-      const s = 0.03 / Math.sqrt(vSq);
+    if (vSq > 0.0025) {
+      const s = 0.05 / Math.sqrt(vSq);
       vx *= s;
       vy *= s;
       vz *= s;
@@ -1133,20 +1360,20 @@ export function integrateVerletSubstepPass(
     prev[i3 + 1] = y;
     prev[i3 + 2] = z;
 
-    const ayGrav = gravityY * (1 + wet * 0.65);
+    // Universal gravitational acceleration (strictly independent of fabric GSM and wetness!)
     let gravDispY: number;
     if (useAdaptiveInit && isTouching) {
       const prevVy = prevVelYArr[i];
-      if (!hasPrevVelY || Math.abs(ayGrav) < 1e-4) {
-        gravDispY = ayGrav * subDtSq;
+      if (!hasPrevVelY || Math.abs(gravityY) < 1e-4) {
+        gravDispY = gravityY * subDtSq;
       } else {
         const aExt = (curVelY - prevVy) * invSubDt;
-        const ratio = aExt / ayGrav;
+        const ratio = aExt / gravityY;
         const clamped = ratio > 1 ? 1 : ratio < 0 ? 0 : ratio;
-        gravDispY = clamped * ayGrav * subDtSq;
+        gravDispY = clamped * gravityY * subDtSq;
       }
     } else {
-      gravDispY = ayGrav * (isTouching ? 0.14 : 1.0) * subDtSq;
+      gravDispY = gravityY * (isTouching ? 0.16 : 1.0) * subDtSq;
     }
     prevVelYArr[i] = curVelY;
 
@@ -1154,70 +1381,41 @@ export function integrateVerletSubstepPass(
     let ay = 0;
     let az = 0;
 
-    if (windActive) {
-      const vPorosity = hasPerVertPorosity ? vertexAirPorosity[i] : airPorosity;
-      const vAirDrag = hasPerVertAirDrag ? vertexAeroDragMult[i] : defaultAirDragMult;
-      const vGsm = hasPerVertGsm ? vertexGsmFactor[i] : gsmFactor;
-
-      let lx = windX;
-      let ly = windY;
-      let lz = windZ;
-      if (windModeCode === 1) {
-        const rXZ = Math.max(0.06, Math.sqrt(x * x + z * z));
-        const invR = 1 / rXZ;
-        lx = -z * invR * windMag * 1.15 + x * invR * windMag * 0.22;
-        lz = x * invR * windMag * 1.15 + z * invR * windMag * 0.22;
-        ly = windMag * (0.42 + Math.sin(simTimeSec * 2.8 + y * 5.0) * 0.18);
-      } else if (windModeCode === 2) {
-        const rXZ = Math.max(0.04, Math.sqrt(x * x + z * z));
-        const invR = 1 / rXZ;
-        lx = windX * 0.35 + x * invR * windMag * 0.32;
-        lz = windZ * 0.35 + z * invR * windMag * 0.32;
-        ly = windMag * 0.88 > windY ? windMag * 0.88 : windY;
+    // Convert SI nodal aerodynamic & pressure forces [N] to acceleration [m/s²] via a_i = F_i * w_i
+    if (hasExtForces) {
+      let fxA = extForcesXYZ[i3] * wi;
+      let fyA = extForcesXYZ[i3 + 1] * wi;
+      let fzA = extForcesXYZ[i3 + 2] * wi;
+      const aMagSq = fxA * fxA + fyA * fyA + fzA * fzA;
+      if (aMagSq > maxExtAccel * maxExtAccel) {
+        const sc = maxExtAccel / Math.sqrt(aMagSq);
+        fxA *= sc;
+        fyA *= sc;
+        fzA *= sc;
       }
-      if (windTurb > 0.02) {
-        const curlAmp = windTurb * windMag * 0.34;
-        lx += Math.sin(simTimeSec * 3.9 + y * 5.4 + z * 4.2) * curlAmp;
-        ly += Math.cos(simTimeSec * 3.1 + x * 4.8 + z * 3.6) * curlAmp * 0.45;
-        lz += Math.cos(simTimeSec * 4.3 + y * 5.1 + x * 4.4) * curlAmp;
+      ax += fxA;
+      ay += fyA;
+      az += fzA;
+    }
+
+    if (!isSimpleEnv) {
+      if (isZeroG) {
+        // Gentle microgravity ambient drift (explicitly separated from gravity)
+        ax += Math.sin(simTimeSec * 1.4 + y * 4.5 + z * 3.0) * 0.35;
+        ay += Math.cos(simTimeSec * 1.1 + x * 4.0) * 0.25;
+        az += Math.cos(simTimeSec * 1.3 + y * 4.2 + x * 3.0) * 0.35;
+      } else if (isUnderwater) {
+        // Underwater ambient current + buoyancy drag
+        ax += Math.sin(simTimeSec * 1.8 + y * 5.0) * 1.1;
+        ay += Math.sin(simTimeSec * 1.2 + x * 5.0 + z * 5.0) * 0.45;
+        az += Math.cos(simTimeSec * 1.6 + y * 4.2) * 1.0;
       }
 
-      const dot = lx * nxV + ly * nyV + lz * nzV;
-      const sailCapture = 1.0 - vPorosity * 0.42;
-      const denomGsm = vGsm * (1 + wet * 0.45);
-      const aeroScale = (0.46 * vAirDrag * sailCapture * spAirDragClamped) / (denomGsm > 0.32 ? denomGsm : 0.32);
-      const flutter =
-        vPorosity > 0.45
-          ? Math.sin(simTimeSec * 9.2 + x * 17.5 + y * 13.0) * (vPorosity - 0.45) * 0.55 * windSpeedMps
-          : 0;
-      ax += (lx * 0.30 + nxV * (dot * 0.70 + flutter)) * aeroScale;
-      ay = (ly * 0.42 + nyV * dot * 0.48) * aeroScale;
-      az += (lz * 0.30 + nzV * (dot * 0.70 + flutter)) * aeroScale;
-    }
-
-    if (isZeroG) {
-      ax += Math.sin(simTimeSec * 1.4 + y * 4.5 + z * 3.0) * 0.55;
-      ay += Math.cos(simTimeSec * 1.1 + x * 4.0) * 0.45;
-      az += Math.cos(simTimeSec * 1.3 + y * 4.2 + x * 3.0) * 0.55;
-    } else if (isUnderwater) {
-      ax += Math.sin(simTimeSec * 1.8 + y * 5.0) * 1.4;
-      ay += Math.sin(simTimeSec * 1.2 + x * 5.0 + z * 5.0) * 0.55;
-      az += Math.cos(simTimeSec * 1.6 + y * 4.2) * 1.2;
-    }
-
-    if (omegaSq > 1e-4) {
-      ax += x * omegaSq * 0.65 - z * omega * 0.9;
-      az += z * omegaSq * 0.65 + x * omega * 0.9;
-      const lift = omegaSq * 0.08 * Math.sqrt(x * x + z * z);
-      ay += lift < 4.5 ? lift : 4.5;
-    }
-
-    const layerPuff = hasLayerPuff ? vertexLayerPressureAccel[i] : 0;
-    const localPuffAccel = (layerPuff !== 0 ? layerPuff : globalPressureAccel) + vertexPressure[i] * 4.2;
-    if (localPuffAccel > 1e-4 || localPuffAccel < -1e-4) {
-      ax += nxV * localPuffAccel;
-      ay += nyV * localPuffAccel * 0.25;
-      az += nzV * localPuffAccel;
+      if (omegaSq > 1e-4) {
+        // Centrifugal + Coriolis acceleration in rotating turntable frame: a_cent = ω² r_⊥
+        ax += x * omegaSq - z * omega * 0.5;
+        az += z * omegaSq + x * omega * 0.5;
+      }
     }
 
     pos[i3] = x + vx + ax * subDtSq;

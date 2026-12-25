@@ -140,7 +140,9 @@ export function computeSmoothCoulombFriction(
 }
 
 /**
- * Precomputed SoA rest-shape matrices (`Dm^-1`) and areas for exact NeDO Continuum Triangle FEM.
+ * Precomputed SoA rest-shape matrices (`Dm^-1`) and areas for Continuum Triangle FEM,
+ * aligned with each panel's physical grainline (warp = column 0, weft = column 1)
+ * and tagged with per-triangle material slot indices for multi-fabric garments.
  */
 export interface TriangleFemRestData {
   readonly triCount: number;
@@ -152,16 +154,38 @@ export interface TriangleFemRestData {
   readonly dm10: Float32Array;
   readonly dm11: Float32Array;
   readonly restArea: Float32Array;
+  /** Per-triangle garment/panel material slot index (0 = primary fabric, 1+ = per-layer/piece fabric) */
+  readonly triSlot: Int16Array;
+  /** True when Dm was built in grainline-aligned 2D warp/weft material coordinates */
+  readonly hasGrainBasis: boolean;
 }
 
 /**
- * Builds local 2D orthonormal rest-space `Dm^-1` matrices and areas for every garment triangle.
- * Exact equivalent of NeDO `nedo/energy/physical.py` rest-shape precomputation.
+ * Per-slot SI orthotropic plane-stress stiffness parameters [N/m] for multi-fabric FEM.
+ */
+export interface OrthotropicFemSlotParams {
+  readonly c11NM: number;
+  readonly c22NM: number;
+  readonly c12NM: number;
+  readonly c66NM: number;
+  /** Compression buckling retention factor (0.05..1.0; lower allows realistic in-plane compressive wrinkling) */
+  readonly compBuckleFactor: number;
+}
+
+/**
+ * Builds local 2D rest-space `Dm^-1` matrices and areas for every garment triangle.
+ *
+ * When 2D pattern coordinates (`uvs` or planar `restPositions`) and optional `vertexGrainRad`
+ * are supplied, `Dm` is aligned directly to the fabric's warp (col 0) and weft (col 1)
+ * material axes rotated by each panel's `grainAngleDeg`, eliminating mesh-dependent anisotropy.
  */
 export function buildTriangleFemRestData(
   restPositions: Float32Array,
   indices: Uint32Array,
-  cutTriangleMask?: Uint8Array | null
+  cutTriangleMask?: Uint8Array | null,
+  vertexGrainRad?: Float32Array | null,
+  vertexPanelSlot?: Int16Array | null,
+  uvs?: Float32Array | null
 ): TriangleFemRestData {
   const totalTris = Math.floor(indices.length / 3);
   const triA = new Int32Array(totalTris);
@@ -172,6 +196,12 @@ export function buildTriangleFemRestData(
   const dm10 = new Float32Array(totalTris);
   const dm11 = new Float32Array(totalTris);
   const restArea = new Float32Array(totalTris);
+  const triSlot = new Int16Array(totalTris);
+
+  const hasGrain = vertexGrainRad !== undefined && vertexGrainRad !== null && vertexGrainRad.length > 0;
+  const hasSlot = vertexPanelSlot !== undefined && vertexPanelSlot !== null && vertexPanelSlot.length > 0;
+  const hasUv = uvs !== undefined && uvs !== null && uvs.length >= 6;
+  let usedGrainBasis = false;
 
   let count = 0;
   for (let t = 0; t < totalTris; t++) {
@@ -202,31 +232,147 @@ export function buildTriangleFemRestData(
     const l1 = Math.sqrt(e1x * e1x + e1y * e1y + e1z * e1z);
     if (l1 < 1e-6) continue;
 
-    // Local 2D rest basis: u = e1 / |e1|, v = orthogonalized e2
-    const ux = e1x / l1;
-    const uy = e1y / l1;
-    const uz = e1z / l1;
+    // Local 2D orthonormal tangent frame in the triangle's rest plane
+    let ux = e1x / l1;
+    let uy = e1y / l1;
+    let uz = e1z / l1;
     const e2DotU = e2x * ux + e2y * uy + e2z * uz;
-    const vx = e2x - ux * e2DotU;
-    const vy = e2y - uy * e2DotU;
-    const vz = e2z - uz * e2DotU;
+    let vx = e2x - ux * e2DotU;
+    let vy = e2y - uy * e2DotU;
+    let vz = e2z - uz * e2DotU;
     const vLen = Math.sqrt(vx * vx + vy * vy + vz * vz);
     if (vLen < 1e-6) continue;
 
-    // Dm = [[l1, e2DotU], [0, vLen]] -> det = l1 * vLen = 2 * area
-    const det = l1 * vLen;
-    if (det < 1e-10) continue;
+    const area = 0.5 * l1 * vLen;
+    if (area < 1e-10) continue;
+
+    vx /= vLen;
+    vy /= vLen;
+    vz /= vLen;
+
+    // Project triangle into grainline-aligned (warp, weft) tangent coordinates:
+    // Priority 1: Flat planar 2D coordinates (e1z ≈ 0 && e2z ≈ 0) rotated by grainAngleRad
+    // Priority 2: UV tangent direction mapped onto the triangle's 3D rest plane + grainAngleRad
+    // Priority 3: World vertical Y projected into triangle plane as warp axis + grainAngleRad
+    const grainRad = hasGrain && i0 < vertexGrainRad.length ? vertexGrainRad[i0] : 0;
+    const cosG = Math.cos(grainRad);
+    const sinG = Math.sin(grainRad);
+
+    let wX = 0;
+    let wY = 0;
+    let wZ = 0;
+    let gotMaterialWarp = false;
+
+    const isPlanarXY = Math.abs(e1z) < 1e-5 && Math.abs(e2z) < 1e-5;
+    if (isPlanarXY) {
+      // Flat 2D pattern space: warp = vertical Y rotated by grainRad, weft = horizontal X rotated by grainRad
+      wX = -sinG;
+      wY = cosG;
+      wZ = 0;
+      gotMaterialWarp = true;
+    } else if (hasUv && i2 * 2 + 1 < uvs.length) {
+      const du1 = uvs[i1 * 2] - uvs[i0 * 2];
+      const dv1 = uvs[i1 * 2 + 1] - uvs[i0 * 2 + 1];
+      const du2 = uvs[i2 * 2] - uvs[i0 * 2];
+      const dv2 = uvs[i2 * 2 + 1] - uvs[i0 * 2 + 1];
+      const uvDet = du1 * dv2 - du2 * dv1;
+      if (Math.abs(uvDet) > 1e-10) {
+        const invUv = 1 / uvDet;
+        // dP/dU (weft when grain=0) and dP/dV (warp when grain=0)
+        const dPduX = (e1x * dv2 - e2x * dv1) * invUv;
+        const dPduY = (e1y * dv2 - e2y * dv1) * invUv;
+        const dPduZ = (e1z * dv2 - e2z * dv1) * invUv;
+        const dPdvX = (-e1x * du2 + e2x * du1) * invUv;
+        const dPdvY = (-e1y * du2 + e2y * du1) * invUv;
+        const dPdvZ = (-e1z * du2 + e2z * du1) * invUv;
+        const uLen = Math.hypot(dPduX, dPduY, dPduZ);
+        const vUvLen = Math.hypot(dPdvX, dPdvY, dPdvZ);
+        if (uLen > 1e-6 && vUvLen > 1e-6) {
+          const weftDirX = dPduX / uLen;
+          const weftDirY = dPduY / uLen;
+          const weftDirZ = dPduZ / uLen;
+          const warpDirX = dPdvX / vUvLen;
+          const warpDirY = dPdvY / vUvLen;
+          const warpDirZ = dPdvZ / vUvLen;
+          wX = warpDirX * cosG - weftDirX * sinG;
+          wY = warpDirY * cosG - weftDirY * sinG;
+          wZ = warpDirZ * cosG - weftDirZ * sinG;
+          gotMaterialWarp = true;
+        }
+      }
+    }
+
+    if (!gotMaterialWarp) {
+      // Fallback: project global +Y onto the triangle rest plane as warp axis
+      const yDotU = uy;
+      const yDotV = vy;
+      const projLen = Math.hypot(yDotU, yDotV);
+      if (projLen > 1e-4) {
+        const invP = 1 / projLen;
+        const wyU = yDotU * invP;
+        const wyV = yDotV * invP;
+        // Rotate by grainRad inside triangle's (u, v) tangent plane
+        const rU = wyU * cosG - wyV * sinG;
+        const rV = wyU * sinG + wyV * cosG;
+        wX = ux * rU + vx * rV;
+        wY = uy * rU + vy * rV;
+        wZ = uz * rU + vz * rV;
+        gotMaterialWarp = true;
+      }
+    }
+
+    // Orthonormalize material warp (t0) and weft (t1) axes inside the triangle's rest plane
+    let m00: number;
+    let m01: number;
+    let m10: number;
+    let m11: number;
+    if (gotMaterialWarp) {
+      const wDotU = wX * ux + wY * uy + wZ * uz;
+      const wDotV = wX * vx + wY * vy + wZ * vz;
+      const wPlaneLen = Math.hypot(wDotU, wDotV);
+      if (wPlaneLen > 1e-5) {
+        const cu = wDotU / wPlaneLen;
+        const cv = wDotV / wPlaneLen;
+        // Material warp axis t0 = cu*u + cv*v; material weft axis t1 = -cv*u + cu*v (right-handed in plane)
+        const t0x = cu * ux + cv * vx;
+        const t0y = cu * uy + cv * vy;
+        const t0z = cu * uz + cv * vz;
+        const t1x = -cv * ux + cu * vx;
+        const t1y = -cv * uy + cu * vy;
+        const t1z = -cv * uz + cu * vz;
+        // Dm = [[e1·t0, e2·t0], [e1·t1, e2·t1]]
+        m00 = e1x * t0x + e1y * t0y + e1z * t0z;
+        m01 = e2x * t0x + e2y * t0y + e2z * t0z;
+        m10 = e1x * t1x + e1y * t1y + e1z * t1z;
+        m11 = e2x * t1x + e2y * t1y + e2z * t1z;
+        usedGrainBasis = true;
+      } else {
+        m00 = l1;
+        m01 = e2DotU;
+        m10 = 0;
+        m11 = vLen;
+      }
+    } else {
+      m00 = l1;
+      m01 = e2DotU;
+      m10 = 0;
+      m11 = vLen;
+    }
+
+    const det = m00 * m11 - m01 * m10;
+    if (Math.abs(det) < 1e-10) continue;
     const invDet = 1.0 / det;
 
-    // Dm^-1 = (1/det) * [[vLen, -e2DotU], [0, l1]]
+    // Dm^-1 = (1/det) * [[m11, -m01], [-m10, m00]]
     triA[count] = i0;
     triB[count] = i1;
     triC[count] = i2;
-    dm00[count] = vLen * invDet;
-    dm01[count] = -e2DotU * invDet;
-    dm10[count] = 0;
-    dm11[count] = l1 * invDet;
-    restArea[count] = 0.5 * det;
+    dm00[count] = m11 * invDet;
+    dm01[count] = -m01 * invDet;
+    dm10[count] = -m10 * invDet;
+    dm11[count] = m00 * invDet;
+    restArea[count] = Math.abs(0.5 * det);
+    triSlot[count] = hasSlot && i0 < vertexPanelSlot.length ? vertexPanelSlot[i0] : 0;
     count++;
   }
 
@@ -239,7 +385,9 @@ export function buildTriangleFemRestData(
     dm01: count === totalTris ? dm01 : dm01.subarray(0, count),
     dm10: count === totalTris ? dm10 : dm10.subarray(0, count),
     dm11: count === totalTris ? dm11 : dm11.subarray(0, count),
-    restArea: count === totalTris ? restArea : restArea.subarray(0, count)
+    restArea: count === totalTris ? restArea : restArea.subarray(0, count),
+    triSlot: count === totalTris ? triSlot : triSlot.subarray(0, count),
+    hasGrainBasis: usedGrainBasis
   };
 }
 
@@ -480,6 +628,195 @@ export function solveFemMembranePass(
       }
     }
   }
+}
+
+/**
+ * Runs one SI-unit Gauss-Seidel XPBD-FEM projection pass of an orthotropic plane-stress
+ * Green-Lagrange / St. Venant-Kirchhoff textile membrane per panel material slot:
+ *   E = 0.5 * (F^T F - I) in grain-aligned (warp, weft) coordinates
+ *   S = C(E_warp, E_weft, G_12, nu_12, nu_21) : E   [N/m]
+ *   U = 0.5 * A_0 * (S_00 E_00 + S_11 E_11 + 2 S_01 E_01)  [J]
+ *
+ * Uses exact Macklin-Bender XPBD energy constraint projection (units verified in SI meters):
+ *   dx_k = -w_k * (2*U / (sum_j w_j ||g_j||^2 + 2*U / dt^2)) * g_k
+ *
+ * Also detects inverted/folded triangles against the mesh vertex normals (signed area orientation)
+ * and returns the number of degenerate or orientation-inverted triangles for diagnostics.
+ */
+export function solveOrthotropicFemMembranePass(
+  positions: Float32Array,
+  invMass: Float32Array,
+  fem: TriangleFemRestData,
+  invSubDtSq: number,
+  slotMaterials: readonly OrthotropicFemSlotParams[],
+  relaxation = 0.72,
+  vertexNormals?: Float32Array | null,
+  triLambda?: Float32Array | null
+): { readonly invertedCount: number; readonly totalEnergyJ: number } {
+  const nTri = fem.triCount;
+  if (nTri === 0 || slotMaterials.length === 0) {
+    return { invertedCount: 0, totalEnergyJ: 0 };
+  }
+
+  const triA = fem.triA;
+  const triB = fem.triB;
+  const triC = fem.triC;
+  const dm00 = fem.dm00;
+  const dm01 = fem.dm01;
+  const dm10 = fem.dm10;
+  const dm11 = fem.dm11;
+  const areas = fem.restArea;
+  const slots = fem.triSlot;
+  const defaultMat = slotMaterials[0];
+  const hasNorms = vertexNormals !== undefined && vertexNormals !== null && vertexNormals.length >= 9;
+  const hasLambda = triLambda !== undefined && triLambda !== null && triLambda.length >= nTri;
+  const maxVertexStep = 0.014;
+
+  let invertedCount = 0;
+  let totalEnergyJ = 0;
+
+  for (let t = 0; t < nTri; t++) {
+    const i0 = triA[t];
+    const i1 = triB[t];
+    const i2 = triC[t];
+    const w0 = invMass[i0];
+    const w1 = invMass[i1];
+    const w2 = invMass[i2];
+    if (w0 <= 0 && w1 <= 0 && w2 <= 0) continue;
+
+    const p0 = i0 * 3;
+    const p1 = i1 * 3;
+    const p2 = i2 * 3;
+
+    const ax = positions[p1] - positions[p0];
+    const ay = positions[p1 + 1] - positions[p0 + 1];
+    const az = positions[p1 + 2] - positions[p0 + 2];
+    const bx = positions[p2] - positions[p0];
+    const by = positions[p2 + 1] - positions[p0 + 1];
+    const bz = positions[p2 + 2] - positions[p0 + 2];
+
+    const d00 = dm00[t];
+    const d01 = dm01[t];
+    const d10 = dm10[t];
+    const d11 = dm11[t];
+    const area = areas[t];
+    if (area < 1e-9) continue;
+
+    // Deformation gradient F = [f0 (warp), f1 (weft)] (3x2)
+    const f0x = ax * d00 + bx * d10;
+    const f0y = ay * d00 + by * d10;
+    const f0z = az * d00 + bz * d10;
+    const f1x = ax * d01 + bx * d11;
+    const f1y = ay * d01 + by * d11;
+    const f1z = az * d01 + bz * d11;
+
+    // Signed orientation & foldover check against continuous vertex normal field
+    const cx = f0y * f1z - f0z * f1y;
+    const cy = f0z * f1x - f0x * f1z;
+    const cz = f0x * f1y - f0y * f1x;
+    const crossSq = cx * cx + cy * cy + cz * cz;
+    if (crossSq < 1e-6) {
+      invertedCount++;
+    } else if (hasNorms && p2 + 2 < vertexNormals.length) {
+      const avgNx = vertexNormals[p0] + vertexNormals[p1] + vertexNormals[p2];
+      const avgNy = vertexNormals[p0 + 1] + vertexNormals[p1 + 1] + vertexNormals[p2 + 1];
+      const avgNz = vertexNormals[p0 + 2] + vertexNormals[p1 + 2] + vertexNormals[p2 + 2];
+      // Check triangle winding vs smooth surface normal
+      const triNx = ay * bz - az * by;
+      const triNy = az * bx - ax * bz;
+      const triNz = ax * by - ay * bx;
+      if (triNx * avgNx + triNy * avgNy + triNz * avgNz < -1e-7) {
+        invertedCount++;
+      }
+    }
+
+    // Green-Lagrange strain E = 0.5 * (F^T F - I)
+    const e00 = 0.5 * (f0x * f0x + f0y * f0y + f0z * f0z - 1.0);
+    const e11 = 0.5 * (f1x * f1x + f1y * f1y + f1z * f1z - 1.0);
+    const e01 = 0.5 * (f0x * f1x + f0y * f1y + f0z * f1z);
+
+    if (Math.abs(e00) < 1e-6 && Math.abs(e11) < 1e-6 && Math.abs(e01) < 1e-6) {
+      continue;
+    }
+
+    const slotIdx = slots[t];
+    const mat =
+      slotIdx > 0 && slotIdx < slotMaterials.length ? slotMaterials[slotIdx] : defaultMat;
+
+    // Tension-field compressive softening beyond -2% allows realistic cloth buckling while
+    // preserving exact linear Poisson transverse contraction under small tensile loads!
+    const effE00 = e00 < -0.02 ? -0.02 + (e00 + 0.02) * mat.compBuckleFactor : e00;
+    const effE11 = e11 < -0.02 ? -0.02 + (e11 + 0.02) * mat.compBuckleFactor : e11;
+
+    // 2nd Piola-Kirchhoff orthotropic membrane stress S [N/m]
+    const s00 = mat.c11NM * effE00 + mat.c12NM * effE11;
+    const s11 = mat.c12NM * effE00 + mat.c22NM * effE11;
+    const s01 = 2.0 * mat.c66NM * e01;
+
+    // Strain energy U [J] = 0.5 * A_0 * (S : E)
+    const twoU = area * (s00 * effE00 + s11 * effE11 + 2.0 * s01 * e01);
+    if (twoU <= 1e-12) continue;
+    totalEnergyJ += 0.5 * twoU;
+
+    // First Piola-Kirchhoff stress P = F * S [N/m]
+    const pk0x = f0x * s00 + f1x * s01;
+    const pk0y = f0y * s00 + f1y * s01;
+    const pk0z = f0z * s00 + f1z * s01;
+    const pk1x = f0x * s01 + f1x * s11;
+    const pk1y = f0y * s01 + f1y * s11;
+    const pk1z = f0z * s01 + f1z * s11;
+
+    // Nodal energy gradients g_k = dU/dx_k [N]
+    const g1x = area * (pk0x * d00 + pk1x * d01);
+    const g1y = area * (pk0y * d00 + pk1y * d01);
+    const g1z = area * (pk0z * d00 + pk1z * d01);
+    const g2x = area * (pk0x * d10 + pk1x * d11);
+    const g2y = area * (pk0y * d10 + pk1y * d11);
+    const g2z = area * (pk0z * d10 + pk1z * d11);
+    const g0x = -(g1x + g2x);
+    const g0y = -(g1y + g2y);
+    const g0z = -(g1z + g2z);
+
+    // Exact SI XPBD energy-constraint projection (C = sqrt(2U), alpha = 1):
+    // denom = sum(w_k * ||g_k||^2) + 2U / dt^2   [kg·m²/s⁴]
+    const weightedGradSq =
+      w0 * (g0x * g0x + g0y * g0y + g0z * g0z) +
+      w1 * (g1x * g1x + g1y * g1y + g1z * g1z) +
+      w2 * (g2x * g2x + g2y * g2y + g2z * g2z);
+    const denom = weightedGradSq + twoU * invSubDtSq;
+    if (denom <= 1e-14) continue;
+
+    // Optional accumulated Lagrange multiplier correction for multi-iteration XPBD
+    let dLambdaScale = -(twoU * relaxation) / denom;
+    if (hasLambda) {
+      const sqrtTwoU = Math.sqrt(twoU);
+      const prevL = triLambda[t];
+      const dL = (-sqrtTwoU - invSubDtSq * prevL) / (weightedGradSq / twoU + invSubDtSq);
+      triLambda[t] = prevL + dL * relaxation;
+      dLambdaScale = (dL * relaxation) / sqrtTwoU;
+    }
+
+    if (w0 > 0) {
+      const s0 = w0 * dLambdaScale;
+      positions[p0] += nedoSoftClip(g0x * s0, maxVertexStep);
+      positions[p0 + 1] += nedoSoftClip(g0y * s0, maxVertexStep);
+      positions[p0 + 2] += nedoSoftClip(g0z * s0, maxVertexStep);
+    }
+    if (w1 > 0) {
+      const s1 = w1 * dLambdaScale;
+      positions[p1] += nedoSoftClip(g1x * s1, maxVertexStep);
+      positions[p1 + 1] += nedoSoftClip(g1y * s1, maxVertexStep);
+      positions[p1 + 2] += nedoSoftClip(g1z * s1, maxVertexStep);
+    }
+    if (w2 > 0) {
+      const s2 = w2 * dLambdaScale;
+      positions[p2] += nedoSoftClip(g2x * s2, maxVertexStep);
+      positions[p2 + 1] += nedoSoftClip(g2y * s2, maxVertexStep);
+      positions[p2 + 2] += nedoSoftClip(g2z * s2, maxVertexStep);
+    }
+  }
+
+  return { invertedCount, totalEnergyJ };
 }
 
 // ============================================================================
@@ -821,15 +1158,16 @@ const _datSep: SeparatorOutput = {
  * (e.g., suit blazer over trousers) NEVER penetrate each other!
  */
 export class DatCollisionTruncator {
-  private readonly tableSize = 4096;
-  private readonly maxPairs = 16384;
-  private cellCount = new Int32Array(4096);
-  private cellStart = new Int32Array(4096);
-  private cellFill = new Int32Array(4096);
+  private readonly tableSize = 8192;
+  private readonly maxPairCeiling = 131072;
+  private pairCapacity = 16384;
+  private cellCount = new Int32Array(8192);
+  private cellStart = new Int32Array(8192);
+  private cellFill = new Int32Array(8192);
   private cellTriEntries = new Int32Array(0);
   private triCellKeys = new Int32Array(0);
 
-  // Cached broad-phase VT pairs (v, t0, t1, t2)
+  // Growable broad-phase VT pairs (v, t0, t1, t2) — dynamically expands up to 131,072 pairs!
   private pairCount = 0;
   private pairV = new Int32Array(16384);
   private pairT0 = new Int32Array(16384);
@@ -837,6 +1175,23 @@ export class DatCollisionTruncator {
   private pairT2 = new Int32Array(16384);
   private pairIsCrossLayer = new Uint8Array(16384);
   private pairNeedsPush = new Uint8Array(16384);
+
+  // Live Edge-Edge (EE) broad-phase structures wiring `eeSeparator()` into production!
+  private meshEdgeCount = 0;
+  private meshEdgeA = new Int32Array(0);
+  private meshEdgeB = new Int32Array(0);
+  private meshEdgeIndicesLen = -1;
+  private eeCellCount = new Int32Array(8192);
+  private eeCellStart = new Int32Array(8192);
+  private eeCellFill = new Int32Array(8192);
+  private eeCellEntries = new Int32Array(0);
+  private eeEdgeKeys = new Int32Array(0);
+  private eePairCapacity = 8192;
+  private eePairCount = 0;
+  private eePairA0 = new Int32Array(8192);
+  private eePairA1 = new Int32Array(8192);
+  private eePairB0 = new Int32Array(8192);
+  private eePairB1 = new Int32Array(8192);
 
   // Radial trust-region reference positions for NeDO contact reuse
   private refPositions = new Float32Array(0);
@@ -847,14 +1202,89 @@ export class DatCollisionTruncator {
   private pushAccum = new Float32Array(0);
   private pushTouched = new Uint8Array(0);
 
-  // Statistics for unit tests & diagnostics
+  // Statistics for unit tests & live collision diagnostics
   public lastRefreshCount = 0;
   public lastActivePairCount = 0;
+  public lastActiveEePairCount = 0;
+  public lastTruncatedPairCount = 0;
   public lastTruncatedVertexCount = 0;
 
   public invalidate(): void {
     this.hasSnapshot = false;
     this.pairCount = 0;
+    this.eePairCount = 0;
+    this.meshEdgeIndicesLen = -1;
+  }
+
+  private growPairBuffers(): boolean {
+    if (this.pairCapacity >= this.maxPairCeiling) return false;
+    const nextCap = Math.min(this.maxPairCeiling, this.pairCapacity * 2);
+    const growInt = (src: Int32Array) => {
+      const dst = new Int32Array(nextCap);
+      dst.set(src);
+      return dst;
+    };
+    const growU8 = (src: Uint8Array) => {
+      const dst = new Uint8Array(nextCap);
+      dst.set(src);
+      return dst;
+    };
+    this.pairV = growInt(this.pairV);
+    this.pairT0 = growInt(this.pairT0);
+    this.pairT1 = growInt(this.pairT1);
+    this.pairT2 = growInt(this.pairT2);
+    this.pairIsCrossLayer = growU8(this.pairIsCrossLayer);
+    this.pairNeedsPush = growU8(this.pairNeedsPush);
+    this.pairCapacity = nextCap;
+    return true;
+  }
+
+  private growEePairBuffers(): boolean {
+    if (this.eePairCapacity >= 65536) return false;
+    const nextCap = Math.min(65536, this.eePairCapacity * 2);
+    const growInt = (src: Int32Array) => {
+      const dst = new Int32Array(nextCap);
+      dst.set(src);
+      return dst;
+    };
+    this.eePairA0 = growInt(this.eePairA0);
+    this.eePairA1 = growInt(this.eePairA1);
+    this.eePairB0 = growInt(this.eePairB0);
+    this.eePairB1 = growInt(this.eePairB1);
+    this.eePairCapacity = nextCap;
+    return true;
+  }
+
+  private ensureMeshEdges(indices: Uint32Array, triCount: number): void {
+    if (this.meshEdgeIndicesLen === indices.length && this.meshEdgeCount > 0) return;
+    this.meshEdgeIndicesLen = indices.length;
+    const seen = new Set<number>();
+    const tmpA: number[] = [];
+    const tmpB: number[] = [];
+    for (let t = 0; t < triCount; t++) {
+      const t3 = t * 3;
+      const i0 = indices[t3];
+      const i1 = indices[t3 + 1];
+      const i2 = indices[t3 + 2];
+      const pairs: [number, number][] = [
+        [i0, i1],
+        [i1, i2],
+        [i2, i0]
+      ];
+      for (let e = 0; e < 3; e++) {
+        const a = pairs[e][0] < pairs[e][1] ? pairs[e][0] : pairs[e][1];
+        const b = pairs[e][0] < pairs[e][1] ? pairs[e][1] : pairs[e][0];
+        const key = a * 1048576 + b;
+        if (!seen.has(key)) {
+          seen.add(key);
+          tmpA.push(a);
+          tmpB.push(b);
+        }
+      }
+    }
+    this.meshEdgeCount = tmpA.length;
+    this.meshEdgeA = Int32Array.from(tmpA);
+    this.meshEdgeB = Int32Array.from(tmpB);
   }
 
   private needsBroadphaseRefresh(
@@ -893,7 +1323,8 @@ export class DatCollisionTruncator {
     triCount: number,
     queryRadius: number,
     restPositions?: Float32Array,
-    vertexLayerOffset?: Float32Array
+    vertexLayerOffset?: Float32Array,
+    enableEdgeEdge = true
   ): void {
     if (this.refPositions.length < nVerts * 3) {
       this.refPositions = new Float32Array(nVerts * 3);
@@ -903,9 +1334,11 @@ export class DatCollisionTruncator {
     this.snapshotTriCount = triCount;
     this.hasSnapshot = true;
     this.lastRefreshCount++;
+    this.lastTruncatedPairCount = 0;
 
     if (triCount === 0 || nVerts < 4) {
       this.pairCount = 0;
+      this.eePairCount = 0;
       return;
     }
 
@@ -954,9 +1387,6 @@ export class DatCollisionTruncator {
       }
     }
 
-    // Query each triangle's expanded AABB cells to find ALL genuine non-adjacent VT contacts.
-    // Rest-space distance exclusion eliminates 100% of phantom neighbor-ring & stitched-seam pairs
-    // while keeping true self-folds AND cross-layer contacts (e.g. suit blazer over trousers)!
     const qRadSq = queryRadius * queryRadius;
     const hasRest = restPositions !== undefined && restPositions.length >= nVerts * 3;
     const hasLayers = vertexLayerOffset !== undefined && vertexLayerOffset.length >= nVerts;
@@ -964,14 +1394,9 @@ export class DatCollisionTruncator {
     const restExclusionSq = restExclusion * restExclusion;
 
     let pCount = 0;
-    const maxPairs = this.maxPairs;
-    const pairV = this.pairV;
-    const pairT0 = this.pairT0;
-    const pairT1 = this.pairT1;
-    const pairT2 = this.pairT2;
-    const pairCross = this.pairIsCrossLayer;
+    let truncated = 0;
 
-    for (let t = 0; t < triCount && pCount < maxPairs; t++) {
+    for (let t = 0; t < triCount; t++) {
       const t3 = t * 3;
       const t0 = indices[t3];
       const t1 = indices[t3 + 1];
@@ -1014,17 +1439,19 @@ export class DatCollisionTruncator {
       }
       const triLayer = hasLayers ? vertexLayerOffset[t0] : 0;
 
-      for (let gz = gz0; gz <= gz1 && pCount < maxPairs; gz++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
         const hz = gz * 83492791;
-        for (let gy = gy0; gy <= gy1 && pCount < maxPairs; gy++) {
+        for (let gy = gy0; gy <= gy1; gy++) {
           const hyz = (gy * 19349663) ^ hz;
-          for (let gx = gx0; gx <= gx1 && pCount < maxPairs; gx++) {
+          for (let gx = gx0; gx <= gx1; gx++) {
             const key = ((gx * 73856093) ^ hyz) & tableMask;
             const cnt = cellCount[key];
             if (cnt === 0) continue;
             const start = cellStart[key];
-            const lim = cnt > 12 ? 12 : cnt;
-            for (let k = 0; k < lim && pCount < maxPairs; k++) {
+            // Raise per-cell limit from 12 -> 64 and explicitly track any cell overflow!
+            const lim = cnt > 64 ? 64 : cnt;
+            if (cnt > 64) truncated += cnt - 64;
+            for (let k = 0; k < lim; k++) {
               const v = entries[start + k];
               if (v === t0 || v === t1 || v === t2) continue;
 
@@ -1037,12 +1464,7 @@ export class DatCollisionTruncator {
               if (vz < minZ || vz > maxZ) continue;
 
               const vLayer = hasLayers ? vertexLayerOffset[v] : 0;
-              const isCrossLayer =
-                hasLayers && Math.abs(vLayer - triLayer) > 1e-4;
-
-              // Strict layer ordering: for multi-garment stacks (e.g. L1 Skirt over L0 Briefs),
-              // only test OUTER-layer vertices against INNER-layer triangles so inner layers NEVER push
-              // outward through outer layers and broadphase pair count is cut cleanly!
+              const isCrossLayer = hasLayers && Math.abs(vLayer - triLayer) > 1e-4;
               if (isCrossLayer && vLayer <= triLayer + 1e-4) {
                 continue;
               }
@@ -1057,7 +1479,6 @@ export class DatCollisionTruncator {
                   }
                 }
               } else {
-                // Standalone fallback (no restPositions passed)
                 const d0 = v > t0 ? v - t0 : t0 - v;
                 const d1 = v > t1 ? v - t1 : t1 - v;
                 const d2 = v > t2 ? v - t2 : t2 - v;
@@ -1067,11 +1488,15 @@ export class DatCollisionTruncator {
               closestPointOnTriangleBarycentric(vx, vy, vz, ax, ay, az, bx, by, bz, cx, cy, cz, _datSep);
               const activeQRadSq = isCrossLayer ? Math.min(qRadSq, 0.0085 * 0.0085) : qRadSq;
               if (_datSep.dist * _datSep.dist <= activeQRadSq) {
-                pairV[pCount] = v;
-                pairT0[pCount] = t0;
-                pairT1[pCount] = t1;
-                pairT2[pCount] = t2;
-                pairCross[pCount] = isCrossLayer ? 1 : 0;
+                if (pCount >= this.pairCapacity && !this.growPairBuffers()) {
+                  truncated++;
+                  continue;
+                }
+                this.pairV[pCount] = v;
+                this.pairT0[pCount] = t0;
+                this.pairT1[pCount] = t1;
+                this.pairT2[pCount] = t2;
+                this.pairIsCrossLayer[pCount] = isCrossLayer ? 1 : 0;
                 pCount++;
               }
             }
@@ -1081,6 +1506,143 @@ export class DatCollisionTruncator {
     }
 
     this.pairCount = pCount;
+
+    // Live Edge-Edge (EE) broad-phase using 27-neighbor spatial hash so crossing edges cannot tunnel!
+    let eeCount = 0;
+    if (enableEdgeEdge && triCount <= 24000) {
+      this.ensureMeshEdges(indices, triCount);
+      const nEdges = this.meshEdgeCount;
+      if (this.eeCellEntries.length < nEdges) {
+        this.eeCellEntries = new Int32Array(nEdges);
+        this.eeEdgeKeys = new Int32Array(nEdges);
+      }
+      const eeCellCount = this.eeCellCount;
+      const eeCellStart = this.eeCellStart;
+      const eeCellFill = this.eeCellFill;
+      const eeEntries = this.eeCellEntries;
+      const eeKeys = this.eeEdgeKeys;
+      const eA = this.meshEdgeA;
+      const eB = this.meshEdgeB;
+      eeCellCount.fill(0);
+
+      for (let e = 0; e < nEdges; e++) {
+        const a = eA[e];
+        const b = eB[e];
+        if (invMass[a] <= 0 && invMass[b] <= 0) {
+          eeKeys[e] = -1;
+          continue;
+        }
+        const a3 = a * 3;
+        const b3 = b * 3;
+        const mx = 0.5 * (currentPos[a3] + currentPos[b3]);
+        const my = 0.5 * (currentPos[a3 + 1] + currentPos[b3 + 1]);
+        const mz = 0.5 * (currentPos[a3 + 2] + currentPos[b3 + 2]);
+        const gx = Math.floor(mx * invCell);
+        const gy = Math.floor(my * invCell);
+        const gz = Math.floor(mz * invCell);
+        const key = ((gx * 73856093) ^ (gy * 19349663) ^ (gz * 83492791)) & tableMask;
+        eeKeys[e] = key;
+        eeCellCount[key] += 1;
+      }
+
+      let eeOff = 0;
+      for (let h = 0; h < this.tableSize; h++) {
+        eeCellStart[h] = eeOff;
+        eeCellFill[h] = eeOff;
+        eeOff += eeCellCount[h];
+      }
+      for (let e = 0; e < nEdges; e++) {
+        const key = eeKeys[e];
+        if (key >= 0) eeEntries[eeCellFill[key]++] = e;
+      }
+
+      const eeDistSqLimit = Math.min(qRadSq, queryRadius * queryRadius * 0.85);
+      for (let e1 = 0; e1 < nEdges; e1++) {
+        if (eeKeys[e1] < 0) continue;
+        const a0 = eA[e1];
+        const a1 = eB[e1];
+        const a03 = a0 * 3;
+        const a13 = a1 * 3;
+        const mx1 = 0.5 * (currentPos[a03] + currentPos[a13]);
+        const my1 = 0.5 * (currentPos[a03 + 1] + currentPos[a13 + 1]);
+        const mz1 = 0.5 * (currentPos[a03 + 2] + currentPos[a13 + 2]);
+        const gx = Math.floor(mx1 * invCell);
+        const gy = Math.floor(my1 * invCell);
+        const gz = Math.floor(mz1 * invCell);
+
+        let rmx1 = 0;
+        let rmy1 = 0;
+        let rmz1 = 0;
+        if (hasRest) {
+          rmx1 = 0.5 * (restPositions[a03] + restPositions[a13]);
+          rmy1 = 0.5 * (restPositions[a03 + 1] + restPositions[a13 + 1]);
+          rmz1 = 0.5 * (restPositions[a03 + 2] + restPositions[a13 + 2]);
+        }
+
+        for (let dz = -1; dz <= 1; dz++) {
+          const hz = (gz + dz) * 83492791;
+          for (let dy = -1; dy <= 1; dy++) {
+            const hyz = ((gy + dy) * 19349663) ^ hz;
+            for (let dx = -1; dx <= 1; dx++) {
+              const key = (((gx + dx) * 73856093) ^ hyz) & tableMask;
+              const cnt = eeCellCount[key];
+              if (cnt === 0) continue;
+              const start = eeCellStart[key];
+              const lim = cnt > 32 ? 32 : cnt;
+              for (let k = 0; k < lim; k++) {
+                const e2 = eeEntries[start + k];
+                if (e2 <= e1) continue;
+                const b0 = eA[e2];
+                const b1 = eB[e2];
+                if (a0 === b0 || a0 === b1 || a1 === b0 || a1 === b1) continue;
+
+                const b03 = b0 * 3;
+                const b13 = b1 * 3;
+                if (hasRest) {
+                  const rmx2 = 0.5 * (restPositions[b03] + restPositions[b13]);
+                  const rmy2 = 0.5 * (restPositions[b03 + 1] + restPositions[b13 + 1]);
+                  const rmz2 = 0.5 * (restPositions[b03 + 2] + restPositions[b13 + 2]);
+                  const rdx = rmx2 - rmx1;
+                  const rdy = rmy2 - rmy1;
+                  const rdz = rmz2 - rmz1;
+                  if (rdx * rdx + rdy * rdy + rdz * rdz < restExclusionSq) continue;
+                }
+
+                // Quick midpoint proximity prefilter before exact eeSeparator
+                const mx2 = 0.5 * (currentPos[b03] + currentPos[b13]);
+                const my2 = 0.5 * (currentPos[b03 + 1] + currentPos[b13 + 1]);
+                const mz2 = 0.5 * (currentPos[b03 + 2] + currentPos[b13 + 2]);
+                const mdx = mx2 - mx1;
+                const mdy = my2 - my1;
+                const mdz = mz2 - mz1;
+                if (mdx * mdx + mdy * mdy + mdz * mdz > cellSize * cellSize * 2.25) continue;
+
+                eeSeparator(
+                  currentPos[a03], currentPos[a03 + 1], currentPos[a03 + 2],
+                  currentPos[a13], currentPos[a13 + 1], currentPos[a13 + 2],
+                  currentPos[b03], currentPos[b03 + 1], currentPos[b03 + 2],
+                  currentPos[b13], currentPos[b13 + 1], currentPos[b13 + 2],
+                  _datSep
+                );
+                if (_datSep.dist * _datSep.dist <= eeDistSqLimit) {
+                  if (eeCount >= this.eePairCapacity && !this.growEePairBuffers()) {
+                    truncated++;
+                    continue;
+                  }
+                  this.eePairA0[eeCount] = a0;
+                  this.eePairA1[eeCount] = a1;
+                  this.eePairB0[eeCount] = b0;
+                  this.eePairB1[eeCount] = b1;
+                  eeCount++;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    this.eePairCount = eeCount;
+    this.lastTruncatedPairCount = truncated;
   }
 
   /**
@@ -1099,11 +1661,13 @@ export class DatCollisionTruncator {
     contactRadius: number,
     gamma = 0.85,
     restPositions?: Float32Array,
-    vertexLayerOffset?: Float32Array
+    vertexLayerOffset?: Float32Array,
+    enableEdgeEdge = true
   ): number {
     const triCount = Math.floor(indices.length / 3);
     if (triCount === 0 || nVerts < 4) {
       this.lastActivePairCount = 0;
+      this.lastActiveEePairCount = 0;
       this.lastTruncatedVertexCount = 0;
       return 0;
     }
@@ -1120,13 +1684,16 @@ export class DatCollisionTruncator {
         triCount,
         queryRadius,
         restPositions,
-        vertexLayerOffset
+        vertexLayerOffset,
+        enableEdgeEdge
       );
     }
 
     const pCount = this.pairCount;
+    const eeCount = enableEdgeEdge ? this.eePairCount : 0;
     this.lastActivePairCount = pCount;
-    if (pCount === 0) {
+    this.lastActiveEePairCount = eeCount;
+    if (pCount === 0 && eeCount === 0) {
       this.lastTruncatedVertexCount = 0;
       return 0;
     }
@@ -1228,6 +1795,80 @@ export class DatCollisionTruncator {
 
       const tt2 = planeTruncationT(cx, cy, cz, dc0x, dc0y, dc0z, nx, ny, nz, plane, gamma, eps);
       if (tt2 < fractions[t2]) fractions[t2] = tt2;
+    }
+
+    // Live Edge-Edge (EE) separating-plane truncation via `eeSeparator()`!
+    if (eeCount > 0) {
+      const eeA0 = this.eePairA0;
+      const eeA1 = this.eePairA1;
+      const eeB0 = this.eePairB0;
+      const eeB1 = this.eePairB1;
+      for (let k = 0; k < eeCount; k++) {
+        const a0 = eeA0[k];
+        const a1 = eeA1[k];
+        const b0 = eeB0[k];
+        const b1 = eeB1[k];
+        const a03 = a0 * 3;
+        const a13 = a1 * 3;
+        const b03 = b0 * 3;
+        const b13 = b1 * 3;
+        const pA0x = currentPos[a03];
+        const pA0y = currentPos[a03 + 1];
+        const pA0z = currentPos[a03 + 2];
+        const pA1x = currentPos[a13];
+        const pA1y = currentPos[a13 + 1];
+        const pA1z = currentPos[a13 + 2];
+        const pB0x = currentPos[b03];
+        const pB0y = currentPos[b03 + 1];
+        const pB0z = currentPos[b03 + 2];
+        const pB1x = currentPos[b13];
+        const pB1y = currentPos[b13 + 1];
+        const pB1z = currentPos[b13 + 2];
+
+        eeSeparator(pA0x, pA0y, pA0z, pA1x, pA1y, pA1z, pB0x, pB0y, pB0z, pB1x, pB1y, pB1z, _datSep);
+        if (_datSep.dist > queryRadius) continue;
+
+        const nx = _datSep.nx;
+        const ny = _datSep.ny;
+        const nz = _datSep.nz;
+        const s = _datSep.baryU;
+        const tParam = _datSep.baryV;
+
+        const dA0x = proposedPos[a03] - pA0x;
+        const dA0y = proposedPos[a03 + 1] - pA0y;
+        const dA0z = proposedPos[a03 + 2] - pA0z;
+        const dA1x = proposedPos[a13] - pA1x;
+        const dA1y = proposedPos[a13 + 1] - pA1y;
+        const dA1z = proposedPos[a13 + 2] - pA1z;
+        const dB0x = proposedPos[b03] - pB0x;
+        const dB0y = proposedPos[b03 + 1] - pB0y;
+        const dB0z = proposedPos[b03 + 2] - pB0z;
+        const dB1x = proposedPos[b13] - pB1x;
+        const dB1y = proposedPos[b13 + 1] - pB1y;
+        const dB1z = proposedPos[b13 + 2] - pB1z;
+
+        const cAx = pA0x + (pA1x - pA0x) * s;
+        const cAy = pA0y + (pA1y - pA0y) * s;
+        const cAz = pA0z + (pA1z - pA0z) * s;
+        const cBx = pB0x + (pB1x - pB0x) * tParam;
+        const cBy = pB0y + (pB1y - pB0y) * tParam;
+        const cBz = pB0z + (pB1z - pB0z) * tParam;
+
+        const aProj = cAx * nx + cAy * ny + cAz * nz;
+        const bProj = cBx * nx + cBy * ny + cBz * nz;
+        const vAN = ((dA0x * (1 - s) + dA1x * s) * nx) + ((dA0y * (1 - s) + dA1y * s) * ny) + ((dA0z * (1 - s) + dA1z * s) * nz);
+        const vBN = ((dB0x * (1 - tParam) + dB1x * tParam) * nx) + ((dB0y * (1 - tParam) + dB1y * tParam) * ny) + ((dB0z * (1 - tParam) + dB1z * tParam) * nz);
+
+        const plane = computeDivisionPlane(bProj, aProj, vBN, -vAN, 0.05);
+        const ta0 = planeTruncationT(pA0x, pA0y, pA0z, dA0x, dA0y, dA0z, nx, ny, nz, plane, gamma, eps);
+        if (ta0 < fractions[a0]) fractions[a0] = ta0;
+        const ta1 = planeTruncationT(pA1x, pA1y, pA1z, dA1x, dA1y, dA1z, nx, ny, nz, plane, gamma, eps);
+        if (ta1 < fractions[a1]) fractions[a1] = ta1;
+        const tb0 = planeTruncationT(pB0x, pB0y, pB0z, dB0x, dB0y, dB0z, nx, ny, nz, plane, gamma, eps);
+        if (tb0 < fractions[b0]) fractions[b0] = tb0;
+        const tb1 = planeTruncationT(pB1x, pB1y, pB1z, dB1x, dB1y, dB1z, nx, ny, nz, plane, gamma, eps);
+        if (tb1 < fractions[b1]) fractions[b1] = tb1;
+      }
     }
 
     // Apply truncated displacements in-place
@@ -1389,6 +2030,72 @@ export class DatCollisionTruncator {
         currentPos[i3] += dx * 0.65;
         currentPos[i3 + 1] = Math.max(0.02, currentPos[i3 + 1] + dy * 0.65);
         currentPos[i3 + 2] += dz * 0.65;
+      }
+    }
+
+    // Also apply smooth mass-weighted separation on close live Edge-Edge pairs
+    if (eeCount > 0) {
+      const eeA0 = this.eePairA0;
+      const eeA1 = this.eePairA1;
+      const eeB0 = this.eePairB0;
+      const eeB1 = this.eePairB1;
+      for (let k = 0; k < eeCount; k++) {
+        const a0 = eeA0[k];
+        const a1 = eeA1[k];
+        const b0 = eeB0[k];
+        const b1 = eeB1[k];
+        const a03 = a0 * 3;
+        const a13 = a1 * 3;
+        const b03 = b0 * 3;
+        const b13 = b1 * 3;
+        eeSeparator(
+          proposedPos[a03], proposedPos[a03 + 1], proposedPos[a03 + 2],
+          proposedPos[a13], proposedPos[a13 + 1], proposedPos[a13 + 2],
+          proposedPos[b03], proposedPos[b03 + 1], proposedPos[b03 + 2],
+          proposedPos[b13], proposedPos[b13 + 1], proposedPos[b13 + 2],
+          _datSep
+        );
+        if (_datSep.dist < sameLayerPushDist) {
+          const gap = sameLayerPushDist - _datSep.dist;
+          const push = nedoSoftClip(gap * 0.32, 0.0035);
+          const s = _datSep.baryU;
+          const tParam = _datSep.baryV;
+          const wa0 = invMass[a0] * (1 - s);
+          const wa1 = invMass[a1] * s;
+          const wb0 = invMass[b0] * (1 - tParam);
+          const wb1 = invMass[b1] * tParam;
+          const wTot = wa0 + wa1 + wb0 + wb1;
+          if (wTot > 1e-9) {
+            const invW = push / wTot;
+            const nx = _datSep.nx;
+            const ny = _datSep.ny;
+            const nz = _datSep.nz;
+            if (wa0 > 0) {
+              const d = wa0 * invW;
+              proposedPos[a03] += nx * d;
+              proposedPos[a03 + 1] += ny * d;
+              proposedPos[a03 + 2] += nz * d;
+            }
+            if (wa1 > 0) {
+              const d = wa1 * invW;
+              proposedPos[a13] += nx * d;
+              proposedPos[a13 + 1] += ny * d;
+              proposedPos[a13 + 2] += nz * d;
+            }
+            if (wb0 > 0) {
+              const d = wb0 * invW;
+              proposedPos[b03] -= nx * d;
+              proposedPos[b03 + 1] -= ny * d;
+              proposedPos[b03 + 2] -= nz * d;
+            }
+            if (wb1 > 0) {
+              const d = wb1 * invW;
+              proposedPos[b13] -= nx * d;
+              proposedPos[b13 + 1] -= ny * d;
+              proposedPos[b13 + 2] -= nz * d;
+            }
+          }
+        }
       }
     }
 

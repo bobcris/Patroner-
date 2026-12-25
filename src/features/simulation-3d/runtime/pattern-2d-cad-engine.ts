@@ -594,6 +594,8 @@ export interface Pattern2DPiece {
   readonly printFinish?: TextilePrintFinishId;
   /** Optional per-piece topstitch color hex override */
   readonly topstitchHex?: string;
+  /** Optional grainline orientation angle in degrees (0 = vertical warp, 45 = bias cut, 90 = crossgrain/weft) */
+  readonly grainAngleDeg?: number;
   /** Optional normalized sub-sector of the parent arrangement zone (used by split openings & patchwork grids so halves never overlap!) */
   readonly sectorSpan?: {
     readonly uStart: number;
@@ -1649,20 +1651,30 @@ export function duplicatePattern2DPiece(
     }
   }
 
+  const MIRRORED_ARRANGEMENT_ZONE: Partial<Record<Pattern2DArrangementZone, Pattern2DArrangementZone>> = {
+    'skirt-back-left': 'skirt-back-right',
+    'skirt-back-right': 'skirt-back-left',
+    'bodice-back-left': 'bodice-back-right',
+    'bodice-back-right': 'bodice-back-left',
+    'sleeve-left': 'sleeve-right',
+    'sleeve-right': 'sleeve-left',
+    'leg-front-left': 'leg-front-right',
+    'leg-front-right': 'leg-front-left',
+    'leg-back-left': 'leg-back-right',
+    'leg-back-right': 'leg-back-left',
+    'jacket-front-left': 'jacket-front-right',
+    'jacket-front-right': 'jacket-front-left',
+    'cuff-left': 'cuff-right',
+    'cuff-right': 'cuff-left',
+    'ankle-left': 'ankle-right',
+    'ankle-right': 'ankle-left',
+    'cape-front-left': 'cape-front-right',
+    'cape-front-right': 'cape-front-left'
+  };
   const mirroredZone: Pattern2DArrangementZone =
-    mirrorX && src.arrangementZone === 'skirt-back-left'
-      ? 'skirt-back-right'
-      : mirrorX && src.arrangementZone === 'skirt-back-right'
-        ? 'skirt-back-left'
-        : mirrorX && src.arrangementZone === 'sleeve-left'
-          ? 'sleeve-right'
-          : mirrorX && src.arrangementZone === 'sleeve-right'
-            ? 'sleeve-left'
-            : mirrorX && src.arrangementZone === 'leg-front-left'
-              ? 'leg-front-right'
-              : mirrorX && src.arrangementZone === 'leg-front-right'
-                ? 'leg-front-left'
-                : src.arrangementZone;
+    mirrorX && MIRRORED_ARRANGEMENT_ZONE[src.arrangementZone]
+      ? MIRRORED_ARRANGEMENT_ZONE[src.arrangementZone]!
+      : src.arrangementZone;
 
   const nextFinishes: Record<number, Pattern2DEdgeFinish> = {};
   if (src.edgeFinishes) {
@@ -1686,7 +1698,13 @@ export function duplicatePattern2DPiece(
     vertices: nextVerts,
     edgeCurves: nextCurves,
     edgeFinishes: Object.keys(nextFinishes).length > 0 ? nextFinishes : undefined,
-    arrangementZone: mirroredZone
+    arrangementZone: mirroredZone,
+    grainAngleDeg:
+      src.grainAngleDeg !== undefined
+        ? mirrorX
+          ? -src.grainAngleDeg
+          : src.grainAngleDeg
+        : undefined
   };
   return {
     pieceId: newId,
@@ -1714,7 +1732,7 @@ export function updatePattern2DPieceMeta(
   patch: Partial<
     Pick<
       Pattern2DPiece,
-      'name' | 'arrangementZone' | 'layerIndex' | 'customAzimuthDeg' | 'customHeightM' | 'flippedNormal'
+      'name' | 'arrangementZone' | 'layerIndex' | 'customAzimuthDeg' | 'customHeightM' | 'flippedNormal' | 'grainAngleDeg'
     >
   >
 ): Pattern2DDocument {

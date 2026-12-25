@@ -668,7 +668,9 @@ export interface PhysicsEnvironmentConfig {
   readonly avatarSoftTissueBounce?: number;
 }
 
-export type ClothSolverQualityPreset = 'turbo' | 'fast' | 'balanced' | 'couture';
+export type ClothSolverQualityPreset = 'turbo' | 'fast' | 'balanced' | 'couture' | 'engineering';
+
+export type SimulationExecutionProfile = 'interactive' | 'engineering';
 
 export type SurfaceCollisionQuality = 'exact' | 'balanced-fast' | 'capsules-only';
 
@@ -700,9 +702,9 @@ export interface SimulationSettingsConfig {
 }
 
 export interface ClothSolverParams {
-  /** XPBD substeps per frame (2..12) */
+  /** XPBD substeps per frame (1..16) */
   readonly substeps: number;
-  /** XPBD constraint projection iterations per substep (1..8) */
+  /** XPBD constraint projection iterations per substep (1..12) */
   readonly constraintIterations: number;
   /** Simulation time-scale multiplier (0.25..1.5) */
   readonly timeScale: number;
@@ -716,10 +718,14 @@ export interface ClothSolverParams {
   readonly selfCollisionOffsetMm: number;
   /** NeDO Adaptive Velocity-Change Warm-Start Initialization (zero skin-resting bounce/sag) */
   readonly adaptiveInit?: boolean;
-  /** NeDO C^1 Neo-Hookean Continuum Triangle FEM Membrane (anisotropy-free shear & area preservation) */
+  /** Orthotropic Continuum Triangle FEM Membrane (directional warp/weft/shear & area preservation) */
   readonly femMembrane?: boolean;
   /** NeDO Divide and Truncate (DAT) Separating-Plane Penetration-Free Self-Collision */
   readonly datCollision?: boolean;
+  /** Enable live Edge-Edge (EE) separating-plane self-collision alongside Vertex-Triangle DAT */
+  readonly edgeEdgeCollision?: boolean;
+  /** Execution profile ('interactive' real-time vs 'engineering' high-accuracy SI convergence) */
+  readonly executionProfile?: SimulationExecutionProfile;
 }
 
 export type WindModeId = 'steady' | 'gusting' | 'vortex' | 'updraft' | 'crosswind';
@@ -1020,6 +1026,26 @@ export interface SimulationConfig {
   readonly garmentLayerPhysics?: readonly GarmentLayerPhysicsSpec[];
 }
 
+export interface SimulationCollisionDiagnostics {
+  readonly activeVtPairs: number;
+  readonly activeEePairs: number;
+  readonly truncatedPairs: number;
+  readonly datRefreshCount: number;
+  readonly invertedTriangleCount: number;
+}
+
+export interface SoftTissueContactFeedback {
+  /** Aggregate inward garment compression force [N] per anatomical soft-tissue zone */
+  readonly bustCompressionN: number;
+  readonly waistCompressionN: number;
+  readonly hipCompressionN: number;
+  readonly lowerHipCompressionN: number;
+  readonly thighCompressionN: number;
+  readonly armCompressionN: number;
+  readonly totalContactN?: number;
+  readonly meanIndentationMm?: number;
+}
+
 export interface SimulationMetrics {
   readonly maxStressKpa: number;
   readonly maxStrainPct: number;
@@ -1041,6 +1067,14 @@ export interface SimulationMetrics {
   readonly cutTriangleCount: number;
   /** Current centrifugal twirl spin speed in RPM */
   readonly twirlRpm: number;
+  /** Total garment physical mass in kilograms (planar 2D Voronoi areal integration + absorbed water) */
+  readonly totalMassKg?: number;
+  /** Live collision pipeline diagnostics (VT pairs, EE pairs, overflow/truncation telemetry) */
+  readonly collisionDiagnostics?: SimulationCollisionDiagnostics;
+  /** Active constitutive evidence tier ('TIER_1_LAB' | 'TIER_2_BENCHTOP' | 'TIER_3_PRIOR') */
+  readonly materialEvidenceTier?: 'TIER_1_LAB' | 'TIER_2_BENCHTOP' | 'TIER_3_PRIOR';
+  /** Active execution profile ('interactive' | 'engineering') */
+  readonly executionProfile?: 'interactive' | 'engineering';
 }
 
 export interface SimulationFrameOutput {
@@ -1059,13 +1093,15 @@ export interface SimulationFrameOutput {
   readonly strainMap: Float32Array;
   readonly pressureMap: Float32Array;
   readonly easeMap: Float32Array;
-  /** Per-vertex moisture/rain soak field (0..1) driving weight, cling, and glossy darkening */
+  /** Per-vertex moisture/rain soak field (0..1) driving mass, cling, and glossy darkening */
   readonly wetnessMap?: Float32Array;
   /** Per-vertex unit XZ outward direction from rest garment topology (stride 2: [ox, oz]) for side-aware knee/limb collision */
   readonly outwardDirs?: Float32Array;
   readonly panels?: readonly GarmentPanelDescriptor[];
   /** Live 3D hardware anchors compiled from 2D Pattern2DGarmentFeature items (zippers, buttons, snaps, belt loops) */
   readonly featureAnchors?: readonly CompiledFeature3DAnchor[];
+  /** Two-way garment-to-avatar anatomical soft-tissue compression feedback [N] */
+  readonly softTissueFeedback?: SoftTissueContactFeedback;
   readonly metrics: SimulationMetrics;
 }
 

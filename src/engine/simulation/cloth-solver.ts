@@ -564,9 +564,44 @@ export function runGarmentDrapeSimulation(params: {
     }
   }
 
-  // Orthotropic compliance scaling from material N/cm
-  const avgStiffness = 0.5 * (material.eWarpNCm + material.eWeftNCm);
-  const stretchStiffnessAlpha = Math.max(0.18, Math.min(0.88, avgStiffness / (avgStiffness + 85)));
+  // Build unique interior dihedral hinges for real discrete-shell bending energy (zero for flat cloth)
+  const hingeMap = new Map<
+    string,
+    { a: number; b: number; opp1: number; opp2: number; isWeftBend: boolean }
+  >();
+  for (const tri of triangles) {
+    const triEdges: Array<[number, number, number]> = [
+      [tri.a, tri.b, tri.c],
+      [tri.b, tri.c, tri.a],
+      [tri.c, tri.a, tri.b]
+    ];
+    for (const [u, v, opp] of triEdges) {
+      const a = u < v ? u : v;
+      const b = u < v ? v : u;
+      const key = `${a}:${b}`;
+      const existing = hingeMap.get(key);
+      if (existing) {
+        if (existing.opp2 < 0 && opp !== existing.opp1) {
+          existing.opp2 = opp;
+        }
+      } else {
+        const va = vertices[a];
+        const vb = vertices[b];
+        hingeMap.set(key, {
+          a,
+          b,
+          opp1: opp,
+          opp2: -1,
+          isWeftBend: Math.abs(vb.restY - va.restY) >= Math.abs(vb.restX - va.restX)
+        });
+      }
+    }
+  }
+  const interiorHinges = [...hingeMap.values()].filter(h => h.opp1 >= 0 && h.opp2 >= 0);
+
+  // Directional orthotropic membrane compliance scaling from material N/cm (distinct warp & weft!)
+  const warpStiffnessAlpha = Math.max(0.18, Math.min(0.88, material.eWarpNCm / (material.eWarpNCm + 85)));
+  const weftStiffnessAlpha = Math.max(0.18, Math.min(0.88, material.eWeftNCm / (material.eWeftNCm + 85)));
 
   let lastResidualNorm = 0;
   for (let iter = 0; iter < totalIters; iter++) {
@@ -579,7 +614,7 @@ export function runGarmentDrapeSimulation(params: {
       }
     }
 
-    // 1. Structural edge membrane projection (2 Gauss-Seidel passes per iteration for crisp rest-length preservation)
+    // 1. Orthotropic structural edge membrane projection (2 Gauss-Seidel passes per iteration)
     let membraneEnergyJ = 0;
     for (let pass = 0; pass < 2; pass++) {
       for (const edge of structuralEdges) {
@@ -594,7 +629,8 @@ export function runGarmentDrapeSimulation(params: {
         const wA = pinnedMask[edge.a] ? 0.15 : 1.0;
         const wB = pinnedMask[edge.b] ? 0.15 : 1.0;
         const wSum = wA + wB;
-        const corr = (err / dist) * (stretchStiffnessAlpha / wSum);
+        const edgeAlpha = edge.isVerticalWarp ? warpStiffnessAlpha : weftStiffnessAlpha;
+        const corr = (err / dist) * (edgeAlpha / wSum);
         va.x += dx * corr * wA;
         va.y += dy * corr * wA;
         va.z += dz * corr * wA;
@@ -602,7 +638,8 @@ export function runGarmentDrapeSimulation(params: {
         vb.y -= dy * corr * wB;
         vb.z -= dz * corr * wB;
         if (pass === 0) {
-          membraneEnergyJ += 0.5 * material.eWarpNCm * err * err * 0.01;
+          const edgeE = edge.isVerticalWarp ? material.eWarpNCm : material.eWeftNCm;
+          membraneEnergyJ += 0.5 * edgeE * err * err * 0.01;
         }
       }
     }
@@ -705,7 +742,49 @@ export function runGarmentDrapeSimulation(params: {
     lastResidualNorm = Math.sqrt(stepNormSq / Math.max(1, vertices.length));
 
     if (iter % 10 === 0 || iter === totalIters - 1) {
-      const bendingEnergyJ = Number((0.08 * material.bWarpNCm * triangles.length * 0.05).toFixed(5));
+      // Exact discrete-shell hinge bending energy: E_bend = sum 0.5 * B_SI * phi^2 * (l_e / h_e) [Joules]
+      // Zero for flat cloth (phi = 0), strictly positive and material-dependent for curved/draped cloth.
+      let rawBendingEnergyJ = 0;
+      const bWarpSiNm = Math.max(1e-7, material.bWarpNCm * 0.01);
+      const bWeftSiNm = Math.max(1e-7, material.bWeftNCm * 0.01);
+      for (const h of interiorHinges) {
+        const p1 = vertices[h.a];
+        const p2 = vertices[h.b];
+        const p3 = vertices[h.opp1];
+        const p4 = vertices[h.opp2];
+        const ex = p2.x - p1.x;
+        const ey = p2.y - p1.y;
+        const ez = p2.z - p1.z;
+        const eLenCm = Math.hypot(ex, ey, ez);
+        if (eLenCm < 1e-5) continue;
+
+        const u1x = p3.x - p1.x;
+        const u1y = p3.y - p1.y;
+        const u1z = p3.z - p1.z;
+        const n1x = ey * u1z - ez * u1y;
+        const n1y = ez * u1x - ex * u1z;
+        const n1z = ex * u1y - ey * u1x;
+        const n1Len = Math.hypot(n1x, n1y, n1z);
+
+        const u2x = p4.x - p1.x;
+        const u2y = p4.y - p1.y;
+        const u2z = p4.z - p1.z;
+        const n2x = u2y * ez - u2z * ey;
+        const n2y = u2z * ex - u2x * ez;
+        const n2z = u2x * ey - u2y * ex;
+        const n2Len = Math.hypot(n2x, n2y, n2z);
+
+        if (n1Len < 1e-6 || n2Len < 1e-6) continue;
+        const cosPhi = Math.max(
+          -1,
+          Math.min(1, (n1x * n2x + n1y * n2y + n1z * n2z) / (n1Len * n2Len))
+        );
+        const phi = Math.acos(cosPhi);
+        const hBarCm = Math.max(0.2, (n1Len + n2Len) / (3 * eLenCm));
+        const bSi = h.isWeftBend ? bWeftSiNm : bWarpSiNm;
+        rawBendingEnergyJ += 0.5 * bSi * phi * phi * (eLenCm / hBarCm);
+      }
+      const bendingEnergyJ = Number(rawBendingEnergyJ.toFixed(6));
       energyHistory.push({
         iteration: iter + 1,
         totalEnergyJ: Number((membraneEnergyJ + bendingEnergyJ + seamEnergyJ + barrierEnergyJ).toFixed(5)),
