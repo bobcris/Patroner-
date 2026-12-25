@@ -188,7 +188,11 @@ export function solveXpbdSpringIterationPass(
   }
 
   // First iteration: Pass 1 = stretch/shear/seam springs with true XPBD + Rayleigh damping on structural edges
-  for (let c = 0; c < nStretchSprings; c++) {
+  // Alternate sweep direction across substeps to prevent unidirectional rotational drift around closed waistbands
+  const fStart = reverseSweep ? nStretchSprings - 1 : 0;
+  const fEnd = reverseSweep ? -1 : nStretchSprings;
+  const fStep = reverseSweep ? -1 : 1;
+  for (let c = fStart; c !== fEnd; c += fStep) {
     const idxA = spA[c];
     const idxB = spB[c];
     const wa = invM[idxA];
@@ -319,10 +323,14 @@ export function solveSewingPairsPass(
   solveExplodedSewing: boolean,
   openRatio: number,
   globalSeamStr: number,
-  invSubDtSq: number
+  invSubDtSq: number,
+  reverseSweep = false
 ): void {
   const baseSewComp = (solveExplodedSewing ? 0.000014 : 0.00000004) * invSubDtSq;
-  for (let k = 0; k < nSew; k++) {
+  const kStart = reverseSweep ? nSew - 1 : 0;
+  const kEnd = reverseSweep ? -1 : nSew;
+  const kStep = reverseSweep ? -1 : 1;
+  for (let k = kStart; k !== kEnd; k += kStep) {
     const rawStr = sewStrength[k];
     if (rawStr <= 0) continue;
     const zipOpen = sewZipOpen[k];
@@ -451,7 +459,11 @@ export function solveStayTapeHoopsPass(
   hoopPasses = 4
 ): void {
   for (let hp = 0; hp < hoopPasses; hp++) {
-    for (let j = 0; j < stCount; j++) {
+    const rev = (hp & 1) === 1;
+    const jStart = rev ? stCount - 1 : 0;
+    const jEnd = rev ? -1 : stCount;
+    const jStep = rev ? -1 : 1;
+    for (let j = jStart; j !== jEnd; j += jStep) {
       const c = stIdx[j];
       const idxA = spA[c];
       const idxB = spB[c];
@@ -551,14 +563,19 @@ export function solveDihedralBendingPass(
   dGain?: Float32Array,
   dLambda?: Float32Array,
   dCreaseMemory?: Float32Array,
-  subDt = 1 / 360
+  subDt = 1 / 360,
+  reverseSweep = false
 ): void {
   const useAccumulated = dLambda !== undefined && dLambda.length >= nDih;
   const hasCrease = dCreaseMemory !== undefined && dCreaseMemory.length >= nDih;
   const safeBuckleStiff = Math.max(0.05, Math.min(1.0, effBucklingStiffness));
   const maxVertDisp = 0.012;
+  const negMaxVertDisp = -maxVertDisp;
 
-  for (let k = 0; k < nDih; k++) {
+  const kStart = reverseSweep ? nDih - 1 : 0;
+  const kEnd = reverseSweep ? -1 : nDih;
+  const kStep = reverseSweep ? -1 : 1;
+  for (let k = kStart; k !== kEnd; k += kStep) {
     const p1 = dP1[k];
     const p2 = dP2[k];
     const p3 = dP3[k];
@@ -692,33 +709,42 @@ export function solveDihedralBendingPass(
       dL = -err / denom;
     }
 
-    // Clamp only extreme single-step hinge displacements to prevent transient overshoot on sliver tris
-    const clampDisp = (v: number) =>
-      v > maxVertDisp ? maxVertDisp : v < -maxVertDisp ? -maxVertDisp : v;
-
+    // Clamp only extreme single-step hinge displacements (inline, zero closure allocation)
     if (w1 > 0) {
       const s1 = w1 * dL;
-      pos[i1] += clampDisp(g1x * s1);
-      pos[i1 + 1] += clampDisp(g1y * s1);
-      pos[i1 + 2] += clampDisp(g1z * s1);
+      const dx1 = g1x * s1;
+      const dy1 = g1y * s1;
+      const dz1 = g1z * s1;
+      pos[i1] += dx1 > maxVertDisp ? maxVertDisp : dx1 < negMaxVertDisp ? negMaxVertDisp : dx1;
+      pos[i1 + 1] += dy1 > maxVertDisp ? maxVertDisp : dy1 < negMaxVertDisp ? negMaxVertDisp : dy1;
+      pos[i1 + 2] += dz1 > maxVertDisp ? maxVertDisp : dz1 < negMaxVertDisp ? negMaxVertDisp : dz1;
     }
     if (w2 > 0) {
       const s2 = w2 * dL;
-      pos[i2] += clampDisp(g2x * s2);
-      pos[i2 + 1] += clampDisp(g2y * s2);
-      pos[i2 + 2] += clampDisp(g2z * s2);
+      const dx2 = g2x * s2;
+      const dy2 = g2y * s2;
+      const dz2 = g2z * s2;
+      pos[i2] += dx2 > maxVertDisp ? maxVertDisp : dx2 < negMaxVertDisp ? negMaxVertDisp : dx2;
+      pos[i2 + 1] += dy2 > maxVertDisp ? maxVertDisp : dy2 < negMaxVertDisp ? negMaxVertDisp : dy2;
+      pos[i2 + 2] += dz2 > maxVertDisp ? maxVertDisp : dz2 < negMaxVertDisp ? negMaxVertDisp : dz2;
     }
     if (w3 > 0) {
       const s3 = w3 * dL;
-      pos[i3] += clampDisp(g3x * s3);
-      pos[i3 + 1] += clampDisp(g3y * s3);
-      pos[i3 + 2] += clampDisp(g3z * s3);
+      const dx3 = g3x * s3;
+      const dy3 = g3y * s3;
+      const dz3 = g3z * s3;
+      pos[i3] += dx3 > maxVertDisp ? maxVertDisp : dx3 < negMaxVertDisp ? negMaxVertDisp : dx3;
+      pos[i3 + 1] += dy3 > maxVertDisp ? maxVertDisp : dy3 < negMaxVertDisp ? negMaxVertDisp : dy3;
+      pos[i3 + 2] += dz3 > maxVertDisp ? maxVertDisp : dz3 < negMaxVertDisp ? negMaxVertDisp : dz3;
     }
     if (w4 > 0) {
       const s4 = w4 * dL;
-      pos[i4] += clampDisp(g4x * s4);
-      pos[i4 + 1] += clampDisp(g4y * s4);
-      pos[i4 + 2] += clampDisp(g4z * s4);
+      const dx4 = g4x * s4;
+      const dy4 = g4y * s4;
+      const dz4 = g4z * s4;
+      pos[i4] += dx4 > maxVertDisp ? maxVertDisp : dx4 < negMaxVertDisp ? negMaxVertDisp : dx4;
+      pos[i4 + 1] += dy4 > maxVertDisp ? maxVertDisp : dy4 < negMaxVertDisp ? negMaxVertDisp : dy4;
+      pos[i4 + 2] += dz4 > maxVertDisp ? maxVertDisp : dz4 < negMaxVertDisp ? negMaxVertDisp : dz4;
     }
   }
 }

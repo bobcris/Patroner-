@@ -3316,12 +3316,14 @@ export function buildTailored2DPatternDocument(
             kind: 'button-row',
             label: 'Front Fly Sculpted Buttons',
             pieceId: uwFR.id,
+            sewingId: 'sew-uw-cf-rise',
+            openRatio: 0,
             localX: Number((3 + waistQuarter).toFixed(1)),
-            localY: 3.0,
+            localY: 2.5,
             localX2: Number((3 + waistQuarter).toFixed(1)),
             localY2: 9.0,
             count: 2,
-            sizeMm: 12,
+            sizeMm: 11,
             finish: 'pearl',
             colorHex: '#F2ECE0'
           }

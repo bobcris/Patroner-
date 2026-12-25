@@ -1556,19 +1556,35 @@ export class DatCollisionTruncator {
         if (key >= 0) eeEntries[eeCellFill[key]++] = e;
       }
 
-      const eeDistSqLimit = Math.min(qRadSq, queryRadius * queryRadius * 0.85);
+      // Tighter EE capture radius focuses narrow-phase on genuinely close edges instead of thousands of distant pairs
+      const eeCapRadius = Math.min(queryRadius * 0.6, Math.max(0.012, queryRadius * 0.52));
+      const eeDistSqLimit = eeCapRadius * eeCapRadius;
+      const eeMidLimitSq = (cellSize * 1.15 + eeCapRadius) * (cellSize * 1.15 + eeCapRadius);
       for (let e1 = 0; e1 < nEdges; e1++) {
         if (eeKeys[e1] < 0) continue;
         const a0 = eA[e1];
         const a1 = eB[e1];
         const a03 = a0 * 3;
         const a13 = a1 * 3;
-        const mx1 = 0.5 * (currentPos[a03] + currentPos[a13]);
-        const my1 = 0.5 * (currentPos[a03 + 1] + currentPos[a13 + 1]);
-        const mz1 = 0.5 * (currentPos[a03 + 2] + currentPos[a13 + 2]);
+        const ax0 = currentPos[a03];
+        const ay0 = currentPos[a03 + 1];
+        const az0 = currentPos[a03 + 2];
+        const ax1 = currentPos[a13];
+        const ay1 = currentPos[a13 + 1];
+        const az1 = currentPos[a13 + 2];
+        const e1MinX = (ax0 < ax1 ? ax0 : ax1) - eeCapRadius;
+        const e1MaxX = (ax0 > ax1 ? ax0 : ax1) + eeCapRadius;
+        const e1MinY = (ay0 < ay1 ? ay0 : ay1) - eeCapRadius;
+        const e1MaxY = (ay0 > ay1 ? ay0 : ay1) + eeCapRadius;
+        const e1MinZ = (az0 < az1 ? az0 : az1) - eeCapRadius;
+        const e1MaxZ = (az0 > az1 ? az0 : az1) + eeCapRadius;
+        const mx1 = 0.5 * (ax0 + ax1);
+        const my1 = 0.5 * (ay0 + ay1);
+        const mz1 = 0.5 * (az0 + az1);
         const gx = Math.floor(mx1 * invCell);
         const gy = Math.floor(my1 * invCell);
         const gz = Math.floor(mz1 * invCell);
+        const e1Layer = hasLayers ? vertexLayerOffset[a0] : 0;
 
         let rmx1 = 0;
         let rmy1 = 0;
@@ -1596,8 +1612,22 @@ export class DatCollisionTruncator {
                 const b1 = eB[e2];
                 if (a0 === b0 || a0 === b1 || a1 === b0 || a1 === b1) continue;
 
+                // Cross-layer garment separation (L1 over L0) is handled directionally by VT pairs
+                // so outer hems glide smoothly over inner waistbands without two-way EE snagging.
+                if (hasLayers && Math.abs(vertexLayerOffset[b0] - e1Layer) > 1e-4) continue;
+
                 const b03 = b0 * 3;
                 const b13 = b1 * 3;
+                const bx0 = currentPos[b03];
+                const bx1 = currentPos[b13];
+                if ((bx0 < bx1 ? bx1 : bx0) < e1MinX || (bx0 < bx1 ? bx0 : bx1) > e1MaxX) continue;
+                const by0 = currentPos[b03 + 1];
+                const by1 = currentPos[b13 + 1];
+                if ((by0 < by1 ? by1 : by0) < e1MinY || (by0 < by1 ? by0 : by1) > e1MaxY) continue;
+                const bz0 = currentPos[b03 + 2];
+                const bz1 = currentPos[b13 + 2];
+                if ((bz0 < bz1 ? bz1 : bz0) < e1MinZ || (bz0 < bz1 ? bz0 : bz1) > e1MaxZ) continue;
+
                 if (hasRest) {
                   const rmx2 = 0.5 * (restPositions[b03] + restPositions[b13]);
                   const rmy2 = 0.5 * (restPositions[b03 + 1] + restPositions[b13 + 1]);
@@ -1609,21 +1639,15 @@ export class DatCollisionTruncator {
                 }
 
                 // Quick midpoint proximity prefilter before exact eeSeparator
-                const mx2 = 0.5 * (currentPos[b03] + currentPos[b13]);
-                const my2 = 0.5 * (currentPos[b03 + 1] + currentPos[b13 + 1]);
-                const mz2 = 0.5 * (currentPos[b03 + 2] + currentPos[b13 + 2]);
+                const mx2 = 0.5 * (bx0 + bx1);
+                const my2 = 0.5 * (by0 + by1);
+                const mz2 = 0.5 * (bz0 + bz1);
                 const mdx = mx2 - mx1;
                 const mdy = my2 - my1;
                 const mdz = mz2 - mz1;
-                if (mdx * mdx + mdy * mdy + mdz * mdz > cellSize * cellSize * 2.25) continue;
+                if (mdx * mdx + mdy * mdy + mdz * mdz > eeMidLimitSq) continue;
 
-                eeSeparator(
-                  currentPos[a03], currentPos[a03 + 1], currentPos[a03 + 2],
-                  currentPos[a13], currentPos[a13 + 1], currentPos[a13 + 2],
-                  currentPos[b03], currentPos[b03 + 1], currentPos[b03 + 2],
-                  currentPos[b13], currentPos[b13 + 1], currentPos[b13 + 2],
-                  _datSep
-                );
+                eeSeparator(ax0, ay0, az0, ax1, ay1, az1, bx0, by0, bz0, bx1, by1, bz1, _datSep);
                 if (_datSep.dist * _datSep.dist <= eeDistSqLimit) {
                   if (eeCount >= this.eePairCapacity && !this.growEePairBuffers()) {
                     truncated++;
@@ -1728,17 +1752,35 @@ export class DatCollisionTruncator {
       const c3 = t2 * 3;
 
       const vx = currentPos[v3];
-      const vy = currentPos[v3 + 1];
-      const vz = currentPos[v3 + 2];
       const ax = currentPos[a3];
-      const ay = currentPos[a3 + 1];
-      const az = currentPos[a3 + 2];
       const bx = currentPos[b3];
-      const by = currentPos[b3 + 1];
-      const bz = currentPos[b3 + 2];
       const cx = currentPos[c3];
+      if (
+        vx < (ax < bx ? (ax < cx ? ax : cx) : bx < cx ? bx : cx) - queryRadius ||
+        vx > (ax > bx ? (ax > cx ? ax : cx) : bx > cx ? bx : cx) + queryRadius
+      ) {
+        continue;
+      }
+      const vy = currentPos[v3 + 1];
+      const ay = currentPos[a3 + 1];
+      const by = currentPos[b3 + 1];
       const cy = currentPos[c3 + 1];
+      if (
+        vy < (ay < by ? (ay < cy ? ay : cy) : by < cy ? by : cy) - queryRadius ||
+        vy > (ay > by ? (ay > cy ? ay : cy) : by > cy ? by : cy) + queryRadius
+      ) {
+        continue;
+      }
+      const vz = currentPos[v3 + 2];
+      const az = currentPos[a3 + 2];
+      const bz = currentPos[b3 + 2];
       const cz = currentPos[c3 + 2];
+      if (
+        vz < (az < bz ? (az < cz ? az : cz) : bz < cz ? bz : cz) - queryRadius ||
+        vz > (az > bz ? (az > cz ? az : cz) : bz > cz ? bz : cz) + queryRadius
+      ) {
+        continue;
+      }
 
       closestPointOnTriangleBarycentric(vx, vy, vz, ax, ay, az, bx, by, bz, cx, cy, cz, _datSep);
       if (_datSep.dist > queryRadius) continue;
@@ -1813,17 +1855,35 @@ export class DatCollisionTruncator {
         const b03 = b0 * 3;
         const b13 = b1 * 3;
         const pA0x = currentPos[a03];
-        const pA0y = currentPos[a03 + 1];
-        const pA0z = currentPos[a03 + 2];
         const pA1x = currentPos[a13];
-        const pA1y = currentPos[a13 + 1];
-        const pA1z = currentPos[a13 + 2];
         const pB0x = currentPos[b03];
-        const pB0y = currentPos[b03 + 1];
-        const pB0z = currentPos[b03 + 2];
         const pB1x = currentPos[b13];
+        if (
+          (pA0x > pA1x ? pA0x : pA1x) + queryRadius < (pB0x < pB1x ? pB0x : pB1x) ||
+          (pB0x > pB1x ? pB0x : pB1x) + queryRadius < (pA0x < pA1x ? pA0x : pA1x)
+        ) {
+          continue;
+        }
+        const pA0y = currentPos[a03 + 1];
+        const pA1y = currentPos[a13 + 1];
+        const pB0y = currentPos[b03 + 1];
         const pB1y = currentPos[b13 + 1];
+        if (
+          (pA0y > pA1y ? pA0y : pA1y) + queryRadius < (pB0y < pB1y ? pB0y : pB1y) ||
+          (pB0y > pB1y ? pB0y : pB1y) + queryRadius < (pA0y < pA1y ? pA0y : pA1y)
+        ) {
+          continue;
+        }
+        const pA0z = currentPos[a03 + 2];
+        const pA1z = currentPos[a13 + 2];
+        const pB0z = currentPos[b03 + 2];
         const pB1z = currentPos[b13 + 2];
+        if (
+          (pA0z > pA1z ? pA0z : pA1z) + queryRadius < (pB0z < pB1z ? pB0z : pB1z) ||
+          (pB0z > pB1z ? pB0z : pB1z) + queryRadius < (pA0z < pA1z ? pA0z : pA1z)
+        ) {
+          continue;
+        }
 
         eeSeparator(pA0x, pA0y, pA0z, pA1x, pA1y, pA1z, pB0x, pB0y, pB0z, pB1x, pB1y, pB1z, _datSep);
         if (_datSep.dist > queryRadius) continue;
@@ -2048,13 +2108,37 @@ export class DatCollisionTruncator {
         const a13 = a1 * 3;
         const b03 = b0 * 3;
         const b13 = b1 * 3;
-        eeSeparator(
-          proposedPos[a03], proposedPos[a03 + 1], proposedPos[a03 + 2],
-          proposedPos[a13], proposedPos[a13 + 1], proposedPos[a13 + 2],
-          proposedPos[b03], proposedPos[b03 + 1], proposedPos[b03 + 2],
-          proposedPos[b13], proposedPos[b13 + 1], proposedPos[b13 + 2],
-          _datSep
-        );
+        const qA0x = proposedPos[a03];
+        const qA1x = proposedPos[a13];
+        const qB0x = proposedPos[b03];
+        const qB1x = proposedPos[b13];
+        if (
+          (qA0x > qA1x ? qA0x : qA1x) + sameLayerPushDist < (qB0x < qB1x ? qB0x : qB1x) ||
+          (qB0x > qB1x ? qB0x : qB1x) + sameLayerPushDist < (qA0x < qA1x ? qA0x : qA1x)
+        ) {
+          continue;
+        }
+        const qA0y = proposedPos[a03 + 1];
+        const qA1y = proposedPos[a13 + 1];
+        const qB0y = proposedPos[b03 + 1];
+        const qB1y = proposedPos[b13 + 1];
+        if (
+          (qA0y > qA1y ? qA0y : qA1y) + sameLayerPushDist < (qB0y < qB1y ? qB0y : qB1y) ||
+          (qB0y > qB1y ? qB0y : qB1y) + sameLayerPushDist < (qA0y < qA1y ? qA0y : qA1y)
+        ) {
+          continue;
+        }
+        const qA0z = proposedPos[a03 + 2];
+        const qA1z = proposedPos[a13 + 2];
+        const qB0z = proposedPos[b03 + 2];
+        const qB1z = proposedPos[b13 + 2];
+        if (
+          (qA0z > qA1z ? qA0z : qA1z) + sameLayerPushDist < (qB0z < qB1z ? qB0z : qB1z) ||
+          (qB0z > qB1z ? qB0z : qB1z) + sameLayerPushDist < (qA0z < qA1z ? qA0z : qA1z)
+        ) {
+          continue;
+        }
+        eeSeparator(qA0x, qA0y, qA0z, qA1x, qA1y, qA1z, qB0x, qB0y, qB0z, qB1x, qB1y, qB1z, _datSep);
         if (_datSep.dist < sameLayerPushDist) {
           const gap = sameLayerPushDist - _datSep.dist;
           const push = nedoSoftClip(gap * 0.32, 0.0035);
@@ -2075,24 +2159,36 @@ export class DatCollisionTruncator {
               proposedPos[a03] += nx * d;
               proposedPos[a03 + 1] += ny * d;
               proposedPos[a03 + 2] += nz * d;
+              currentPos[a03] += nx * d * 0.65;
+              currentPos[a03 + 1] += ny * d * 0.65;
+              currentPos[a03 + 2] += nz * d * 0.65;
             }
             if (wa1 > 0) {
               const d = wa1 * invW;
               proposedPos[a13] += nx * d;
               proposedPos[a13 + 1] += ny * d;
               proposedPos[a13 + 2] += nz * d;
+              currentPos[a13] += nx * d * 0.65;
+              currentPos[a13 + 1] += ny * d * 0.65;
+              currentPos[a13 + 2] += nz * d * 0.65;
             }
             if (wb0 > 0) {
               const d = wb0 * invW;
               proposedPos[b03] -= nx * d;
               proposedPos[b03 + 1] -= ny * d;
               proposedPos[b03 + 2] -= nz * d;
+              currentPos[b03] -= nx * d * 0.65;
+              currentPos[b03 + 1] -= ny * d * 0.65;
+              currentPos[b03 + 2] -= nz * d * 0.65;
             }
             if (wb1 > 0) {
               const d = wb1 * invW;
               proposedPos[b13] -= nx * d;
               proposedPos[b13 + 1] -= ny * d;
               proposedPos[b13 + 2] -= nz * d;
+              currentPos[b13] -= nx * d * 0.65;
+              currentPos[b13 + 1] -= ny * d * 0.65;
+              currentPos[b13 + 2] -= nz * d * 0.65;
             }
           }
         }

@@ -2796,7 +2796,7 @@ export class ThreeRendererAdapter implements RendererPort {
           posArr,
           isDashed: false,
           motifSegments: motifSegs,
-          motifWidthM: Math.max(0.003, ((anchor.widthMm ?? stSpec.defaultWidthMm) / 1000) * 1.25),
+          motifWidthM: Math.max(0.0014, ((anchor.widthMm ?? stSpec.defaultWidthMm) / 1000) * 0.72),
           repeatsPerSpan
         });
 

@@ -3737,7 +3737,7 @@ export class ClothSimKernel {
           hasTouchMask,
           touchMask,
           this.springLambda,
-          (iter & 1) === 1
+          ((s + iter) & 1) === 1
         );
 
         // 2s. Live CLO3D Virtual Sewing Seam Springs (honors per-seam strength, seam type, and global seam strength!)
@@ -3756,7 +3756,8 @@ export class ClothSimKernel {
             solveExplodedSewing,
             openRatioSew,
             globalSeamStr,
-            invSubDtSq
+            invSubDtSq,
+            ((s + iter) & 1) === 1
           );
         }
       }
@@ -3884,7 +3885,8 @@ export class ClothSimKernel {
             this.dihGain,
             this.dihLambda,
             this.dihCreaseMemory,
-            subDt
+            subDt,
+            ((s + dp) & 1) === 1
           );
         }
       }
@@ -3892,7 +3894,7 @@ export class ClothSimKernel {
       // 2-band-hoops. Exact Topological Closed-Loop Band Hoop Conservation & Radial Skin Pressure
       if (this.bandHoops.length > 0 && !this.isSplitPanelTopology && hasHoopPress) {
         const hoopShrink = Math.max(0.70, Math.min(1.30, 1 - (ov.shrinkagePct ?? 0) / 100));
-        this.solveBandHoopsSubstep(pos, invM, hoopPress, elasticRecScale, hoopShrink);
+        this.solveBandHoopsSubstep(pos, invM, hoopPress, elasticRecScale, hoopShrink, (s & 1) === 1);
       }
 
       // 2a. Long-range warp tether pass driven by genuine fabric maxFabricStretch & warpStretch!
@@ -4038,7 +4040,8 @@ export class ClothSimKernel {
           maxFabricStretch,
           globalSeamStr,
           skel,
-          measurements
+          measurements,
+          (s & 1) === 1
         );
       }
 
@@ -4156,7 +4159,8 @@ export class ClothSimKernel {
     invM: Float32Array,
     hoopPress: Float32Array,
     elasticRecScale = 1.0,
-    shrinkFactor = 1.0
+    shrinkFactor = 1.0,
+    reverseSweep = false
   ): void {
     const stiffMult = Math.max(0.25, Math.min(1.65, 0.65 + 0.35 * elasticRecScale));
     for (let h = 0; h < this.bandHoops.length; h++) {
@@ -4202,10 +4206,13 @@ export class ClothSimKernel {
       const isArmHoop = hoop.zone === 'hands';
 
       // 1. Direct circumferential elastic-band tension along consecutive loop segments
-      // Keeps waistbands, underbust bra bands, and boxer thigh bands from over-stretching past hip/rib contours during walking!
+      // Alternate sweep direction every substep so closed waistbands have zero unidirectional rotational torque!
       const clampedScale = Math.max(0.82, rawScale);
       const edgeTightGain = Math.min(0.24, effStiff * 0.22);
-      for (let k = 0; k < m; k++) {
+      const kStart = reverseSweep ? m - 1 : 0;
+      const kEnd = reverseSweep ? -1 : m;
+      const kStep = reverseSweep ? -1 : 1;
+      for (let k = kStart; k !== kEnd; k += kStep) {
         const v0 = verts[k];
         const v1 = verts[(k + 1) % m];
         const w0 = invM[v0];
@@ -5279,7 +5286,8 @@ export class ClothSimKernel {
     isFinalSubstep: boolean,
     globalSeamStr: number,
     skel: SkeletonColliderFrame | null,
-    measurements: BodyMeasurements
+    measurements: BodyMeasurements,
+    reverseSweep = false
   ): void {
     const nSew = this.sewCount;
     const seamLockPasses = isFinalSubstep ? 2 : 1;
@@ -5291,7 +5299,11 @@ export class ClothSimKernel {
     const chestZ = this.subColChestZ;
 
     for (let slp = 0; slp < seamLockPasses; slp++) {
-      for (let k = 0; k < nSew; k++) {
+      const rev = ((slp & 1) === 1) !== reverseSweep;
+      const kStart = rev ? nSew - 1 : 0;
+      const kEnd = rev ? -1 : nSew;
+      const kStep = rev ? -1 : 1;
+      for (let k = kStart; k !== kEnd; k += kStep) {
         const zipOpen = this.sewZipOpen[k];
         if (zipOpen > 0.02 && this.sewTAlong[k] <= zipOpen) continue;
         const effStr = (this.sewStrength[k] * 0.01) * globalSeamStr * this.sewStiffMult[k];

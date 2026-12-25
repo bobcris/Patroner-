@@ -25,7 +25,7 @@ export const DEFAULT_CLOTH_SOLVER_PARAMS: ClothSolverParams = {
   adaptiveInit: true,
   femMembrane: true,
   datCollision: true,
-  edgeEdgeCollision: true,
+  edgeEdgeCollision: false,
   executionProfile: 'interactive'
 };
 
@@ -129,7 +129,8 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
       selfCollisionOffsetMm: 11.0,
       adaptiveInit: true,
       femMembrane: true,
-      datCollision: true
+      datCollision: true,
+      edgeEdgeCollision: false
     },
     recommendedSettings: {
       pixelRatioCap: 1.25,
@@ -368,7 +369,7 @@ export function clampClothSolverParams(
       adaptiveInit: resolveBool(base.adaptiveInit, true, true),
       femMembrane: resolveBool(base.femMembrane, true, true),
       datCollision: resolveBool(base.datCollision, true, true),
-      edgeEdgeCollision: resolveBool(base.edgeEdgeCollision, true, true),
+      edgeEdgeCollision: resolveBool(base.edgeEdgeCollision, false, false),
       executionProfile: base.executionProfile === 'engineering' ? 'engineering' : 'interactive'
     };
   }
@@ -390,7 +391,7 @@ export function clampClothSolverParams(
     adaptiveInit: resolveBool(patch.adaptiveInit, base.adaptiveInit, true),
     femMembrane: resolveBool(patch.femMembrane, base.femMembrane, true),
     datCollision: resolveBool(patch.datCollision, base.datCollision, true),
-    edgeEdgeCollision: resolveBool(patch.edgeEdgeCollision, base.edgeEdgeCollision, true),
+    edgeEdgeCollision: resolveBool(patch.edgeEdgeCollision, base.edgeEdgeCollision, false),
     executionProfile:
       (patch.executionProfile ?? base.executionProfile) === 'engineering'
         ? 'engineering'

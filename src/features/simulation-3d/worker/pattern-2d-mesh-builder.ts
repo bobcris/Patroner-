@@ -3297,7 +3297,7 @@ export function compilePattern2DDocumentTo3DMesh(
         ? 'double-needle'
         : seam.seamType === 'hong-kong-bound'
           ? 'double-needle'
-          : seam.seamType === 'serged-facing' || seam.seamType === 'overlock-stretch'
+          : seam.seamType === 'serged-facing'
             ? 'overlock'
             : seam.seamType === 'piped-welted'
               ? 'piping'
