@@ -3239,13 +3239,13 @@ export function compilePattern2DDocumentTo3DMesh(
       const eIdx = Number(edgeIdxStr);
       const hasVisibleFinish =
         Boolean(finish.stitchStyle) ||
+        (finish.preset === 'bias-binding' && Boolean(finish.threadColorHex)) ||
         finish.preset === 'serged-overlock' ||
         finish.preset === 'serged-folded-facing' ||
         finish.preset === 'hong-kong-bound' ||
         finish.preset === 'french-enclosed' ||
         finish.preset === 'zigzag-overcast' ||
         finish.preset === 'blanket-edge' ||
-        finish.preset === 'bias-binding' ||
         finish.preset === 'piping';
       if (!hasVisibleFinish) continue;
       const recs = edgeBoundaryMap.get(`${piece.id}:${eIdx}`);
@@ -3255,6 +3255,7 @@ export function compilePattern2DDocumentTo3DMesh(
         finish.stitchStyle ??
         presetSpec?.finish.stitchStyle ??
         (finish.preset === 'bias-binding' ? 'double-needle' : 'overlock');
+      const threadHex = finish.threadColorHex ?? presetSpec?.finish.threadColorHex ?? '#D8D2C5';
       featureAnchors.push({
         id: `ef-${piece.id}-${eIdx}`,
         kind: 'edge-finish-line',
@@ -3263,8 +3264,8 @@ export function compilePattern2DDocumentTo3DMesh(
         openRatio: 0,
         finish: stitchStyle,
         subStyle: finish.preset,
-        colorHex: finish.threadColorHex ?? presetSpec?.finish.threadColorHex ?? presetSpec?.colorHex ?? '#F4F1EA',
-        secondaryColorHex: presetSpec?.colorHex ?? '#0F766E',
+        colorHex: threadHex,
+        secondaryColorHex: finish.threadColorHex ?? '#2B2F36',
         widthMm: finish.foldWidthMm || 10
       });
     }

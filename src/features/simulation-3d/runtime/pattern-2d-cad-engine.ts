@@ -9711,7 +9711,7 @@ export function splitPieceForOpening(
     );
     if (attachedWb) {
       const wbSplit = splitPieceForOpening(resultDoc, attachedWb.id, 'button-row', {
-        splitFractionX: splitFrac,
+        splitFractionX: fracX,
         label: `${attachedWb.code} Waistband Closure`,
         openRatio: Math.min(1, (options?.openRatio ?? 0.35) > 0.05 ? 1 : 0),
         count: 1,

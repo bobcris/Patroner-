@@ -472,6 +472,21 @@ test('splitPieceForOpening splits unbroken single panel and genuinely opens in 3
   const wbPairs = compiledJeans.sewingPairs.filter(p => p.sewingId === 'sew-tr-wb-cf');
   assert.ok(flyPairs.length > 0 && flyPairs[0].zipperOpenRatio === 0.75, 'Jeans fly pairs must receive openRatio');
   assert.ok(wbPairs.length > 0 && wbPairs[0].zipperOpenRatio === 1.0, 'Jeans waist button seam must receive openRatio');
+
+  // Verify Midi Skirt split automatically splits attached front waistband so zipper opens from top
+  const skirtDoc = buildTailored2DPatternDocument(
+    'midi-skirt',
+    TEST_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const frontSkirt = skirtDoc.pieces.find(p => p.arrangementZone === 'skirt-front');
+  assert.ok(frontSkirt, 'Midi skirt must have skirt-front piece');
+  const splitSkirt = splitPieceForOpening(skirtDoc, frontSkirt!.id, 'zipper', { openRatio: 0.7 });
+  assert.equal(splitSkirt.didSplit, true);
+  assert.ok(
+    splitSkirt.doc.pieces.filter(p => p.arrangementZone === 'waistband-front').length >= 2,
+    'Splitting midi-skirt front must also auto-split attached waistband-front'
+  );
 });
 
 test('addGarmentCraftPart patch-pocket sews 3 sides directly onto host panel while keeping top mouth open in 3D physics', () => {
@@ -548,7 +563,7 @@ test('high-res 3mm bralette-briefs stays numerically stable with low frame-to-fr
   let frame = kernel.initialize(
     {
       revisionId: 1,
-      garmentCategory: 'lingerie',
+      garmentCategory: 'bodice',
       silhouette: 'bralette-briefs',
       poseId: 'TAILORED_STAND',
       fabric: jersey,
