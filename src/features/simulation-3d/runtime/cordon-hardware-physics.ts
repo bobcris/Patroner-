@@ -206,15 +206,12 @@ export class CordonStrandSim {
 
     // 3. XPBD/PBD Inextensible Distance + Gentle Bending + Outward Garment Surface Clearance
     const segLen = this.segmentLengthM;
-    // Project outward normal horizontally for chest/abdomen clearance plane so cord drapes in front of garment
+    // Project outward normal strictly horizontally (pny = 0) for the garment clearance plane
+    // so tilted collar/upper-chest normals NEVER push hanging cords upward or diagonally sideways!
     const hLen = Math.hypot(nx, nz);
-    const fnx = hLen > 0.15 ? nx / hLen : nx;
-    const fny = hLen > 0.15 ? ny * 0.25 : ny;
-    const fnz = hLen > 0.15 ? nz / hLen : nz;
-    const fNorm = Math.hypot(fnx, fny, fnz) || 1;
-    const pnx = fnx / fNorm;
-    const pny = fny / fNorm;
-    const pnz = fnz / fNorm;
+    const pnx = hLen > 0.15 ? nx / hLen : 0;
+    const pny = 0;
+    const pnz = hLen > 0.15 ? nz / hLen : 1;
 
     const iterations = 12;
     for (let iter = 0; iter < iterations; iter++) {
@@ -311,8 +308,11 @@ export class CordonStrandSim {
     const anchorOut = pos[0] * ox + pos[2] * oz;
     let pushedAny = false;
 
-    // Stride large meshes slightly for <0.05ms per-frame budget while preserving exact bust/waist contour
+    const prev = this.prevPositions;
     const stride = nVerts > 2500 ? 2 : 1;
+    const nodeTargetOut = new Float32Array(this.nodeCount);
+    nodeTargetOut.fill(-1e9);
+
     for (let i = 1; i < this.nodeCount; i++) {
       const idx = i * 3;
       const px = pos[idx];
@@ -325,26 +325,29 @@ export class CordonStrandSim {
       for (let v = 0; v < nVerts; v += stride) {
         const vi = v * 3;
         const vy = clothPositions[vi + 1];
-        if (Math.abs(vy - py) > 0.036) continue;
+        if (Math.abs(vy - py) > 0.048) continue;
         const vx = clothPositions[vi];
         const vz = clothPositions[vi + 2];
         const vLat = vx * tx + vz * tz;
-        if (Math.abs(vLat - nodeLat) > 0.048) continue;
+        if (Math.abs(vLat - nodeLat) > 0.062) continue;
         const vOut = vx * ox + vz * oz;
         // Ignore rear-of-body cloth vertices behind the eyelet hemisphere
         if (vOut < anchorOut - 0.06) continue;
         const vnx = clothNormals[vi] ?? 0;
         const vnz = clothNormals[vi + 2] ?? 0;
-        if (vnx * ox + vnz * oz < 0.15) continue;
+        if (vnx * ox + vnz * oz < 0.08) continue;
         if (vOut > maxClothOut) maxClothOut = vOut;
       }
 
       if (maxClothOut > -Infinity) {
         const targetOut = maxClothOut + clearanceM;
+        nodeTargetOut[i] = targetOut;
         if (nodeOut < targetOut) {
           const delta = targetOut - nodeOut;
           pos[idx] += ox * delta;
           pos[idx + 2] += oz * delta;
+          prev[idx] += ox * delta * 0.65;
+          prev[idx + 2] += oz * delta * 0.65;
           pushedAny = true;
         }
       }
@@ -374,6 +377,18 @@ export class CordonStrandSim {
           pos[b] -= dx * corrB;
           pos[b + 1] -= dy * corrB;
           pos[b + 2] -= dz * corrB;
+        }
+        // Re-enforce outward bust/waist surface barrier after each rope stretch pass so tips never dip inside!
+        for (let i = 1; i < this.nodeCount; i++) {
+          const tOut = nodeTargetOut[i];
+          if (tOut <= -1e8) continue;
+          const idx = i * 3;
+          const curOut = pos[idx] * ox + pos[idx + 2] * oz;
+          if (curOut < tOut) {
+            const d = tOut - curOut;
+            pos[idx] += ox * d;
+            pos[idx + 2] += oz * d;
+          }
         }
       }
     }

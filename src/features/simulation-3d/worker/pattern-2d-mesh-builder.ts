@@ -1063,8 +1063,14 @@ function map2DPointToAvatar3D(
       const bridgeZOffset = 0.0018 + convexArchZ * (chestHalfDepth - 0.0018) + explodeRadialM;
       const bridgeZ = shoulderCz + zSign * bridgeZOffset;
 
-      const clavicleDomeLift = Math.sin(yokeT * Math.PI * 0.5) * 0.005;
-      const bridgeY = pTorso.y + sYoke * 0.006 + clavicleDomeLift;
+      // Taper clavicle dome lift smoothly toward the outer shoulder joint and curve gently down over
+      // the live avatar deltoid so sweatshirt/top shoulders drape organically with ZERO boxy corners.
+      const outerShoulderFrac = Math.min(1, absOffX / Math.max(0.12, avatarShoulderHalfX));
+      const outerShoulderSq = outerShoulderFrac * outerShoulderFrac;
+      const neckLiftFade = 1 - outerShoulderSq * 0.85;
+      const clavicleDomeLift = Math.sin(yokeT * Math.PI * 0.5) * 0.0035 * neckLiftFade;
+      const liveDeltoidDrop = profile ? sYoke * 0.011 * outerShoulderSq : 0;
+      const bridgeY = pTorso.y + sYoke * (0.0018 + 0.003 * neckLiftFade) + clavicleDomeLift - liveDeltoidDrop;
 
       let x = pTorso.x + (bridgeX - pTorso.x) * sYoke;
       let y = pTorso.y + (bridgeY - pTorso.y) * sYoke;
@@ -1201,9 +1207,10 @@ function map2DPointToAvatar3D(
     };
 
     if (isCuff) {
-      // Dedicated tubular ribbed wrist cuff wrapping coaxially from 85% to 98% down the forearm
-      const cuffStartS = totalArmLen * 0.85;
-      const cuffSpanM = Math.min(totalArmLen * 0.14, Math.max(0.04, bounds.height / 100));
+      // Dedicated tubular ribbed wrist cuff wrapping coaxially from 82.5% to 93.5% down the forearm
+      // so the cuff ends cleanly at the wrist joint and NEVER overlaps the palm/thumb!
+      const cuffStartS = totalArmLen * 0.825;
+      const cuffSpanM = Math.min(totalArmLen * 0.11, Math.max(0.04, bounds.height / 100));
       const sHere = cuffStartS + vNorm * cuffSpanM;
       const arm = evalArmPolyline(sHere);
       const { bfx, bfy, bfz, btx, bty, btz } = buildArmBasis(arm.ux, arm.uy, arm.uz);
@@ -1232,7 +1239,7 @@ function map2DPointToAvatar3D(
     const capZoneM = Math.min(0.125, pieceHeightM * 0.42);
     const isLongSleeve = pieceHeightM >= 0.44;
     const maxSleeveAlong = isLongSleeve
-      ? totalArmLen * (pieceHeightM >= 0.58 ? 0.96 : 0.855)
+      ? totalArmLen * (pieceHeightM >= 0.58 ? 0.93 : 0.83)
       : Math.min(seg1Len * 0.88, Math.max(0.14, pieceHeightM * 0.78));
 
     let sAlong: number;
@@ -1272,17 +1279,16 @@ function map2DPointToAvatar3D(
     if (yDropM < armholeBlendZoneM) {
       const capFracExt = Math.max(0, Math.min(1, yDropM / Math.max(0.04, armholeBlendZoneM)));
       const capWeight = Math.pow(1 - capFracExt, 1.45);
-      // Follow natural anatomical shoulder slope above the deltoid apex (no boxy shoulder-pad corners!)
-      const bodiceShoulderTopY = p0y + radShoulder + 0.008 + layerEaseM * 0.45;
+      // Follow natural anatomical shoulder slope over the deltoid apex (no boxy shoulder-pad shelf!)
+      const bodiceShoulderTopY = p0y + radShoulder + (profile ? -0.003 : 0.006) + layerEaseM * 0.35;
       const bodiceUnderarmY = bodiceShoulderTopY - 0.194;
-      const deltoidRound = 0.5 + 0.5 * Math.sign(cosP) * Math.pow(Math.abs(cosP), 0.85);
+      const deltoidRound = 0.5 + 0.5 * Math.sign(cosP) * Math.pow(Math.abs(cosP), 0.9);
       const targetCapY = bodiceUnderarmY + (bodiceShoulderTopY - bodiceUnderarmY) * deltoidRound;
       const underarmBoost = cosP < 0 ? 0.55 + 0.45 * Math.min(1, -cosP) : 0.72;
       const blendedY = y + (targetCapY - y) * Math.min(0.86, capWeight * 0.85 + (cosP < -0.25 ? (1 - capFracExt * 0.65) * 0.52 * underarmBoost : 0));
-      // Never pull crown vertices downward into the deltoid dome
-      y = cosP > 0.2 ? Math.max(y, blendedY) : blendedY;
-      const sideChestX = outwardSign * (Math.abs(p0x) + (cosP < 0 ? -0.006 : 0.004) + layerEaseM * 0.35);
-      x += (sideChestX - x) * capWeight * 0.42;
+      y = profile ? blendedY : (cosP > 0.2 ? Math.max(y, blendedY) : blendedY);
+      const sideChestX = outwardSign * (Math.abs(p0x) + (cosP < 0 ? -0.006 : -0.002) + layerEaseM * 0.30);
+      x += (sideChestX - x) * capWeight * 0.48;
     }
 
     return {

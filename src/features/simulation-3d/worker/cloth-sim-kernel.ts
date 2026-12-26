@@ -538,6 +538,7 @@ export class ClothSimKernel {
   private skinTargetPos = new Float32Array(0);
   private prevSkinTargetPos = new Float32Array(0);
   private hasSkinTargetHistory = false;
+  private hasLiveSkinTargetsThisFrame = false;
   private needsSkeletonAlign = true;
 
   // Zero-alloc Müller counting-sort spatial hash tables for cloth self-collision
@@ -3369,6 +3370,8 @@ export class ClothSimKernel {
         this.hasSkinTargetHistory = true;
       }
     }
+    this.hasLiveSkinTargetsThisFrame =
+      isArticulatedLive && this.hasSkinTargetHistory && this.skinTargetPos.length >= nVerts * 3;
 
     // Prepare per-substep inertial skinning follow-through deltas (CLO3D / Chaos Cloth moving-avatar coupling)
     // Apply a subtle micro-sway deadzone (< 0.42mm/frame) so idle breathing never pumps perpetual drift into resting hems!
@@ -4969,7 +4972,9 @@ export class ClothSimKernel {
           this.capMaxY,
           this.capKindCode,
           this.capSideCode,
-          this.coulombScratch
+          this.coulombScratch,
+          this.skinTargetPos,
+          this.hasLiveSkinTargetsThisFrame
         );
       }
       return;
@@ -5287,7 +5292,9 @@ export class ClothSimKernel {
           this.capMaxY,
           this.capKindCode,
           this.capSideCode,
-          this.coulombScratch
+          this.coulombScratch,
+          this.skinTargetPos,
+          this.hasLiveSkinTargetsThisFrame
         );
       }
       const contactStride = this.subColContactStride;
@@ -5528,11 +5535,21 @@ export class ClothSimKernel {
     const maxDrifts = this.vertexMaxDrift;
     const hasTouchMask = this.subColHasTouchMask;
     const touchMask = this.vertexTouchingSkin;
+    const regions = this.vertexRegion;
+    const regLen = regions.length;
     for (let i = 0; i < nVerts; i++) {
       if (invM[i] <= 0) continue;
-      if (hasTouchMask && touchMask[i] === 1) continue;
-      const maxD = maxDrifts[i];
+      let maxD = maxDrifts[i];
       if (maxD <= 0) continue;
+      if (hasTouchMask && touchMask[i] === 1) {
+        const isSleeve =
+          i < regLen &&
+          (regions[i] === GARMENT_REGION.LEFT_ARM || regions[i] === GARMENT_REGION.RIGHT_ARM);
+        if (!isSleeve) continue;
+        // Even while sliding along arm skin, never let a sleeve drift > 2.0x its max coaxial leash
+        // (allows XL arm-girth morphs to expand freely while still preventing exploded/shed sleeves).
+        maxD *= 2.0;
+      }
       const i3 = i * 3;
       const tx = prevTargets[i3] + (currTargets[i3] - prevTargets[i3]) * subAlphaLeash;
       const ty = prevTargets[i3 + 1] + (currTargets[i3 + 1] - prevTargets[i3 + 1]) * subAlphaLeash;

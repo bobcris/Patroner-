@@ -2532,7 +2532,7 @@ export function buildTailored2DPatternDocument(
       ? Math.max(33.5, crotchDrop + 13.0)
       : isSportsSet
         ? Math.max(26, crotchDrop + 6.5)
-        : Math.max(22.5, crotchDrop + 2.8);
+        : Math.max(23.5, crotchDrop + 3.8);
     const hemHalf = isBoxers
       ? Math.max(9.8, hipQuarter * 0.46)
       : isSportsSet
@@ -2557,8 +2557,8 @@ export function buildTailored2DPatternDocument(
       isAvatarLeft: boolean
     ): Pattern2DPiece => {
       const ox = isAvatarLeft ? hipQuarter + frontExt + 3 : 3;
-      const outerLegInset = isBoxers ? 2.0 : isSportsSet ? 1.6 : 2.2;
-      const outerHipY = isBoxers ? crotchDrop * 0.78 : crotchDrop * 0.68;
+      const outerLegInset = isBoxers ? 2.0 : isSportsSet ? 1.6 : 1.3;
+      const outerHipY = isBoxers ? crotchDrop * 0.78 : isSportsSet ? crotchDrop * 0.72 : crotchDrop * 0.76;
       const legWidth = isBoxers
         ? Math.max(hemHalf, hipQuarter - outerLegInset - 0.5)
         : Math.max(hemHalf, hipQuarter - outerLegInset + 0.8);
@@ -2592,12 +2592,12 @@ export function buildTailored2DPatternDocument(
         edgeCurves: !isAvatarLeft
           ? {
               2: { cpX: ox + hipQuarter * 0.94 + 0.5, cpY: crotchDrop * 0.94 },
-              4: { cpX: ox + outerLegInset + legWidth * 0.5, cpY: legLen - (isBraletteSet || isBodysuit ? 1.2 : 0.3) },
+              4: { cpX: ox + outerLegInset + legWidth * 0.5, cpY: legLen - (isBraletteSet || isBodysuit ? 0.45 : 0.3) },
               6: { cpX: ox - 0.3, cpY: outerHipY * 0.5 }
             }
           : {
               1: { cpX: ox + 0.3, cpY: outerHipY * 0.5 },
-              3: { cpX: ox - outerLegInset - legWidth * 0.5, cpY: legLen - (isBraletteSet || isBodysuit ? 1.2 : 0.3) },
+              3: { cpX: ox - outerLegInset - legWidth * 0.5, cpY: legLen - (isBraletteSet || isBodysuit ? 0.45 : 0.3) },
               5: { cpX: ox - hipQuarter * 0.94 - 0.5, cpY: crotchDrop * 0.94 }
             },
         arrangementZone: isAvatarLeft ? 'leg-front-left' : 'leg-front-right',
@@ -2608,7 +2608,7 @@ export function buildTailored2DPatternDocument(
           [isAvatarLeft ? 3 : 4]: {
             ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish,
             elasticEnabled: true,
-            elasticRatioPct: isBoxers ? 83 : 86,
+            elasticRatioPct: isBoxers ? 83 : isSportsSet ? 86 : 91,
             elasticStrength: 97,
             contactGrip: 99
           }
@@ -2624,8 +2624,8 @@ export function buildTailored2DPatternDocument(
       isAvatarLeft: boolean
     ): Pattern2DPiece => {
       const ox = isAvatarLeft ? 3 : hipQuarter + backExt + 3;
-      const outerLegInset = isBoxers ? 2.0 : isSportsSet ? 1.6 : 2.2;
-      const outerHipY = isBoxers ? crotchDrop * 0.78 : crotchDrop * 0.68;
+      const outerLegInset = isBoxers ? 2.0 : isSportsSet ? 1.6 : 1.3;
+      const outerHipY = isBoxers ? crotchDrop * 0.78 : isSportsSet ? crotchDrop * 0.72 : crotchDrop * 0.76;
       const legWidth = isBoxers
         ? Math.max(hemHalf + 0.4, hipQuarter - outerLegInset)
         : Math.max(hemHalf + 0.5, hipQuarter - outerLegInset + 1.3);
@@ -2659,12 +2659,12 @@ export function buildTailored2DPatternDocument(
         edgeCurves: isAvatarLeft
           ? {
               2: { cpX: ox + hipQuarter * 0.96 + 1.1, cpY: crotchDrop * 0.98 },
-              4: { cpX: ox + outerLegInset + legWidth * 0.5, cpY: legLen - (isBraletteSet || isBodysuit ? 1.0 : 0.3) },
+              4: { cpX: ox + outerLegInset + legWidth * 0.5, cpY: legLen - (isBraletteSet || isBodysuit ? 0.45 : 0.3) },
               6: { cpX: ox - 0.3, cpY: outerHipY * 0.5 }
             }
           : {
               1: { cpX: ox + 0.3, cpY: outerHipY * 0.5 },
-              3: { cpX: ox - outerLegInset - legWidth * 0.5, cpY: legLen - (isBraletteSet || isBodysuit ? 1.0 : 0.3) },
+              3: { cpX: ox - outerLegInset - legWidth * 0.5, cpY: legLen - (isBraletteSet || isBodysuit ? 0.45 : 0.3) },
               5: { cpX: ox - hipQuarter * 0.96 - 1.1, cpY: crotchDrop * 0.98 }
             },
         arrangementZone: isAvatarLeft ? 'leg-back-left' : 'leg-back-right',
@@ -2674,7 +2674,7 @@ export function buildTailored2DPatternDocument(
           [isAvatarLeft ? 4 : 3]: {
             ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish,
             elasticEnabled: true,
-            elasticRatioPct: isBoxers ? 83 : 86,
+            elasticRatioPct: isBoxers ? 83 : isSportsSet ? 86 : 91,
             elasticStrength: 97,
             contactGrip: 99
           }
@@ -3756,10 +3756,11 @@ export function buildTailored2DPatternDocument(
         ? Math.max(waistHalf * 1.07, (hipCm * 0.465) * 0.5)
         : Math.max(waistHalf * 1.04, chestHalf * 0.93);
     const shoulderHalf = isSweat
-      ? Math.max(chestHalf * 0.84, 18.4)
+      ? Math.max(chestHalf * 0.78, 16.6)
       : isFittedKnit
         ? Math.max(chestHalf * 0.84, 16.8)
         : Math.max(chestHalf * 0.85, 17.5);
+    const shoulderDropCm = isSweat ? 4.2 : 2.8;
     const neckHalf = isFittedKnit ? 7.2 : 8.0;
     const ribWaistH = isSweat ? 6.2 : 0;
     const baseTorsoLen = isSweat
@@ -3768,7 +3769,7 @@ export function buildTailored2DPatternDocument(
         ? Math.max(50, Math.min(62, heightCm * 0.335))
         : Math.max(51, Math.min(64, heightCm * 0.34));
     const bodyLen = Math.max(43, baseTorsoLen + (construction.hemDeltaCm || 0) * 0.6 - ribWaistH);
-    const sweatWbTopM = Number((heightCm * 0.00852 - bodyLen / 100).toFixed(3));
+    const sweatWbTopM = Number((heightCm * 0.00840 - bodyLen / 100).toFixed(3));
     // True anatomical armscye depth (~18.0-19.5cm) aligns sleeve cap directly onto avatar deltoid/armpit!
     const armholeDrop = isSweat ? 19.5 : isFittedKnit ? 17.6 : 18.2;
     const waistSideY = armholeDrop + (bodyLen - armholeDrop) * 0.54;
@@ -3784,12 +3785,12 @@ export function buildTailored2DPatternDocument(
       vertices: makeVerts([
         [cx - neckHalf, 0],                // 0: Neck Right (-X)
         [cx + neckHalf, 0],                // 1: Neck Left (+X)
-        [cx + shoulderHalf, 2.8],          // 2: Shoulder Left (+X)
+        [cx + shoulderHalf, shoulderDropCm],          // 2: Shoulder Left (+X)
         [cx + chestHalf, armholeDrop],     // 3: Underarm Left (+X)
         [cx + hemHalf, bodyLen],           // 4: Hem Left (+X)
         [cx - hemHalf, bodyLen],           // 5: Hem Right (-X)
         [cx - chestHalf, armholeDrop],     // 6: Underarm Right (-X)
-        [cx - shoulderHalf, 2.8]           // 7: Shoulder Right (-X)
+        [cx - shoulderHalf, shoulderDropCm]           // 7: Shoulder Right (-X)
       ]),
       edgeCurves: {
         0: { cpX: cx, cpY: isFittedKnit ? 4.6 : 7.2 }, // Front crew / mock neckline curve
@@ -3824,12 +3825,12 @@ export function buildTailored2DPatternDocument(
       vertices: makeVerts([
         [cx - neckHalf, 0],
         [cx + neckHalf, 0],
-        [cx + shoulderHalf, 2.8],
+        [cx + shoulderHalf, shoulderDropCm],
         [cx + chestHalf * (isFittedKnit ? 0.96 : 0.98), armholeDrop],
         [cx + hemHalf * (isFittedKnit ? 0.96 : 0.98), bodyLen],
         [cx - hemHalf * (isFittedKnit ? 0.96 : 0.98), bodyLen],
         [cx - chestHalf * (isFittedKnit ? 0.96 : 0.98), armholeDrop],
-        [cx - shoulderHalf, 2.8]
+        [cx - shoulderHalf, shoulderDropCm]
       ]),
       edgeCurves: {
         0: { cpX: cx, cpY: isFittedKnit ? 1.8 : 2.4 }, // Higher back neckline curve
@@ -3857,7 +3858,7 @@ export function buildTailored2DPatternDocument(
     // Sleeve proportions matched to real human arm (~51cm total = 44.5cm sleeve + 6.5cm ribbed wrist cuff on sweatshirt)
     const wristCuffH = isSweat ? 6.5 : 0;
     const sleeveLen = (isSweat ? 44.0 : isFittedKnit ? 49.5 : 18.5) * armLenScale;
-    const capH = isSweat ? 11.5 : isFittedKnit ? 10.6 : 10.8;
+    const capH = isSweat ? 11.2 : isFittedKnit ? 10.6 : 10.8;
     const bicepHalf = Math.max(12.2, (isSweat ? 18.2 : isFittedKnit ? 13.8 : 15.8) + bicepDeltaHalf);
     const cuffHalf = Math.max(8.4, (isSweat ? 11.2 : isFittedKnit ? 9.2 : 14.2) + bicepDeltaHalf * 0.45);
     const sx = bicepHalf + 1;
@@ -3877,8 +3878,8 @@ export function buildTailored2DPatternDocument(
         [sx - bicepHalf, capH]             // 4: Underarm 2D Left
       ]),
       edgeCurves: {
-        0: { cpX: sx + bicepHalf * 0.56, cpY: capH * 0.14 },
-        4: { cpX: sx - bicepHalf * 0.56, cpY: capH * 0.14 }
+        0: { cpX: sx + bicepHalf * 0.56, cpY: capH * (isSweat ? 0.24 : 0.14) },
+        4: { cpX: sx - bicepHalf * 0.56, cpY: capH * (isSweat ? 0.24 : 0.14) }
       },
       arrangementZone: zone,
       layerIndex: 0,
@@ -4125,8 +4126,8 @@ export function buildTailored2DPatternDocument(
         layerIndex: 0,
         anchorEdgeIndices: [0],
         edgeFinishes: {
-          0: { ...EDGE_FINISH_PRESETS['wrist-cuff'].finish, elasticRatioPct: 82, elasticStrength: 92, contactGrip: 92 },
-          2: { ...EDGE_FINISH_PRESETS['wrist-cuff'].finish, elasticRatioPct: 76, elasticStrength: 96, contactGrip: 95 }
+          0: { ...EDGE_FINISH_PRESETS['wrist-cuff'].finish, elasticRatioPct: 88, elasticStrength: 90, contactGrip: 90 },
+          2: { ...EDGE_FINISH_PRESETS['wrist-cuff'].finish, elasticRatioPct: 85, elasticStrength: 93, contactGrip: 92 }
         }
       });
       const cuffL = makeWristCuff('pat-cuff-l', 'Left Wrist Cuff', 'CF-L', Number((10 + sx - cuffHalf).toFixed(1)), 'cuff-left');
@@ -4363,14 +4364,14 @@ export function buildTailored2DPatternDocument(
             kind: 'drawstring',
             label: 'Collar Cordon Drawstrings',
             pieceId: frontTorso.id,
-            localX: Number((cx - 2.6).toFixed(1)),
-            localY: 5.2,
-            localX2: Number((cx + 2.6).toFixed(1)),
-            localY2: 5.2,
+            localX: Number((cx - 2.3).toFixed(1)),
+            localY: 6.6,
+            localX2: Number((cx + 2.3).toFixed(1)),
+            localY2: 6.6,
             count: 2,
-            sizeMm: 175,
+            sizeMm: 145,
             finish: 'silver',
-            colorHex: '#353942'
+            colorHex: '#6B7280'
           }
         ]
       : undefined;

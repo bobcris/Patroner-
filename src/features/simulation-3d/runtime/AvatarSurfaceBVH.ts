@@ -58,6 +58,24 @@ export function isHeadBoneName(boneName: string): boolean {
   );
 }
 
+/**
+ * Returns true for hand, palm, thumb, and finger bones.
+ * Excluding hands/fingers from `armBvh` prevents wrist cuffs from snagging on
+ * splayed fingers/thumbs and blasting sideways into jagged spikes during walking.
+ */
+export function isHandOrFingerBoneName(boneName: string): boolean {
+  if (!boneName) return false;
+  const canonical = canonicalizeBoneName(boneName);
+  if (canonical === 'LeftHand' || canonical === 'RightHand') return true;
+  const lower = boneName.toLowerCase();
+  if (lower.includes('forearm') || lower.includes('lowerarm') || lower.includes('upperarm')) {
+    return false;
+  }
+  return /(^|[_:\-\s.])(hand|palm|thumb|index|middle|ring|pinky|little|finger|metacarpal|carpal|phalanx)($|[_:\-\s.0-9])|(left|right)(hand|thumb|index|middle|ring|pinky|finger)/i.test(
+    lower
+  );
+}
+
 export function isExcludedLimbOrHeadBone(boneName: string): boolean {
   if (!boneName) return false;
   const canonical = canonicalizeBoneName(boneName);
@@ -290,10 +308,11 @@ export class AvatarSurfaceBVH {
         for (let b = 0; b < bones.length; b++) {
           const bName = bones[b]?.name ?? '';
           const isHead = isHeadBoneName(bName);
+          const isHandOrFinger = isHandOrFingerBoneName(bName);
           const isExcl = isExcludedLimbOrHeadBone(bName);
           if (isExcl) excludedBoneFlags[b] = 1;
           if (isHead) headBoneFlags[b] = 1;
-          else if (isExcl) armBoneFlags[b] = 1;
+          else if (isExcl && !isHandOrFinger) armBoneFlags[b] = 1;
         }
         for (let v = 0; v < mCount && vertexCursor + v < totalVerts; v++) {
           let excludedW = 0;
@@ -2126,7 +2145,9 @@ export class AvatarSurfaceBVH {
           nearMask[i] = 1;
         }
         if (signedDistArm < armClearance) {
-          const push = Math.min(0.068, armClearance - signedDistArm);
+          // Cap single-step arm BVH push at 20mm so an opposite-side hit on a thin forearm
+          // never blasts a sleeve vertex 6-7cm across the arm and inverts the sleeve!
+          const push = Math.min(0.020, armClearance - signedDistArm);
           clothPositions[i3] = vx + _faceN.x * push;
           clothPositions[i3 + 1] = Math.max(0.02, vy + _faceN.y * push);
           clothPositions[i3 + 2] = vz + _faceN.z * push;
@@ -2394,7 +2415,7 @@ export class AvatarSurfaceBVH {
           (mz - hitArm.point.z) * _faceN.z;
         const armMidClear = midClearance + 0.0012;
         if (sDistArm < armMidClear) {
-          const lift = Math.min(0.036, armMidClear - sDistArm);
+          const lift = Math.min(0.018, armMidClear - sDistArm);
           const lx = _faceN.x * lift;
           const ly = _faceN.y * lift;
           const lz = _faceN.z * lift;
@@ -2478,8 +2499,14 @@ export class AvatarSurfaceBVH {
         (my - hit.point.y) * _faceN.y +
         (mz - hit.point.z) * _faceN.z;
 
-      if (signedDist < midClearance - 0.00005) {
-        const lift = Math.min(0.036, midClearance - signedDist);
+      // Give curved upper-thigh / glute brief hem triangles +1.4mm extra anti-slice chord clearance
+      // so 12mm mesh chords never dip through convex glute/hip skin and form sawtooth scallops.
+      const effectiveMidClear =
+        isLegTubeTri && my > this.pelvisY - 0.26 && my < this.pelvisY + 0.08
+          ? midClearance + 0.0014
+          : midClearance;
+      if (signedDist < effectiveMidClear - 0.00005) {
+        const lift = Math.min(0.036, effectiveMidClear - signedDist);
         const yGain = _faceN.y > 0 ? 1.0 : 0.55;
         const lx = _faceN.x * lift;
         const ly = _faceN.y * lift * yGain;

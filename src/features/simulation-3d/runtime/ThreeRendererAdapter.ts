@@ -3000,12 +3000,25 @@ export class ThreeRendererAdapter implements RendererPort {
     // Step live multi-node Verlet rope physics for every Cordon / Drawstring pair (eyelet + braided cord + weighted metal aglet!)
     for (let p = 0; p < this.activeCordonPairs.length; p++) {
       const pair = this.activeCordonPairs[p];
+      // Compute a shared symmetric horizontal facing normal across paired eyelets so twin
+      // drawstrings drape smoothly in parallel under gravity rather than skewing diagonally!
+      let sumNx = 0;
+      let sumNz = 0;
+      for (let s = 0; s < pair.strands.length; s++) {
+        const vIdxS = Math.min(nVerts - 1, Math.max(0, pair.strands[s].vertexIndex)) * 3;
+        sumNx += normals[vIdxS] || 0;
+        sumNz += normals[vIdxS + 2] || 0;
+      }
+      const pairHLen = Math.hypot(sumNx, sumNz);
+      const pairNx = pairHLen > 1e-4 ? sumNx / pairHLen : 0;
+      const pairNz = pairHLen > 1e-4 ? sumNz / pairHLen : 1;
+
       for (let s = 0; s < pair.strands.length; s++) {
         const st = pair.strands[s];
         const vIdx = Math.min(nVerts - 1, Math.max(0, st.vertexIndex)) * 3;
         this.tmpVecC.set(normals[vIdx], normals[vIdx + 1], normals[vIdx + 2]);
         if (this.tmpVecC.lengthSq() < 1e-6) {
-          this.tmpVecC.set(0, 0, 1);
+          this.tmpVecC.set(pairNx, 0, pairNz);
         } else {
           this.tmpVecC.normalize();
         }
@@ -3025,15 +3038,15 @@ export class ThreeRendererAdapter implements RendererPort {
           anchorX: ax,
           anchorY: ay,
           anchorZ: az,
-          normalX: this.tmpVecC.x,
-          normalY: this.tmpVecC.y,
-          normalZ: this.tmpVecC.z,
+          normalX: pairNx,
+          normalY: 0,
+          normalZ: pairNz,
           windX: windVec.x,
           windY: windVec.y,
           windZ: windVec.z,
           dtSec
         });
-        st.sim.projectOutsideClothSurface(positions, normals, this.tmpVecC.x, this.tmpVecC.z, 0.011);
+        st.sim.projectOutsideClothSurface(positions, normals, pairNx, pairNz, 0.012);
       }
 
       if (pair.strands.length >= 2) {

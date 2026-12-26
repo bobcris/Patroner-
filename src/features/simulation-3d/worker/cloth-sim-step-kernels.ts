@@ -1587,7 +1587,9 @@ export function solveSkeletonCapsulesBatchPass(
   capMaxY: Float32Array,
   capKindCode: Uint8Array,
   capSideCode: Uint8Array,
-  coulombScratch: SmoothCoulombResult
+  coulombScratch: SmoothCoulombResult,
+  skinTargetPos?: Float32Array,
+  hasSkinTargets?: boolean
 ): void {
   if (activeCapCount === 0) return;
   const regLen = vertexRegion.length;
@@ -1767,6 +1769,68 @@ export function solveSkeletonCapsulesBatchPass(
             nx /= fnLen;
             ny /= fnLen;
             nz /= fnLen;
+          }
+        }
+
+        // Coaxial LBS anti-flip restoration for 2D pattern sleeves on swinging arms/forearms:
+        // Restricted to the free arm tube below the shoulder socket (t > 0.22) so armhole/armpit seam
+        // vertices stitched to the bodice are never pulled apart. If a mid-arm/elbow/forearm vertex
+        // crosses past the limb centerline (dot < -0.10) or tunnels deep inside the forearm (< 65% radius),
+        // restore it smoothly onto the true outward radial side defined by its 2-bone LBS `skinTargetPos`.
+        if (
+          isPattern2D &&
+          is2DSleeveVert &&
+          kindCode === 2 &&
+          t > 0.22 &&
+          hasSkinTargets &&
+          skinTargetPos !== undefined &&
+          i3 + 2 < skinTargetPos.length
+        ) {
+          const stx = skinTargetPos[i3];
+          const sty = skinTargetPos[i3 + 1];
+          const stz = skinTargetPos[i3 + 2];
+          let tTarget = 0;
+          if (invAbLenSq > 0) {
+            tTarget = ((stx - ax) * abx + (sty - ay) * aby + (stz - az) * abz) * invAbLenSq;
+            if (tTarget < 0) tTarget = 0;
+            else if (tTarget > 1) tTarget = 1;
+          }
+          const qtx = ax + abx * tTarget;
+          const qty = ay + aby * tTarget;
+          const qtz = az + abz * tTarget;
+          const trx = stx - qtx;
+          const try_ = sty - qty;
+          const trz = stz - qtz;
+          const trLenSq = trx * trx + try_ * try_ + trz * trz;
+          if (trLenSq > 1e-6) {
+            const invTr = 1 / Math.sqrt(trLenSq);
+            const trNx = trx * invTr;
+            const trNy = try_ * invTr;
+            const trNz = trz * invTr;
+            const sleeveSideDot = nx * trNx + ny * trNy + nz * trNz;
+            if (sleeveSideDot < -0.10 || (t > 0.30 && dist < taperedRadius * 0.65)) {
+              const pushR = minR + 0.0022;
+              x = qx + trNx * pushR + cDx;
+              py = Math.max(0.02, qy + trNy * pushR + cDy);
+              z = qz + trNz * pushR + cDz;
+              pos[i3] = x;
+              pos[i3 + 1] = py;
+              pos[i3 + 2] = z;
+              prev[i3] = x - cDx;
+              prev[i3 + 1] = py - cDy;
+              prev[i3 + 2] = z - cDz;
+              continue;
+            } else if (sleeveSideDot < 0.25) {
+              nx = nx * 0.45 + trNx * 0.55;
+              ny = ny * 0.45 + trNy * 0.55;
+              nz = nz * 0.45 + trNz * 0.55;
+              const snLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
+              if (snLen > 1e-5) {
+                nx /= snLen;
+                ny /= snLen;
+                nz /= snLen;
+              }
+            }
           }
         }
 
