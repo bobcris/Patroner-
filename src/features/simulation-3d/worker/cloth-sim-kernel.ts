@@ -82,15 +82,22 @@ import {
   evaluateArticulatedSkinTarget,
   isArticulatedArchetype
 } from './garment-topology-builder';
+import { FABRIC_CHARACTERISTICS_DNA } from '../../../engine/fabric/simulation-fabric-library';
 import {
   DatCollisionTruncator,
   buildTriangleFemRestData,
   computeSmoothCoulombFriction,
-  solveOrthotropicFemMembranePass,
-  type OrthotropicFemSlotParams,
   type SmoothCoulombResult,
   type TriangleFemRestData
 } from './nedo-physics-kernels';
+import {
+  createMembraneViscoelasticState,
+  deriveTextileMicrostructureParams,
+  solveMicrostructureYarnFemPass,
+  stepHygroThermalMoistureField,
+  type MembraneViscoelasticState,
+  type TextileMicrostructureParams
+} from './frontier-textile-constitutive';
 import {
   AIR_DENSITY_KG_M3,
   buildFabricNativeOverride,
@@ -566,7 +573,11 @@ export class ClothSimKernel {
   private springLambda = new Float32Array(0);
   private dihLambda = new Float32Array(0);
   private dihCreaseMemory = new Float32Array(0);
+  private dihHysteresis = new Float32Array(0);
+  private dihHystShift = new Float32Array(0);
+  private dihWetPlasticization = new Float32Array(0);
   private femLambda = new Float32Array(0);
+  private femViscoState: MembraneViscoelasticState | null = null;
   private extForcesXYZ = new Float32Array(0);
   private vertexPlanarAreaM2 = new Float32Array(0);
   private vertexArealDensityKgM2 = new Float32Array(0);
@@ -576,7 +587,8 @@ export class ClothSimKernel {
   private totalMassKg = 0;
   private prevRainWetness = 0;
   private slotMaterialsSI: LiveConstitutiveMaterialSI[] = [];
-  private slotFemParams: OrthotropicFemSlotParams[] = [];
+  private slotMicroParams: TextileMicrostructureParams[] = [];
+  private subColWetFrictionBoost = 0.45;
   private lastFemInvertedTriCount = 0;
   private subColSoftTissueMaxIndentM = 0;
   private lastSoftTissueFeedback: SoftTissueContactFeedback = {
@@ -2692,6 +2704,7 @@ export class ClothSimKernel {
       0
     );
     const slotMats: LiveConstitutiveMaterialSI[] = [defaultMat];
+    const slotFabrics: EnhancedFabricProperty[] = [this.fabric];
     const instanceToSlot = new Map<string, number>();
 
     if (this.garmentLayerPhysics.size > 0 && this.panels.length > 0) {
@@ -2710,18 +2723,26 @@ export class ClothSimKernel {
             spec.internalPressureKpa ?? 0
           )
         );
+        slotFabrics.push(spec.fabric);
         instanceToSlot.set(instId, slotIdx);
       }
     }
 
     this.slotMaterialsSI = slotMats;
-    this.slotFemParams = slotMats.map(m => ({
-      c11NM: m.c11NM * strengthenMult,
-      c22NM: m.c22NM * strengthenMult,
-      c12NM: m.c12NM * strengthenMult,
-      c66NM: m.c66NM * strengthenMult,
-      compBuckleFactor: Math.max(0.12, Math.min(0.65, 0.28 + m.creaseMemory * 0.25))
-    }));
+    this.slotMicroParams = slotMats.map((m, idx) => {
+      const fab = slotFabrics[idx] ?? this.fabric;
+      const weaveHint = FABRIC_CHARACTERISTICS_DNA[fab.id]?.weaveStructure ?? '';
+      const baseMicro = deriveTextileMicrostructureParams(fab, m, weaveHint);
+      if (strengthenMult <= 1.001) return baseMicro;
+      return {
+        ...baseMicro,
+        eWarpNM: baseMicro.eWarpNM * strengthenMult,
+        eWeftNM: baseMicro.eWeftNM * strengthenMult,
+        c12NM: baseMicro.c12NM * strengthenMult,
+        gShearNM: baseMicro.gShearNM * strengthenMult
+      };
+    });
+    this.subColWetFrictionBoost = this.slotMicroParams[0]?.moistureFrictionBoost ?? 0.45;
 
     const nVerts = this.baseInvMass.length;
     if (this.vertexGarmentSlot.length !== nVerts) {
@@ -2998,10 +3019,17 @@ export class ClothSimKernel {
     if (this.dihCreaseMemory.length < nDih) {
       this.dihCreaseMemory = new Float32Array(nDih);
     }
+    if (this.dihHysteresis.length < nDih) {
+      this.dihHysteresis = new Float32Array(nDih);
+      this.dihHystShift = new Float32Array(nDih);
+      this.dihWetPlasticization = new Float32Array(nDih);
+    }
     const nSlotVerts = this.vertexGarmentSlot.length;
     const defWarpGain = this.slotBendWarpGain[0] ?? 0.22;
     const defWeftGain = this.slotBendWeftGain[0] ?? 0.22;
     const defCrease = this.slotMaterialsSI[0]?.creaseMemory ?? 0.2;
+    const defHyst = this.slotMicroParams[0]?.bendHysteresisRatio ?? 0.22;
+    const defWetPlas = this.slotMicroParams[0]?.moistureBendPlasticization ?? 0.32;
     for (let k = 0; k < nDih; k++) {
       const dc = this.dihedralConstraints[k];
       this.dihP1[k] = dc.p1;
@@ -3017,6 +3045,9 @@ export class ClothSimKernel {
         ? (this.slotBendWarpGain[slotIdx] ?? defWarpGain)
         : (this.slotBendWeftGain[slotIdx] ?? defWeftGain);
       this.dihCreaseMemory[k] = this.slotMaterialsSI[slotIdx]?.creaseMemory ?? defCrease;
+      const micro = this.slotMicroParams[slotIdx];
+      this.dihHysteresis[k] = micro ? micro.bendHysteresisRatio : defHyst;
+      this.dihWetPlasticization[k] = micro ? micro.moistureBendPlasticization : defWetPlas;
     }
 
     const nVerts = this.positions.length / 3;
@@ -3219,21 +3250,28 @@ export class ClothSimKernel {
     const invM = this.invMass;
     const nVerts = pos.length / 3;
 
-    // Mass-based wetness absorption & evaporation drying: updates vertex masses m_i = A_i*(ρ + W_max*wet_i)
-    if (this.hasLocalWetness && rainWet <= 0.001) {
-      let anyWet = false;
-      const evap = clampedDt * 0.012;
-      for (let i = 0; i < nVerts; i++) {
-        const w = this.vertexWetness[i];
-        if (w > 1e-4) {
-          const nw = w > evap ? w - evap : 0;
-          this.vertexWetness[i] = nw;
-          if (nw > 1e-4) anyWet = true;
-        }
+    // Coupled Hygro-Thermo-Mechanical Capillary Wicking & Forced-Convection Sherwood Evaporation PDE:
+    // Strictly zero-cost early-out when garment is completely dry; updates SI vertex masses when wet.
+    if (this.hasLocalWetness || rainWet > 0.001) {
+      if (this.vertexWetness.length < nVerts) {
+        this.vertexWetness = new Float32Array(nVerts);
       }
-      this.hasLocalWetness = anyWet;
+      const capDiff = this.slotMicroParams[0]?.capillaryDiffusivityM2S ?? 3.5e-5;
+      const wetStats = stepHygroThermalMoistureField(
+        this.vertexWetness,
+        nVerts,
+        this.springA,
+        this.springB,
+        this.springRest,
+        this.stretchSpringCount,
+        clampedDt,
+        capDiff,
+        rainWet,
+        windMag
+      );
+      this.hasLocalWetness = wetStats.hasActiveWetness;
       this.recomputeSiInvMasses(rainWet);
-    } else if (Math.abs(rainWet - this.prevRainWetness) > 1e-4 || this.hasLocalWetness) {
+    } else if (Math.abs(rainWet - this.prevRainWetness) > 1e-4) {
       this.recomputeSiInvMasses(rainWet);
     }
     this.prevRainWetness = rainWet;
@@ -3821,7 +3859,8 @@ export class ClothSimKernel {
         }
       }
 
-      // 2-fem. Orthotropic SI Continuum Triangle XPBD-FEM Membrane (per-panel multi-fabric + grainline + foldover check)
+      // 2-fem. Microstructure Yarn-Frame Hyperelastic + Prony-Maxwell Viscoelastic Continuum FEM
+      // (Crimp interchange J-curve + Gent trellis shear locking + tension-field + hygral swelling)
       const isEngineeringProfile = spParams.executionProfile === 'engineering';
       const runFemThisSubstep =
         spParams.femMembrane !== false &&
@@ -3836,29 +3875,39 @@ export class ClothSimKernel {
             this.vertexGarmentSlot.length === nVerts ? this.vertexGarmentSlot : null,
             this.uvs.length >= nVerts * 2 ? this.uvs : null
           );
+          this.femViscoState = createMembraneViscoelasticState(this.femRestData.triCount);
           this.femDirty = false;
         }
-        if (this.femRestData.triCount > 0 && this.slotFemParams.length > 0) {
-          const needFemL = this.femRestData.triCount * 3;
-          if (this.femLambda.length < needFemL) {
-            this.femLambda = new Float32Array(needFemL);
+        if (this.femRestData.triCount > 0 && this.slotMicroParams.length > 0) {
+          const nFemTri = this.femRestData.triCount;
+          if (this.femLambda.length < nFemTri) {
+            this.femLambda = new Float32Array(nFemTri);
           }
-          this.femLambda.fill(0, 0, needFemL);
-          const femStats = solveOrthotropicFemMembranePass(
+          if (!this.femViscoState || this.femViscoState.triCount !== nFemTri) {
+            this.femViscoState = createMembraneViscoelasticState(nFemTri);
+          }
+          this.femLambda.fill(0, 0, nFemTri);
+          const femStats = solveMicrostructureYarnFemPass(
             pos,
             invM,
             this.femRestData,
             invSubDtSq,
-            this.slotFemParams,
-            isEngineeringProfile ? 0.72 : 0.52,
+            subDt,
+            this.slotMicroParams,
+            isEngineeringProfile ? 0.72 : 0.54,
             norm,
-            this.femLambda
+            this.femLambda,
+            this.femViscoState,
+            this.hasLocalWetness ? this.vertexWetness : null,
+            rainWet,
+            (s & 1) === 1
           );
           this.lastFemInvertedTriCount = femStats.invertedCount;
         }
       }
 
-      // 2-bend. Exact Momentum-Conserving SI Discrete-Shell Dihedral Bending + Post-Buckling + Crease Memory
+      // 2-bend. Exact Momentum-Conserving SI Discrete-Shell Dihedral Bending
+      // (C^2 smooth elastica post-buckling + KES-F 2HB hysteresis + moisture plasticization + crease memory)
       if (this.dihCount > 0) {
         const defWarpGain = this.slotBendWarpGain[0] ?? 0.25;
         const defWeftGain = this.slotBendWeftGain[0] ?? 0.25;
@@ -3887,7 +3936,12 @@ export class ClothSimKernel {
             this.dihLambda,
             this.dihCreaseMemory,
             subDt,
-            ((s + dp) & 1) === 1
+            ((s + dp) & 1) === 1,
+            this.dihHysteresis,
+            this.dihHystShift,
+            this.dihWetPlasticization,
+            this.hasLocalWetness ? this.vertexWetness : undefined,
+            rainWet
           );
         }
       }
@@ -4983,7 +5037,7 @@ export class ClothSimKernel {
               0,
               nz,
               pen + (this.subColHasHoopPress ? this.vertexHoopPressure[i] * 2.0 : 0),
-              Math.min(3.2, this.subColEffectiveFriction * (1 + wet * 0.4) * gripBoost),
+              Math.min(3.2, this.subColEffectiveFriction * (1 + wet * this.subColWetFrictionBoost) * gripBoost),
               Math.max(0.00018, 0.01 * this.subColSubDt),
               this.coulombScratch
             );
@@ -5070,7 +5124,7 @@ export class ClothSimKernel {
               ny,
               nz,
               normalLoad,
-              Math.min(3.2, this.subColEffectiveFriction * (1 + wet * 0.4) * gripBoost),
+              Math.min(3.2, this.subColEffectiveFriction * (1 + wet * this.subColWetFrictionBoost) * gripBoost),
               Math.max(0.00018, 0.01 * this.subColSubDt),
               this.coulombScratch
             );

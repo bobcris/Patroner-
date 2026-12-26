@@ -564,11 +564,30 @@ export function solveDihedralBendingPass(
   dLambda?: Float32Array,
   dCreaseMemory?: Float32Array,
   subDt = 1 / 360,
-  reverseSweep = false
+  reverseSweep = false,
+  dHysteresis?: Float32Array,
+  dHystShift?: Float32Array,
+  dWetPlasticization?: Float32Array,
+  vertexWetness?: Float32Array,
+  ambientWetness = 0
 ): void {
   const useAccumulated = dLambda !== undefined && dLambda.length >= nDih;
   const hasCrease = dCreaseMemory !== undefined && dCreaseMemory.length >= nDih;
+  const hasHysteresis =
+    dHysteresis !== undefined &&
+    dHystShift !== undefined &&
+    dHysteresis.length >= nDih &&
+    dHystShift.length >= nDih;
+  const hasWetPlas =
+    dWetPlasticization !== undefined &&
+    dWetPlasticization.length >= nDih &&
+    (ambientWetness > 1e-4 || (vertexWetness !== undefined && vertexWetness.length > 0));
   const safeBuckleStiff = Math.max(0.05, Math.min(1.0, effBucklingStiffness));
+  const buckleInvSpan = 1.0 / safeBuckleStiff - 1.0;
+  // C^2 quintic elastica transition half-width around buckleThresholdRad
+  const buckleHalfBand = Math.max(0.02, 0.25 * Math.max(0.08, buckleThresholdRad));
+  const buckleLow = Math.max(0, buckleThresholdRad - buckleHalfBand);
+  const invBuckleBand = 1.0 / (2.0 * buckleHalfBand);
   const maxVertDisp = 0.012;
   const negMaxVertDisp = -maxVertDisp;
 
@@ -644,14 +663,52 @@ export function solveDihedralBendingPass(
     const absErr = err < 0 ? -err : err;
     if (absErr < 1e-4) continue;
 
+    // Coupled hinge moisture state w_h in [0, 1] for fiber plasticization & damp crease relaxation
+    let hingeWet = ambientWetness;
+    if (hasWetPlas && vertexWetness !== undefined) {
+      const vw1 = p1 < vertexWetness.length ? vertexWetness[p1] : 0;
+      const vw2 = p2 < vertexWetness.length ? vertexWetness[p2] : 0;
+      const localWet = 0.5 * (vw1 + vw2);
+      if (localWet > hingeWet) hingeWet = localWet;
+    }
+
     // Viscoplastic crease memory: high-memory weaves (linen, taffeta) retain partial fold beyond buckling threshold
     if (hasCrease && absErr > buckleThresholdRad) {
       const mem = dCreaseMemory[k];
       if (mem > 0.04) {
-        const plasticRate = Math.min(0.08, mem * 0.45 * subDt);
+        const wetSetBoost = hingeWet > 0.05 ? 1 + 0.35 * hingeWet : 1;
+        const plasticRate = Math.min(0.08, mem * 0.45 * wetSetBoost * subDt);
         const deltaRest = (err - Math.sign(err) * buckleThresholdRad) * plasticRate;
         const clampedRest = Math.max(-2.6, Math.min(2.6, restAngle + deltaRest));
         dRest[k] = clampedRest;
+      }
+    } else if (hasCrease && hingeWet > 0.15 && (restAngle > 1e-3 || restAngle < -1e-3)) {
+      // Hygro-plastic crease relaxation when damp fabric hangs freely (gentle steam/moisture uncreasing)
+      const relaxRate = Math.min(0.02, 0.08 * hingeWet * subDt);
+      dRest[k] = restAngle * (1 - relaxRate);
+    }
+
+    // Kawabata KES-FB2 Prandtl-Ishlinskii inter-yarn frictional bending hysteresis:
+    // Rate-independent kinematic slip operator generating exact 2HB hysteresis loops while
+    // strictly conserving linear & angular momentum (acts purely along ∇_{x_k} φ).
+    let effectiveErr = err;
+    if (hasHysteresis) {
+      const hystRatio = dHysteresis[k];
+      if (hystRatio > 1e-3) {
+        const yieldRad = 0.14 * hystRatio;
+        let slipShift = dHystShift[k];
+        let diff = err - slipShift;
+        if (diff > yieldRad) {
+          slipShift = err - yieldRad;
+          dHystShift[k] = slipShift;
+          diff = yieldRad;
+        } else if (diff < -yieldRad) {
+          slipShift = err + yieldRad;
+          dHystShift[k] = slipShift;
+          diff = -yieldRad;
+        }
+        // Friction resists curvature reversal: adds bounded frictional moment proportional to diff
+        effectiveErr = err + 0.65 * hystRatio * diff;
       }
     }
 
@@ -686,11 +743,31 @@ export function solveDihedralBendingPass(
       w3 * (g3x * g3x + g3y * g3y + g3z * g3z) +
       w4 * (g4x * g4x + g4y * g4y + g4z * g4z);
 
-    // Physical post-buckling compliance softening (lower buckling stiffness => higher compliance beyond buckle angle)
+    // Physical post-buckling compliance softening via C^2 quintic elastica transition
     const skinSoften =
       hasTouchMask && (touchMask[p3] === 1 || touchMask[p4] === 1) ? 1.45 : 1.0;
-    const buckleSoften = absErr > buckleThresholdRad ? 1.0 / safeBuckleStiff : 1.0;
-    const alphaTilde = dComp[k] * buckleSoften * skinSoften * invSubDtSq;
+    let buckleSoften = 1.0;
+    if (absErr > buckleLow && buckleInvSpan > 1e-5) {
+      let u = (absErr - buckleLow) * invBuckleBand;
+      if (u >= 1.0) {
+        buckleSoften = 1.0 + buckleInvSpan;
+      } else {
+        const s = u * u * u * (10 + u * (-15 + 6 * u));
+        buckleSoften = 1.0 + buckleInvSpan * s;
+      }
+    }
+
+    // Hygro-mechanical fiber bending plasticization: B_eff(w) = B * (1 - alpha_B * w)
+    let wetSoften = 1.0;
+    if (hasWetPlas && hingeWet > 1e-4) {
+      const alphaB = dWetPlasticization[k];
+      if (alphaB > 1e-4) {
+        const rigidityFactor = Math.max(0.25, 1.0 - alphaB * hingeWet);
+        wetSoften = 1.0 / rigidityFactor;
+      }
+    }
+
+    const alphaTilde = dComp[k] * buckleSoften * wetSoften * skinSoften * invSubDtSq;
     const denom = gradMassSum + alphaTilde;
     if (denom <= 1e-14) continue;
 
@@ -703,10 +780,10 @@ export function solveDihedralBendingPass(
     let dL: number;
     if (useAccumulated) {
       const prevL = dLambda[k];
-      dL = (-err - alphaTilde * prevL) / denom;
+      dL = (-effectiveErr - alphaTilde * prevL) / denom;
       dLambda[k] = prevL + dL;
     } else {
-      dL = -err / denom;
+      dL = -effectiveErr / denom;
     }
 
     // Clamp only extreme single-step hinge displacements (inline, zero closure allocation)
