@@ -124,6 +124,8 @@ export interface Compiled2DTo3DMesh {
   readonly vertexContactGrip: Float32Array<ArrayBuffer>;
   /** Per-vertex multi-layer garment clearance offset in meters (layerIndex * 0.012m) for clean L0/L1 stacking */
   readonly vertexLayerOffset: Float32Array<ArrayBuffer>;
+  /** True topological garment layer index per vertex (0, 1, 2, ...) independent of local skin-clearance taper */
+  readonly vertexLayerIndex: Uint8Array<ArrayBuffer>;
   /** Per-vertex grainline rotation angle in radians (0 = vertical warp, pi/4 = bias, pi/2 = crossgrain) */
   readonly vertexGrainRad: Float32Array<ArrayBuffer>;
   /** Anatomical garment region code (GARMENT_REGION.*) for side-masked capsule collision & limb tracking */
@@ -1582,6 +1584,7 @@ export function compilePattern2DDocumentTo3DMesh(
   const allTetherTop: number[] = [];
   const allContactGrip: number[] = [];
   const allLayerOffset: number[] = [];
+  const allLayerIndex: number[] = [];
   const allVertexGrainRad: number[] = [];
   const allVertexRegion: number[] = [];
   const allVertexBoneA: number[] = [];
@@ -1959,6 +1962,7 @@ export function compilePattern2DDocumentTo3DMesh(
       allBaseInvMass.push(1.0);
       allTetherTop.push(-1);
       allLayerOffset.push(effectiveLayerRank * 0.0042 + waistOverClearM);
+      allLayerIndex.push(Math.max(0, Math.min(255, Math.round(piece.layerIndex ?? 0))));
 
       // Assign exact anatomical region & 2-bone LBS weights for coaxial limb alignment & walking follow-through!
       const zName = piece.arrangementZone;
@@ -3640,6 +3644,7 @@ export function compilePattern2DDocumentTo3DMesh(
     tetherTopVertex: new Int32Array(allTetherTop) as Int32Array<ArrayBuffer>,
     vertexContactGrip: new Float32Array(allContactGrip) as Float32Array<ArrayBuffer>,
     vertexLayerOffset: new Float32Array(allLayerOffset) as Float32Array<ArrayBuffer>,
+    vertexLayerIndex: new Uint8Array(allLayerIndex) as Uint8Array<ArrayBuffer>,
     vertexGrainRad: new Float32Array(allVertexGrainRad) as Float32Array<ArrayBuffer>,
     vertexRegion: new Uint8Array(allVertexRegion) as Uint8Array<ArrayBuffer>,
     vertexBoneA: new Uint8Array(allVertexBoneA) as Uint8Array<ArrayBuffer>,

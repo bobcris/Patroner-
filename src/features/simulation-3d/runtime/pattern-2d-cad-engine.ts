@@ -3324,6 +3324,7 @@ export function buildTailored2DPatternDocument(
             localY2: 9.0,
             count: 2,
             sizeMm: 11,
+            shankMm: 0.5,
             finish: 'pearl',
             colorHex: '#F2ECE0'
           }

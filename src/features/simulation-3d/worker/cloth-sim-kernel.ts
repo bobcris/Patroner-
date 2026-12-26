@@ -527,6 +527,7 @@ export class ClothSimKernel {
   private vertexBoneWeightA = new Float32Array(0);
   private vertexMaxDrift = new Float32Array(0);
   private vertexLayerOffset = new Float32Array(0);
+  private vertexLayerIndex = new Uint8Array(0);
   private skinTargetPos = new Float32Array(0);
   private prevSkinTargetPos = new Float32Array(0);
   private hasSkinTargetHistory = false;
@@ -3937,7 +3938,11 @@ export class ClothSimKernel {
             selfMinDist,
             0.85,
             this.restPositions,
-            this.vertexLayerOffset.length >= nVerts ? this.vertexLayerOffset : undefined,
+            this.vertexLayerIndex.length >= nVerts
+              ? this.vertexLayerIndex
+              : this.vertexLayerOffset.length >= nVerts
+                ? this.vertexLayerOffset
+                : undefined,
             spParams.edgeEdgeCollision !== false
           );
         } else {
@@ -4040,8 +4045,7 @@ export class ClothSimKernel {
           maxFabricStretch,
           globalSeamStr,
           skel,
-          measurements,
-          (s & 1) === 1
+          measurements
         );
       }
 
@@ -4059,7 +4063,8 @@ export class ClothSimKernel {
           s === substeps - 1,
           globalSeamStr,
           skel,
-          measurements
+          measurements,
+          (s & 1) === 1
         );
       }
 
@@ -4091,6 +4096,22 @@ export class ClothSimKernel {
             0.68
           );
         }
+      }
+
+      // Final outward-only cross-layer garment clearance (e.g. T-shirt over boxer waistband in lumbar hollow)
+      if (cons.selfCollision && s === substeps - 1 && !this.isSplitPanelTopology && spParams.datCollision !== false) {
+        const rawSelfMinDist = spParams.selfCollisionOffsetMm * 0.001 + (ov.thicknessMm || 0.6) * 0.0012;
+        const meshScaleCap = Math.max(0.0028, (this.particleDistanceMm || 10) * 0.00075);
+        const selfMinDist = Math.min(rawSelfMinDist, meshScaleCap);
+        this.datTruncator.enforceCrossLayerClearance(
+          pos,
+          prev,
+          invM,
+          nVerts,
+          selfMinDist,
+          skel?.pelvisCenter?.[0] ?? 0,
+          skel?.pelvisCenter?.[2] ?? 0
+        );
       }
 
       // 4. Enforce user cloth pins strictly
@@ -6240,6 +6261,7 @@ export class ClothSimKernel {
     this.vertexBoneWeightA = compiled.vertexBoneWeightA;
     this.vertexMaxDrift = compiled.vertexMaxDrift;
     this.vertexLayerOffset = compiled.vertexLayerOffset;
+    this.vertexLayerIndex = compiled.vertexLayerIndex ?? new Uint8Array(0);
     this.bandHoops = compiled.bandHoops;
     this.featureAnchors = compiled.featureAnchors;
     this.vertexHoopPressure = new Float32Array(vCount);
@@ -6516,6 +6538,7 @@ export class ClothSimKernel {
       this.vertexBoneWeightA = built.vertexBoneWeightA;
       this.vertexMaxDrift = built.vertexMaxDrift;
       this.vertexLayerOffset = built.vertexLayerOffset;
+      this.vertexLayerIndex = new Uint8Array(0);
       this.skinTargetPos = new Float32Array(built.positions);
       this.prevSkinTargetPos = new Float32Array(built.positions);
 
@@ -6548,6 +6571,7 @@ export class ClothSimKernel {
     this.vertexBoneWeightA = new Float32Array(0);
     this.vertexMaxDrift = new Float32Array(0);
     this.vertexLayerOffset = new Float32Array(0);
+    this.vertexLayerIndex = new Uint8Array(0);
     const isShortBlock =
       archetype === 'midi-skirt' ||
       archetype === 'pencil-skirt' ||

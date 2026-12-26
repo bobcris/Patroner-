@@ -1323,7 +1323,7 @@ export class DatCollisionTruncator {
     triCount: number,
     queryRadius: number,
     restPositions?: Float32Array,
-    vertexLayerOffset?: Float32Array,
+    vertexLayerOffset?: Float32Array | Uint8Array,
     enableEdgeEdge = true
   ): void {
     if (this.refPositions.length < nVerts * 3) {
@@ -1486,7 +1486,7 @@ export class DatCollisionTruncator {
               }
 
               closestPointOnTriangleBarycentric(vx, vy, vz, ax, ay, az, bx, by, bz, cx, cy, cz, _datSep);
-              const activeQRadSq = isCrossLayer ? Math.min(qRadSq, 0.0085 * 0.0085) : qRadSq;
+              const activeQRadSq = isCrossLayer ? Math.min(qRadSq, 0.022 * 0.022) : qRadSq;
               if (_datSep.dist * _datSep.dist <= activeQRadSq) {
                 if (pCount >= this.pairCapacity && !this.growPairBuffers()) {
                   truncated++;
@@ -1685,7 +1685,7 @@ export class DatCollisionTruncator {
     contactRadius: number,
     gamma = 0.85,
     restPositions?: Float32Array,
-    vertexLayerOffset?: Float32Array,
+    vertexLayerOffset?: Float32Array | Uint8Array,
     enableEdgeEdge = true
   ): number {
     const triCount = Math.floor(indices.length / 3);
@@ -1736,7 +1736,7 @@ export class DatCollisionTruncator {
     const pairNeedsPush = this.pairNeedsPush;
     const eps = contactRadius * 0.12;
     const sameLayerPushDist = Math.max(0.0016, Math.min(0.0042, contactRadius * 0.45));
-    const crossLayerPushDist = Math.max(0.0018, Math.min(0.0042, contactRadius * 0.55));
+    const crossLayerPushDist = Math.max(0.0068, Math.min(0.010, contactRadius * 0.95));
 
     let pushCandidates = 0;
     for (let k = 0; k < pCount; k++) {
@@ -1785,8 +1785,9 @@ export class DatCollisionTruncator {
       closestPointOnTriangleBarycentric(vx, vy, vz, ax, ay, az, bx, by, bz, cx, cy, cz, _datSep);
       if (_datSep.dist > queryRadius) continue;
 
-      const activePushDist = pairCross[k] === 1 ? crossLayerPushDist : sameLayerPushDist;
-      if (_datSep.dist < activePushDist * 1.45) {
+      const isCrossPair = pairCross[k] === 1;
+      const activePushDist = isCrossPair ? crossLayerPushDist : sameLayerPushDist;
+      if (_datSep.dist < activePushDist * (isCrossPair ? 2.1 : 1.45)) {
         pairNeedsPush[k] = 1;
         pushCandidates++;
       }
@@ -2000,43 +2001,51 @@ export class DatCollisionTruncator {
           _datSep
         );
 
-        const activePushDist = pairCross[k] === 1 ? crossLayerPushDist : sameLayerPushDist;
-        if (_datSep.dist < activePushDist) {
-          const gap = activePushDist - _datSep.dist;
-          const isCross = pairCross[k] === 1;
-          if (isCross) {
-            // One-way smooth outward push ONLY on the outer-layer vertex `v` along the inner triangle's
-            // outward geometric normal (never dragging inner underwear outward through the outer garment!)
-            const wv = invMass[v];
-            if (wv > 0) {
-              const e1x = proposedPos[b3] - proposedPos[a3];
-              const e1y = proposedPos[b3 + 1] - proposedPos[a3 + 1];
-              const e1z = proposedPos[b3 + 2] - proposedPos[a3 + 2];
-              const e2x = proposedPos[c3] - proposedPos[a3];
-              const e2y = proposedPos[c3 + 1] - proposedPos[a3 + 1];
-              const e2z = proposedPos[c3 + 2] - proposedPos[a3 + 2];
-              let fnx = e1y * e2z - e1z * e2y;
-              let fny = e1z * e2x - e1x * e2z;
-              let fnz = e1x * e2y - e1y * e2x;
-              const fnLen = Math.hypot(fnx, fny, fnz);
-              if (fnLen > 1e-8) {
-                fnx /= fnLen;
-                fny /= fnLen;
-                fnz /= fnLen;
-                // Ensure push direction agrees with outward radial direction from body center (0, y, 0)
-                const cxT = (proposedPos[a3] + proposedPos[b3] + proposedPos[c3]) * (1 / 3);
-                const czT = (proposedPos[a3 + 2] + proposedPos[b3 + 2] + proposedPos[c3 + 2]) * (1 / 3);
-                if (fnx * cxT + fnz * czT < 0) {
-                  fnx = -fnx;
-                  fny = -fny;
-                  fnz = -fnz;
-                }
-                const push = nedoSoftClip(gap * 0.45, 0.0028);
-                addPush(v, fnx * push, fny * push * 0.35, fnz * push);
+        const isCross = pairCross[k] === 1;
+        if (isCross) {
+          // One-way signed outward-normal push ONLY on the outer-layer vertex `v`.
+          // Signed distance ensures that even if `v` momentarily slips behind an inner waistband
+          // in the lumbar hollow (signedDist < 0), it is pushed cleanly back OUTSIDE!
+          const wv = invMass[v];
+          if (wv > 0 && _datSep.dist < crossLayerPushDist * 2.1) {
+            const e1x = proposedPos[b3] - proposedPos[a3];
+            const e1y = proposedPos[b3 + 1] - proposedPos[a3 + 1];
+            const e1z = proposedPos[b3 + 2] - proposedPos[a3 + 2];
+            const e2x = proposedPos[c3] - proposedPos[a3];
+            const e2y = proposedPos[c3 + 1] - proposedPos[a3 + 1];
+            const e2z = proposedPos[c3 + 2] - proposedPos[a3 + 2];
+            let fnx = e1y * e2z - e1z * e2y;
+            let fny = e1z * e2x - e1x * e2z;
+            let fnz = e1x * e2y - e1y * e2x;
+            const fnLen = Math.hypot(fnx, fny, fnz);
+            if (fnLen > 1e-8) {
+              fnx /= fnLen;
+              fny /= fnLen;
+              fnz /= fnLen;
+              // Orient triangle normal outward from body centerline (0, y, 0)
+              const cxT = (proposedPos[a3] + proposedPos[b3] + proposedPos[c3]) * (1 / 3);
+              const czT = (proposedPos[a3 + 2] + proposedPos[b3 + 2] + proposedPos[c3 + 2]) * (1 / 3);
+              if (fnx * cxT + fnz * czT < 0) {
+                fnx = -fnx;
+                fny = -fny;
+                fnz = -fnz;
+              }
+              const signedDist =
+                (proposedPos[v3] - _datSep.qx) * fnx +
+                (proposedPos[v3 + 1] - _datSep.qy) * fny +
+                (proposedPos[v3 + 2] - _datSep.qz) * fnz;
+              if (signedDist < crossLayerPushDist) {
+                const gap = crossLayerPushDist - signedDist;
+                const push = nedoSoftClip(gap * 0.65, 0.0065);
+                addPush(v, fnx * push, fny * push * 0.25, fnz * push);
               }
             }
-            continue;
           }
+          continue;
+        }
+        const activePushDist = sameLayerPushDist;
+        if (_datSep.dist < activePushDist) {
+          const gap = activePushDist - _datSep.dist;
           const push = nedoSoftClip(gap * 0.36, 0.004);
           const wv = invMass[v];
           const w0 = invMass[t0] * _datSep.baryU;
@@ -2197,5 +2206,150 @@ export class DatCollisionTruncator {
 
     this.lastTruncatedVertexCount = truncatedCount;
     return truncatedCount;
+  }
+
+  /**
+   * Ultra-fast post-substep cross-layer clearance enforcement over already-cached cross-layer VT pairs.
+   * Pushes ONLY outer-layer vertices strictly outward along inner-layer geometric normals using per-vertex
+   * maximum penetration depth (preventing multi-triangle stacking bumps while eliminating lumbar waistband poke-through).
+   */
+  public enforceCrossLayerClearance(
+    pos: Float32Array,
+    prevPos: Float32Array,
+    invMass: Float32Array,
+    nVerts: number,
+    contactRadius: number,
+    pelvisX = 0,
+    pelvisZ = 0
+  ): void {
+    const pCount = this.pairCount;
+    if (pCount === 0 || nVerts <= 0) return;
+
+    const pairV = this.pairV;
+    const pairT0 = this.pairT0;
+    const pairT1 = this.pairT1;
+    const pairT2 = this.pairT2;
+    const pairCross = this.pairIsCrossLayer;
+
+    const minClearM = Math.max(0.0072, Math.min(0.0105, contactRadius * 1.05));
+    const maxCaptureM = minClearM * 2.6;
+
+    if (this.pushAccum.length < nVerts * 3) {
+      this.pushAccum = new Float32Array(nVerts * 3);
+    }
+    if (this.pushTouched.length < nVerts) {
+      this.pushTouched = new Uint8Array(nVerts);
+    }
+    const pushAccum = this.pushAccum;
+    const pushTouched = this.pushTouched;
+    let anyTouched = false;
+
+    for (let k = 0; k < pCount; k++) {
+      if (pairCross[k] !== 1) continue;
+      const v = pairV[k];
+      if (v < 0 || v >= nVerts || invMass[v] <= 0) continue;
+      const t0 = pairT0[k];
+      const t1 = pairT1[k];
+      const t2 = pairT2[k];
+      const v3 = v * 3;
+      const a3 = t0 * 3;
+      const b3 = t1 * 3;
+      const c3 = t2 * 3;
+
+      const vx = pos[v3];
+      const vy = pos[v3 + 1];
+      const vz = pos[v3 + 2];
+      const ax = pos[a3];
+      const ay = pos[a3 + 1];
+      const az = pos[a3 + 2];
+      const bx = pos[b3];
+      const by = pos[b3 + 1];
+      const bz = pos[b3 + 2];
+      const cx = pos[c3];
+      const cy = pos[c3 + 1];
+      const cz = pos[c3 + 2];
+
+      if (
+        vx < (ax < bx ? (ax < cx ? ax : cx) : bx < cx ? bx : cx) - maxCaptureM ||
+        vx > (ax > bx ? (ax > cx ? ax : cx) : bx > cx ? bx : cx) + maxCaptureM ||
+        vy < (ay < by ? (ay < cy ? ay : cy) : by < cy ? by : cy) - maxCaptureM ||
+        vy > (ay > by ? (ay > cy ? ay : cy) : by > cy ? by : cy) + maxCaptureM ||
+        vz < (az < bz ? (az < cz ? az : cz) : bz < cz ? bz : cz) - maxCaptureM ||
+        vz > (az > bz ? (az > cz ? az : cz) : bz > cz ? bz : cz) + maxCaptureM
+      ) {
+        continue;
+      }
+
+      closestPointOnTriangleBarycentric(vx, vy, vz, ax, ay, az, bx, by, bz, cx, cy, cz, _datSep);
+      if (_datSep.dist > maxCaptureM) continue;
+
+      const e1x = bx - ax;
+      const e1y = by - ay;
+      const e1z = bz - az;
+      const e2x = cx - ax;
+      const e2y = cy - ay;
+      const e2z = cz - az;
+      let fnx = e1y * e2z - e1z * e2y;
+      let fny = e1z * e2x - e1x * e2z;
+      let fnz = e1x * e2y - e1y * e2x;
+      const fnLen = Math.hypot(fnx, fny, fnz);
+      if (fnLen <= 1e-8) continue;
+      fnx /= fnLen;
+      fny /= fnLen;
+      fnz /= fnLen;
+
+      const rxT = (ax + bx + cx) * (1 / 3) - pelvisX;
+      const rzT = (az + bz + cz) * (1 / 3) - pelvisZ;
+      if (fnx * rxT + fnz * rzT < 0) {
+        fnx = -fnx;
+        fny = -fny;
+        fnz = -fnz;
+      }
+
+      const signedDist = (vx - _datSep.qx) * fnx + (vy - _datSep.qy) * fny + (vz - _datSep.qz) * fnz;
+      if (signedDist >= minClearM) continue;
+
+      const gap = Math.min(0.014, minClearM - signedDist);
+      const px = fnx * gap;
+      const py = fny * gap * 0.2;
+      const pz = fnz * gap;
+      const pSq = px * px + py * py + pz * pz;
+
+      if (!anyTouched) {
+        pushTouched.fill(0, 0, nVerts);
+        anyTouched = true;
+      }
+      if (pushTouched[v] === 0) {
+        pushTouched[v] = 1;
+        pushAccum[v3] = px;
+        pushAccum[v3 + 1] = py;
+        pushAccum[v3 + 2] = pz;
+      } else {
+        const curSq =
+          pushAccum[v3] * pushAccum[v3] +
+          pushAccum[v3 + 1] * pushAccum[v3 + 1] +
+          pushAccum[v3 + 2] * pushAccum[v3 + 2];
+        if (pSq > curSq) {
+          pushAccum[v3] = px;
+          pushAccum[v3 + 1] = py;
+          pushAccum[v3 + 2] = pz;
+        }
+      }
+    }
+
+    if (!anyTouched) return;
+    for (let i = 0; i < nVerts; i++) {
+      if (pushTouched[i] === 0) continue;
+      const i3 = i * 3;
+      const dx = pushAccum[i3];
+      const dy = pushAccum[i3 + 1];
+      const dz = pushAccum[i3 + 2];
+      pos[i3] += dx;
+      pos[i3 + 1] += dy;
+      pos[i3 + 2] += dz;
+      prevPos[i3] += dx * 0.85;
+      prevPos[i3 + 1] += dy * 0.85;
+      prevPos[i3 + 2] += dz * 0.85;
+    }
   }
 }

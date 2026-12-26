@@ -166,9 +166,12 @@ export async function createServerApp(
   app.set('trust proxy', 1);
   app.use(applySecurityHeaders);
 
-  // Instant non-blocking health probe (never waits on Vite middleware warmup or cold Cloud SQL wake-up)
+  // Instant non-blocking health & readiness probes (never wait on Vite middleware warmup or cold Cloud SQL wake-up)
   app.get('/healthz', (_req, res) => {
     res.status(200).json({ ok: true, service: 'patroner-server', mode });
+  });
+  app.head('/', (_req, res) => {
+    res.status(200).end();
   });
 
   // Fail-closed lazy PostgreSQL least-privilege guard when startup check is deferred

@@ -2363,7 +2363,56 @@ export class ThreeRendererAdapter implements RendererPort {
             ru[uvBase + 7] = uv;
           }
           if (rc) {
-            if (srcColArr) {
+            if (hasLayerStyles && panels.length > 0) {
+              // In multi-garment mode outerCol is white so per-garment materials tint the cloth;
+              // tint each boundary edge rim directly from its owning garment layer color!
+              let r0 = 0.25, g0 = 0.25, b0 = 0.25;
+              let r1 = 0.25, g1 = 0.25, b1 = 0.25;
+              for (let pi = 0; pi < panels.length; pi++) {
+                const pan = panels[pi];
+                const ps = pan.vertexStart;
+                const pe = ps + pan.vertexCount;
+                if (u >= ps && u < pe) {
+                  const gKey = pan.materialKey ?? pan.garmentInstanceId;
+                  const st = gKey ? this.garmentLayerStyles[gKey] : undefined;
+                  if (st?.colorwayHex) {
+                    this.tmpColor.set(st.colorwayHex);
+                    r0 = this.tmpColor.r * 0.88;
+                    g0 = this.tmpColor.g * 0.88;
+                    b0 = this.tmpColor.b * 0.88;
+                  }
+                  break;
+                }
+              }
+              for (let pi = 0; pi < panels.length; pi++) {
+                const pan = panels[pi];
+                const ps = pan.vertexStart;
+                const pe = ps + pan.vertexCount;
+                if (v >= ps && v < pe) {
+                  const gKey = pan.materialKey ?? pan.garmentInstanceId;
+                  const st = gKey ? this.garmentLayerStyles[gKey] : undefined;
+                  if (st?.colorwayHex) {
+                    this.tmpColor.set(st.colorwayHex);
+                    r1 = this.tmpColor.r * 0.88;
+                    g1 = this.tmpColor.g * 0.88;
+                    b1 = this.tmpColor.b * 0.88;
+                  }
+                  break;
+                }
+              }
+              rc[p0] = r0;
+              rc[p0 + 1] = g0;
+              rc[p0 + 2] = b0;
+              rc[p0 + 3] = r1;
+              rc[p0 + 4] = g1;
+              rc[p0 + 5] = b1;
+              rc[p0 + 6] = r1;
+              rc[p0 + 7] = g1;
+              rc[p0 + 8] = b1;
+              rc[p0 + 9] = r0;
+              rc[p0 + 10] = g0;
+              rc[p0 + 11] = b0;
+            } else if (srcColArr) {
               const r0 = srcColArr[u3] ?? 1;
               const g0 = srcColArr[u3 + 1] ?? 1;
               const b0 = srcColArr[u3 + 2] ?? 1;
@@ -2879,10 +2928,26 @@ export class ThreeRendererAdapter implements RendererPort {
       } else {
         this.tmpVecC.normalize();
       }
+      let normalLiftM = 0.0024;
+      if (this.panels.length > 1) {
+        let maxLayer = 0;
+        let unitLayer = 0;
+        for (let pi = 0; pi < this.panels.length; pi++) {
+          const pan = this.panels[pi];
+          const li = Math.max(0, pan.layerIndex ?? 0);
+          if (li > maxLayer) maxLayer = li;
+          if (unit.vertexIndex >= pan.vertexStart && unit.vertexIndex < pan.vertexStart + pan.vertexCount) {
+            unitLayer = li;
+          }
+        }
+        if (unitLayer < maxLayer) {
+          normalLiftM = 0.001;
+        }
+      }
       unit.obj.position.set(
-        ax + this.tmpVecC.x * 0.0024,
-        ay + this.tmpVecC.y * 0.0024,
-        az + this.tmpVecC.z * 0.0024
+        ax + this.tmpVecC.x * normalLiftM,
+        ay + this.tmpVecC.y * normalLiftM,
+        az + this.tmpVecC.z * normalLiftM
       );
 
       if (
@@ -5049,22 +5114,39 @@ export class ThreeRendererAdapter implements RendererPort {
         continue;
       }
 
+      const topPlateauM = 0.045;
+      const featherM = 0.085;
+      const layerWeights = new Map<number, number>();
       for (let i = cur.start; i < cur.end; i++) {
         const y = positions![i * 3 + 1];
-        let layerBitMask = 0;
-        let overlapCount = 0;
+        layerWeights.clear();
         for (let q = 0; q < lowerBodyPanels.length; q++) {
           const other = lowerBodyPanels[q];
-          if (y >= other.minY - 0.025 && y <= other.maxY + 0.025) {
-            const bit = 1 << Math.min(15, other.li);
-            if ((layerBitMask & bit) === 0) {
-              layerBitMask |= bit;
-              overlapCount++;
-            }
+          if (y < other.minY - featherM || y > other.maxY + topPlateauM + featherM) continue;
+          // Smooth C^1 feather ramp above a 4.5cm gravity-settle plateau prevents both
+          // a sharp lumbar step-cliff AND waistband poke-through after outer tops drape downward.
+          let topW = 1.0;
+          if (y > other.maxY + topPlateauM) {
+            const t = Math.max(0, Math.min(1, (other.maxY + topPlateauM + featherM - y) / featherM));
+            topW = t * t * (3 - 2 * t);
+          }
+          let botW = 1.0;
+          if (y < other.minY + 0.005) {
+            const t = Math.max(0, Math.min(1, (y - (other.minY - featherM)) / (featherM + 0.005)));
+            botW = t * t * (3 - 2 * t);
+          }
+          const w = topW < botW ? topW : botW;
+          if (w > 1e-3) {
+            const prevW = layerWeights.get(other.li) ?? 0;
+            if (w > prevW) layerWeights.set(other.li, w);
           }
         }
-        if (overlapCount > 0) {
-          this.cachedVertexLayers[i] = Math.min(1.5, overlapCount);
+        let overlapSum = 0;
+        for (const w of layerWeights.values()) {
+          overlapSum += w;
+        }
+        if (overlapSum > 0) {
+          this.cachedVertexLayers[i] = Math.min(1.5, overlapSum);
         }
       }
     }
