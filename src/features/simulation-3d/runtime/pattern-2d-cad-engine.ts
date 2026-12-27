@@ -2538,8 +2538,8 @@ export function buildTailored2DPatternDocument(
       : isSportsSet
         ? Math.max(10.2, hipQuarter * 0.50)
         : Math.max(8.4, hipQuarter * 0.42);
-    const frontExt = 3.2;
-    const backExt = 5.0;
+    const frontExt = isBoxers ? 2.0 : 1.8;
+    const backExt = isBoxers ? 3.2 : 2.8;
     const baseFill = isBraletteSet
       ? '#2C2A32'
       : isSportsSet
@@ -3855,12 +3855,13 @@ export function buildTailored2DPatternDocument(
             }
     };
 
-    // Sleeve proportions matched to real human arm (~51cm total = 44.5cm sleeve + 6.5cm ribbed wrist cuff on sweatshirt)
-    const wristCuffH = isSweat ? 6.5 : 0;
-    const sleeveLen = (isSweat ? 44.0 : isFittedKnit ? 49.5 : 18.5) * armLenScale;
+    // Sleeve proportions matched to real human arm (~47.6cm = 41.8cm sleeve + 5.8cm ribbed wrist cuff)
+    // so the cuff seats cleanly at the wrist joint without sliding onto the thumb/hand or buckling radially
+    const wristCuffH = isSweat ? 5.8 : 0;
+    const sleeveLen = (isSweat ? 41.8 : isFittedKnit ? 49.5 : 18.5) * armLenScale;
     const capH = isSweat ? 11.2 : isFittedKnit ? 10.6 : 10.8;
     const bicepHalf = Math.max(12.2, (isSweat ? 18.2 : isFittedKnit ? 13.8 : 15.8) + bicepDeltaHalf);
-    const cuffHalf = Math.max(8.4, (isSweat ? 11.2 : isFittedKnit ? 9.2 : 14.2) + bicepDeltaHalf * 0.45);
+    const cuffHalf = Math.max(8.4, (isSweat ? 9.8 : isFittedKnit ? 9.2 : 14.2) + bicepDeltaHalf * 0.45);
     const sx = bicepHalf + 1;
 
     const makeSleeve = (id: string, name: string, code: string, boardX: number, zone: 'sleeve-left' | 'sleeve-right'): Pattern2DPiece => ({
@@ -4126,8 +4127,8 @@ export function buildTailored2DPatternDocument(
         layerIndex: 0,
         anchorEdgeIndices: [0],
         edgeFinishes: {
-          0: { ...EDGE_FINISH_PRESETS['wrist-cuff'].finish, elasticRatioPct: 88, elasticStrength: 90, contactGrip: 90 },
-          2: { ...EDGE_FINISH_PRESETS['wrist-cuff'].finish, elasticRatioPct: 85, elasticStrength: 93, contactGrip: 92 }
+          0: { ...EDGE_FINISH_PRESETS['wrist-cuff'].finish, elasticRatioPct: 92, elasticStrength: 86, contactGrip: 90 },
+          2: { ...EDGE_FINISH_PRESETS['wrist-cuff'].finish, elasticRatioPct: 90, elasticStrength: 88, contactGrip: 92 }
         }
       });
       const cuffL = makeWristCuff('pat-cuff-l', 'Left Wrist Cuff', 'CF-L', Number((10 + sx - cuffHalf).toFixed(1)), 'cuff-left');

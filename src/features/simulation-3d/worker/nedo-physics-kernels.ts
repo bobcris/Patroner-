@@ -22,6 +22,17 @@
  * Pure zero-DOM, zero-Three.js TypeScript using pre-allocated TypedArrays for real-time Web Worker execution.
  */
 
+import {
+  evalIpcBarrierStep,
+  isQuotientGeodesicNeighbor,
+  type QuotientExclusionGraph
+} from './frontier-boundary-topology';
+import {
+  computeOgcOrthogonalNormal,
+  planarDatTruncateDisplacement,
+  type OgcAlignedNormalOut
+} from './vbd-ogc-solver';
+
 /**
  * NeDO scale-invariant smooth soft-clipping: `limit * tanh(x / limit)`.
  * Prevents stiff contact spikes or extreme strain from destablizing iterative updates.
@@ -1148,6 +1159,8 @@ const _datSep: SeparatorOutput = {
   baryV: 0,
   baryW: 0
 };
+const _ogcNormal: OgcAlignedNormalOut = { nx: 0, ny: 1, nz: 0 };
+const _planarDatOut = new Float64Array(3);
 
 /**
  * Zero-allocation NeDO Divide and Truncate (DAT) Cloth-Cloth & Multi-Layer Collision Truncator.
@@ -1198,7 +1211,8 @@ export class DatCollisionTruncator {
   private hasSnapshot = false;
   private snapshotTriCount = -1;
   private snapshotVertCount = -1;
-  private fractions = new Float32Array(0);
+  private planarDisp = new Float32Array(0);
+  private planarTruncatedFlag = new Uint8Array(0);
   private pushAccum = new Float32Array(0);
   private pushTouched = new Uint8Array(0);
 
@@ -1208,6 +1222,13 @@ export class DatCollisionTruncator {
   public lastActiveEePairCount = 0;
   public lastTruncatedPairCount = 0;
   public lastTruncatedVertexCount = 0;
+
+  private quotientExGraph: QuotientExclusionGraph | null = null;
+
+  public setQuotientExclusionGraph(graph: QuotientExclusionGraph | null): void {
+    this.quotientExGraph = graph;
+    this.invalidate();
+  }
 
   public invalidate(): void {
     this.hasSnapshot = false;
@@ -1469,6 +1490,19 @@ export class DatCollisionTruncator {
                 continue;
               }
 
+              const qEx = this.quotientExGraph;
+              if (!isCrossLayer && qEx !== null) {
+                // Exact seam-welded 2-ring geodesic exclusion on M/~_seam:
+                // prevents self-collision from ever fighting sewn cuffs, waist-ribs, armholes, or 4-way crotch seams!
+                if (
+                  isQuotientGeodesicNeighbor(qEx, v, t0) ||
+                  isQuotientGeodesicNeighbor(qEx, v, t1) ||
+                  isQuotientGeodesicNeighbor(qEx, v, t2)
+                ) {
+                  continue;
+                }
+              }
+
               if (hasRest) {
                 if (!isCrossLayer) {
                   const rdx = restPositions[v3] - rtx;
@@ -1616,6 +1650,17 @@ export class DatCollisionTruncator {
                 // so outer hems glide smoothly over inner waistbands without two-way EE snagging.
                 if (hasLayers && Math.abs(vertexLayerOffset[b0] - e1Layer) > 1e-4) continue;
 
+                const qExEe = this.quotientExGraph;
+                if (
+                  qExEe !== null &&
+                  (isQuotientGeodesicNeighbor(qExEe, a0, b0) ||
+                    isQuotientGeodesicNeighbor(qExEe, a0, b1) ||
+                    isQuotientGeodesicNeighbor(qExEe, a1, b0) ||
+                    isQuotientGeodesicNeighbor(qExEe, a1, b1))
+                ) {
+                  continue;
+                }
+
                 const b03 = b0 * 3;
                 const b13 = b1 * 3;
                 const bx0 = currentPos[b03];
@@ -1686,7 +1731,9 @@ export class DatCollisionTruncator {
     gamma = 0.85,
     restPositions?: Float32Array,
     vertexLayerOffset?: Float32Array | Uint8Array,
-    enableEdgeEdge = true
+    enableEdgeEdge = true,
+    gaussNormals?: Float32Array | null,
+    clothFrictionMu = 0.14
   ): number {
     const triCount = Math.floor(indices.length / 3);
     if (triCount === 0 || nVerts < 4) {
@@ -1722,11 +1769,20 @@ export class DatCollisionTruncator {
       return 0;
     }
 
-    if (this.fractions.length < nVerts) {
-      this.fractions = new Float32Array(nVerts);
+    const len3 = nVerts * 3;
+    if (this.planarDisp.length < len3) {
+      this.planarDisp = new Float32Array(len3);
     }
-    const fractions = this.fractions;
-    fractions.fill(1.0, 0, nVerts);
+    if (this.planarTruncatedFlag.length < nVerts) {
+      this.planarTruncatedFlag = new Uint8Array(nVerts);
+    }
+    const planarDisp = this.planarDisp;
+    const planarFlag = this.planarTruncatedFlag;
+    planarFlag.fill(0, 0, nVerts);
+    for (let i = 0; i < len3; i++) {
+      planarDisp[i] = proposedPos[i] - currentPos[i];
+    }
+    const hasGaussNormals = Boolean(gaussNormals && gaussNormals.length >= len3);
 
     const pairV = this.pairV;
     const pairT0 = this.pairT0;
@@ -1799,22 +1855,42 @@ export class DatCollisionTruncator {
         continue;
       }
 
-      const nx = _datSep.nx;
-      const ny = _datSep.ny;
-      const nz = _datSep.nz;
+      // OGC Normal-Aligned Contact Normal (SIGGRAPH 2025): align contact normal with
+      // the triangle's Polyhedral Gauss Map normal to guarantee strictly orthogonal forces!
+      let nx = _datSep.nx;
+      let ny = _datSep.ny;
+      let nz = _datSep.nz;
+      if (hasGaussNormals && gaussNormals) {
+        computeOgcOrthogonalNormal(
+          nx,
+          ny,
+          nz,
+          gaussNormals,
+          t0,
+          t1,
+          t2,
+          _datSep.baryU,
+          _datSep.baryV,
+          _datSep.baryW,
+          _ogcNormal
+        );
+        nx = _ogcNormal.nx;
+        ny = _ogcNormal.ny;
+        nz = _ogcNormal.nz;
+      }
 
-      const dvx = proposedPos[v3] - vx;
-      const dvy = proposedPos[v3 + 1] - vy;
-      const dvz = proposedPos[v3 + 2] - vz;
-      const da0x = proposedPos[a3] - ax;
-      const da0y = proposedPos[a3 + 1] - ay;
-      const da0z = proposedPos[a3 + 2] - az;
-      const db0x = proposedPos[b3] - bx;
-      const db0y = proposedPos[b3 + 1] - by;
-      const db0z = proposedPos[b3 + 2] - bz;
-      const dc0x = proposedPos[c3] - cx;
-      const dc0y = proposedPos[c3 + 1] - cy;
-      const dc0z = proposedPos[c3 + 2] - cz;
+      const dvx = planarDisp[v3];
+      const dvy = planarDisp[v3 + 1];
+      const dvz = planarDisp[v3 + 2];
+      const da0x = planarDisp[a3];
+      const da0y = planarDisp[a3 + 1];
+      const da0z = planarDisp[a3 + 2];
+      const db0x = planarDisp[b3];
+      const db0y = planarDisp[b3 + 1];
+      const db0z = planarDisp[b3 + 2];
+      const dc0x = planarDisp[c3];
+      const dc0y = planarDisp[c3 + 1];
+      const dc0z = planarDisp[c3 + 2];
 
       const vProj = vx * nx + vy * ny + vz * nz;
       const qProj = _datSep.qx * nx + _datSep.qy * ny + _datSep.qz * nz;
@@ -1827,20 +1903,34 @@ export class DatCollisionTruncator {
       // Positive side is vertex (vProj >= qProj), negative side is triangle
       const plane = computeDivisionPlane(qProj, vProj, triVelN, -vVelN, 0.05);
 
-      const tv = planeTruncationT(vx, vy, vz, dvx, dvy, dvz, nx, ny, nz, plane, gamma, eps);
-      if (tv < fractions[v]) fractions[v] = tv;
-
-      const tt0 = planeTruncationT(ax, ay, az, da0x, da0y, da0z, nx, ny, nz, plane, gamma, eps);
-      if (tt0 < fractions[t0]) fractions[t0] = tt0;
-
-      const tt1 = planeTruncationT(bx, by, bz, db0x, db0y, db0z, nx, ny, nz, plane, gamma, eps);
-      if (tt1 < fractions[t1]) fractions[t1] = tt1;
-
-      const tt2 = planeTruncationT(cx, cy, cz, dc0x, dc0y, dc0z, nx, ny, nz, plane, gamma, eps);
-      if (tt2 < fractions[t2]) fractions[t2] = tt2;
+      // OGC Planar-DAT: truncate ONLY the inward normal component while preserving tangential glide!
+      if (planarDatTruncateDisplacement(vx, vy, vz, dvx, dvy, dvz, nx, ny, nz, plane, gamma, eps, clothFrictionMu, _planarDatOut)) {
+        planarDisp[v3] = _planarDatOut[0];
+        planarDisp[v3 + 1] = _planarDatOut[1];
+        planarDisp[v3 + 2] = _planarDatOut[2];
+        planarFlag[v] = 1;
+      }
+      if (planarDatTruncateDisplacement(ax, ay, az, da0x, da0y, da0z, nx, ny, nz, plane, gamma, eps, clothFrictionMu, _planarDatOut)) {
+        planarDisp[a3] = _planarDatOut[0];
+        planarDisp[a3 + 1] = _planarDatOut[1];
+        planarDisp[a3 + 2] = _planarDatOut[2];
+        planarFlag[t0] = 1;
+      }
+      if (planarDatTruncateDisplacement(bx, by, bz, db0x, db0y, db0z, nx, ny, nz, plane, gamma, eps, clothFrictionMu, _planarDatOut)) {
+        planarDisp[b3] = _planarDatOut[0];
+        planarDisp[b3 + 1] = _planarDatOut[1];
+        planarDisp[b3 + 2] = _planarDatOut[2];
+        planarFlag[t1] = 1;
+      }
+      if (planarDatTruncateDisplacement(cx, cy, cz, dc0x, dc0y, dc0z, nx, ny, nz, plane, gamma, eps, clothFrictionMu, _planarDatOut)) {
+        planarDisp[c3] = _planarDatOut[0];
+        planarDisp[c3 + 1] = _planarDatOut[1];
+        planarDisp[c3 + 2] = _planarDatOut[2];
+        planarFlag[t2] = 1;
+      }
     }
 
-    // Live Edge-Edge (EE) separating-plane truncation via `eeSeparator()`!
+    // Live Edge-Edge (EE) Planar-DAT separating-plane truncation via `eeSeparator()`!
     if (eeCount > 0) {
       const eeA0 = this.eePairA0;
       const eeA1 = this.eePairA1;
@@ -1895,18 +1985,18 @@ export class DatCollisionTruncator {
         const s = _datSep.baryU;
         const tParam = _datSep.baryV;
 
-        const dA0x = proposedPos[a03] - pA0x;
-        const dA0y = proposedPos[a03 + 1] - pA0y;
-        const dA0z = proposedPos[a03 + 2] - pA0z;
-        const dA1x = proposedPos[a13] - pA1x;
-        const dA1y = proposedPos[a13 + 1] - pA1y;
-        const dA1z = proposedPos[a13 + 2] - pA1z;
-        const dB0x = proposedPos[b03] - pB0x;
-        const dB0y = proposedPos[b03 + 1] - pB0y;
-        const dB0z = proposedPos[b03 + 2] - pB0z;
-        const dB1x = proposedPos[b13] - pB1x;
-        const dB1y = proposedPos[b13 + 1] - pB1y;
-        const dB1z = proposedPos[b13 + 2] - pB1z;
+        const dA0x = planarDisp[a03];
+        const dA0y = planarDisp[a03 + 1];
+        const dA0z = planarDisp[a03 + 2];
+        const dA1x = planarDisp[a13];
+        const dA1y = planarDisp[a13 + 1];
+        const dA1z = planarDisp[a13 + 2];
+        const dB0x = planarDisp[b03];
+        const dB0y = planarDisp[b03 + 1];
+        const dB0z = planarDisp[b03 + 2];
+        const dB1x = planarDisp[b13];
+        const dB1y = planarDisp[b13 + 1];
+        const dB1z = planarDisp[b13 + 2];
 
         const cAx = pA0x + (pA1x - pA0x) * s;
         const cAy = pA0y + (pA1y - pA0y) * s;
@@ -1921,26 +2011,41 @@ export class DatCollisionTruncator {
         const vBN = ((dB0x * (1 - tParam) + dB1x * tParam) * nx) + ((dB0y * (1 - tParam) + dB1y * tParam) * ny) + ((dB0z * (1 - tParam) + dB1z * tParam) * nz);
 
         const plane = computeDivisionPlane(bProj, aProj, vBN, -vAN, 0.05);
-        const ta0 = planeTruncationT(pA0x, pA0y, pA0z, dA0x, dA0y, dA0z, nx, ny, nz, plane, gamma, eps);
-        if (ta0 < fractions[a0]) fractions[a0] = ta0;
-        const ta1 = planeTruncationT(pA1x, pA1y, pA1z, dA1x, dA1y, dA1z, nx, ny, nz, plane, gamma, eps);
-        if (ta1 < fractions[a1]) fractions[a1] = ta1;
-        const tb0 = planeTruncationT(pB0x, pB0y, pB0z, dB0x, dB0y, dB0z, nx, ny, nz, plane, gamma, eps);
-        if (tb0 < fractions[b0]) fractions[b0] = tb0;
-        const tb1 = planeTruncationT(pB1x, pB1y, pB1z, dB1x, dB1y, dB1z, nx, ny, nz, plane, gamma, eps);
-        if (tb1 < fractions[b1]) fractions[b1] = tb1;
+        if (planarDatTruncateDisplacement(pA0x, pA0y, pA0z, dA0x, dA0y, dA0z, nx, ny, nz, plane, gamma, eps, clothFrictionMu, _planarDatOut)) {
+          planarDisp[a03] = _planarDatOut[0];
+          planarDisp[a03 + 1] = _planarDatOut[1];
+          planarDisp[a03 + 2] = _planarDatOut[2];
+          planarFlag[a0] = 1;
+        }
+        if (planarDatTruncateDisplacement(pA1x, pA1y, pA1z, dA1x, dA1y, dA1z, nx, ny, nz, plane, gamma, eps, clothFrictionMu, _planarDatOut)) {
+          planarDisp[a13] = _planarDatOut[0];
+          planarDisp[a13 + 1] = _planarDatOut[1];
+          planarDisp[a13 + 2] = _planarDatOut[2];
+          planarFlag[a1] = 1;
+        }
+        if (planarDatTruncateDisplacement(pB0x, pB0y, pB0z, dB0x, dB0y, dB0z, nx, ny, nz, plane, gamma, eps, clothFrictionMu, _planarDatOut)) {
+          planarDisp[b03] = _planarDatOut[0];
+          planarDisp[b03 + 1] = _planarDatOut[1];
+          planarDisp[b03 + 2] = _planarDatOut[2];
+          planarFlag[b0] = 1;
+        }
+        if (planarDatTruncateDisplacement(pB1x, pB1y, pB1z, dB1x, dB1y, dB1z, nx, ny, nz, plane, gamma, eps, clothFrictionMu, _planarDatOut)) {
+          planarDisp[b13] = _planarDatOut[0];
+          planarDisp[b13 + 1] = _planarDatOut[1];
+          planarDisp[b13 + 2] = _planarDatOut[2];
+          planarFlag[b1] = 1;
+        }
       }
     }
 
-    // Apply truncated displacements in-place
+    // Apply Planar-DAT truncated displacements in-place (tangential glide preserved, zero crossing!)
     let truncatedCount = 0;
     for (let i = 0; i < nVerts; i++) {
-      const f = fractions[i];
-      if (f < 0.9999 && invMass[i] > 0) {
+      if (planarFlag[i] === 1 && invMass[i] > 0) {
         const i3 = i * 3;
-        proposedPos[i3] = currentPos[i3] + (proposedPos[i3] - currentPos[i3]) * f;
-        proposedPos[i3 + 1] = currentPos[i3 + 1] + (proposedPos[i3 + 1] - currentPos[i3 + 1]) * f;
-        proposedPos[i3 + 2] = currentPos[i3 + 2] + (proposedPos[i3 + 2] - currentPos[i3 + 2]) * f;
+        proposedPos[i3] = currentPos[i3] + planarDisp[i3];
+        proposedPos[i3 + 1] = currentPos[i3 + 1] + planarDisp[i3 + 1];
+        proposedPos[i3 + 2] = currentPos[i3 + 2] + planarDisp[i3 + 2];
         truncatedCount++;
       }
     }
@@ -2045,8 +2150,9 @@ export class DatCollisionTruncator {
         }
         const activePushDist = sameLayerPushDist;
         if (_datSep.dist < activePushDist) {
-          const gap = activePushDist - _datSep.dist;
-          const push = nedoSoftClip(gap * 0.36, 0.004);
+          // Smooth C^2 IPC barrier step: zero-slope turn-on at d = d_hat eliminates threshold chatter!
+          const push = evalIpcBarrierStep(_datSep.dist, activePushDist, 0.42, 0.004);
+          if (push <= 1e-7) continue;
           const wv = invMass[v];
           const w0 = invMass[t0] * _datSep.baryU;
           const w1 = invMass[t1] * _datSep.baryV;
@@ -2054,9 +2160,27 @@ export class DatCollisionTruncator {
           const wTotal = wv + w0 + w1 + w2;
           if (wTotal > 1e-9) {
             const invW = push / wTotal;
-            const nx = _datSep.nx;
-            const ny = _datSep.ny;
-            const nz = _datSep.nz;
+            let nx = _datSep.nx;
+            let ny = _datSep.ny;
+            let nz = _datSep.nz;
+            if (hasGaussNormals && gaussNormals) {
+              computeOgcOrthogonalNormal(
+                nx,
+                ny,
+                nz,
+                gaussNormals,
+                t0,
+                t1,
+                t2,
+                _datSep.baryU,
+                _datSep.baryV,
+                _datSep.baryW,
+                _ogcNormal
+              );
+              nx = _ogcNormal.nx;
+              ny = _ogcNormal.ny;
+              nz = _ogcNormal.nz;
+            }
             if (wv > 0) {
               const sv = wv * invW;
               addPush(v, nx * sv, ny * sv, nz * sv);
@@ -2095,10 +2219,10 @@ export class DatCollisionTruncator {
         proposedPos[i3] += dx;
         proposedPos[i3 + 1] = Math.max(0.02, proposedPos[i3 + 1] + dy);
         proposedPos[i3 + 2] += dz;
-        // Position-damp Verlet previous position so self-collision separation never injects rebound jitter
-        currentPos[i3] += dx * 0.65;
-        currentPos[i3 + 1] = Math.max(0.02, currentPos[i3 + 1] + dy * 0.65);
-        currentPos[i3 + 2] += dz * 0.65;
+        // Strongly velocity-consistent Verlet damping kills self-collision rebound jitter
+        currentPos[i3] += dx * 0.84;
+        currentPos[i3 + 1] = Math.max(0.02, currentPos[i3 + 1] + dy * 0.84);
+        currentPos[i3 + 2] += dz * 0.84;
       }
     }
 
@@ -2149,8 +2273,8 @@ export class DatCollisionTruncator {
         }
         eeSeparator(qA0x, qA0y, qA0z, qA1x, qA1y, qA1z, qB0x, qB0y, qB0z, qB1x, qB1y, qB1z, _datSep);
         if (_datSep.dist < sameLayerPushDist) {
-          const gap = sameLayerPushDist - _datSep.dist;
-          const push = nedoSoftClip(gap * 0.32, 0.0035);
+          const push = evalIpcBarrierStep(_datSep.dist, sameLayerPushDist, 0.36, 0.0035);
+          if (push <= 1e-7) continue;
           const s = _datSep.baryU;
           const tParam = _datSep.baryV;
           const wa0 = invMass[a0] * (1 - s);
@@ -2168,36 +2292,36 @@ export class DatCollisionTruncator {
               proposedPos[a03] += nx * d;
               proposedPos[a03 + 1] += ny * d;
               proposedPos[a03 + 2] += nz * d;
-              currentPos[a03] += nx * d * 0.65;
-              currentPos[a03 + 1] += ny * d * 0.65;
-              currentPos[a03 + 2] += nz * d * 0.65;
+              currentPos[a03] += nx * d * 0.84;
+              currentPos[a03 + 1] += ny * d * 0.84;
+              currentPos[a03 + 2] += nz * d * 0.84;
             }
             if (wa1 > 0) {
               const d = wa1 * invW;
               proposedPos[a13] += nx * d;
               proposedPos[a13 + 1] += ny * d;
               proposedPos[a13 + 2] += nz * d;
-              currentPos[a13] += nx * d * 0.65;
-              currentPos[a13 + 1] += ny * d * 0.65;
-              currentPos[a13 + 2] += nz * d * 0.65;
+              currentPos[a13] += nx * d * 0.84;
+              currentPos[a13 + 1] += ny * d * 0.84;
+              currentPos[a13 + 2] += nz * d * 0.84;
             }
             if (wb0 > 0) {
               const d = wb0 * invW;
               proposedPos[b03] -= nx * d;
               proposedPos[b03 + 1] -= ny * d;
               proposedPos[b03 + 2] -= nz * d;
-              currentPos[b03] -= nx * d * 0.65;
-              currentPos[b03 + 1] -= ny * d * 0.65;
-              currentPos[b03 + 2] -= nz * d * 0.65;
+              currentPos[b03] -= nx * d * 0.84;
+              currentPos[b03 + 1] -= ny * d * 0.84;
+              currentPos[b03 + 2] -= nz * d * 0.84;
             }
             if (wb1 > 0) {
               const d = wb1 * invW;
               proposedPos[b13] -= nx * d;
               proposedPos[b13 + 1] -= ny * d;
               proposedPos[b13 + 2] -= nz * d;
-              currentPos[b13] -= nx * d * 0.65;
-              currentPos[b13 + 1] -= ny * d * 0.65;
-              currentPos[b13 + 2] -= nz * d * 0.65;
+              currentPos[b13] -= nx * d * 0.84;
+              currentPos[b13 + 1] -= ny * d * 0.84;
+              currentPos[b13 + 2] -= nz * d * 0.84;
             }
           }
         }

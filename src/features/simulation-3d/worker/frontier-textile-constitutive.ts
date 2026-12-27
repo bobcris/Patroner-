@@ -739,19 +739,51 @@ export function solveMicrostructureYarnFemPass(
 
     // Exact analytical Simo-Hughes Prony-Maxwell viscoelastic internal stress update
     let viscoExtraTwoU = 0;
+    const elasticTwoU = 2.0 * area * _yarnEval.energyDensityJM2;
     if (hasVisco && mat.viscoBeta > 1e-4 && subDt > 0) {
       const ratio = subDt / Math.max(0.015, mat.viscoTauSec);
       const decay = Math.exp(-ratio);
       const expFactor = ratio > 1e-4 ? (1.0 - decay) / ratio : 1.0 - 0.5 * ratio;
       const bScale = mat.viscoBeta * expFactor;
 
-      const s0 = _yarnEval.sigmaWarpNM;
-      const s1 = _yarnEval.sigmaWeftNM;
-      const sS = _yarnEval.tauShearNM;
+      // Bound raw stress inputs to the physical viscoelastic dashpot envelope so a single
+      // pinched seam triangle in the exponential yarn-locking tail cannot inject a huge
+      // self-exciting Maxwell stress spike (e.g. +48,000 N/m oscillation at idle!).
+      const maxS0 = mat.eWarpNM * 1.25;
+      const maxS1 = mat.eWeftNM * 1.25;
+      const maxSS = mat.gShearNM * 2.0;
+      const s0 =
+        _yarnEval.sigmaWarpNM > maxS0
+          ? maxS0
+          : _yarnEval.sigmaWarpNM < -maxS0
+            ? -maxS0
+            : _yarnEval.sigmaWarpNM;
+      const s1 =
+        _yarnEval.sigmaWeftNM > maxS1
+          ? maxS1
+          : _yarnEval.sigmaWeftNM < -maxS1
+            ? -maxS1
+            : _yarnEval.sigmaWeftNM;
+      const sS =
+        _yarnEval.tauShearNM > maxSS
+          ? maxSS
+          : _yarnEval.tauShearNM < -maxSS
+            ? -maxSS
+            : _yarnEval.tauShearNM;
 
-      const q0New = decay * viscoState.q0[t] + bScale * (s0 - viscoState.prevS0[t]);
-      const q1New = decay * viscoState.q1[t] + bScale * (s1 - viscoState.prevS1[t]);
-      const qSNew = decay * viscoState.qS[t] + bScale * (sS - viscoState.prevSS[t]);
+      const maxQ0 = mat.viscoBeta * mat.eWarpNM * 0.42;
+      const maxQ1 = mat.viscoBeta * mat.eWeftNM * 0.42;
+      const maxQS = mat.viscoBeta * mat.gShearNM * 0.65;
+
+      let q0New = decay * viscoState.q0[t] + bScale * (s0 - viscoState.prevS0[t]);
+      let q1New = decay * viscoState.q1[t] + bScale * (s1 - viscoState.prevS1[t]);
+      let qSNew = decay * viscoState.qS[t] + bScale * (sS - viscoState.prevSS[t]);
+      if (q0New > maxQ0) q0New = maxQ0;
+      else if (q0New < -maxQ0) q0New = -maxQ0;
+      if (q1New > maxQ1) q1New = maxQ1;
+      else if (q1New < -maxQ1) q1New = -maxQ1;
+      if (qSNew > maxQS) qSNew = maxQS;
+      else if (qSNew < -maxQS) qSNew = -maxQS;
 
       viscoState.q0[t] = q0New;
       viscoState.q1[t] = q1New;
@@ -781,11 +813,13 @@ export function solveMicrostructureYarnFemPass(
         (q0New * q0New) / Math.max(10, mat.eWarpNM * mat.viscoBeta) +
         (q1New * q1New) / Math.max(10, mat.eWeftNM * mat.viscoBeta) +
         (qSNew * qSNew) / Math.max(10, mat.gShearNM * mat.viscoBeta);
-      viscoExtraTwoU = area * qEnergy;
-      totalViscoDissipationJ += 0.5 * viscoExtraTwoU * (1.0 - decay);
+      const rawViscoTwoU = area * qEnergy;
+      totalViscoDissipationJ += 0.5 * rawViscoTwoU * (1.0 - decay);
+      // Cap viscoelastic energy augmentation so Maxwell dashpot stays strictly dissipative
+      viscoExtraTwoU = Math.min(rawViscoTwoU, elasticTwoU * 0.45);
     }
 
-    const twoU = 2.0 * area * _yarnEval.energyDensityJM2 + viscoExtraTwoU;
+    const twoU = elasticTwoU + viscoExtraTwoU;
     if (twoU <= 1e-12) continue;
     totalEnergyJ += area * _yarnEval.energyDensityJM2;
 

@@ -91,6 +91,32 @@ import {
   type TriangleFemRestData
 } from './nedo-physics-kernels';
 import {
+  buildBilateralLegTopology,
+  buildOpenBoundaryRimTopology,
+  buildQuotientExclusionGraph,
+  buildTriangleOrientationTopology,
+  createFrontierScratchBuffers,
+  evalIpcBarrierStep,
+  isQuotientGeodesicNeighbor,
+  solveBilateralLegSeparationPass,
+  solveDiscreteElasticRimPass,
+  solveTriangleInversionBarrierPass,
+  type BilateralLegTopology,
+  type FrontierScratchBuffers,
+  type OpenBoundaryRimTopology,
+  type QuotientExclusionGraph,
+  type TriangleOrientationTopology
+} from './frontier-boundary-topology';
+import {
+  buildVbdGraphTopology,
+  computeOgcGaussMapNormals,
+  createVbdScratchBuffers,
+  ensureVbdScratchCapacity,
+  solveVbdChebyshevPass,
+  type VbdGraphTopology,
+  type VbdScratchBuffers
+} from './vbd-ogc-solver';
+import {
   createMembraneViscoelasticState,
   deriveTextileMicrostructureParams,
   solveMicrostructureYarnFemPass,
@@ -563,6 +589,14 @@ export class ClothSimKernel {
   private femRestData: TriangleFemRestData | null = null;
   private femDirty = true;
   private readonly datTruncator = new DatCollisionTruncator();
+  private quotientExGraph: QuotientExclusionGraph | null = null;
+  private openBoundaryRimTopo: OpenBoundaryRimTopology | null = null;
+  private triOrientTopo: TriangleOrientationTopology | null = null;
+  private bilateralLegTopo: BilateralLegTopology | null = null;
+  private readonly frontierScratch: FrontierScratchBuffers = createFrontierScratchBuffers();
+  private vbdTopo: VbdGraphTopology | null = null;
+  private readonly vbdScratch: VbdScratchBuffers = createVbdScratchBuffers(0);
+  private ogcGaussNormals = new Float32Array(0);
   private readonly coulombScratch: SmoothCoulombResult = {
     rvx: 0,
     rvy: 0,
@@ -3108,6 +3142,55 @@ export class ClothSimKernel {
       this.hashCellEntries = new Int32Array(nVerts);
       this.hashVertKeys = new Int32Array(nVerts);
     }
+
+    // Rebuild frontier differential-geometry & quotient-manifold topologies once per topology change
+    if (nVerts >= 3 && this.indices.length >= 3) {
+      this.quotientExGraph = buildQuotientExclusionGraph(nVerts, this.indices, this.sewingPairs);
+      this.datTruncator.setQuotientExclusionGraph(this.quotientExGraph);
+      this.openBoundaryRimTopo = buildOpenBoundaryRimTopology(
+        nVerts,
+        this.indices,
+        this.sewingPairs,
+        this.restPositions
+      );
+      this.triOrientTopo = buildTriangleOrientationTopology(
+        nVerts,
+        this.indices,
+        this.restPositions,
+        this.planarRestPositions
+      );
+      this.bilateralLegTopo = buildBilateralLegTopology(
+        nVerts,
+        this.vertexRegion,
+        GARMENT_REGION.LEFT_LEG,
+        GARMENT_REGION.RIGHT_LEG,
+        this.panels,
+        this.sewingPairs,
+        this.restPositions
+      );
+      this.vbdTopo = buildVbdGraphTopology(
+        nVerts,
+        this.springA,
+        this.springB,
+        this.stretchSpringCount,
+        this.sewA,
+        this.sewB,
+        this.sewCount
+      );
+      ensureVbdScratchCapacity(this.vbdScratch, nVerts);
+      if (this.ogcGaussNormals.length < nVerts * 3) {
+        this.ogcGaussNormals = new Float32Array(nVerts * 3);
+      }
+    } else {
+      this.quotientExGraph = null;
+      this.datTruncator.setQuotientExclusionGraph(null);
+      this.openBoundaryRimTopo = null;
+      this.triOrientTopo = null;
+      this.bilateralLegTopo = null;
+      this.vbdTopo = null;
+    }
+    this.frontierScratch.hasPrevRimVel = false;
+
     this.soaDirty = false;
   }
 
@@ -3303,25 +3386,52 @@ export class ClothSimKernel {
       for (let i = 0; i < nVerts; i++) {
         if (invM[i] <= 0) continue;
         const i3 = i * 3;
-        const dx = synced[i3] - pos[i3];
-        const dy = synced[i3 + 1] - pos[i3 + 1];
-        const dz = synced[i3 + 2] - pos[i3 + 2];
+        const sx = synced[i3];
+        const sy = synced[i3 + 1];
+        const sz = synced[i3 + 2];
+        if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz)) continue;
+        const dx = sx - pos[i3];
+        const dy = sy - pos[i3 + 1];
+        const dz = sz - pos[i3 + 2];
         const diffSq = dx * dx + dy * dy + dz * dz;
-        if (diffSq > 1.44e-6) {
-          // 1.2mm threshold -> blend firmly to projected skin-safe position WITHOUT injecting
-          // the projection displacement (dx, dy, dz) into Verlet velocity (which caused perpetual jitter!)
+        if (diffSq > 6.25e-8) {
+          // Smooth C^1 ramp from 0.25mm -> 1.8mm eliminates the hard 1.2mm step-function
+          // boundary chatter while preserving tangential glide and killing inward rebound velocity!
+          const diff = Math.sqrt(diffSq);
+          const u = Math.min(1, (diff - 0.00025) / 0.00155);
+          const blend = (u * u * (3 - 2 * u)) * 0.90;
+          if (blend <= 1e-4) continue;
+          // Cap single-frame sync pull at 65mm so spawning a new layer mid-walk never teleports a vertex
+          const stepScale = diff * blend > 0.065 ? 0.065 / diff : blend;
           const oldVx = pos[i3] - prev[i3];
           const oldVy = pos[i3 + 1] - prev[i3 + 1];
           const oldVz = pos[i3 + 2] - prev[i3 + 2];
-          const nx = pos[i3] + dx * 0.9;
-          const ny = Math.max(0.02, pos[i3 + 1] + dy * 0.9);
-          const nz = pos[i3 + 2] + dz * 0.9;
+          const nx = pos[i3] + dx * stepScale;
+          const ny = Math.max(0.02, pos[i3 + 1] + dy * stepScale);
+          const nz = pos[i3 + 2] + dz * stepScale;
           pos[i3] = nx;
           pos[i3 + 1] = ny;
           pos[i3 + 2] = nz;
-          prev[i3] = nx - oldVx * 0.22;
-          prev[i3 + 1] = ny - oldVy * 0.22;
-          prev[i3 + 2] = nz - oldVz * 0.22;
+          // Project out only the inward-normal component of old velocity; gently damp tangential slip
+          const invD = 1 / diff;
+          const nux = dx * invD;
+          const nuy = dy * invD;
+          const nuz = dz * invD;
+          const vDotN = oldVx * nux + oldVy * nuy + oldVz * nuz;
+          const dampTan = 1 - 0.55 * blend;
+          let keepVx = oldVx * dampTan;
+          let keepVy = oldVy * dampTan;
+          let keepVz = oldVz * dampTan;
+          if (vDotN < 0) {
+            // Vertex was moving INTO skin -> cancel inward normal momentum completely!
+            const cancel = -vDotN * dampTan;
+            keepVx += nux * cancel;
+            keepVy += nuy * cancel;
+            keepVz += nuz * cancel;
+          }
+          prev[i3] = nx - keepVx;
+          prev[i3 + 1] = Math.max(0.02, ny - keepVy);
+          prev[i3 + 2] = nz - keepVz;
         }
       }
       // Consume snapshot once so subsequent frames without new sync do not re-apply stale coords
@@ -3740,7 +3850,8 @@ export class ClothSimKernel {
         }
       }
 
-      // 2. Multi-iteration Anisotropic XPBD Gauss-Seidel projection (TurboFan SoA kernels)
+      // 2. Second-Order Vertex Block Descent (VBD) + Contact-Aware Chebyshev Acceleration (SIGGRAPH 2024/2025)
+      // followed by Macklin XPBD refinement & bending pass
       const invSubDtSq = 1 / Math.max(1e-7, subDtSq);
       const nSprings = this.springCount;
       const nStretchSprings = this.stretchSpringCount;
@@ -3754,6 +3865,43 @@ export class ClothSimKernel {
       const solveStitched2DSeams = !this.isSplitPanelTopology && nSew > 0;
       const openRatioSew = solveExplodedSewing ? Math.max(0, 1 - this.sewingProgress) : 0;
 
+      const useVbd =
+        !this.isSplitPanelTopology &&
+        this.vbdTopo !== null &&
+        this.vbdTopo.nVerts === nVerts &&
+        nStretchSprings > 0;
+      if (useVbd && this.vbdTopo) {
+        ensureVbdScratchCapacity(this.vbdScratch, nVerts);
+        this.vbdScratch.inertiaPos.set(pos.subarray(0, nVerts * 3));
+        const vbdIters = spParams.executionProfile === 'engineering' ? 3 : 2;
+        solveVbdChebyshevPass(
+          pos,
+          prev,
+          invM,
+          spRest,
+          spComp,
+          spFlags,
+          this.sewStrength,
+          this.sewStiffMult,
+          this.sewZipOpen,
+          this.sewTAlong,
+          this.vbdTopo,
+          this.vbdScratch,
+          invSubDtSq,
+          hasTouchMask ? touchMask : null,
+          {
+            iterations: vbdIters,
+            chebyshevRho: spParams.executionProfile === 'engineering' ? 0.72 : 0.62,
+            maxStepM: 0.01,
+            includeClosedSeams: solveStitched2DSeams,
+            globalSeamStrength: globalSeamStr,
+            reverseColors: (s & 1) === 1,
+            dampingAlpha: 0.82,
+            rayleighBeta: 0.12
+          }
+        );
+      }
+
       // Reset Macklin (2016) XPBD accumulated Lagrange multipliers at the start of every substep
       if (this.springLambda.length >= nSprings) {
         this.springLambda.fill(0, 0, nSprings);
@@ -3762,7 +3910,10 @@ export class ClothSimKernel {
         this.dihLambda.fill(0, 0, this.dihCount);
       }
 
-      for (let iter = 0; iter < constraintIterations; iter++) {
+      // Primal-Dual Hybrid: VBD solves fast 2nd-order convergence + skin stiction, then Macklin XPBD
+      // refinement passes resolve bending guards, exact momentum-conserving seams & sudden XL/XS morphs!
+      const xpbdIters = useVbd ? Math.max(2, constraintIterations - 1) : constraintIterations;
+      for (let iter = 0; iter < xpbdIters; iter++) {
         solveXpbdSpringIterationPass(
           pos,
           prev,
@@ -3779,7 +3930,8 @@ export class ClothSimKernel {
           hasTouchMask,
           touchMask,
           this.springLambda,
-          ((s + iter) & 1) === 1
+          ((s + iter) & 1) === 1,
+          false
         );
 
         // 2s. Live CLO3D Virtual Sewing Seam Springs (honors per-seam strength, seam type, and global seam strength!)
@@ -3980,12 +4132,25 @@ export class ClothSimKernel {
         this.solveTacksSubstep(pos, invM, nVerts, invSubDtSq);
       }
 
-      // 2c. NeDO Divide and Truncate (DAT) Vertex-Triangle + Live Edge-Edge Self-Collision
+      // 2c. SIGGRAPH 2025 OGC Polyhedral Gauss-Map + Planar-DAT Vertex-Triangle & Edge-Edge Self-Collision
       if (cons.selfCollision && s === substeps - 1 && !this.isSplitPanelTopology) {
         const rawSelfMinDist = spParams.selfCollisionOffsetMm * 0.001 + (ov.thicknessMm || 0.6) * 0.0012;
         const meshScaleCap = Math.max(0.0028, (this.particleDistanceMm || 10) * 0.00075);
         const selfMinDist = Math.min(rawSelfMinDist, meshScaleCap);
         if (spParams.datCollision !== false) {
+          if (this.ogcGaussNormals.length < nVerts * 3) {
+            this.ogcGaussNormals = new Float32Array(nVerts * 3);
+          }
+          computeOgcGaussMapNormals(
+            pos,
+            this.indices,
+            nVerts,
+            this.ogcGaussNormals,
+            this.sewA,
+            this.sewB,
+            this.sewCount
+          );
+          const clothMu = Math.min(0.28, Math.max(0.06, effectiveFriction * 0.42));
           this.datTruncator.truncateAndSeparate(
             prev,
             pos,
@@ -4000,7 +4165,9 @@ export class ClothSimKernel {
               : this.vertexLayerOffset.length >= nVerts
                 ? this.vertexLayerOffset
                 : undefined,
-            spParams.edgeEdgeCollision !== false
+            spParams.edgeEdgeCollision !== false,
+            this.ogcGaussNormals,
+            clothMu
           );
         } else {
           this.resolveSelfCollision(selfMinDist);
@@ -4153,6 +4320,63 @@ export class ClothSimKernel {
             0.68
           );
         }
+      }
+
+      // 3e. Frontier Dynamic Bilateral Medial-Plane Voronoi Separation (between swinging legs)
+      if (!this.isSplitPanelTopology && this.bilateralLegTopo && this.bilateralLegTopo.hasBifurcatedLegs) {
+        solveBilateralLegSeparationPass(
+          pos,
+          prev,
+          invM,
+          this.bilateralLegTopo,
+          skel?.pelvisCenter?.[0] ?? 0,
+          this.subColPelvisY,
+          skel?.pelvisCenter?.[2] ?? 0,
+          this.subColCosHipsYaw,
+          this.subColSinHipsYaw,
+          this.subColActiveCapCount,
+          this.capAx,
+          this.capAy,
+          this.capAz,
+          this.capAbx,
+          this.capAby,
+          this.capAbz,
+          this.capKindCode,
+          this.capSideCode,
+          0.0045
+        );
+      }
+
+      // 3f. Frontier Signed-Area Triangle Inversion Barrier (unfolds reflected/collapsed crotch & hem tris)
+      if (
+        !this.isSplitPanelTopology &&
+        this.triOrientTopo &&
+        this.triOrientTopo.triCount > 0 &&
+        (s === (substeps >> 1) || s === substeps - 1)
+      ) {
+        solveTriangleInversionBarrierPass(
+          pos,
+          prev,
+          invM,
+          this.triOrientTopo,
+          this.frontierScratch,
+          0.20,
+          0.42
+        );
+      }
+
+      // 3g. Frontier 4th-Order Discrete Biharmonic Rim Stabilizer & Anti-Fold-Back Guard (all open extremities)
+      if (!this.isSplitPanelTopology && this.openBoundaryRimTopo) {
+        solveDiscreteElasticRimPass(
+          pos,
+          prev,
+          invM,
+          this.openBoundaryRimTopo,
+          this.frontierScratch,
+          0.14,
+          0.34,
+          s === substeps - 1 ? 0.55 : 0.0
+        );
       }
 
       // Final outward-only cross-layer garment clearance (e.g. T-shirt over boxer waistband in lumbar hollow)
@@ -5103,7 +5327,32 @@ export class ClothSimKernel {
               const pushRatio = rawRadPen > 1e-7 ? radPen / rawRadPen : 0;
               x += pdx * pushRatio;
               z += pdz * pushRatio;
-              nextY = ny > 0.04 ? Math.max(0.02, y + ny * radPen) : pos[i3 + 1];
+              // Coulomb-consistent sloped torso support:
+              // Radial hoop compression only slides uphill if slope exceeds the Coulomb friction cone
+              // (ny > mu * nh) OR when catching downward gravitational penetration on a shoulder shelf (y < prevY).
+              // Also absorb 85% of vertical contact projection into prevY so contact never pumps upward velocity!
+              if (ny > 0.04 && radPen > 0) {
+                const nh = Math.sqrt(nx * nx + nz * nz);
+                const gripBoostLoc = i < this.vertexContactGrip.length ? this.vertexContactGrip[i] : 1.0;
+                const localMu = Math.min(
+                  2.4,
+                  this.subColEffectiveFriction * (1 + wet * this.subColWetFrictionBoost) * gripBoostLoc
+                );
+                const rawUpLift = ny * radPen;
+                const downwardDrop = Math.max(0, prev[i3 + 1] - y);
+                let upLift = 0;
+                if (ny > localMu * nh * 0.85) {
+                  // Steep shoulder shelf exceeding static friction cone -> full normal support
+                  upLift = rawUpLift;
+                } else if (downwardDrop > 0) {
+                  // Catch downward gravity penetration cleanly without ratcheting stationary tight bands upward
+                  upLift = Math.min(rawUpLift, downwardDrop);
+                }
+                if (upLift > 0) {
+                  nextY = Math.max(0.02, y + upLift);
+                  prev[i3 + 1] += upLift * 0.85;
+                }
+              }
               pos[i3] = x;
               pos[i3 + 1] = nextY;
               pos[i3 + 2] = z;
@@ -5737,6 +5986,9 @@ export class ClothSimKernel {
               const isInterLayer = layerDiff > 0.001;
 
               if (!isInterLayer) {
+                if (this.quotientExGraph && isQuotientGeodesicNeighbor(this.quotientExGraph, a, b)) {
+                  continue;
+                }
                 if (this.isPattern2DTopology) {
                   const b3r = b * 3;
                   const rdx = this.restPositions[b3r] - this.restPositions[a3];
@@ -5815,16 +6067,25 @@ export class ClothSimKernel {
                 }
               } else if (distSq < minDistSq && distSq > 1e-9) {
                 const dist = Math.sqrt(distSq);
-                const push = Math.min(0.0032, (minDist - dist) * 0.25) / dist;
-                const px = dx * push;
-                const py = dy * push;
-                const pz = dz * push;
-                pos[a3] -= px;
-                pos[a3 + 1] -= py;
-                pos[a3 + 2] -= pz;
-                pos[b3] += px;
-                pos[b3 + 1] += py;
-                pos[b3 + 2] += pz;
+                const pushMag = evalIpcBarrierStep(dist, minDist, 0.35, 0.0032);
+                if (pushMag > 1e-7) {
+                  const push = pushMag / dist;
+                  const px = dx * push;
+                  const py = dy * push;
+                  const pz = dz * push;
+                  pos[a3] -= px;
+                  pos[a3 + 1] -= py;
+                  pos[a3 + 2] -= pz;
+                  pos[b3] += px;
+                  pos[b3 + 1] += py;
+                  pos[b3 + 2] += pz;
+                  this.prevPositions[a3] -= px * 0.82;
+                  this.prevPositions[a3 + 1] -= py * 0.82;
+                  this.prevPositions[a3 + 2] -= pz * 0.82;
+                  this.prevPositions[b3] += px * 0.82;
+                  this.prevPositions[b3 + 1] += py * 0.82;
+                  this.prevPositions[b3 + 2] += pz * 0.82;
+                }
               }
             }
           }

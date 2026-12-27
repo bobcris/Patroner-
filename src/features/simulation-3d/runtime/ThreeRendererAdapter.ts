@@ -63,6 +63,15 @@ import {
   type ProceduralTextileTextures
 } from './CoutureMaterialsFactory';
 import {
+  LOOP_SUBDIV_MAX_BASE_TRIS,
+  allocateLoopSubdivBuffers,
+  buildLoopSubdivStencil,
+  evaluateLoopSubdivSurface,
+  interpolateLoopSubdivColors,
+  type LoopSubdivBuffers,
+  type LoopSubdivStencil
+} from './loop-subdiv-surface';
+import {
   CORDON_STYLE_CATALOG,
   COUTURE_STITCH_STYLE_CATALOG,
   getStitchMotifLocalSegments,
@@ -479,6 +488,12 @@ export class ThreeRendererAdapter implements RendererPort {
   private garmentMesh: THREE.Mesh | null = null;
   private garmentBackfaceMesh: THREE.Mesh | null = null;
   private garmentGeo: BvhGeometry | null = null;
+  private garmentSubdivGeo: THREE.BufferGeometry | null = null;
+  private loopSubdivStencil: LoopSubdivStencil | null = null;
+  private loopSubdivBuffers: LoopSubdivBuffers | null = null;
+  private subdivNeedsEval = false;
+  private innerShellWasSubdiv = false;
+  private subdivVertThickScratch = new Float32Array(0);
   private garmentBvhDirty = false;
   private vertexColorsDryWhite = false;
   private cachedVertexLayers: Float32Array | null = null;
@@ -1703,12 +1718,20 @@ export class ThreeRendererAdapter implements RendererPort {
     }
 
     if (frame.positions.length === 0) {
-      // Bare avatar (0 garments worn): physically wipe GPU geometry buffers AND hide every cloth/seam/hardware group!
+      // Bare avatar (0 garments worn): dispose & swap GPU geometry (purging Three.js wireframeAttributes cache!)
       this.garmentMesh.visible = false;
-      this.garmentGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
-      this.garmentGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(0), 3));
-      this.garmentGeo.setIndex(null);
-      this.garmentGeo.boundsTree = undefined;
+      const oldBareGeo = this.garmentGeo;
+      const freshBareGeo = new THREE.BufferGeometry() as BvhGeometry;
+      freshBareGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
+      freshBareGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(0), 3));
+      freshBareGeo.setIndex(null);
+      freshBareGeo.boundsTree = undefined;
+      this.garmentGeo = freshBareGeo;
+      this.garmentMesh.geometry = freshBareGeo;
+      if (this.garmentBackfaceMesh) this.garmentBackfaceMesh.geometry = freshBareGeo;
+      this.garmentGroupsSig = '';
+      oldBareGeo.dispose();
+      this.disposeSubdivSurface();
       this.cachedBoundaryEdges = new Uint32Array(0);
       this.panels = [];
       this.seamEdgeIndices = new Uint32Array(0);
@@ -1746,16 +1769,33 @@ export class ThreeRendererAdapter implements RendererPort {
 
     let topologyChanged = false;
     const posAttr = this.garmentGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
-    if (!posAttr || posAttr.array.length !== frame.positions.length) {
+    const idxChangedOnSameVerts =
+      Boolean(frame.indices) &&
+      (!this.garmentGeo.index || this.garmentGeo.index.array.length !== frame.indices!.length);
+    if (!posAttr || posAttr.array.length !== frame.positions.length || idxChangedOnSameVerts) {
       topologyChanged = true;
-      this.garmentGeo.setAttribute('position', new THREE.BufferAttribute(frame.positions, 3));
-      this.garmentGeo.setAttribute('normal', new THREE.BufferAttribute(frame.normals, 3));
+      // Swap to a fresh BufferGeometry and dispose the old one so Three.js WebGLGeometries
+      // immediately purges its cached wireframeAttributes index buffer (prevents Mesh-mode
+      // out-of-bounds vertex spikes to world origin (0,0,0) when switching garments!).
+      const prevGeo = this.garmentGeo;
+      const nextGeo = new THREE.BufferGeometry() as BvhGeometry;
+      nextGeo.setAttribute('position', new THREE.BufferAttribute(frame.positions, 3));
+      nextGeo.setAttribute('normal', new THREE.BufferAttribute(frame.normals, 3));
       if (frame.uvs) {
-        this.garmentGeo.setAttribute('uv', new THREE.BufferAttribute(frame.uvs, 2));
+        nextGeo.setAttribute('uv', new THREE.BufferAttribute(frame.uvs, 2));
+      } else if (prevGeo.getAttribute('uv') && prevGeo.getAttribute('uv').count === frame.positions.length / 3) {
+        nextGeo.setAttribute('uv', prevGeo.getAttribute('uv'));
       }
       if (frame.indices) {
-        this.garmentGeo.setIndex(new THREE.BufferAttribute(frame.indices, 1));
+        nextGeo.setIndex(new THREE.BufferAttribute(frame.indices, 1));
+      } else if (prevGeo.index && prevGeo.index.count > 0 && posAttr && posAttr.array.length === frame.positions.length) {
+        nextGeo.setIndex(prevGeo.index);
       }
+      this.garmentGeo = nextGeo;
+      this.garmentMesh.geometry = nextGeo;
+      if (this.garmentBackfaceMesh) this.garmentBackfaceMesh.geometry = nextGeo;
+      this.garmentGroupsSig = '';
+      prevGeo.dispose();
     } else {
       (posAttr.array as Float32Array).set(frame.positions);
       posAttr.needsUpdate = true;
@@ -1764,24 +1804,33 @@ export class ThreeRendererAdapter implements RendererPort {
         (normAttr.array as Float32Array).set(frame.normals);
         normAttr.needsUpdate = true;
       }
-      if (frame.indices) {
-        if (!this.garmentGeo.index || this.garmentGeo.index.array.length !== frame.indices.length) {
+      if (frame.indices && this.garmentGeo.index) {
+        const curIdx = this.garmentGeo.index.array as Uint32Array;
+        let windingChanged = false;
+        for (let k = 0; k < frame.indices.length; k++) {
+          if (curIdx[k] !== frame.indices[k]) {
+            windingChanged = true;
+            break;
+          }
+        }
+        if (windingChanged) {
+          const prevGeo = this.garmentGeo;
+          const nextGeo = new THREE.BufferGeometry() as BvhGeometry;
+          nextGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(frame.positions), 3));
+          nextGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(frame.normals), 3));
+          const oldUv = prevGeo.getAttribute('uv');
+          if (frame.uvs) {
+            nextGeo.setAttribute('uv', new THREE.BufferAttribute(frame.uvs, 2));
+          } else if (oldUv) {
+            nextGeo.setAttribute('uv', oldUv);
+          }
+          nextGeo.setIndex(new THREE.BufferAttribute(new Uint32Array(frame.indices), 1));
+          this.garmentGeo = nextGeo;
+          this.garmentMesh.geometry = nextGeo;
+          if (this.garmentBackfaceMesh) this.garmentBackfaceMesh.geometry = nextGeo;
+          this.garmentGroupsSig = '';
+          prevGeo.dispose();
           topologyChanged = true;
-          this.garmentGeo.setIndex(new THREE.BufferAttribute(frame.indices, 1));
-        } else {
-          const curIdx = this.garmentGeo.index.array as Uint32Array;
-          let windingChanged = false;
-          for (let k = 0; k < frame.indices.length; k++) {
-            if (curIdx[k] !== frame.indices[k]) {
-              windingChanged = true;
-              break;
-            }
-          }
-          if (windingChanged) {
-            curIdx.set(frame.indices);
-            this.garmentGeo.index.needsUpdate = true;
-            topologyChanged = true;
-          }
         }
       }
     }
@@ -1789,12 +1838,29 @@ export class ThreeRendererAdapter implements RendererPort {
       this.garmentGeo.computeBoundingSphere();
       this.vertexColorsDryWhite = false;
       this.cachedBoundaryEdges = this.extractOpenBoundaryEdges(this.garmentGeo.index);
+      this.rebuildSubdivSurfaceFromBaseGeo();
     }
 
-    // Build garment BVH on topology change; defer per-frame refit lazily until pickAtClientPoint()
+    // Evaluate real-time Quotient-Continuous PN-Phong / Loop Subdivision surface (< 0.8ms)
+    // whenever rendering smooth couture modes (keeps exact physics triangulation for Mesh wireframe!)
+    if (this.isSubdivRenderActive()) {
+      this.evaluateAndUploadSubdivSurface(frame.positions, frame.normals);
+      if (this.garmentMesh.geometry !== this.garmentSubdivGeo) {
+        this.garmentMesh.geometry = this.garmentSubdivGeo!;
+      }
+    } else {
+      this.subdivNeedsEval = this.garmentSubdivGeo !== null;
+      if (this.garmentMesh.geometry !== this.garmentGeo) {
+        this.garmentMesh.geometry = this.garmentGeo;
+      }
+    }
+
+    // Build garment BVH on topology change using an indirect index buffer so `garmentGeo.index`
+    // is NEVER shuffled in-place — keeping panel-contiguous draw groups 100% aligned with
+    // `garmentSubdivGeo` / `garmentInnerShellGeo` and minimizing WebGL draw calls!
     if (this.garmentGeo.index) {
       if (topologyChanged || !this.garmentGeo.boundsTree) {
-        this.garmentGeo.boundsTree = new MeshBVH(this.garmentGeo);
+        this.garmentGeo.boundsTree = new MeshBVH(this.garmentGeo, { indirect: true });
         this.garmentBvhDirty = false;
       } else {
         this.garmentBvhDirty = true;
@@ -1978,6 +2044,15 @@ export class ThreeRendererAdapter implements RendererPort {
     }
     this.garmentBvhDirty = true;
 
+    if (this.isSubdivRenderActive()) {
+      this.evaluateAndUploadSubdivSurface(positions, normals);
+      if (this.garmentMesh && this.garmentMesh.geometry !== this.garmentSubdivGeo) {
+        this.garmentMesh.geometry = this.garmentSubdivGeo!;
+      }
+    } else {
+      this.subdivNeedsEval = this.garmentSubdivGeo !== null;
+    }
+
     if (this.lastFrame) {
       this.updateThickInnerShell(
         {
@@ -2105,11 +2180,20 @@ export class ThreeRendererAdapter implements RendererPort {
     const defaultThickOffsetM = isThickMode
       ? Math.max(0.0014, rawMm * 0.001 * visualScale)
       : Math.min(0.00065, Math.max(0.0003, rawMm * 0.001 * visualScale));
-    const nVerts = frame.positions.length / 3;
+    const useSubdiv = this.isSubdivRenderActive();
+    const stencil = useSubdiv ? this.loopSubdivStencil! : null;
+    const subBufs = useSubdiv ? this.loopSubdivBuffers! : null;
+    const pSrc = useSubdiv && subBufs ? subBufs.positions : frame.positions;
+    const nSrc = useSubdiv && subBufs ? subBufs.normals : frame.normals;
+    const nVerts = pSrc.length / 3;
+    const nBaseVerts = frame.positions.length / 3;
+    const activeOuterGeo = useSubdiv && this.garmentSubdivGeo ? this.garmentSubdivGeo : this.garmentGeo;
 
     let posAttr = this.garmentInnerShellGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
     let normAttr = this.garmentInnerShellGeo.getAttribute('normal') as THREE.BufferAttribute | undefined;
-    const needsRebuild = !posAttr || posAttr.count !== nVerts || topologyChanged;
+    const modeChanged = this.innerShellWasSubdiv !== useSubdiv;
+    this.innerShellWasSubdiv = useSubdiv;
+    const needsRebuild = !posAttr || posAttr.count !== nVerts || topologyChanged || modeChanged;
 
     if (!posAttr || posAttr.count !== nVerts) {
       posAttr = new THREE.BufferAttribute(new Float32Array(nVerts * 3), 3);
@@ -2120,35 +2204,41 @@ export class ThreeRendererAdapter implements RendererPort {
       this.garmentInnerShellGeo.setAttribute('normal', normAttr);
     }
 
-    // Mirror UVs and vertex colors from outer garment mesh so inner shell looks like real lit fabric!
-    const outerUv = this.garmentGeo.getAttribute('uv');
+    // Mirror UVs and vertex colors from active outer garment mesh so inner shell looks like real lit fabric!
+    const outerUv = activeOuterGeo.getAttribute('uv');
     if (outerUv && (needsRebuild || this.garmentInnerShellGeo.getAttribute('uv') !== outerUv)) {
       this.garmentInnerShellGeo.setAttribute('uv', outerUv);
     }
-    const outerCol = this.garmentGeo.getAttribute('color');
+    const outerCol = activeOuterGeo.getAttribute('color');
     if (outerCol && (needsRebuild || this.garmentInnerShellGeo.getAttribute('color') !== outerCol)) {
       this.garmentInnerShellGeo.setAttribute('color', outerCol);
     }
 
     // Reverse triangle winding (a, b, c) -> (a, c, b) so FrontSide faces cleanly inward with zero blackface!
-    if (needsRebuild && this.garmentGeo.index) {
-      const srcIdx = this.garmentGeo.index.array;
-      const revIdx = new Uint32Array(srcIdx.length);
-      for (let t = 0; t < srcIdx.length; t += 3) {
-        revIdx[t] = srcIdx[t];
-        revIdx[t + 1] = srcIdx[t + 2];
-        revIdx[t + 2] = srcIdx[t + 1];
+    if (needsRebuild && activeOuterGeo.index) {
+      if (useSubdiv && stencil) {
+        this.garmentInnerShellGeo.setIndex(new THREE.BufferAttribute(stencil.subReversedIndices, 1));
+      } else {
+        const srcIdx = activeOuterGeo.index.array;
+        const revIdx = new Uint32Array(srcIdx.length);
+        for (let t = 0; t < srcIdx.length; t += 3) {
+          revIdx[t] = srcIdx[t];
+          revIdx[t + 1] = srcIdx[t + 2];
+          revIdx[t + 2] = srcIdx[t + 1];
+        }
+        this.garmentInnerShellGeo.setIndex(new THREE.BufferAttribute(revIdx, 1));
       }
-      this.garmentInnerShellGeo.setIndex(new THREE.BufferAttribute(revIdx, 1));
     }
 
     const posOut = posAttr.array as Float32Array;
     const normOut = normAttr.array as Float32Array;
-    const pSrc = frame.positions;
-    const nSrc = frame.normals;
     const panels = this.panels;
     if (hasLayerStyles && panels.length > 0) {
-      let coveredEnd = 0;
+      if (this.subdivVertThickScratch.length < nBaseVerts) {
+        this.subdivVertThickScratch = new Float32Array(nBaseVerts);
+      }
+      const baseThick = this.subdivVertThickScratch;
+      baseThick.fill(defaultThickOffsetM, 0, nBaseVerts);
       for (let p = 0; p < panels.length; p++) {
         const panel = panels[p];
         const gId = panel.garmentInstanceId;
@@ -2159,40 +2249,35 @@ export class ThreeRendererAdapter implements RendererPort {
             : Math.min(0.00065, Math.max(0.0003, Math.max(0.1, st.thicknessMm) * 0.001 * visualScale))
           : defaultThickOffsetM;
         const start = Math.max(0, panel.vertexStart);
-        const end = Math.min(nVerts, panel.vertexStart + panel.vertexCount);
-        if (start > coveredEnd) {
-          for (let i = coveredEnd; i < start; i++) {
-            const i3 = i * 3;
-            const nx = nSrc[i3], ny = nSrc[i3 + 1], nz = nSrc[i3 + 2];
-            posOut[i3] = pSrc[i3] - nx * defaultThickOffsetM;
-            posOut[i3 + 1] = pSrc[i3 + 1] - ny * defaultThickOffsetM;
-            posOut[i3 + 2] = pSrc[i3 + 2] - nz * defaultThickOffsetM;
-            normOut[i3] = -nx;
-            normOut[i3 + 1] = -ny;
-            normOut[i3 + 2] = -nz;
-          }
-        }
-        for (let i = start; i < end; i++) {
-          const i3 = i * 3;
+        const end = Math.min(nBaseVerts, panel.vertexStart + panel.vertexCount);
+        baseThick.fill(pThickM, start, end);
+      }
+      for (let i = 0; i < nBaseVerts; i++) {
+        const i3 = i * 3;
+        const tM = baseThick[i];
+        const nx = nSrc[i3], ny = nSrc[i3 + 1], nz = nSrc[i3 + 2];
+        posOut[i3] = pSrc[i3] - nx * tM;
+        posOut[i3 + 1] = pSrc[i3 + 1] - ny * tM;
+        posOut[i3 + 2] = pSrc[i3 + 2] - nz * tM;
+        normOut[i3] = -nx;
+        normOut[i3 + 1] = -ny;
+        normOut[i3 + 2] = -nz;
+      }
+      if (useSubdiv && stencil) {
+        const edgeA = stencil.edgeA;
+        const nEdges = stencil.edgeCount;
+        for (let e = 0; e < nEdges; e++) {
+          const vIdx = nBaseVerts + e;
+          const i3 = vIdx * 3;
+          const tM = baseThick[edgeA[e]];
           const nx = nSrc[i3], ny = nSrc[i3 + 1], nz = nSrc[i3 + 2];
-          posOut[i3] = pSrc[i3] - nx * pThickM;
-          posOut[i3 + 1] = pSrc[i3 + 1] - ny * pThickM;
-          posOut[i3 + 2] = pSrc[i3 + 2] - nz * pThickM;
+          posOut[i3] = pSrc[i3] - nx * tM;
+          posOut[i3 + 1] = pSrc[i3 + 1] - ny * tM;
+          posOut[i3 + 2] = pSrc[i3 + 2] - nz * tM;
           normOut[i3] = -nx;
           normOut[i3 + 1] = -ny;
           normOut[i3 + 2] = -nz;
         }
-        if (end > coveredEnd) coveredEnd = end;
-      }
-      for (let i = coveredEnd; i < nVerts; i++) {
-        const i3 = i * 3;
-        const nx = nSrc[i3], ny = nSrc[i3 + 1], nz = nSrc[i3 + 2];
-        posOut[i3] = pSrc[i3] - nx * defaultThickOffsetM;
-        posOut[i3 + 1] = pSrc[i3 + 1] - ny * defaultThickOffsetM;
-        posOut[i3 + 2] = pSrc[i3 + 2] - nz * defaultThickOffsetM;
-        normOut[i3] = -nx;
-        normOut[i3 + 1] = -ny;
-        normOut[i3 + 2] = -nz;
       }
     } else {
       for (let i = 0; i < nVerts; i++) {
@@ -2214,7 +2299,7 @@ export class ThreeRendererAdapter implements RendererPort {
 
     // Build 3D Boundary Rim Walls along every open hem/cuff/collar/slit so fabric thickness is unmistakably visible!
     if (this.garmentEdgeRimMesh && this.garmentEdgeRimGeo) {
-      const bEdges = this.cachedBoundaryEdges;
+      const bEdges = useSubdiv && stencil ? stencil.subBoundaryEdges : this.cachedBoundaryEdges;
       const edgeCount = bEdges ? bEdges.length / 2 : 0;
       let hasHiddenOrSheerLayer = false;
       if (hasLayerStyles) {
@@ -2366,13 +2451,15 @@ export class ThreeRendererAdapter implements RendererPort {
             if (hasLayerStyles && panels.length > 0) {
               // In multi-garment mode outerCol is white so per-garment materials tint the cloth;
               // tint each boundary edge rim directly from its owning garment layer color!
+              const baseU = useSubdiv && stencil && u >= nBaseVerts ? stencil.edgeA[u - nBaseVerts] : u;
+              const baseVIdx = useSubdiv && stencil && v >= nBaseVerts ? stencil.edgeA[v - nBaseVerts] : v;
               let r0 = 0.25, g0 = 0.25, b0 = 0.25;
               let r1 = 0.25, g1 = 0.25, b1 = 0.25;
               for (let pi = 0; pi < panels.length; pi++) {
                 const pan = panels[pi];
                 const ps = pan.vertexStart;
                 const pe = ps + pan.vertexCount;
-                if (u >= ps && u < pe) {
+                if (baseU >= ps && baseU < pe) {
                   const gKey = pan.materialKey ?? pan.garmentInstanceId;
                   const st = gKey ? this.garmentLayerStyles[gKey] : undefined;
                   if (st?.colorwayHex) {
@@ -2388,7 +2475,7 @@ export class ThreeRendererAdapter implements RendererPort {
                 const pan = panels[pi];
                 const ps = pan.vertexStart;
                 const pe = ps + pan.vertexCount;
-                if (v >= ps && v < pe) {
+                if (baseVIdx >= ps && baseVIdx < pe) {
                   const gKey = pan.materialKey ?? pan.garmentInstanceId;
                   const st = gKey ? this.garmentLayerStyles[gKey] : undefined;
                   if (st?.colorwayHex) {
@@ -3267,14 +3354,28 @@ export class ThreeRendererAdapter implements RendererPort {
 
     if (this.visualizationMode === 'wireframe') {
       this.garmentGeo.clearGroups();
+      this.garmentSubdivGeo?.clearGroups();
       this.garmentInnerShellGeo?.clearGroups();
       this.garmentGroupsSig = '';
+      this.garmentMesh.geometry = this.garmentGeo;
       this.garmentMesh.material = this.garmentWireMaterial!;
       return;
     }
 
+    if (this.isSubdivRenderActive()) {
+      if (this.subdivNeedsEval && this.lastFrame) {
+        this.evaluateAndUploadSubdivSurface(this.lastFrame.positions, this.lastFrame.normals);
+      }
+      if (this.garmentMesh.geometry !== this.garmentSubdivGeo) {
+        this.garmentMesh.geometry = this.garmentSubdivGeo!;
+      }
+    } else if (this.garmentMesh.geometry !== this.garmentGeo) {
+      this.garmentMesh.geometry = this.garmentGeo;
+    }
+
     if (this.visualizationMode === 'monochrome') {
       this.garmentGeo.clearGroups();
+      this.garmentSubdivGeo?.clearGroups();
       this.garmentInnerShellGeo?.clearGroups();
       this.garmentGroupsSig = '';
       this.garmentMesh.material = this.garmentMonochromeMaterial!;
@@ -3283,6 +3384,7 @@ export class ThreeRendererAdapter implements RendererPort {
 
     if (this.visualizationMode === 'translucent') {
       this.garmentGeo.clearGroups();
+      this.garmentSubdivGeo?.clearGroups();
       this.garmentInnerShellGeo?.clearGroups();
       this.garmentGroupsSig = '';
       this.garmentMesh.material = this.garmentTranslucentMaterial!;
@@ -3342,12 +3444,14 @@ export class ThreeRendererAdapter implements RendererPort {
           }
           colorAttr.needsUpdate = true;
         }
+        this.syncSubdivVertexColors();
         this.rebuildCachedVertexLayers(vCount, panels, this.lastFrame.positions);
         this.applyPerGarmentMultiMaterials(panels, thickMode);
         return;
       }
 
       this.garmentGeo.clearGroups();
+      this.garmentSubdivGeo?.clearGroups();
       this.garmentInnerShellGeo?.clearGroups();
       this.garmentGroupsSig = '';
       this.garmentMesh.material = mat;
@@ -3448,10 +3552,12 @@ export class ThreeRendererAdapter implements RendererPort {
             : '#EBE6DE'
         );
       }
+      this.syncSubdivVertexColors();
       return;
     }
 
     this.garmentGeo.clearGroups();
+    this.garmentSubdivGeo?.clearGroups();
     this.garmentInnerShellGeo?.clearGroups();
     this.garmentGroupsSig = '';
 
@@ -3486,7 +3592,91 @@ export class ThreeRendererAdapter implements RendererPort {
     }
     colorAttr.needsUpdate = true;
     this.vertexColorsDryWhite = false;
+    this.syncSubdivVertexColors();
     this.garmentMesh.material = this.garmentHeatmapMaterial!;
+  }
+
+  private isSubdivRenderActive(): boolean {
+    return (
+      this.garmentSubdivGeo !== null &&
+      this.loopSubdivStencil !== null &&
+      this.loopSubdivBuffers !== null &&
+      this.visualizationMode !== 'wireframe'
+    );
+  }
+
+  private disposeSubdivSurface(): void {
+    if (this.garmentSubdivGeo) {
+      if (this.garmentMesh && this.garmentMesh.geometry === this.garmentSubdivGeo && this.garmentGeo) {
+        this.garmentMesh.geometry = this.garmentGeo;
+      }
+      this.garmentSubdivGeo.dispose();
+      this.garmentSubdivGeo = null;
+    }
+    this.loopSubdivStencil = null;
+    this.loopSubdivBuffers = null;
+    this.subdivNeedsEval = false;
+  }
+
+  private rebuildSubdivSurfaceFromBaseGeo(): void {
+    this.disposeSubdivSurface();
+    if (!this.garmentGeo || !this.garmentGeo.index) return;
+    const posAttr = this.garmentGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!posAttr || posAttr.count < 3) return;
+    const idxArr = this.garmentGeo.index.array as Uint32Array;
+    const baseTriCount = Math.floor(idxArr.length / 3);
+    if (baseTriCount <= 0 || baseTriCount > LOOP_SUBDIV_MAX_BASE_TRIS) return;
+
+    const uvAttr = this.garmentGeo.getAttribute('uv') as THREE.BufferAttribute | undefined;
+    const stencil = buildLoopSubdivStencil(
+      posAttr.count,
+      idxArr,
+      uvAttr ? (uvAttr.array as Float32Array) : null
+    );
+    if (stencil.subVertCount <= 0) return;
+
+    const buffers = allocateLoopSubdivBuffers(stencil);
+    const subGeo = new THREE.BufferGeometry();
+    subGeo.setAttribute('position', new THREE.BufferAttribute(buffers.positions, 3));
+    subGeo.setAttribute('normal', new THREE.BufferAttribute(buffers.normals, 3));
+    subGeo.setAttribute('uv', new THREE.BufferAttribute(stencil.subUvs, 2));
+    subGeo.setAttribute('color', new THREE.BufferAttribute(buffers.colors, 3));
+    subGeo.setIndex(new THREE.BufferAttribute(stencil.subIndices, 1));
+
+    this.loopSubdivStencil = stencil;
+    this.loopSubdivBuffers = buffers;
+    this.garmentSubdivGeo = subGeo;
+    this.subdivNeedsEval = true;
+  }
+
+  private evaluateAndUploadSubdivSurface(basePositions: Float32Array, baseNormals: Float32Array): void {
+    if (!this.garmentSubdivGeo || !this.loopSubdivStencil || !this.loopSubdivBuffers) return;
+    evaluateLoopSubdivSurface(
+      basePositions,
+      baseNormals,
+      this.loopSubdivStencil,
+      this.loopSubdivBuffers,
+      0.88,
+      0.22
+    );
+    const subPosAttr = this.garmentSubdivGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
+    const subNormAttr = this.garmentSubdivGeo.getAttribute('normal') as THREE.BufferAttribute | undefined;
+    if (subPosAttr) subPosAttr.needsUpdate = true;
+    if (subNormAttr) subNormAttr.needsUpdate = true;
+    this.subdivNeedsEval = false;
+  }
+
+  private syncSubdivVertexColors(): void {
+    if (!this.garmentGeo || !this.garmentSubdivGeo || !this.loopSubdivStencil || !this.loopSubdivBuffers) return;
+    const baseColorAttr = this.garmentGeo.getAttribute('color') as THREE.BufferAttribute | undefined;
+    if (!baseColorAttr) return;
+    interpolateLoopSubdivColors(
+      baseColorAttr.array as Float32Array,
+      this.loopSubdivStencil,
+      this.loopSubdivBuffers.colors
+    );
+    const subColorAttr = this.garmentSubdivGeo.getAttribute('color') as THREE.BufferAttribute | undefined;
+    if (subColorAttr) subColorAttr.needsUpdate = true;
   }
 
   public setVisualizationMode(mode: SimulationVisualizationMode): void {
@@ -3669,7 +3859,9 @@ export class ThreeRendererAdapter implements RendererPort {
       this.garmentInnerShellMesh.material = innerMats;
     }
 
-    const nextGroupSig = `${sigParts.join(';')}|${panels.map(p => `${p.vertexStart}:${p.vertexCount}:${p.materialKey ?? p.garmentInstanceId ?? ''}`).join(',')}`;
+    const useSubdivGroups = this.isSubdivRenderActive();
+    const innerIndexMult = useSubdivGroups ? 12 : 3;
+    const nextGroupSig = `${useSubdivGroups ? 'S4' : 'S1'}|${sigParts.join(';')}|${panels.map(p => `${p.vertexStart}:${p.vertexCount}:${p.materialKey ?? p.garmentInstanceId ?? ''}`).join(',')}`;
     if (nextGroupSig === this.garmentGroupsSig && this.garmentGeo.groups.length > 0) {
       if (this.garmentInnerShellMesh) {
         this.garmentInnerShellMesh.visible =
@@ -3697,9 +3889,10 @@ export class ThreeRendererAdapter implements RendererPort {
     }
 
     this.garmentGeo.clearGroups();
+    this.garmentSubdivGeo?.clearGroups();
     this.garmentInnerShellGeo?.clearGroups();
 
-    // Emit contiguous draw groups for outer mesh
+    // Emit contiguous draw groups for outer mesh (exact 4x index multiplier on subdivided surface!)
     let runStart = 0;
     let runMat = -2;
     for (let t = 0; t < triCount; t++) {
@@ -3708,6 +3901,7 @@ export class ThreeRendererAdapter implements RendererPort {
       if (mIdx !== runMat) {
         if (runMat >= 0 && t > runStart) {
           this.garmentGeo.addGroup(runStart * 3, (t - runStart) * 3, runMat);
+          this.garmentSubdivGeo?.addGroup(runStart * 12, (t - runStart) * 12, runMat);
         }
         runStart = t;
         runMat = mIdx;
@@ -3715,6 +3909,7 @@ export class ThreeRendererAdapter implements RendererPort {
     }
     if (runMat >= 0 && triCount > runStart) {
       this.garmentGeo.addGroup(runStart * 3, (triCount - runStart) * 3, runMat);
+      this.garmentSubdivGeo?.addGroup(runStart * 12, (triCount - runStart) * 12, runMat);
     }
 
     // Emit contiguous draw groups for opaque inner shell (skipping hidden & sheer layers)
@@ -3727,7 +3922,7 @@ export class ThreeRendererAdapter implements RendererPort {
         const mIdx = v0 < nVerts && vertSkipInner[v0] === 0 ? vertMatIdx[v0] : -1;
         if (mIdx !== iMat) {
           if (iMat >= 0 && t > iStart) {
-            this.garmentInnerShellGeo.addGroup(iStart * 3, (t - iStart) * 3, iMat);
+            this.garmentInnerShellGeo.addGroup(iStart * innerIndexMult, (t - iStart) * innerIndexMult, iMat);
             innerGroups += 1;
           }
           iStart = t;
@@ -3735,7 +3930,7 @@ export class ThreeRendererAdapter implements RendererPort {
         }
       }
       if (iMat >= 0 && triCount > iStart) {
-        this.garmentInnerShellGeo.addGroup(iStart * 3, (triCount - iStart) * 3, iMat);
+        this.garmentInnerShellGeo.addGroup(iStart * innerIndexMult, (triCount - iStart) * innerIndexMult, iMat);
         innerGroups += 1;
       }
     }
@@ -5278,12 +5473,20 @@ export class ThreeRendererAdapter implements RendererPort {
     this.raycaster.setFromCamera(this.tmpNdc, this.camera);
     this.raycaster.firstHitOnly = true;
 
-    if (this.garmentMesh && this.garmentMesh.visible) {
-      if (this.garmentBvhDirty && this.garmentGeo?.boundsTree) {
+    if (this.garmentMesh && this.garmentMesh.visible && this.garmentGeo) {
+      if (this.garmentBvhDirty && this.garmentGeo.boundsTree) {
         this.garmentGeo.boundsTree.refit();
         this.garmentBvhDirty = false;
       }
-      const hits = this.raycaster.intersectObject(this.garmentMesh, false);
+      // Always raycast against the exact physics BVH mesh so faceIndex and vertexIndex match ClothSimKernel!
+      const activeRenderGeo = this.garmentMesh.geometry;
+      this.garmentMesh.geometry = this.garmentGeo;
+      let hits: THREE.Intersection[];
+      try {
+        hits = this.raycaster.intersectObject(this.garmentMesh, false);
+      } finally {
+        this.garmentMesh.geometry = activeRenderGeo;
+      }
       if (hits.length > 0) {
         const hit = hits[0];
         const faceIndex = hit.faceIndex ?? 0;
@@ -5591,6 +5794,7 @@ export class ThreeRendererAdapter implements RendererPort {
     this.controls?.dispose();
     this.controls = null;
 
+    this.disposeSubdivSurface();
     this.garmentGeo?.dispose();
     this.garmentInnerShellGeo?.dispose();
     this.garmentInnerShellMaterial?.dispose();

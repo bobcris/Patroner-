@@ -2187,12 +2187,11 @@ export class AvatarSurfaceBVH {
       const localVx = (vx - this.bodyCenterX) * cosYaw - (vz - this.bodyCenterZ) * sinYaw;
       const localHitX = (hit.point.x - this.bodyCenterX) * cosYaw - (hit.point.z - this.bodyCenterZ) * sinYaw;
 
-      // Bifurcated pant legs must not project onto the opposite leg while STILL resolving catwalk crossover strides!
+      // Bifurcated pant/boxer/brief legs must NEVER project onto the opposite thigh across the medial plane!
       if (
         isLegTube &&
-        Math.abs(localVx) > 0.025 &&
-        localVx * localHitX < -0.0006 &&
-        Math.abs(localVx - localHitX) > 0.045
+        Math.abs(localVx) > 0.006 &&
+        localVx * localHitX < -0.00005
       ) {
         pCacheDist[i] = -1;
         return;
@@ -2293,7 +2292,8 @@ export class AvatarSurfaceBVH {
       }
 
       if (signedDist < vertClearanceM - 0.00005) {
-        const push = Math.min(0.052, vertClearanceM - signedDist);
+        const maxPushM = isLegTube && Math.abs(localVx) < 0.045 ? 0.016 : 0.052;
+        const push = Math.min(maxPushM, vertClearanceM - signedDist);
         const yGain = _faceN.y > 0 ? 1.0 : 0.65;
         clothPositions[i3] = vx + _faceN.x * push;
         clothPositions[i3 + 1] = Math.max(0.02, vy + _faceN.y * push * yGain);

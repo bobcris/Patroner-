@@ -27,6 +27,7 @@ import type {
 } from '../ports/simulation-ports';
 import { sampleAvatarBodyProfile } from '../runtime/avatar-body-profile';
 import { GARMENT_BONE, GARMENT_REGION } from './garment-topology-builder';
+import { orderLoopVerticesByPCA } from './frontier-boundary-topology';
 import {
   EDGE_FINISH_PRESETS,
   SEAM_TYPE_SPECS,
@@ -964,14 +965,23 @@ function map2DPointToAvatar3D(
       torsoWidthForEaseM = (armRefW / 100) * sCut + rowWidthM * (1 - sCut);
     }
 
-    const estY = Math.max(0.04, yTop - yDropM);
+    // Isometric geodesic foreshortening for short over-bust bralette panels (<36cm):
+    // As the shoulder strap arches forward/backward from z=0 at the clavicle out to +/-bust depth,
+    // mapping 2D arc-length s to world vertical drop y = s - integral(1 - sqrt(1-(dz/ds)^2)) ds
+    // eliminates +25% artificial spawn pre-stretch while keeping shoulder & side seams 100% flush!
+    const isShortBralette = !isCapeZone && !pSpan && refHeightCm < 36.0;
+    const geoT = isShortBralette ? Math.max(0, Math.min(1, yDropM / 0.18)) : 0;
+    const geoForeshortenM = isShortBralette ? 0.032 * geoT * geoT * (3 - 2 * geoT) : 0;
+    const yTopEff = yTop + geoForeshortenM;
+
+    const estY = Math.max(0.04, yTopEff - yDropM);
     let bustLiftM = isCapeZone ? 0.022 : 0;
     if (!isBack && estY > bustY - 0.11 && estY < bustY + 0.11) {
       const bustDist = (estY - bustY) / 0.075;
       bustLiftM += Math.exp(-bustDist * bustDist) * 0.0026;
     }
     const pTorso = wrapSectorRowAroundTorso(
-      yTop,
+      yTopEff,
       thetaStart,
       thetaEnd,
       true,
@@ -1207,10 +1217,10 @@ function map2DPointToAvatar3D(
     };
 
     if (isCuff) {
-      // Dedicated tubular ribbed wrist cuff wrapping coaxially from 82.5% to 93.5% down the forearm
-      // so the cuff ends cleanly at the wrist joint and NEVER overlaps the palm/thumb!
-      const cuffStartS = totalArmLen * 0.825;
-      const cuffSpanM = Math.min(totalArmLen * 0.11, Math.max(0.04, bounds.height / 100));
+      // Dedicated tubular ribbed wrist cuff wrapping coaxially from 80.5% to 90.5% down the forearm
+      // so the cuff ends cleanly at the wrist bone and NEVER overlaps the palm/thumb!
+      const cuffStartS = totalArmLen * 0.805;
+      const cuffSpanM = Math.min(totalArmLen * 0.10, Math.max(0.04, bounds.height / 100));
       const sHere = cuffStartS + vNorm * cuffSpanM;
       const arm = evalArmPolyline(sHere);
       const { bfx, bfy, bfz, btx, bty, btz } = buildArmBasis(arm.ux, arm.uy, arm.uz);
@@ -1221,7 +1231,8 @@ function map2DPointToAvatar3D(
       const ox = btx * cosP + bfx * (frontSign * sinP);
       const oy = bty * cosP + bfy * (frontSign * sinP);
       const oz = btz * cosP + bfz * (frontSign * sinP);
-      const r = Math.max(arm.limbR + 0.0085, (rowWidthM / (2 * Math.PI)) * 0.94) + layerEaseM + explodeRadialM;
+      // Base layers do not cover the wrist: keep full skin clearance while attenuating outer-layer radial bloat
+      const r = Math.max(arm.limbR + 0.0085, (rowWidthM / (2 * Math.PI)) * 0.96) + layerEaseM * 0.25 + explodeRadialM;
       return {
         x: arm.cx + ox * r,
         y: arm.cy + oy * r,
@@ -1239,7 +1250,7 @@ function map2DPointToAvatar3D(
     const capZoneM = Math.min(0.125, pieceHeightM * 0.42);
     const isLongSleeve = pieceHeightM >= 0.44;
     const maxSleeveAlong = isLongSleeve
-      ? totalArmLen * (pieceHeightM >= 0.58 ? 0.93 : 0.83)
+      ? totalArmLen * (pieceHeightM >= 0.58 ? 0.93 : 0.81)
       : Math.min(seg1Len * 0.88, Math.max(0.14, pieceHeightM * 0.78));
 
     let sAlong: number;
@@ -1415,15 +1426,24 @@ function map2DPointToAvatar3D(
       outNz = legPt.normalZ + (pelvisPt.normalZ - legPt.normalZ) * sT;
 
       // Smoothly bring the front & back crotch apex points together at the perineal inseam (z -> legCz)
-      // so TR-FR/TR-BR and TR-FL/TR-BL crotch seams start cleanly aligned instead of 8cm apart!
+      // while strictly keeping Left (+X) and Right (-X) leg panels on their own side of the medial plane
+      // so crotch seams start cleanly aligned without overlapping or bunching into a compressed knot!
       const isInseamEdge =
         zone === 'leg-front-right' || zone === 'leg-back-left' ? uRow : 1 - uRow;
-      const crotchProximityY = Math.max(0, 1 - Math.abs(y - (hipY - 0.085)) / 0.075);
-      const crotchPull = Math.pow(Math.max(0, isInseamEdge), 2.2) * crotchProximityY * 0.72;
+      const crotchProximityY = Math.max(0, 1 - Math.abs(y - (hipY - 0.075)) / 0.068);
+      const crotchPull = Math.pow(Math.max(0, isInseamEdge), 2.2) * crotchProximityY * 0.62;
       if (crotchPull > 1e-4) {
-        outX += (legCx * 0.12 - outX) * crotchPull;
+        const targetMedialX = isLeft ? Math.max(0.004, legCx * 0.14) : Math.min(-0.004, legCx * 0.14);
+        outX += (targetMedialX - outX) * crotchPull;
         outZ += (legCz - outZ) * crotchPull;
       }
+    }
+    // Enforce strict medial half-space clearance below the crotch saddle so Left/Right leg tubes
+    // NEVER start interpenetrating each other at rest!
+    if (y < crotchBlendLow + 0.025) {
+      const minMedialX = 0.0045;
+      if (isLeft && outX < minMedialX) outX = minMedialX;
+      else if (!isLeft && outX > -minMedialX) outX = -minMedialX;
     }
     const nLen = Math.max(1e-5, Math.hypot(outNx, outNz));
     return {
@@ -3200,28 +3220,31 @@ export function compilePattern2DDocumentTo3DMesh(
         cz /= origArr.length;
 
         const zone = segs[0].zone;
+        const ringParts = segs[0].ringKey.split(':');
+        const hoopLayerIdx = Math.max(0, Number(ringParts[3] ?? 0) || 0);
         const bustYRef = profile ? profile.bustY : ((measurements.height || 170) / 100) * 0.725;
         const bustCircM = Math.max(waistCircM * 1.06, (measurements.bust || 88) / 100);
         let targetPerimeterM = perimM;
         if (zone === 'waist' && cy <= waistYRef + 0.048 && Math.abs(cy - waistYRef) < 0.095) {
           // Real elastic natural-waist hoop: ~92% of waist skin circumference (<= 80% of hip) so it hugs skin tightly during walking!
-          const maxHoldPerim = Math.min(waistCircM * 0.92, hipCircM * 0.80);
+          const maxHoldPerim = Math.min(waistCircM * 0.92, hipCircM * 0.80) + hoopLayerIdx * 0.032;
           targetPerimeterM = Math.min(perimM, maxHoldPerim);
         } else if (zone === 'waist' && cy > waistYRef + 0.048 && cy < bustYRef) {
           // Underbust / ribcage elastic bra band: snug ~93% of anatomical ribcage circumference so bra stays anchored without riding up!
           const ribcageCircM = waistCircM * 0.56 + bustCircM * 0.44;
-          targetPerimeterM = Math.min(perimM, ribcageCircM * 0.93);
+          targetPerimeterM = Math.min(perimM, ribcageCircM * 0.93 + hoopLayerIdx * 0.028);
+        } else if (zone === 'waist' && hoopLayerIdx > 0 && cy < waistYRef - 0.05) {
+          // Outer-layer hip-level sweatshirt rib band: include physical outer-layer shell circumference so it glides OVER L0 underwear without slicing through!
+          const outerShellAllowanceM = 2 * Math.PI * (hoopLayerIdx * 0.0072);
+          targetPerimeterM = Math.max(perimM + outerShellAllowanceM, hipCircM * 0.96 + outerShellAllowanceM * 0.5);
         } else if (zone === 'feet' && cy > (profile ? profile.kneeY + 0.08 : 0.58)) {
           // Boxer-brief / sports-short / brief thigh opening elastic band: hugs individual thigh cleanly while walking!
           targetPerimeterM = Math.min(perimM, perimM * 0.96);
         }
 
-        // Sort loop vertices by azimuth around centroid so live perimeter sum traces the physical 1-ring accurately
-        origArr.sort((va, vb) => {
-          const aa = Math.atan2(allPos3D[va * 3] - cx, allPos3D[va * 3 + 2] - cz);
-          const ab = Math.atan2(allPos3D[vb * 3] - cx, allPos3D[vb * 3 + 2] - cz);
-          return aa - ab;
-        });
+        // Order loop vertices circularly in their true 3D PCA principal cross-sectional plane
+        // so tilted wrist cuffs, angled leg openings, and waistbands NEVER scramble chord order!
+        orderLoopVerticesByPCA(origArr, allPos3D);
 
         bandHoops.push({
           zone,

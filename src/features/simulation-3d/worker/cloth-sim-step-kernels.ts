@@ -126,11 +126,13 @@ export function solveXpbdSpringIterationPass(
   hasTouchMask: boolean,
   touchMask: Uint8Array,
   spLambda?: Float32Array,
-  reverseSweep = false
+  reverseSweep = false,
+  skipStretch = false
 ): void {
   const useAccumulatedXpbd = spLambda !== undefined && spLambda.length >= nTotalSprings;
 
   if (!isFirstIter) {
+    if (skipStretch) return;
     // True Macklin (2016) Symmetric Gauss-Seidel XPBD inner loop with accumulated Lagrange multipliers
     // Alternating forward/backward sweeps + under-relaxation prevent closed-loop seam strain pile-up!
     const cStart = reverseSweep ? nStretchSprings - 1 : 0;
@@ -192,7 +194,7 @@ export function solveXpbdSpringIterationPass(
   const fStart = reverseSweep ? nStretchSprings - 1 : 0;
   const fEnd = reverseSweep ? -1 : nStretchSprings;
   const fStep = reverseSweep ? -1 : 1;
-  for (let c = fStart; c !== fEnd; c += fStep) {
+  for (let c = fStart; !skipStretch && c !== fEnd; c += fStep) {
     const idxA = spA[c];
     const idxB = spB[c];
     const wa = invM[idxA];
