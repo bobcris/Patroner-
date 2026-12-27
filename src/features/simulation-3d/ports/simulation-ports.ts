@@ -618,6 +618,8 @@ export interface ClothCutStroke {
   readonly end: readonly [number, number, number];
   readonly radiusM: number;
   readonly mirrorX?: boolean;
+  /** Fracture style: clean scissor slash, organic ragged fabric tear with frayed yarns, or knitwear snag/run */
+  readonly mode?: 'slash' | 'tear' | 'snag';
 }
 
 export interface RuffleGrowStroke {
@@ -666,6 +668,10 @@ export interface PhysicsEnvironmentConfig {
   readonly avatarBodyDampingScale?: number;
   /** Live soft-tissue bounce intensity for bust, hips, and lower hips (0..1.5, default 0.85) */
   readonly avatarSoftTissueBounce?: number;
+  /** Enable real-time tensile fracture tearing when cloth is pulled past rupture strain (Andrey Martynov pull-to-rip) */
+  readonly autoTearEnabled?: boolean;
+  /** Engineering strain threshold at which tensile auto-tear fractures springs (0.28..1.2, default 0.48) */
+  readonly tearStrainThreshold?: number;
 }
 
 export type ClothSolverQualityPreset = 'turbo' | 'fast' | 'balanced' | 'couture' | 'engineering';
@@ -1095,6 +1101,8 @@ export interface SimulationFrameOutput {
   readonly easeMap: Float32Array;
   /** Per-vertex moisture/rain soak field (0..1) driving mass, cling, and glossy darkening */
   readonly wetnessMap?: Float32Array;
+  /** Live viscoelastic frayed yarn bridge & broken fray tail segments [ax,ay,az, bx,by,bz, ...] across tears */
+  readonly frayedThreadSegments?: Float32Array;
   /** Per-vertex unit XZ outward direction from rest garment topology (stride 2: [ox, oz]) for side-aware knee/limb collision */
   readonly outwardDirs?: Float32Array;
   readonly panels?: readonly GarmentPanelDescriptor[];

@@ -120,10 +120,19 @@ import {
   createMembraneViscoelasticState,
   deriveTextileMicrostructureParams,
   solveMicrostructureYarnFemPass,
-  stepHygroThermalMoistureField,
   type MembraneViscoelasticState,
   type TextileMicrostructureParams
 } from './frontier-textile-constitutive';
+import {
+  applyWetCapillarySkinCling,
+  stepCapillaryWickingAndDrip
+} from './capillary-moisture-engine';
+import {
+  evaluateOverTensionAutoTear,
+  stepFrayedYarnStrands,
+  trySpawnFrayedYarn,
+  type FrayedYarnStrand
+} from './cloth-fracture-engine';
 import {
   AIR_DENSITY_KG_M3,
   buildFabricNativeOverride,
@@ -424,7 +433,10 @@ export class ClothSimKernel {
   private easeMap = new Float32Array(0);
   private vertexPressure = new Float32Array(0);
   private vertexWetness = new Float32Array(0);
+  private capillaryFluxScratch = new Float32Array(0);
   private hasLocalWetness = false;
+  private frayedYarns: FrayedYarnStrand[] = [];
+  private lastFrayedSegments: Float32Array<ArrayBufferLike> = new Float32Array(0);
   private fitMapHeatmapActive = true;
   private fitMapUpdateInterval = 1;
   private cachedFitSummary = {
@@ -710,6 +722,8 @@ export class ClothSimKernel {
     this.simTimeSec = 0;
     this.pins = [...pins];
     this.grabHandle = null;
+    this.frayedYarns = [];
+    this.lastFrayedSegments = new Float32Array(0);
     this.prevFrameCapsules = null;
     this.skipNextCapsuleVelocity = true;
     if (this.skeletonColliders) {
@@ -1745,19 +1759,29 @@ export class ClothSimKernel {
       return dx * dx + dy * dy + dz * dz;
     };
 
+    const cutMode = stroke.mode ?? 'tear';
+    const isSnag = cutMode === 'snag';
+    const isTearOrSnag = cutMode === 'tear' || isSnag;
+
     const touchedVerts = new Set<number>();
     let severedCount = 0;
 
     for (let c = 0; c < this.springs.length; c++) {
       const sp = this.springs[c];
       if (sp.severed) continue;
+      if (isSnag && sp.kind !== 'weft' && sp.kind !== 'shear' && sp.kind !== 'bend-weft') {
+        continue;
+      }
       const a3 = sp.a * 3;
       const b3 = sp.b * 3;
       const mx = (this.positions[a3] + this.positions[b3]) * 0.5;
       const my = (this.positions[a3 + 1] + this.positions[b3 + 1]) * 0.5;
       const mz = (this.positions[a3 + 2] + this.positions[b3 + 2]) * 0.5;
       for (const seg of segments) {
-        if (distSqToSeg(mx, my, mz, seg) <= rSq) {
+        const hitDistSq = isSnag
+          ? distSqToSeg(mx, seg.ay + (my - seg.ay) * 0.55, mz, seg)
+          : distSqToSeg(mx, my, mz, seg);
+        if (hitDistSq <= rSq) {
           sp.severed = true;
           severedCount++;
           touchedVerts.add(sp.a);
@@ -1766,6 +1790,9 @@ export class ClothSimKernel {
           if (sp.kind === 'warp') {
             this.tetherTopVertex[sp.b] = -1;
           }
+          if (isTearOrSnag && (sp.kind === 'warp' || sp.kind === 'weft' || sp.kind === 'shear')) {
+            trySpawnFrayedYarn(this.frayedYarns, sp.a, sp.b, this.positions, 360, isSnag);
+          }
           break;
         }
       }
@@ -1773,6 +1800,7 @@ export class ClothSimKernel {
 
     const totalBaseTris = this.baseIndices.length / 3;
     let newlyCutTris = 0;
+    const triRadiusSq = isSnag ? rSq * 0.58 : rSq * 0.85;
     for (let t = 0; t < totalBaseTris; t++) {
       if (this.cutTriangleMask[t]) continue;
       const ia = this.baseIndices[t * 3] * 3;
@@ -1782,7 +1810,10 @@ export class ClothSimKernel {
       const cy = (this.positions[ia + 1] + this.positions[ib + 1] + this.positions[ic + 1]) / 3;
       const cz = (this.positions[ia + 2] + this.positions[ib + 2] + this.positions[ic + 2]) / 3;
       for (const seg of segments) {
-        if (distSqToSeg(cx, cy, cz, seg) <= rSq * 0.85) {
+        const triDistSq = isSnag
+          ? distSqToSeg(cx, seg.ay + (cy - seg.ay) * 0.55, cz, seg)
+          : distSqToSeg(cx, cy, cz, seg);
+        if (triDistSq <= triRadiusSq) {
           this.cutTriangleMask[t] = 1;
           newlyCutTris++;
           break;
@@ -1791,16 +1822,29 @@ export class ClothSimKernel {
     }
 
     if (newlyCutTris > 0 || severedCount > 0) {
+      this.soaDirty = true;
       this.rebuildActiveIndicesFromCutMask();
-      // Give cut edge vertices a crisp parting impulse away from the blade so slashes visibly open right away
+      // Give cut/torn edge vertices a crisp parting impulse so slashes & frayed tears visibly open immediately
+      const partMag = isSnag ? 0.0055 : cutMode === 'tear' ? 0.0062 : 0.004;
       for (const v of touchedVerts) {
         if (this.invMass[v] <= 0) continue;
         const v3 = v * 3;
         const seg = segments[0];
         const midX = (seg.ax + seg.bx) * 0.5;
         const signX = this.positions[v3] >= midX ? 1 : -1;
-        this.positions[v3] += signX * 0.004;
-        this.positions[v3 + 1] -= 0.002;
+        this.positions[v3] += signX * partMag;
+        this.positions[v3 + 1] -= 0.0022;
+      }
+      if (this.frayedYarns.length > 0) {
+        const frayRes = stepFrayedYarnStrands(
+          this.frayedYarns,
+          this.positions,
+          this.invMass,
+          this.simTimeSec,
+          0,
+          0
+        );
+        this.lastFrayedSegments = frayRes.segmentPositions;
       }
       this.recomputeNormals();
       this.computeFitFieldMaps();
@@ -1971,6 +2015,9 @@ export class ClothSimKernel {
     for (let c = 0; c < this.springs.length; c++) {
       this.springs[c].severed = false;
     }
+    this.soaDirty = true;
+    this.frayedYarns = [];
+    this.lastFrayedSegments = new Float32Array(0);
     this.cutTriangleMask.fill(0);
     this.cutTriangleCount = 0;
     this.indices = new Uint32Array(this.baseIndices);
@@ -3334,15 +3381,19 @@ export class ClothSimKernel {
     const invM = this.invMass;
     const nVerts = pos.length / 3;
 
-    // Coupled Hygro-Thermo-Mechanical Capillary Wicking & Forced-Convection Sherwood Evaporation PDE:
+    // Coupled Porous-Media Washburn Capillary Wicking, Gravity Percolation Drip & Evaporation PDE:
     // Strictly zero-cost early-out when garment is completely dry; updates SI vertex masses when wet.
     if (this.hasLocalWetness || rainWet > 0.001) {
       if (this.vertexWetness.length < nVerts) {
         this.vertexWetness = new Float32Array(nVerts);
       }
+      if (this.capillaryFluxScratch.length < nVerts) {
+        this.capillaryFluxScratch = new Float32Array(nVerts);
+      }
       const capDiff = this.slotMicroParams[0]?.capillaryDiffusivityM2S ?? 3.5e-5;
-      const wetStats = stepHygroThermalMoistureField(
+      const wetStats = stepCapillaryWickingAndDrip(
         this.vertexWetness,
+        pos,
         nVerts,
         this.springA,
         this.springB,
@@ -3351,7 +3402,8 @@ export class ClothSimKernel {
         clampedDt,
         capDiff,
         rainWet,
-        windMag
+        windMag,
+        this.capillaryFluxScratch
       );
       this.hasLocalWetness = wetStats.hasActiveWetness;
       this.recomputeSiInvMasses(rainWet);
@@ -4179,6 +4231,21 @@ export class ClothSimKernel {
         this.solveCinchBeltsSubstep(pos, invM, nVerts, measurements, poseId);
       }
 
+      // 2e. Stefan-Reynolds Wet Capillary Meniscus Skin-Cling Suction (runs right BEFORE skin collision!)
+      if ((this.hasLocalWetness || rainWet > 0.08) && !this.isSplitPanelTopology) {
+        applyWetCapillarySkinCling(
+          pos,
+          prev,
+          norm,
+          invM,
+          this.vertexWetness,
+          null,
+          nVerts,
+          rainWet,
+          subDt
+        );
+      }
+
       // 3. Skin-Conforming Collision + Real Fabric Thickness + Inward Winkler Soft-Tissue Compliance
       const avatarSoftM = Math.max(0, Math.min(0.014, (env.avatarSoftTissueMm ?? 0) * 0.001));
       this.subColSoftTissueMaxIndentM = avatarSoftM;
@@ -4442,6 +4509,42 @@ export class ClothSimKernel {
       )
     };
 
+    // Live Pull-to-Tear Auto-Fracture & Viscoelastic Frayed Yarn Bridge Dynamics
+    let autoTearTopologyChanged = false;
+    if (env.autoTearEnabled && !this.isSplitPanelTopology && this.springs.length > 0) {
+      const tearRes = evaluateOverTensionAutoTear(
+        pos,
+        invM,
+        this.springs,
+        this.baseIndices,
+        this.cutTriangleMask,
+        this.tetherTopVertex,
+        this.frayedYarns,
+        env.tearStrainThreshold ?? 0.48,
+        grab ? grab.targetPos : null,
+        0.24,
+        3
+      );
+      if (tearRes.fracturedSprings > 0 || tearRes.fracturedTriangles > 0) {
+        this.soaDirty = true;
+        this.rebuildActiveIndicesFromCutMask();
+        autoTearTopologyChanged = true;
+      }
+    }
+    if (this.frayedYarns.length > 0) {
+      const frayRes = stepFrayedYarnStrands(
+        this.frayedYarns,
+        pos,
+        invM,
+        this.simTimeSec,
+        windX,
+        windZ
+      );
+      this.lastFrayedSegments = frayRes.segmentPositions;
+    } else if (this.lastFrayedSegments.length > 0) {
+      this.lastFrayedSegments = new Float32Array(0);
+    }
+
     this.iterationCount += 1;
     this.recomputeNormals();
     const shouldComputeFitMaps =
@@ -4453,7 +4556,7 @@ export class ClothSimKernel {
     }
 
     const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    return this.buildFrameOutput(false, t1 - t0, shouldComputeFitMaps);
+    return this.buildFrameOutput(autoTearTopologyChanged, t1 - t0, shouldComputeFitMaps);
   }
 
   private solveBandHoopsSubstep(
@@ -7822,6 +7925,8 @@ export class ClothSimKernel {
       pressureMap: emitFitMaps ? new Float32Array(this.pressureMap) : new Float32Array(0),
       easeMap: emitFitMaps ? new Float32Array(this.easeMap) : new Float32Array(0),
       wetnessMap: wetnessOut,
+      frayedThreadSegments:
+        this.lastFrayedSegments.length >= 6 ? new Float32Array(this.lastFrayedSegments) : undefined,
       outwardDirs: includeTopology && this.restOutDirs.length > 0 ? new Float32Array(this.restOutDirs) : undefined,
       panels: includeTopology ? [...this.panels] : undefined,
       featureAnchors: includeTopology && this.featureAnchors.length > 0 ? [...this.featureAnchors] : undefined,

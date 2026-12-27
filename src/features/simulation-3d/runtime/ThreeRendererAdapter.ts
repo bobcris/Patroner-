@@ -72,6 +72,12 @@ import {
   type LoopSubdivStencil
 } from './loop-subdiv-surface';
 import {
+  applyCreviceAoToSubdivColors,
+  buildWrinkleFieldStencil,
+  evaluateWrinkleAndCreviceField,
+  type WrinkleFieldStencil
+} from './wrinkle-field-engine';
+import {
   CORDON_STYLE_CATALOG,
   COUTURE_STITCH_STYLE_CATALOG,
   getStitchMotifLocalSegments,
@@ -551,6 +557,14 @@ export class ThreeRendererAdapter implements RendererPort {
   private tackGeo: THREE.BufferGeometry | null = null;
   private tackMat: THREE.LineBasicMaterial | null = null;
   private activeTacks: readonly ClothTack[] = [];
+
+  private frayedThreadLines: THREE.LineSegments | null = null;
+  private frayedThreadGeo: THREE.BufferGeometry | null = null;
+  private frayedThreadMat: THREE.LineBasicMaterial | null = null;
+
+  private wrinkleFieldStencil: WrinkleFieldStencil | null = null;
+  private subdivBaseColorsScratch = new Float32Array(0);
+  private lastWetGlossLevel = 0;
 
   private pinsGroup: THREE.Group | null = null;
   private pinHeadGeo: THREE.SphereGeometry | null = null;
@@ -1107,6 +1121,20 @@ export class ThreeRendererAdapter implements RendererPort {
     this.tackLines = new THREE.LineSegments(this.tackGeo, this.tackMat);
     this.tackLines.name = 'garment-tack-lines';
     scene.add(this.tackLines);
+
+    // Viscoelastic Frayed Yarn Bridges & Snapped Tear Tails
+    this.frayedThreadGeo = new THREE.BufferGeometry();
+    this.frayedThreadMat = new THREE.LineBasicMaterial({
+      color: '#DFD8CE',
+      transparent: true,
+      opacity: 0.9
+    });
+    this.frayedThreadLines = new THREE.LineSegments(this.frayedThreadGeo, this.frayedThreadMat);
+    this.frayedThreadLines.name = 'garment-frayed-yarns';
+    this.frayedThreadLines.renderOrder = 4;
+    this.frayedThreadLines.frustumCulled = false;
+    this.frayedThreadLines.visible = false;
+    scene.add(this.frayedThreadLines);
 
     // Couture Cloth Pins Group
     this.pinsGroup = new THREE.Group();
@@ -2013,11 +2041,30 @@ export class ThreeRendererAdapter implements RendererPort {
     this.updateSeamLinesGeometry(frame.positions, frame.normals);
     this.updateSewingThreadGeometry(frame.positions, frame.metrics.sewingClosurePct);
     this.updateTackLinesGeometry(frame.positions);
+    this.updateFrayedThreadGeometry(frame.frayedThreadSegments);
     this.updateTrimPositions(frame.positions, frame.normals);
     this.updateGarmentFeatureHardwarePositions(frame.positions, frame.normals);
     this.updateTapeMeasureGeometry(frame.positions);
     this.updateChalkStrokesGeometry(frame.positions);
     this.requestRender();
+  }
+
+  private updateFrayedThreadGeometry(segments?: Float32Array): void {
+    if (!this.frayedThreadGeo || !this.frayedThreadLines) return;
+    if (!segments || segments.length < 6 || !this.visibility.showGarment) {
+      this.frayedThreadLines.visible = false;
+      return;
+    }
+    const vertCount = Math.floor(segments.length / 3);
+    let posAttr = this.frayedThreadGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!posAttr || posAttr.count !== vertCount) {
+      posAttr = new THREE.BufferAttribute(new Float32Array(segments), 3);
+      this.frayedThreadGeo.setAttribute('position', posAttr);
+    } else {
+      (posAttr.array as Float32Array).set(segments);
+      posAttr.needsUpdate = true;
+    }
+    this.frayedThreadLines.visible = true;
   }
 
   /**
@@ -3413,15 +3460,19 @@ export class ThreeRendererAdapter implements RendererPort {
       }
       const wetMap = this.lastFrame.wetnessMap;
       let hasWet = false;
+      let wetSum = 0;
       if (wetMap) {
         const lim = Math.min(vCount, wetMap.length);
         for (let i = 0; i < lim; i++) {
-          if (wetMap[i] > 0.001) {
+          const wv = wetMap[i];
+          if (wv > 0.001) {
             hasWet = true;
-            break;
+            wetSum += wv;
           }
         }
       }
+      const meanWet = hasWet && vCount > 0 ? wetSum / vCount : 0;
+      this.applyWetGlossModulation(meanWet);
 
       if (usePerGarmentMaterials) {
         if (hasWet || recreated || !this.vertexColorsDryWhite) {
@@ -3431,8 +3482,8 @@ export class ThreeRendererAdapter implements RendererPort {
             for (let i = 0; i < vCount; i++) {
               const w = wetMap[i] ?? 0;
               if (w > 0.001) {
-                const shade = 1 - w * 0.44;
-                const blueTint = 1 - w * 0.36;
+                const shade = 1 - w * 0.5;
+                const blueTint = 1 - w * 0.41;
                 arr[i * 3] *= shade;
                 arr[i * 3 + 1] *= shade;
                 arr[i * 3 + 2] *= blueTint;
@@ -3504,8 +3555,8 @@ export class ThreeRendererAdapter implements RendererPort {
             for (let i = 0; i < vCount; i++) {
               const w = wetMap[i] ?? 0;
               if (w > 0.001) {
-                const shade = 1 - w * 0.44;
-                const blueTint = 1 - w * 0.36;
+                const shade = 1 - w * 0.5;
+                const blueTint = 1 - w * 0.41;
                 arr[i * 3] *= shade;
                 arr[i * 3 + 1] *= shade;
                 arr[i * 3 + 2] *= blueTint;
@@ -3605,6 +3656,34 @@ export class ThreeRendererAdapter implements RendererPort {
     );
   }
 
+  private applyWetGlossModulation(meanWet: number): void {
+    const clamped = Math.max(0, Math.min(1, meanWet));
+    if (Math.abs(clamped - this.lastWetGlossLevel) < 0.015) return;
+    this.lastWetGlossLevel = clamped;
+    const baseMaps = this.activeFabricMaps;
+    const applyToMat = (mat: THREE.MeshPhysicalMaterial | null, baseRough: number, baseCoat: number) => {
+      if (!mat) return;
+      mat.roughness = Math.max(0.32, baseRough * (1 - clamped * 0.32));
+      mat.clearcoat = Math.min(0.42, baseCoat + clamped * 0.34);
+      mat.clearcoatRoughness = Math.max(0.22, 0.42 - clamped * 0.18);
+    };
+    if (baseMaps) {
+      applyToMat(this.garmentMaterial, baseMaps.roughness, baseMaps.clearcoat);
+      applyToMat(this.garmentThickMaterial, baseMaps.roughness, Math.max(0.14, baseMaps.clearcoat));
+    }
+    for (const entry of this.garmentLayerMaterials.values()) {
+      applyToMat(entry.outer, 0.72, 0.05);
+    }
+  }
+
+  private isCreviceAoModeActive(): boolean {
+    return (
+      this.visualizationMode === 'pbr-fabric' ||
+      this.visualizationMode === 'thick-surface' ||
+      this.visualizationMode === 'monochrome'
+    );
+  }
+
   private disposeSubdivSurface(): void {
     if (this.garmentSubdivGeo) {
       if (this.garmentMesh && this.garmentMesh.geometry === this.garmentSubdivGeo && this.garmentGeo) {
@@ -3615,6 +3694,8 @@ export class ThreeRendererAdapter implements RendererPort {
     }
     this.loopSubdivStencil = null;
     this.loopSubdivBuffers = null;
+    this.wrinkleFieldStencil = null;
+    this.subdivBaseColorsScratch = new Float32Array(0);
     this.subdivNeedsEval = false;
   }
 
@@ -3646,6 +3727,14 @@ export class ThreeRendererAdapter implements RendererPort {
     this.loopSubdivStencil = stencil;
     this.loopSubdivBuffers = buffers;
     this.garmentSubdivGeo = subGeo;
+    this.wrinkleFieldStencil = buildWrinkleFieldStencil(
+      posAttr.array as Float32Array,
+      idxArr,
+      uvAttr ? (uvAttr.array as Float32Array) : null,
+      stencil
+    );
+    this.subdivBaseColorsScratch = new Float32Array(stencil.subVertCount * 3);
+    this.subdivBaseColorsScratch.fill(1.0);
     this.subdivNeedsEval = true;
   }
 
@@ -3659,6 +3748,29 @@ export class ThreeRendererAdapter implements RendererPort {
       0.88,
       0.22
     );
+    if (this.wrinkleFieldStencil) {
+      const wavelengthM = Math.max(0.042, Math.min(0.068, 0.044 + this.appearance.thicknessMm * 0.012));
+      evaluateWrinkleAndCreviceField(
+        basePositions,
+        this.wrinkleFieldStencil,
+        this.loopSubdivStencil,
+        this.loopSubdivBuffers,
+        {
+          wrinkleIntensity: 0.9,
+          wavelengthM,
+          creviceAoStrength: this.isCreviceAoModeActive() ? 0.9 : 0.0
+        }
+      );
+      if (this.isCreviceAoModeActive() && this.subdivBaseColorsScratch.length === this.loopSubdivBuffers.colors.length) {
+        applyCreviceAoToSubdivColors(
+          this.subdivBaseColorsScratch,
+          this.wrinkleFieldStencil.subCreviceAo,
+          this.loopSubdivBuffers.colors
+        );
+        const subColorAttr = this.garmentSubdivGeo.getAttribute('color') as THREE.BufferAttribute | undefined;
+        if (subColorAttr) subColorAttr.needsUpdate = true;
+      }
+    }
     const subPosAttr = this.garmentSubdivGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
     const subNormAttr = this.garmentSubdivGeo.getAttribute('normal') as THREE.BufferAttribute | undefined;
     if (subPosAttr) subPosAttr.needsUpdate = true;
@@ -3670,11 +3782,23 @@ export class ThreeRendererAdapter implements RendererPort {
     if (!this.garmentGeo || !this.garmentSubdivGeo || !this.loopSubdivStencil || !this.loopSubdivBuffers) return;
     const baseColorAttr = this.garmentGeo.getAttribute('color') as THREE.BufferAttribute | undefined;
     if (!baseColorAttr) return;
+    if (this.subdivBaseColorsScratch.length !== this.loopSubdivBuffers.colors.length) {
+      this.subdivBaseColorsScratch = new Float32Array(this.loopSubdivBuffers.colors.length);
+    }
     interpolateLoopSubdivColors(
       baseColorAttr.array as Float32Array,
       this.loopSubdivStencil,
-      this.loopSubdivBuffers.colors
+      this.subdivBaseColorsScratch
     );
+    if (this.isCreviceAoModeActive() && this.wrinkleFieldStencil) {
+      applyCreviceAoToSubdivColors(
+        this.subdivBaseColorsScratch,
+        this.wrinkleFieldStencil.subCreviceAo,
+        this.loopSubdivBuffers.colors
+      );
+    } else {
+      this.loopSubdivBuffers.colors.set(this.subdivBaseColorsScratch);
+    }
     const subColorAttr = this.garmentSubdivGeo.getAttribute('color') as THREE.BufferAttribute | undefined;
     if (subColorAttr) subColorAttr.needsUpdate = true;
   }
@@ -5813,6 +5937,8 @@ export class ThreeRendererAdapter implements RendererPort {
     this.sewingThreadMat?.dispose();
     this.tackGeo?.dispose();
     this.tackMat?.dispose();
+    this.frayedThreadGeo?.dispose();
+    this.frayedThreadMat?.dispose();
     this.pinHeadGeo?.dispose();
     this.pinShaftGeo?.dispose();
     this.pinHeadMat?.dispose();

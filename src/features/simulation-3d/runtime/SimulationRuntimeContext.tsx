@@ -291,6 +291,7 @@ export interface SimulationRuntimeContextValue {
   readonly hemSculptDelta: number;
   readonly smockPattern: 'honeycomb' | 'accordion' | 'box-pleat';
   readonly cutoutShape: CutoutShapeId;
+  readonly cutMode: 'slash' | 'tear' | 'snag';
   readonly seamDrawStyle: SeamDrawStyle;
   readonly seamDrawColorHex: string;
   readonly stampMotif: StampMotifId;
@@ -443,6 +444,7 @@ export interface SimulationRuntimeContextValue {
   readonly setHemSculptDelta: (deltaM: number) => void;
   readonly setSmockPattern: (pattern: 'honeycomb' | 'accordion' | 'box-pleat') => void;
   readonly setCutoutShape: (shape: CutoutShapeId) => void;
+  readonly setCutMode: (mode: 'slash' | 'tear' | 'snag') => void;
   readonly setSeamDrawStyle: (style: SeamDrawStyle) => void;
   readonly setSeamDrawColorHex: (hex: string) => void;
   readonly setStampMotif: (motif: StampMotifId) => void;
@@ -873,6 +875,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const [hemSculptDelta, setHemSculptDelta] = useState<number>(0.08);
   const [smockPattern, setSmockPattern] = useState<'honeycomb' | 'accordion' | 'box-pleat'>('honeycomb');
   const [cutoutShape, setCutoutShape] = useState<CutoutShapeId>('oval');
+  const [cutMode, setCutMode] = useState<'slash' | 'tear' | 'snag'>('tear');
   const [seamDrawStyle, setSeamDrawStyle] = useState<SeamDrawStyle>('gold-piping');
   const [seamDrawColorHex, setSeamDrawColorHex] = useState<string>('#D4AF37');
   const [stampMotif, setStampMotif] = useState<StampMotifId>('atelier-crest');
@@ -5382,6 +5385,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       hemSculptDelta,
       smockPattern,
       cutoutShape,
+      cutMode,
       seamDrawStyle,
       seamDrawColorHex,
       stampMotif,
@@ -5501,6 +5505,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setHemSculptDelta,
       setSmockPattern,
       setCutoutShape,
+      setCutMode,
       setSeamDrawStyle,
       setSeamDrawColorHex,
       setStampMotif,
@@ -5703,6 +5708,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       hemSculptDelta,
       smockPattern,
       cutoutShape,
+      cutMode,
       seamDrawStyle,
       seamDrawColorHex,
       stampMotif,

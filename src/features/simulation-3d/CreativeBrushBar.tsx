@@ -978,8 +978,26 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
               {Math.round(sim.grabIntensity * 100)}%
             </span>
           </label>
+          <button
+            type="button"
+            data-testid="sim3d-grab-autotear-toggle"
+            aria-pressed={Boolean(sim.physicsEnv.autoTearEnabled)}
+            title="Enable live over-tension pull-to-tear fabric ripping with frayed yarn strands"
+            onClick={() =>
+              sim.updatePhysicsEnv({ autoTearEnabled: !sim.physicsEnv.autoTearEnabled })
+            }
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer transition-colors ${
+              sim.physicsEnv.autoTearEnabled
+                ? 'bg-rose-600 text-white border-rose-600'
+                : tileIdleCls
+            }`}
+          >
+            Pull-to-Tear
+          </button>
           <span className={`text-[10px] font-mono ${mutedCls}`}>
-            Drag garment in 3D (fabric stretch limits active)
+            {sim.physicsEnv.autoTearEnabled
+              ? 'Pull hard to rip cloth & fray yarns'
+              : 'Drag garment in 3D (fabric stretch limits active)'}
           </span>
         </div>
       )}
@@ -1124,11 +1142,52 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
         </>
       )}
 
-      {/* 3D SCISSOR CUT TOOL CONTROLS */}
+      {/* 3D SCISSOR / TEAR / SNAG TOOL CONTROLS */}
       {tool === 'cut' && (
         <>
+          <div className="flex items-center gap-0.5">
+            {(
+              [
+                ['tear', 'Tear'],
+                ['snag', 'Knit Snag'],
+                ['slash', 'Clean Slash']
+              ] as const
+            ).map(([modeId, label]) => {
+              const active = sim.cutMode === modeId;
+              return (
+                <button
+                  key={modeId}
+                  type="button"
+                  data-testid={`sim3d-cut-mode-${modeId}`}
+                  aria-pressed={active}
+                  onClick={() => sim.setCutMode(modeId)}
+                  className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${
+                    active ? 'bg-rose-600 text-white border-rose-600' : tileIdleCls
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            data-testid="sim3d-cut-autotear-toggle"
+            aria-pressed={Boolean(sim.physicsEnv.autoTearEnabled)}
+            title="Propagate tears automatically when cloth is pulled past tensile rupture strain"
+            onClick={() =>
+              sim.updatePhysicsEnv({ autoTearEnabled: !sim.physicsEnv.autoTearEnabled })
+            }
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${
+              sim.physicsEnv.autoTearEnabled
+                ? 'bg-amber-600 text-white border-amber-600'
+                : tileIdleCls
+            }`}
+          >
+            Auto-Rip
+          </button>
           <span className={`text-[10px] font-mono tabular-nums ${mutedCls}`}>
-            Slash across cloth · {sim.metrics.cutTriangleCount} cut
+            {sim.metrics.cutTriangleCount} torn
           </span>
           <button
             type="button"
@@ -1441,6 +1500,19 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
           <span className={`text-[10px] font-mono ${mutedCls}`}>Paint soak · Shift = Dry</span>
           <button
             type="button"
+            data-testid="sim3d-wet-soak-all-btn"
+            onClick={() => sim.updatePhysicsEnv({ rainWetness: 0.85 })}
+            className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${
+              sim.physicsEnv.rainWetness > 0.25
+                ? 'bg-sky-600 text-white border-sky-600'
+                : tileIdleCls
+            }`}
+          >
+            Soak All
+          </button>
+          <button
+            type="button"
+            data-testid="sim3d-wet-dry-all-btn"
             onClick={() => sim.updatePhysicsEnv({ rainWetness: 0 })}
             className={`h-6 px-2 rounded-xs border text-[10px] font-mono cursor-pointer ${tileIdleCls}`}
           >

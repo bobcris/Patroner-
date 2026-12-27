@@ -1073,14 +1073,14 @@ function map2DPointToAvatar3D(
       const bridgeZOffset = 0.0018 + convexArchZ * (chestHalfDepth - 0.0018) + explodeRadialM;
       const bridgeZ = shoulderCz + zSign * bridgeZOffset;
 
-      // Taper clavicle dome lift smoothly toward the outer shoulder joint and curve gently down over
-      // the live avatar deltoid so sweatshirt/top shoulders drape organically with ZERO boxy corners.
-      const outerShoulderFrac = Math.min(1, absOffX / Math.max(0.12, avatarShoulderHalfX));
+      // Taper clavicle dome lift smoothly toward the outer shoulder joint and curve organically down over
+      // the live avatar deltoid (~2.2cm drop at acromion) so sweatshirt/top shoulders never form boxy pads.
+      const outerShoulderFrac = Math.min(1, absOffX / Math.max(0.115, avatarShoulderHalfX));
       const outerShoulderSq = outerShoulderFrac * outerShoulderFrac;
-      const neckLiftFade = 1 - outerShoulderSq * 0.85;
-      const clavicleDomeLift = Math.sin(yokeT * Math.PI * 0.5) * 0.0035 * neckLiftFade;
-      const liveDeltoidDrop = profile ? sYoke * 0.011 * outerShoulderSq : 0;
-      const bridgeY = pTorso.y + sYoke * (0.0018 + 0.003 * neckLiftFade) + clavicleDomeLift - liveDeltoidDrop;
+      const neckLiftFade = 1 - outerShoulderSq * 0.90;
+      const clavicleDomeLift = Math.sin(yokeT * Math.PI * 0.5) * 0.0028 * neckLiftFade;
+      const liveDeltoidDrop = profile ? sYoke * (0.022 * outerShoulderSq + 0.008 * outerShoulderFrac) : 0;
+      const bridgeY = pTorso.y + sYoke * (0.0012 + 0.0022 * neckLiftFade) + clavicleDomeLift - liveDeltoidDrop;
 
       let x = pTorso.x + (bridgeX - pTorso.x) * sYoke;
       let y = pTorso.y + (bridgeY - pTorso.y) * sYoke;
@@ -1275,31 +1275,31 @@ function map2DPointToAvatar3D(
     const oy = bty * cosP + bfy * (frontSign * sinP);
     const oz = btz * cosP + bfz * (frontSign * sinP);
 
-    const rFromPattern = Math.max(arm.limbR + 0.0105, (rowWidthM / (2 * Math.PI)) * 0.98);
+    const rFromPattern = Math.max(arm.limbR + 0.0105, (rowWidthM / (2 * Math.PI)) * 0.96);
     const smoothCapCurve = Math.sin(capBlend * Math.PI * 0.5);
-    const capTaper = capBlend < 1 && cosP > 0 ? 1 - (1 - smoothCapCurve) * cosP * 0.14 : 1;
+    const capTaper = capBlend < 1 && cosP > 0 ? 1 - (1 - smoothCapCurve) * cosP * 0.34 : 1;
     // Never collapse sleeve cap inside the deltoid muscle radius! Keep >= 11mm radial clearance around shoulder cap.
-    const r = Math.max(arm.limbR + 0.011, rFromPattern * capTaper) + layerEaseM * (0.72 + 0.28 * capBlend) + explodeRadialM;
+    const r = Math.max(arm.limbR + 0.0105, rFromPattern * capTaper) + layerEaseM * (0.68 + 0.32 * capBlend) + explodeRadialM;
 
     let x = arm.cx + ox * r;
     let y = arm.cy + oy * r;
     let z = arm.cz + oz * r;
 
-    // Smoothly seat the sleeve cap right onto the bodice armhole ring (crown AND underarm!) without burying it inside the deltoid!
-    const armholeBlendZoneM = capZoneM * 1.25;
+    // Smoothly seat the sleeve cap right onto the bodice armhole ring (crown AND underarm!) without puffy ridges!
+    const armholeBlendZoneM = capZoneM * 1.35;
     if (yDropM < armholeBlendZoneM) {
       const capFracExt = Math.max(0, Math.min(1, yDropM / Math.max(0.04, armholeBlendZoneM)));
-      const capWeight = Math.pow(1 - capFracExt, 1.45);
-      // Follow natural anatomical shoulder slope over the deltoid apex (no boxy shoulder-pad shelf!)
-      const bodiceShoulderTopY = p0y + radShoulder + (profile ? -0.003 : 0.006) + layerEaseM * 0.35;
-      const bodiceUnderarmY = bodiceShoulderTopY - 0.194;
-      const deltoidRound = 0.5 + 0.5 * Math.sign(cosP) * Math.pow(Math.abs(cosP), 0.9);
+      const capWeight = Math.pow(1 - capFracExt, 1.32);
+      // Seat sleeve cap crown flush onto the curved anatomical deltoid slope (zero puffed ridge!)
+      const bodiceShoulderTopY = p0y + radShoulder * (profile ? 0.56 : 0.92) + layerEaseM * 0.20;
+      const bodiceUnderarmY = bodiceShoulderTopY - 0.185;
+      const deltoidRound = 0.5 + 0.5 * Math.sign(cosP) * Math.pow(Math.abs(cosP), 0.95);
       const targetCapY = bodiceUnderarmY + (bodiceShoulderTopY - bodiceUnderarmY) * deltoidRound;
-      const underarmBoost = cosP < 0 ? 0.55 + 0.45 * Math.min(1, -cosP) : 0.72;
-      const blendedY = y + (targetCapY - y) * Math.min(0.86, capWeight * 0.85 + (cosP < -0.25 ? (1 - capFracExt * 0.65) * 0.52 * underarmBoost : 0));
+      const underarmBoost = cosP < 0 ? 0.55 + 0.45 * Math.min(1, -cosP) : 0.82;
+      const blendedY = y + (targetCapY - y) * Math.min(0.94, capWeight * 0.92 + (cosP < -0.25 ? (1 - capFracExt * 0.65) * 0.52 * underarmBoost : 0));
       y = profile ? blendedY : (cosP > 0.2 ? Math.max(y, blendedY) : blendedY);
-      const sideChestX = outwardSign * (Math.abs(p0x) + (cosP < 0 ? -0.006 : -0.002) + layerEaseM * 0.30);
-      x += (sideChestX - x) * capWeight * 0.48;
+      const sideChestX = outwardSign * (Math.abs(p0x) + (cosP < 0 ? -0.008 : -0.006) + layerEaseM * 0.22);
+      x += (sideChestX - x) * capWeight * 0.60;
     }
 
     return {

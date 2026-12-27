@@ -758,7 +758,8 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
               start: cutLastWorldRef.current,
               end: endPt,
               radiusM: Math.max(0.016, sim.brushRadiusM * 0.16),
-              mirrorX: sim.symmetryMirror
+              mirrorX: sim.symmetryMirror,
+              mode: sim.cutMode
             });
             cutLastWorldRef.current = endPt;
           }
@@ -950,7 +951,8 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           start: cutLastWorldRef.current,
           end: endPt,
           radiusM: Math.max(0.018, sim.brushRadiusM * 0.18),
-          mirrorX: sim.symmetryMirror
+          mirrorX: sim.symmetryMirror,
+          mode: sim.cutMode
         });
         cutStartWorldRef.current = null;
         cutLastWorldRef.current = null;

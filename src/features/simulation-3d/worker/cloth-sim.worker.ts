@@ -136,6 +136,9 @@ function postFrame(requestId: number, frame: SimulationFrameOutput | null): void
   if (frame.wetnessMap && frame.wetnessMap.byteLength > 0) {
     transferables.push(frame.wetnessMap.buffer as ArrayBuffer);
   }
+  if (frame.frayedThreadSegments && frame.frayedThreadSegments.byteLength > 0) {
+    transferables.push(frame.frayedThreadSegments.buffer as ArrayBuffer);
+  }
   if (frame.outwardDirs) transferables.push(frame.outwardDirs.buffer as ArrayBuffer);
   if (frame.indices) transferables.push(frame.indices.buffer as ArrayBuffer);
   if (frame.uvs) transferables.push(frame.uvs.buffer as ArrayBuffer);
