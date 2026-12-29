@@ -162,6 +162,8 @@ const GARMENT_ARCHETYPES: ReadonlyArray<{
   { id: 'sports-bra-shorts', label: 'Sports', isUnderwear: true, svgPath: 'M11 6h10l1 9H10zM10 18h12l1 8h-5l-2-4-2 4H9z' },
   { id: 'boxer-briefs', label: 'Boxers', isUnderwear: true, svgPath: 'M9 11h14v3H9zM9 14h14l1 10h-6l-2-4-2 4H8z' },
   { id: 'bodysuit-base', label: 'Bodysuit', isUnderwear: true, svgPath: 'M11 6v4c2 2 8 2 10 0V6M10 10h12l-1 10-5 6-5-6z' },
+  { id: 'lace-lingerie', label: 'Lingerie', isUnderwear: true, svgPath: 'M10 7l3 4l3-2l3 2l3-4v6c-3 2-9 2-12 0zM9 18h14l-1.5 5l-5.5 3.5l-5.5-3.5z' },
+  { id: 'thigh-stockings', label: 'Stockings', isUnderwear: true, svgPath: 'M9 6h5l-.6 10l-.8 11H10l-.8-11zM18 6h5l-.2 10l-.8 11h-2.6l-.8-11zM9 8h5M18 8h5' },
   { id: 'tailored-pants', label: 'Pants', svgPath: 'M10 6h12l2 21h-6l-2-13-2 13H8z' },
   { id: 'joggers', label: 'Sweats', svgPath: 'M10 6h12l2.5 14-1.5 7h-5l-2-13-2 13H9l-1.5-7zM10 24h4M18 24h4' },
   { id: 'crew-tshirt', label: 'T-Shirt', svgPath: 'M12 6c2 2.5 6 2.5 8 0l6 4-2.5 5-3.5-2v13H12V13l-3.5 2L6 10z' },

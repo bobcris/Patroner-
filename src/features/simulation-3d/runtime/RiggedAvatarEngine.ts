@@ -57,6 +57,15 @@ import {
   type SoftTissueMorphLandmarks
 } from './soft-tissue-jiggle';
 import { subdivideSkinnedBufferGeometry } from './skinned-mesh-subdivide';
+import {
+  ReactiveBiophysicsEngine,
+  extractGarmentSkinPressureWells
+} from './reactive-biophysics-engine';
+import {
+  createReactiveSkinUniforms,
+  installReactiveSkinShader,
+  syncReactiveSkinUniformsFromPack
+} from './reactive-skin-and-cloth-shaders';
 
 // Module-scope reusable scratch math objects (ZERO GC allocations in update loop)
 const _vecA = new THREE.Vector3();
@@ -282,6 +291,9 @@ export class RiggedAvatarEngine {
     { readonly pos: THREE.Vector3; readonly quat: THREE.Quaternion }
   >();
   private softTissueEngine = new SoftTissueJiggleEngine();
+  private reactiveBiophysics = new ReactiveBiophysicsEngine();
+  private reactiveSkinUniforms = createReactiveSkinUniforms();
+  private reactiveUniformsSyncedClear = true;
   private softTissueMeshes: THREE.SkinnedMesh[] = [];
   private softTissueBounceIntensity = 0.85;
   private softTissueActiveTimerSec = 0;
@@ -685,7 +697,7 @@ export class RiggedAvatarEngine {
     const spec = AVATAR_STUDIO_FINISHES.find(f => f.id === finishId) ?? AVATAR_STUDIO_FINISHES[0];
     const useTex = Boolean(spec.useSkinTexture && origMaps?.map && !isJoint);
     const dermal = useTex ? this.ensureDermalMicroMaps() : { normalMap: null, roughnessMap: null };
-    return new THREE.MeshPhysicalMaterial({
+    const mat = new THREE.MeshPhysicalMaterial({
       color: useTex ? spec.skinTintHex : isJoint ? spec.jointHex : spec.bodyHex,
       map: useTex ? origMaps?.map ?? null : null,
       normalMap: origMaps?.normalMap ?? (useTex ? dermal.normalMap : null),
@@ -707,6 +719,10 @@ export class RiggedAvatarEngine {
       sheenRoughness: useTex ? 0.82 : 0.72,
       envMapIntensity: useTex ? 0.22 : 0.82
     });
+    if (!isJoint) {
+      installReactiveSkinShader(mat, this.reactiveSkinUniforms);
+    }
+    return mat;
   }
 
   public setStudioFinish(finishId: AvatarStudioFinishId): void {
@@ -1626,6 +1642,10 @@ export class RiggedAvatarEngine {
   private installSoftTissueMorphsOnBodyMeshes(wrapper: THREE.Object3D): void {
     this.softTissueMeshes = [];
     wrapper.updateMatrixWorld(true);
+    _box3.setFromObject(wrapper);
+    if (Number.isFinite(_box3.min.y) && Number.isFinite(_box3.max.y) && _box3.max.y > _box3.min.y) {
+      this.reactiveBiophysics.setAvatarBounds(_box3.min.y, _box3.max.y - _box3.min.y);
+    }
 
     const readBoneWorld = (key: string, fallbackY: number): THREE.Vector3 => {
       const b = this.boneByCanonical.get(key);
@@ -1732,11 +1752,108 @@ export class RiggedAvatarEngine {
     }
   }
 
+  /**
+   * Synchronizes spatial garment-to-skin elastic contact pressures (waistbands, bralettes,
+   * cuffs, tight knitwear) into the GPU Boussinesq skindentation & band erythema shader.
+   */
+  public syncGarmentSkinPressure(
+    positions: Float32Array,
+    pressureMap: Float32Array
+  ): void {
+    if (!this.reactiveBiophysics.enabled || positions.length === 0 || pressureMap.length === 0) {
+      return;
+    }
+    const wells = extractGarmentSkinPressureWells(positions, pressureMap, 1.5, 6);
+    this.reactiveBiophysics.syncGarmentPressureWells(wells);
+    if (wells.length > 0) {
+      this.reactiveUniformsSyncedClear = false;
+    }
+  }
+
+  /**
+   * Direct interactive tactile poke / press / drag on bare avatar skin:
+   * triggers localized viscoelastic Boussinesq indentation + volume-conserving cushion bulge,
+   * hemodynamic blanching-to-erythema flush, AND anatomical zone soft-tissue recoil!
+   */
+  public applySkinPoke(
+    worldPoint: readonly [number, number, number],
+    options?: {
+      readonly pressureNorm?: number;
+      readonly radiusM?: number;
+      readonly isDragTrail?: boolean;
+      readonly flushStrength?: number;
+    }
+  ): void {
+    this.reactiveBiophysics.applySkinPoke(worldPoint, options);
+    const pack = this.reactiveBiophysics.step(options?.isDragTrail ? 0.032 : 0.05);
+    syncReactiveSkinUniformsFromPack(
+      this.reactiveSkinUniforms,
+      pack.tissueCenters,
+      pack.tissueParams,
+      pack.flushCenters,
+      pack.flushParams,
+      this.reactiveBiophysics.enabled
+    );
+    this.reactiveUniformsSyncedClear = false;
+
+    // Couple localized poke into the nearest anatomical zone oscillator for subtle regional jiggle
+    const y = worldPoint[1];
+    const absX = Math.abs(worldPoint[0]);
+    const p = Math.max(0.25, Math.min(1.5, options?.pressureNorm ?? 0.9));
+    const signX = worldPoint[0] >= 0 ? 1 : -1;
+    const impulseScale = (options?.isDragTrail ? 0.35 : 0.95) * p * Math.max(0.35, this.softTissueBounceIntensity);
+    if (absX > 0.20 && y > 0.95 && y < 1.48) {
+      this.softTissueEngine.injectImpulse('arms', -signX * 1.4 * impulseScale, -1.6 * impulseScale, -1.2 * impulseScale);
+    } else if (y > 1.16) {
+      this.softTissueEngine.injectImpulse('bust', -signX * 1.2 * impulseScale, -2.4 * impulseScale, -3.2 * impulseScale);
+    } else if (y > 0.92) {
+      this.softTissueEngine.injectImpulse('hips', -signX * 1.8 * impulseScale, -2.1 * impulseScale, -2.4 * impulseScale);
+    } else if (y > 0.74) {
+      this.softTissueEngine.injectImpulse('lowerHips', -signX * 2.0 * impulseScale, -2.6 * impulseScale, -2.8 * impulseScale);
+    } else if (y > 0.32) {
+      this.softTissueEngine.injectImpulse('legs', -signX * 1.7 * impulseScale, -2.0 * impulseScale, -2.6 * impulseScale);
+    }
+    this.softTissueActiveTimerSec = Math.max(this.softTissueActiveTimerSec, 1.35);
+    this.surfaceDirty = true;
+  }
+
+  public setReactiveSkinConfig(cfg: {
+    readonly enabled?: boolean;
+    readonly tissueSoftnessScale?: number;
+    readonly skinFlushScale?: number;
+  }): void {
+    if (cfg.enabled !== undefined) {
+      this.reactiveBiophysics.enabled = cfg.enabled;
+    }
+    if (cfg.tissueSoftnessScale !== undefined && Number.isFinite(cfg.tissueSoftnessScale)) {
+      this.reactiveBiophysics.tissueSoftnessScale = Math.max(0, Math.min(2.0, cfg.tissueSoftnessScale));
+    }
+    if (cfg.skinFlushScale !== undefined && Number.isFinite(cfg.skinFlushScale)) {
+      this.reactiveBiophysics.skinFlushScale = Math.max(0, Math.min(2.0, cfg.skinFlushScale));
+    }
+    this.reactiveUniformsSyncedClear = false;
+  }
+
+  public clearReactiveSkinMarks(): void {
+    this.reactiveBiophysics.reset();
+    const pack = this.reactiveBiophysics.step(0.016);
+    syncReactiveSkinUniformsFromPack(
+      this.reactiveSkinUniforms,
+      pack.tissueCenters,
+      pack.tissueParams,
+      pack.flushCenters,
+      pack.flushParams,
+      this.reactiveBiophysics.enabled
+    );
+    this.reactiveUniformsSyncedClear = true;
+  }
+
   public getSoftTissueMetrics(): SoftTissueBounceOutput {
     return this.softTissueEngine.getLastOutput();
   }
 
   public hasActiveSoftTissueBounce(): boolean {
+    if (this.reactiveBiophysics.hasActiveDynamics()) return true;
     if (this.softTissueActiveTimerSec > 0.001) return true;
     const m = this.softTissueEngine.getLastOutput();
     return (
@@ -2354,6 +2471,22 @@ export class RiggedAvatarEngine {
             this.softTissueActiveTimerSec = 0.2;
           }
         }
+      }
+    }
+
+    // Step spatial viscoelastic Boussinesq tissue wells & cutaneous hemodynamic flush ODE -> GPU uniforms
+    if (dtSec > 0 && (this.reactiveBiophysics.hasActiveDynamics() || !this.reactiveUniformsSyncedClear)) {
+      const pack = this.reactiveBiophysics.step(clampedDt);
+      syncReactiveSkinUniformsFromPack(
+        this.reactiveSkinUniforms,
+        pack.tissueCenters,
+        pack.tissueParams,
+        pack.flushCenters,
+        pack.flushParams,
+        this.reactiveBiophysics.enabled
+      );
+      if (pack.activeTissueCount === 0 && pack.activeFlushCount === 0) {
+        this.reactiveUniformsSyncedClear = true;
       }
     }
 

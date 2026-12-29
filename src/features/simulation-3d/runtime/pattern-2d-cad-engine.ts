@@ -2512,9 +2512,11 @@ export function buildTailored2DPatternDocument(
     archetype === 'bralette-briefs' ||
     archetype === 'sports-bra-shorts' ||
     archetype === 'boxer-briefs' ||
-    archetype === 'bodysuit-base'
+    archetype === 'bodysuit-base' ||
+    archetype === 'lace-lingerie'
   ) {
     const isBraletteSet = archetype === 'bralette-briefs';
+    const isLingerieSet = archetype === 'lace-lingerie';
     const isSportsSet = archetype === 'sports-bra-shorts';
     const isBoxers = archetype === 'boxer-briefs';
     const isBodysuit = archetype === 'bodysuit-base';
@@ -2522,31 +2524,37 @@ export function buildTailored2DPatternDocument(
     const pieces: Pattern2DPiece[] = [];
     const sewingLines: Pattern2DSewingLine[] = [];
 
-    // Shared snug contoured lower-body brief / boyshort / boxer-brief builder (zero crossed seams!)
+    // Shared snug contoured lower-body brief / boyshort / boxer-brief / cheeky lingerie builder (zero crossed seams!)
     // Uses genuine negative compression stretch ease so underwear hugs hips/waist/thighs tightly during walking!
-    const waistQuarter = Math.max(12.0, (waistCm * (isBoxers ? 0.85 : 0.86) + easeCm * 0.12) * 0.25);
-    const hipQuarter = Math.max(15.6, (hipCm * (isBoxers ? 0.89 : 0.90) + easeCm * 0.15) * 0.25);
-    const wbHeightCm = isBoxers ? 4.2 : isSportsSet ? 3.8 : 2.8;
+    const waistQuarter = Math.max(11.8, (waistCm * (isBoxers || isLingerieSet ? 0.85 : 0.86) + easeCm * 0.12) * 0.25);
+    const hipQuarter = Math.max(15.4, (hipCm * (isBoxers || isLingerieSet ? 0.89 : 0.90) + easeCm * 0.15) * 0.25);
+    const wbHeightCm = isBoxers ? 4.2 : isSportsSet ? 3.8 : isLingerieSet ? 2.4 : 2.8;
     const crotchDrop = Math.max(19.5, Math.min(25.5, waistToHipCm * 1.12));
     const legLen = isBoxers
       ? Math.max(33.5, crotchDrop + 13.0)
       : isSportsSet
         ? Math.max(26, crotchDrop + 6.5)
-        : Math.max(23.5, crotchDrop + 3.8);
+        : isLingerieSet
+          ? Math.max(23.2, crotchDrop + 3.2)
+          : Math.max(23.5, crotchDrop + 3.8);
     const hemHalf = isBoxers
       ? Math.max(9.8, hipQuarter * 0.46)
       : isSportsSet
         ? Math.max(10.2, hipQuarter * 0.50)
-        : Math.max(8.4, hipQuarter * 0.42);
+        : isLingerieSet
+          ? Math.max(8.2, hipQuarter * 0.41)
+          : Math.max(8.4, hipQuarter * 0.42);
     const frontExt = isBoxers ? 2.0 : 1.8;
     const backExt = isBoxers ? 3.2 : 2.8;
-    const baseFill = isBraletteSet
-      ? '#2C2A32'
-      : isSportsSet
-        ? '#334155'
-        : isBoxers
-          ? '#27303F'
-          : '#3B2F2F';
+    const baseFill = isLingerieSet
+      ? '#F4EFEA'
+      : isBraletteSet
+        ? '#2C2A32'
+        : isSportsSet
+          ? '#334155'
+          : isBoxers
+            ? '#27303F'
+            : '#3B2F2F';
     const bandFill = isBoxers ? '#1E2430' : baseFill;
 
     const makeBriefFront = (
@@ -2592,12 +2600,18 @@ export function buildTailored2DPatternDocument(
         edgeCurves: !isAvatarLeft
           ? {
               2: { cpX: ox + hipQuarter * 0.94 + 0.5, cpY: crotchDrop * 0.94 },
-              4: { cpX: ox + outerLegInset + legWidth * 0.5, cpY: legLen - (isBraletteSet || isBodysuit ? 0.45 : 0.3) },
+              4: {
+                cpX: ox + outerLegInset + legWidth * 0.5,
+                cpY: legLen - (isLingerieSet || isBraletteSet || isBodysuit ? 0.45 : 0.3)
+              },
               6: { cpX: ox - 0.3, cpY: outerHipY * 0.5 }
             }
           : {
               1: { cpX: ox + 0.3, cpY: outerHipY * 0.5 },
-              3: { cpX: ox - outerLegInset - legWidth * 0.5, cpY: legLen - (isBraletteSet || isBodysuit ? 0.45 : 0.3) },
+              3: {
+                cpX: ox - outerLegInset - legWidth * 0.5,
+                cpY: legLen - (isLingerieSet || isBraletteSet || isBodysuit ? 0.45 : 0.3)
+              },
               5: { cpX: ox - hipQuarter * 0.94 - 0.5, cpY: crotchDrop * 0.94 }
             },
         arrangementZone: isAvatarLeft ? 'leg-front-left' : 'leg-front-right',
@@ -2659,12 +2673,18 @@ export function buildTailored2DPatternDocument(
         edgeCurves: isAvatarLeft
           ? {
               2: { cpX: ox + hipQuarter * 0.96 + 1.1, cpY: crotchDrop * 0.98 },
-              4: { cpX: ox + outerLegInset + legWidth * 0.5, cpY: legLen - (isBraletteSet || isBodysuit ? 0.45 : 0.3) },
+              4: {
+                cpX: ox + outerLegInset + legWidth * 0.5,
+                cpY: legLen - (isLingerieSet || isBraletteSet || isBodysuit ? 0.45 : 0.3)
+              },
               6: { cpX: ox - 0.3, cpY: outerHipY * 0.5 }
             }
           : {
               1: { cpX: ox + 0.3, cpY: outerHipY * 0.5 },
-              3: { cpX: ox - outerLegInset - legWidth * 0.5, cpY: legLen - (isBraletteSet || isBodysuit ? 0.45 : 0.3) },
+              3: {
+                cpX: ox - outerLegInset - legWidth * 0.5,
+                cpY: legLen - (isLingerieSet || isBraletteSet || isBodysuit ? 0.45 : 0.3)
+              },
               5: { cpX: ox - hipQuarter * 0.96 - 1.1, cpY: crotchDrop * 0.98 }
             },
         arrangementZone: isAvatarLeft ? 'leg-back-left' : 'leg-back-right',
@@ -2980,23 +3000,23 @@ export function buildTailored2DPatternDocument(
       }
     );
 
-    // Upper piece for Bralette Set, Sports Bra Set, or Seamless Bodysuit
-    if (isBraletteSet) {
+    // Upper piece for Bralette Set, Lace Lingerie Set, Sports Bra Set, or Seamless Bodysuit
+    if (isBraletteSet || isLingerieSet) {
       // Real 2D-drafted V-Neck Bralette with sewn over-the-shoulder straps + contoured bust support
       // + snug closed-loop elastic underbust band & gentle flat-lying bindings so it stays locked while walking!
       const chestHalf = Math.max(19.0, (bustCm * 0.506 + easeCm * 0.16) * 0.5);
       const underbustHalf = Math.max(16.6, (waistCm * 0.30 + bustCm * 0.195 + easeCm * 0.10) * 0.5);
       const shoulderHalf = Math.max(14.6, Math.min(21.2, acrossBackCm * 0.42));
       const neckHalf = Math.max(7.2, Math.min(9.4, shoulderHalf * 0.48));
-      const strapEndX = Math.min(shoulderHalf * 0.84, neckHalf + 4.0);
+      const strapEndX = Math.min(shoulderHalf * 0.84, neckHalf + (isLingerieSet ? 3.2 : 4.0));
       const armholeDrop = Math.max(18.2, Math.min(22.6, (heightCm / 170) * 19.8));
-      const braLen = Math.max(29.8, Math.min(35.0, (measurements.backWaistLength || 40) * 0.78));
+      const braLen = Math.max(29.0, Math.min(35.0, (measurements.backWaistLength || 40) * (isLingerieSet ? 0.74 : 0.78)));
       const cxB = Math.max(chestHalf, shoulderHalf, underbustHalf) + 2;
 
       const braFront: Pattern2DPiece = {
         id: 'pat-bra-f',
-        name: 'Bralette Front',
-        code: 'BR-F',
+        name: isLingerieSet ? 'Lace Plunge Bralette Front' : 'Bralette Front',
+        code: isLingerieSet ? 'LG-F' : 'BR-F',
         fillHex: baseFill,
         boardX: 136,
         boardY: 6,
@@ -3012,7 +3032,7 @@ export function buildTailored2DPatternDocument(
         ]),
         edgeCurves: {
           // Flattering, structurally sound V-neck plunge between the two contoured cups
-          0: { cpX: cxB, cpY: Math.min(braLen * 0.42, armholeDrop * 0.64) },
+          0: { cpX: cxB, cpY: Math.min(braLen * (isLingerieSet ? 0.50 : 0.42), armholeDrop * (isLingerieSet ? 0.72 : 0.64)) },
           2: { cpX: cxB + shoulderHalf * 0.66, cpY: armholeDrop * 0.72 },
           4: { cpX: cxB, cpY: braLen + 0.4 },
           6: { cpX: cxB - shoulderHalf * 0.66, cpY: armholeDrop * 0.72 }
@@ -3373,6 +3393,258 @@ export function buildTailored2DPatternDocument(
       sewingLines,
       features: boxerFeatures,
       internalLines: boxerInternalLines
+    };
+  }
+
+  // 0B. THIGH-HIGH SHEER STOCKINGS (Layer 0 — 40-Denier Stretch Hosiery Leg Tubes with Silicone Grip Cuff!)
+  //     Drafted as 4 anatomically contoured leg panels (Left/Right × Front/Back) with negative stretch ease,
+  //     closed-loop silicone-grip upper-thigh elastic cuff (drives live Boussinesq skindentation + Coulomb stay-up),
+  //     and zero inter-leg crossing!
+  if (archetype === 'thigh-stockings') {
+    const heightM = Math.max(1.45, Math.min(2.05, heightCm / 100));
+    const stockingTopY = Number((heightM * 0.435).toFixed(3));
+    const stockingLenCm = Math.max(44, Math.min(68, Math.round(heightCm * 0.342)));
+    const thighScale = Math.max(0.82, Math.min(1.38, hipCm / 94));
+    // True anatomical circular-knit hosiery taper: snug silicone-grip thigh cuff for live Boussinesq skindentation
+    // with feasible knee/calf/ankle circumferences so XPBD weft springs glide cleanly without capsule-clearance chatter
+    const thighHalf = Number((25.3 * thighScale).toFixed(1));
+    const kneeHalf = Number((19.7 * thighScale).toFixed(1));
+    const calfHalf = Number((18.6 * thighScale).toFixed(1));
+    const ankleHalf = Number((14.9 * thighScale).toFixed(1));
+    const yKnee = Number((stockingLenCm * 0.41).toFixed(1));
+    const yCalf = Number((stockingLenCm * 0.63).toFixed(1));
+    const cx = Number((thighHalf * 0.5 + 2.5).toFixed(1));
+    const fillHex = '#ECE6DF';
+
+    const makeStockingPanel = (
+      id: string,
+      name: string,
+      code: string,
+      arrangementZone: Pattern2DPiece['arrangementZone'],
+      boardX: number
+    ): Pattern2DPiece => ({
+      id,
+      name,
+      code,
+      fillHex,
+      boardX,
+      boardY: 16,
+      vertices: makeVerts([
+        [cx - thighHalf * 0.5, 0],
+        [cx + thighHalf * 0.5, 0],
+        [cx + kneeHalf * 0.5, yKnee],
+        [cx + calfHalf * 0.5, yCalf],
+        [cx + ankleHalf * 0.5, stockingLenCm],
+        [cx - ankleHalf * 0.5, stockingLenCm],
+        [cx - calfHalf * 0.5, yCalf],
+        [cx - kneeHalf * 0.5, yKnee]
+      ]),
+      edgeCurves: {
+        // Gentle anatomical calf curve on both side seams
+        2: { cpX: cx + calfHalf * 0.53, cpY: (yKnee + yCalf) * 0.52 },
+        6: { cpX: cx - calfHalf * 0.53, cpY: (yKnee + yCalf) * 0.52 }
+      },
+      arrangementZone,
+      customHeightM: stockingTopY,
+      layerIndex: 0,
+      anchorEdgeIndices: [0],
+      edgeFinishes: {
+        // Edge 0: Compliant Lycra-elastane silicone-grip welt band (elasticStrength < 75 avoids rigid stay-tape fighting!)
+        0: {
+          ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish,
+          elasticEnabled: true,
+          elasticRatioPct: 92,
+          elasticStrength: 68,
+          contactGrip: 100,
+          foldEnabled: false,
+          foldWidthMm: 22,
+          foldStrength: 0
+        },
+        // Edge 4: Sleek knitted ankle cuff
+        4: {
+          ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish,
+          elasticEnabled: true,
+          elasticRatioPct: 94,
+          elasticStrength: 62,
+          contactGrip: 94
+        }
+      }
+    });
+
+    const stkFR = makeStockingPanel('pat-stk-fr', 'Stocking Right Front', 'STK-FR', 'leg-front-right', 8);
+    const stkBR = makeStockingPanel('pat-stk-br', 'Stocking Right Back', 'STK-BR', 'leg-back-right', 38);
+    const stkFL = makeStockingPanel('pat-stk-fl', 'Stocking Left Front', 'STK-FL', 'leg-front-left', 70);
+    const stkBL = makeStockingPanel('pat-stk-bl', 'Stocking Left Back', 'STK-BL', 'leg-back-left', 100);
+
+    const pieces: Pattern2DPiece[] = [stkFR, stkBR, stkFL, stkBL];
+    const sewingLines: Pattern2DSewingLine[] = [
+      // Right Leg Stocking — Medial (+X) seam: FR edges 1,2,3 (down) <-> BR edges 7,6,5 (up)
+      {
+        id: 'sew-stk-r-in-1',
+        label: 'Right Stocking Inner Thigh',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: stkFR.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: stkBR.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-stk-r-in-2',
+        label: 'Right Stocking Inner Knee-Calf',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: stkFR.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: stkBR.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-stk-r-in-3',
+        label: 'Right Stocking Inner Ankle',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[0],
+        a: { pieceId: stkFR.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: stkBR.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        seamPress: 'flat'
+      },
+      // Right Leg Stocking — Lateral (-X) seam: FR edges 7,6,5 (up) <-> BR edges 1,2,3 (down)
+      {
+        id: 'sew-stk-r-out-1',
+        label: 'Right Stocking Outer Thigh',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: stkFR.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+        b: { pieceId: stkBR.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-stk-r-out-2',
+        label: 'Right Stocking Outer Knee-Calf',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: stkFR.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        b: { pieceId: stkBR.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-stk-r-out-3',
+        label: 'Right Stocking Outer Ankle',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[1],
+        a: { pieceId: stkFR.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        b: { pieceId: stkBR.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        seamPress: 'flat'
+      },
+      // Left Leg Stocking — Lateral (+X) seam: FL edges 1,2,3 (down) <-> BL edges 7,6,5 (up)
+      {
+        id: 'sew-stk-l-out-1',
+        label: 'Left Stocking Outer Thigh',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[2],
+        a: { pieceId: stkFL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        b: { pieceId: stkBL.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-stk-l-out-2',
+        label: 'Left Stocking Outer Knee-Calf',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[2],
+        a: { pieceId: stkFL.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        b: { pieceId: stkBL.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-stk-l-out-3',
+        label: 'Left Stocking Outer Ankle',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[2],
+        a: { pieceId: stkFL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        b: { pieceId: stkBL.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        seamPress: 'flat'
+      },
+      // Left Leg Stocking — Medial (-X) seam: FL edges 7,6,5 (up) <-> BL edges 1,2,3 (down)
+      {
+        id: 'sew-stk-l-in-1',
+        label: 'Left Stocking Inner Thigh',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: stkFL.id, edgeIndex: 7, tStart: 0, tEnd: 1 },
+        b: { pieceId: stkBL.id, edgeIndex: 1, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-stk-l-in-2',
+        label: 'Left Stocking Inner Knee-Calf',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: stkFL.id, edgeIndex: 6, tStart: 0, tEnd: 1 },
+        b: { pieceId: stkBL.id, edgeIndex: 2, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        seamPress: 'flat'
+      },
+      {
+        id: 'sew-stk-l-in-3',
+        label: 'Left Stocking Inner Ankle',
+        kind: 'segment',
+        colorHex: CLO_SEWING_PALETTE[3],
+        a: { pieceId: stkFL.id, edgeIndex: 5, tStart: 0, tEnd: 1 },
+        b: { pieceId: stkBL.id, edgeIndex: 3, tStart: 0, tEnd: 1 },
+        reversed: true,
+        seamType: 'overlock-stretch',
+        foldAngleDeg: 180,
+        strength: 99,
+        seamPress: 'flat'
+      }
+    ];
+
+    return {
+      version: 1,
+      archetypeId: archetype,
+      pieces,
+      sewingLines
     };
   }
 
@@ -8573,6 +8845,24 @@ export const GARMENT_ARCHETYPE_CATALOG: readonly GarmentArchetypeCatalogMeta[] =
     defaultColorHex: '#3E3235',
     svgPath: 'M11 6h3l2 4l2-4h3l1 12l-4 7h-4l-4-7z'
   },
+  {
+    id: 'lace-lingerie',
+    label: 'Lingerie',
+    category: 'underwear',
+    defaultLayerIndex: 0,
+    defaultColorHex: '#F4EFEA',
+    defaultFabricId: 'stretch-lace',
+    svgPath: 'M10 7l3 4l3-2l3 2l3-4v6c-3 2-9 2-12 0zM9 18h14l-1.5 5l-5.5 3.5l-5.5-3.5z'
+  },
+  {
+    id: 'thigh-stockings',
+    label: 'Stockings',
+    category: 'underwear',
+    defaultLayerIndex: 0,
+    defaultColorHex: '#ECE6DF',
+    defaultFabricId: 'sheer-hosiery',
+    svgPath: 'M9 6h5l-.6 10l-.8 11H10l-.8-11zM18 6h5l-.2 10l-.8 11h-2.6l-.8-11zM9 8h5M18 8h5'
+  },
   // Layer 1 — Tops
   {
     id: 'crew-tshirt',
@@ -8848,6 +9138,14 @@ export const MULTI_GARMENT_OUTFIT_PRESETS: readonly MultiGarmentOutfitPreset[] =
     layers: [
       { instanceId: 'g-uw', archetypeId: 'bralette-briefs', label: 'Bralette', layerIndex: 0, colorHex: '#26242C', fabricId: 'rib-knit-2x2' },
       { instanceId: 'g-tunic', archetypeId: 'tight-tunic', label: 'Tight Tunic', layerIndex: 1, colorHex: '#2C262B', fabricId: 'ponte-roma' }
+    ]
+  },
+  {
+    id: 'lingerie-stockings',
+    label: 'Lingerie + Stockings',
+    layers: [
+      { instanceId: 'g-lingerie', archetypeId: 'lace-lingerie', label: 'Lingerie', layerIndex: 0, colorHex: '#F4EFEA', fabricId: 'stretch-lace' },
+      { instanceId: 'g-stockings', archetypeId: 'thigh-stockings', label: 'Stockings', layerIndex: 0, colorHex: '#ECE6DF', fabricId: 'sheer-hosiery', opacityScale: 0.72 }
     ]
   }
 ];

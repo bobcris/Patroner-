@@ -139,6 +139,12 @@ function postFrame(requestId: number, frame: SimulationFrameOutput | null): void
   if (frame.frayedThreadSegments && frame.frayedThreadSegments.byteLength > 0) {
     transferables.push(frame.frayedThreadSegments.buffer as ArrayBuffer);
   }
+  if (frame.frayedThreadColors && frame.frayedThreadColors.byteLength > 0) {
+    transferables.push(frame.frayedThreadColors.buffer as ArrayBuffer);
+  }
+  if (frame.ladderDamageMap && frame.ladderDamageMap.byteLength > 0) {
+    transferables.push(frame.ladderDamageMap.buffer as ArrayBuffer);
+  }
   if (frame.outwardDirs) transferables.push(frame.outwardDirs.buffer as ArrayBuffer);
   if (frame.indices) transferables.push(frame.indices.buffer as ArrayBuffer);
   if (frame.uvs) transferables.push(frame.uvs.buffer as ArrayBuffer);

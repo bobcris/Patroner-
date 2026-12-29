@@ -183,7 +183,12 @@ const UNDERWEAR_ARCHETYPES = new Set<Exclude<GarmentArchetypeId, 'auto'>>([
   'bralette-briefs',
   'sports-bra-shorts',
   'boxer-briefs',
-  'bodysuit-base'
+  'bodysuit-base',
+  'lace-lingerie'
+]);
+
+const HOSIERY_ARCHETYPES = new Set<Exclude<GarmentArchetypeId, 'auto'>>([
+  'thigh-stockings'
 ]);
 
 const OUTERWEAR_ARCHETYPES = new Set<Exclude<GarmentArchetypeId, 'auto'>>([
@@ -194,7 +199,7 @@ const OUTERWEAR_ARCHETYPES = new Set<Exclude<GarmentArchetypeId, 'auto'>>([
 ]);
 
 function inferDefaultLayerIndex(archetypeId: Exclude<GarmentArchetypeId, 'auto'>): number {
-  if (UNDERWEAR_ARCHETYPES.has(archetypeId)) return 0;
+  if (UNDERWEAR_ARCHETYPES.has(archetypeId) || HOSIERY_ARCHETYPES.has(archetypeId)) return 0;
   if (OUTERWEAR_ARCHETYPES.has(archetypeId)) return 2;
   return 1;
 }
@@ -1218,8 +1223,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       const physicsSpecs: GarmentLayerPhysicsSpec[] = [];
       const renderStyles: Record<string, GarmentLayerRenderStyle> = {};
       for (const layer of layers) {
+        const layerMeta = GARMENT_ARCHETYPE_CATALOG.find(item => item.id === layer.archetypeId);
         const layerFabric =
           EXTENDED_SIMULATION_FABRICS.find(f => f.id === layer.fabricId) ??
+          (layerMeta?.defaultFabricId
+            ? EXTENDED_SIMULATION_FABRICS.find(f => f.id === layerMeta.defaultFabricId)
+            : undefined) ??
           (UNDERWEAR_ARCHETYPES.has(layer.archetypeId)
             ? EXTENDED_SIMULATION_FABRICS.find(f => f.id === 'rib-knit-2x2') ?? fallbackFabric
             : fallbackFabric);
@@ -2833,8 +2842,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     if (!layer) return;
     selectedGarmentInstanceIdRef.current = instanceId;
     setSelectedGarmentInstanceIdState(instanceId);
+    const layerMeta = GARMENT_ARCHETYPE_CATALOG.find(item => item.id === layer.archetypeId);
     const layerFabric =
       EXTENDED_SIMULATION_FABRICS.find(f => f.id === layer.fabricId) ??
+      (layerMeta?.defaultFabricId
+        ? EXTENDED_SIMULATION_FABRICS.find(f => f.id === layerMeta.defaultFabricId)
+        : undefined) ??
       (UNDERWEAR_ARCHETYPES.has(layer.archetypeId)
         ? EXTENDED_SIMULATION_FABRICS.find(f => f.id === 'rib-knit-2x2') ?? selectedFabricRef.current
         : selectedFabricRef.current);
@@ -2865,9 +2878,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     ) => {
       const normalized = nextLayers.map((layer, idx) => {
         const meta = GARMENT_ARCHETYPE_CATALOG.find(item => item.id === layer.archetypeId);
-        const defaultFabId = UNDERWEAR_ARCHETYPES.has(layer.archetypeId)
-          ? 'rib-knit-2x2'
-          : (meta?.defaultFabricId ?? selectedFabricRef.current.id);
+        const defaultFabId =
+          meta?.defaultFabricId ??
+          (UNDERWEAR_ARCHETYPES.has(layer.archetypeId)
+            ? 'rib-knit-2x2'
+            : selectedFabricRef.current.id);
         const resolvedFabId = layer.fabricId ?? defaultFabId;
         return {
           ...layer,
@@ -2878,7 +2893,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           printFinish: layer.printFinish ?? meta?.defaultPrintFinish,
           visible: layer.visible ?? true,
           frozen: layer.frozen ?? false,
-          opacityScale: layer.opacityScale ?? 1
+          opacityScale:
+            layer.opacityScale ?? (HOSIERY_ARCHETYPES.has(layer.archetypeId) ? 0.72 : 1)
         };
       });
       equippedGarmentsRef.current = normalized;
@@ -3013,21 +3029,30 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     (archetypeId: Exclude<GarmentArchetypeId, 'auto'>) => {
       const cur = equippedGarmentsRef.current;
       const desiredLayer = inferDefaultLayerIndex(archetypeId);
-      // If adding underwear, replace existing L0 underwear cleanly; otherwise stack cleanly
+      const meta = GARMENT_ARCHETYPE_CATALOG.find(item => item.id === archetypeId);
+      const isHosiery = HOSIERY_ARCHETYPES.has(archetypeId);
+      // If adding underwear, replace existing L0 underwear cleanly; if adding hosiery, replace existing hosiery while keeping lingerie/underwear!
       const filtered = UNDERWEAR_ARCHETYPES.has(archetypeId)
         ? cur.filter(g => !UNDERWEAR_ARCHETYPES.has(g.archetypeId))
-        : cur;
+        : isHosiery
+          ? cur.filter(g => !HOSIERY_ARCHETYPES.has(g.archetypeId))
+          : cur;
       const usedLayers = new Set(filtered.map(g => g.layerIndex));
       let nextLayer = desiredLayer;
-      while (usedLayers.has(nextLayer) && nextLayer < 4) {
-        nextLayer++;
+      if (!isHosiery) {
+        while (usedLayers.has(nextLayer) && nextLayer < 4) {
+          nextLayer++;
+        }
       }
       const newLayer: EquippedGarmentLayer = {
         instanceId: `g-${archetypeId}-${Date.now().toString(36).slice(-4)}`,
         archetypeId,
         label: getArchetypeShortLabel(archetypeId),
         layerIndex: nextLayer,
-        colorHex: UNDERWEAR_ARCHETYPES.has(archetypeId) ? '#2C2A32' : undefined
+        fabricId: meta?.defaultFabricId,
+        colorHex:
+          meta?.defaultColorHex ?? (UNDERWEAR_ARCHETYPES.has(archetypeId) ? '#2C2A32' : undefined),
+        opacityScale: isHosiery ? 0.72 : undefined
       };
       const combined = [...filtered, newLayer].sort((a, b) => a.layerIndex - b.layerIndex);
       commitEquippedLayers(combined, `Add ${newLayer.label}`);
@@ -3088,29 +3113,50 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         removeGarmentLayer(alreadyWorn.instanceId);
         return;
       }
+      const meta = GARMENT_ARCHETYPE_CATALOG.find(item => item.id === archetypeId);
+      if (HOSIERY_ARCHETYPES.has(archetypeId)) {
+        // Pair thigh-high stockings alongside existing lingerie/underwear/outer layers directly on Layer 0!
+        const nonHosiery = cur.filter(g => !HOSIERY_ARCHETYPES.has(g.archetypeId));
+        const stockLayer: EquippedGarmentLayer = {
+          instanceId: 'g-stockings',
+          archetypeId,
+          label: getArchetypeShortLabel(archetypeId),
+          layerIndex: 0,
+          fabricId: meta?.defaultFabricId ?? 'sheer-hosiery',
+          colorHex: meta?.defaultColorHex ?? '#ECE6DF',
+          opacityScale: 0.72
+        };
+        const nextLayers = [...nonHosiery, stockLayer].sort((a, b) => a.layerIndex - b.layerIndex);
+        commitEquippedLayers(nextLayers, `Wear ${stockLayer.label}`);
+        return;
+      }
       if (UNDERWEAR_ARCHETYPES.has(archetypeId)) {
-        // Replace or set underwear while preserving outer layers if any exist, or solo if already only underwear
-        const outerLayers = cur.filter(g => !UNDERWEAR_ARCHETYPES.has(g.archetypeId));
+        // Replace or set underwear while preserving outer layers & stockings if any exist
+        const otherLayers = cur.filter(g => !UNDERWEAR_ARCHETYPES.has(g.archetypeId));
         const uwLayer: EquippedGarmentLayer = {
           instanceId: 'g-uw',
           archetypeId,
           label: getArchetypeShortLabel(archetypeId),
           layerIndex: 0,
-          colorHex: '#2C2A32'
+          fabricId: meta?.defaultFabricId,
+          colorHex: meta?.defaultColorHex ?? '#2C2A32'
         };
-        const nextLayers = outerLayers.length > 0 ? [uwLayer, ...outerLayers] : [uwLayer];
+        const nextLayers = otherLayers.length > 0 ? [uwLayer, ...otherLayers] : [uwLayer];
         commitEquippedLayers(nextLayers, `Wear ${uwLayer.label}`);
         return;
       }
-      // Preserve Layer 0 underwear if currently worn so avatar stays tastefully layered
-      const existingUw = cur.find(g => UNDERWEAR_ARCHETYPES.has(g.archetypeId));
+      // Preserve Layer 0 underwear & stockings if currently worn so avatar stays tastefully layered
+      const existingBase = cur.filter(
+        g => UNDERWEAR_ARCHETYPES.has(g.archetypeId) || HOSIERY_ARCHETYPES.has(g.archetypeId)
+      );
       const mainLayer: EquippedGarmentLayer = {
         instanceId: 'g-main',
         archetypeId,
         label: getArchetypeShortLabel(archetypeId),
-        layerIndex: existingUw ? 1 : 0
+        layerIndex: existingBase.length > 0 ? 1 : 0,
+        fabricId: meta?.defaultFabricId
       };
-      const nextLayers = existingUw ? [existingUw, mainLayer] : [mainLayer];
+      const nextLayers = existingBase.length > 0 ? [...existingBase, mainLayer] : [mainLayer];
       commitEquippedLayers(nextLayers, `Wear ${mainLayer.label}`);
     },
     [addGarmentLayer, commitEquippedLayers, removeGarmentLayer]

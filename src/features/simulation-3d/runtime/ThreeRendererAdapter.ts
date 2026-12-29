@@ -86,6 +86,11 @@ import {
   type StitchMotifSegLocal3D
 } from './couture-craft-specs';
 import { RiggedAvatarEngine } from './RiggedAvatarEngine';
+import {
+  createFabricTensionUniforms,
+  installFabricTensionAndLadderShader,
+  type FabricTensionUniforms
+} from './reactive-skin-and-cloth-shaders';
 import { FashionRunwayStage } from './FashionRunwayStage';
 import {
   DEFAULT_SIMULATION_SETTINGS,
@@ -562,6 +567,11 @@ export class ThreeRendererAdapter implements RendererPort {
   private frayedThreadGeo: THREE.BufferGeometry | null = null;
   private frayedThreadMat: THREE.LineBasicMaterial | null = null;
 
+  private readonly fabricTensionUniforms: FabricTensionUniforms = createFabricTensionUniforms();
+  private cachedLadderDamageMap: Float32Array | null = null;
+  private baseFabricTensionBuf = new Float32Array(0);
+  private subdivFabricTensionBuf = new Float32Array(0);
+
   private wrinkleFieldStencil: WrinkleFieldStencil | null = null;
   private subdivBaseColorsScratch = new Float32Array(0);
   private lastWetGlossLevel = 0;
@@ -954,6 +964,7 @@ export class ThreeRendererAdapter implements RendererPort {
       polygonOffsetUnits: -1,
       side: THREE.FrontSide
     });
+    installFabricTensionAndLadderShader(this.garmentMaterial, this.fabricTensionUniforms, 'std');
     // Fallback interior lining material (warm lit, never dark/blackface)
     this.garmentBackfaceMaterial = new THREE.MeshStandardMaterial({
       color: '#EAE5DD',
@@ -982,6 +993,7 @@ export class ThreeRendererAdapter implements RendererPort {
       polygonOffsetUnits: -1,
       side: THREE.FrontSide
     });
+    installFabricTensionAndLadderShader(this.garmentThickMaterial, this.fabricTensionUniforms, 'thick');
     this.garmentMonochromeMaterial = new THREE.MeshStandardMaterial({
       color: '#E5E0D6',
       roughness: 0.86,
@@ -1122,12 +1134,13 @@ export class ThreeRendererAdapter implements RendererPort {
     this.tackLines.name = 'garment-tack-lines';
     scene.add(this.tackLines);
 
-    // Viscoelastic Frayed Yarn Bridges & Snapped Tear Tails
+    // Viscoelastic Frayed Yarn Bridges & Snapped Tear Tails (tension-shaded vertex colors)
     this.frayedThreadGeo = new THREE.BufferGeometry();
     this.frayedThreadMat = new THREE.LineBasicMaterial({
-      color: '#DFD8CE',
+      color: '#FFFFFF',
+      vertexColors: true,
       transparent: true,
-      opacity: 0.9
+      opacity: 0.94
     });
     this.frayedThreadLines = new THREE.LineSegments(this.frayedThreadGeo, this.frayedThreadMat);
     this.frayedThreadLines.name = 'garment-frayed-yarns';
@@ -1720,11 +1733,21 @@ export class ThreeRendererAdapter implements RendererPort {
     if (frame.softTissueFeedback !== undefined) {
       this.riggedAvatar.applyGarmentCompressionFeedback(frame.softTissueFeedback);
     }
+    if (frame.positions.length > 0 && frame.pressureMap.length > 0) {
+      this.riggedAvatar.syncGarmentSkinPressure(frame.positions, frame.pressureMap);
+    } else if (frame.positions.length === 0) {
+      this.riggedAvatar.syncGarmentSkinPressure(new Float32Array(0), new Float32Array(0));
+    }
     if (frame.stressMap.length > 0) {
       this.cachedStressMap = frame.stressMap;
       this.cachedStrainMap = frame.strainMap;
       this.cachedPressureMap = frame.pressureMap;
       this.cachedEaseMap = frame.easeMap;
+    }
+    if (frame.ladderDamageMap && frame.ladderDamageMap.length > 0) {
+      this.cachedLadderDamageMap = frame.ladderDamageMap;
+    } else if (frame.metrics.cutTriangleCount === 0 && this.cachedLadderDamageMap !== null) {
+      this.cachedLadderDamageMap = null;
     }
     if (appearance) {
       const nextAppSig = `${appearance.colorwayHex ?? ''}|${appearance.printFinish}|${appearance.topstitchHex ?? ''}|${appearance.strengthenActive ? 1 : 0}|${appearance.frozenActive ? 1 : 0}|${appearance.thicknessMm}|${appearance.arrangedExploded ? 1 : 0}`;
@@ -1748,6 +1771,7 @@ export class ThreeRendererAdapter implements RendererPort {
     if (frame.positions.length === 0) {
       // Bare avatar (0 garments worn): dispose & swap GPU geometry (purging Three.js wireframeAttributes cache!)
       this.garmentMesh.visible = false;
+      this.cachedLadderDamageMap = null;
       const oldBareGeo = this.garmentGeo;
       const freshBareGeo = new THREE.BufferGeometry() as BvhGeometry;
       freshBareGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
@@ -2013,6 +2037,20 @@ export class ThreeRendererAdapter implements RendererPort {
       this.applyGarmentVisualizationAndColors();
       this.garmentVisualsDirty = false;
     }
+    // Continuum fabric tension optics (Beer-Lambert pore sheer + knit ladder-run field)
+    this.fabricTensionUniforms.uTensionOpticsEnabled.value = isHeatmapMode ? 0.0 : 1.0;
+    const fabKey = `${fabric.id} ${fabric.name}`.toLowerCase();
+    const isSheerOrKnit =
+      Boolean(this.activeFabricMaps?.transparent) ||
+      /knit|jersey|mesh|sheer|chiffon|organza|voile|lace|spandex|elastane|lycra|tulle|stocking|rib/.test(fabKey);
+    const isHeavyStructured = /denim|leather|canvas|tweed|wool-coat|heavy|felt|velvet/.test(fabKey);
+    this.fabricTensionUniforms.uTensionSheerGain.value = isSheerOrKnit
+      ? 0.96
+      : isHeavyStructured
+        ? 0.24
+        : 0.48;
+    this.updateFabricTensionAttributes(frame);
+
     // Update true reversed-winding inner fabric shell + 3D open-edge rim thickness wall!
     this.updateThickInnerShell(frame, topologyChanged, needsVisualsUpdate);
 
@@ -2041,7 +2079,7 @@ export class ThreeRendererAdapter implements RendererPort {
     this.updateSeamLinesGeometry(frame.positions, frame.normals);
     this.updateSewingThreadGeometry(frame.positions, frame.metrics.sewingClosurePct);
     this.updateTackLinesGeometry(frame.positions);
-    this.updateFrayedThreadGeometry(frame.frayedThreadSegments);
+    this.updateFrayedThreadGeometry(frame.frayedThreadSegments, frame.frayedThreadColors);
     this.updateTrimPositions(frame.positions, frame.normals);
     this.updateGarmentFeatureHardwarePositions(frame.positions, frame.normals);
     this.updateTapeMeasureGeometry(frame.positions);
@@ -2049,7 +2087,74 @@ export class ThreeRendererAdapter implements RendererPort {
     this.requestRender();
   }
 
-  private updateFrayedThreadGeometry(segments?: Float32Array): void {
+  private updateFabricTensionAttributes(frame: SimulationFrameOutput): void {
+    if (!this.garmentGeo) return;
+    const baseVertCount = Math.floor(frame.positions.length / 3);
+    if (baseVertCount <= 0) return;
+    const neededBaseLen = baseVertCount * 2;
+    if (this.baseFabricTensionBuf.length !== neededBaseLen) {
+      this.baseFabricTensionBuf = new Float32Array(neededBaseLen);
+    }
+    const baseBuf = this.baseFabricTensionBuf;
+    const strainSrc = this.cachedStrainMap;
+    const ladderSrc = this.cachedLadderDamageMap;
+    const hasStrain = Boolean(strainSrc && strainSrc.length >= baseVertCount);
+    const hasLadder = Boolean(ladderSrc && ladderSrc.length >= baseVertCount);
+
+    for (let i = 0; i < baseVertCount; i++) {
+      const i2 = i * 2;
+      // Convert strainPct -> fractional strain [0..0.65] for Beer-Lambert optical pore widening
+      const strainFrac = hasStrain ? Math.min(0.65, Math.max(-0.25, strainSrc![i] * 0.01)) : 0;
+      const ladderVal = hasLadder ? Math.min(1, Math.max(0, ladderSrc![i])) : 0;
+      baseBuf[i2] = strainFrac;
+      baseBuf[i2 + 1] = ladderVal;
+    }
+
+    let baseAttr = this.garmentGeo.getAttribute('aFabricTension') as THREE.BufferAttribute | undefined;
+    if (!baseAttr || baseAttr.count !== baseVertCount) {
+      baseAttr = new THREE.BufferAttribute(new Float32Array(baseBuf), 2);
+      this.garmentGeo.setAttribute('aFabricTension', baseAttr);
+    } else {
+      (baseAttr.array as Float32Array).set(baseBuf);
+      baseAttr.needsUpdate = true;
+    }
+
+    if (this.garmentSubdivGeo && this.loopSubdivStencil) {
+      const stencil = this.loopSubdivStencil;
+      const subVerts = stencil.subVertCount;
+      const neededSubLen = subVerts * 2;
+      if (this.subdivFabricTensionBuf.length !== neededSubLen) {
+        this.subdivFabricTensionBuf = new Float32Array(neededSubLen);
+      }
+      const subBuf = this.subdivFabricTensionBuf;
+      const evenCount = Math.min(baseVertCount, stencil.baseVertCount);
+      for (let i = 0; i < evenCount; i++) {
+        const i2 = i * 2;
+        subBuf[i2] = baseBuf[i2];
+        subBuf[i2 + 1] = baseBuf[i2 + 1];
+      }
+      const edgeA = stencil.edgeA;
+      const edgeB = stencil.edgeB;
+      const edgeCount = stencil.edgeCount;
+      for (let e = 0; e < edgeCount; e++) {
+        const a2 = edgeA[e] * 2;
+        const b2 = edgeB[e] * 2;
+        const dst2 = (stencil.baseVertCount + e) * 2;
+        subBuf[dst2] = (baseBuf[a2] + baseBuf[b2]) * 0.5;
+        subBuf[dst2 + 1] = (baseBuf[a2 + 1] + baseBuf[b2 + 1]) * 0.5;
+      }
+      let subAttr = this.garmentSubdivGeo.getAttribute('aFabricTension') as THREE.BufferAttribute | undefined;
+      if (!subAttr || subAttr.count !== subVerts) {
+        subAttr = new THREE.BufferAttribute(new Float32Array(subBuf), 2);
+        this.garmentSubdivGeo.setAttribute('aFabricTension', subAttr);
+      } else {
+        (subAttr.array as Float32Array).set(subBuf);
+        subAttr.needsUpdate = true;
+      }
+    }
+  }
+
+  private updateFrayedThreadGeometry(segments?: Float32Array, colors?: Float32Array): void {
     if (!this.frayedThreadGeo || !this.frayedThreadLines) return;
     if (!segments || segments.length < 6 || !this.visibility.showGarment) {
       this.frayedThreadLines.visible = false;
@@ -2063,6 +2168,21 @@ export class ThreeRendererAdapter implements RendererPort {
     } else {
       (posAttr.array as Float32Array).set(segments);
       posAttr.needsUpdate = true;
+    }
+    let colAttr = this.frayedThreadGeo.getAttribute('color') as THREE.BufferAttribute | undefined;
+    const hasMatchingColors = Boolean(colors && colors.length === segments.length);
+    if (!colAttr || colAttr.count !== vertCount) {
+      const colData = hasMatchingColors
+        ? new Float32Array(colors!)
+        : new Float32Array(vertCount * 3).fill(0.88);
+      colAttr = new THREE.BufferAttribute(colData, 3);
+      this.frayedThreadGeo.setAttribute('color', colAttr);
+    } else if (hasMatchingColors) {
+      (colAttr.array as Float32Array).set(colors!);
+      colAttr.needsUpdate = true;
+    } else {
+      (colAttr.array as Float32Array).fill(0.88);
+      colAttr.needsUpdate = true;
     }
     this.frayedThreadLines.visible = true;
   }
@@ -3722,6 +3842,7 @@ export class ThreeRendererAdapter implements RendererPort {
     subGeo.setAttribute('normal', new THREE.BufferAttribute(buffers.normals, 3));
     subGeo.setAttribute('uv', new THREE.BufferAttribute(stencil.subUvs, 2));
     subGeo.setAttribute('color', new THREE.BufferAttribute(buffers.colors, 3));
+    subGeo.setAttribute('aFabricTension', new THREE.BufferAttribute(new Float32Array(stencil.subVertCount * 2), 2));
     subGeo.setIndex(new THREE.BufferAttribute(stencil.subIndices, 1));
 
     this.loopSubdivStencil = stencil;
@@ -3849,6 +3970,9 @@ export class ThreeRendererAdapter implements RendererPort {
         polygonOffsetUnits: -1,
         side: THREE.FrontSide
       });
+    if (!existing?.outer) {
+      installFabricTensionAndLadderShader(outer, this.fabricTensionUniforms, 'layer');
+    }
     const inner =
       existing?.inner ??
       new THREE.MeshPhysicalMaterial({
@@ -5305,6 +5429,38 @@ export class ThreeRendererAdapter implements RendererPort {
     return this.riggedAvatar.update(0);
   }
 
+  /**
+   * Direct interactive soft-body poke & reactive cutaneous flush impulse on exposed avatar skin.
+   */
+  public applySkinPoke(
+    worldPoint: readonly [number, number, number],
+    options?: {
+      readonly pressureNorm?: number;
+      readonly radiusM?: number;
+      readonly isDragTrail?: boolean;
+    }
+  ): void {
+    if (this.disposed) return;
+    this.riggedAvatar.applySkinPoke(worldPoint, options);
+    this.requestRender();
+  }
+
+  public setReactiveSkinConfig(cfg: {
+    readonly enabled?: boolean;
+    readonly tissueSoftnessScale?: number;
+    readonly skinFlushScale?: number;
+  }): void {
+    if (this.disposed) return;
+    this.riggedAvatar.setReactiveSkinConfig(cfg);
+    this.requestRender();
+  }
+
+  public clearReactiveSkinMarks(): void {
+    if (this.disposed) return;
+    this.riggedAvatar.clearReactiveSkinMarks();
+    this.requestRender();
+  }
+
   public getSkeletonColliderFrame(
     clothPositions?: Float32Array | null,
     outwardDirs?: Float32Array | null,
@@ -5848,12 +6004,14 @@ export class ThreeRendererAdapter implements RendererPort {
           if (this.avatarAnimTimer !== null) {
             window.clearTimeout(this.avatarAnimTimer);
           }
+          const softGlDelayMs =
+            this.turntableEnabled || lockstep.rendererNeedsAvatarLoop ? 95 : 165;
           this.avatarAnimTimer = window.setTimeout(() => {
             this.avatarAnimTimer = null;
             if (!this.disposed) {
               this.requestRender();
             }
-          }, 85);
+          }, softGlDelayMs);
         } else {
           this.requestRender();
         }

@@ -127,6 +127,8 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
       vertexIndex: number;
       worldPoint: readonly [number, number, number];
     } | null>(null);
+    const skinPokeActiveRef = useRef(false);
+    const skinPokeLastWorldRef = useRef<readonly [number, number, number] | null>(null);
 
     const brushingToolRef = useRef<SculptBrushTool | null>(null);
     const paintingActiveRef = useRef(false);
@@ -512,7 +514,7 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
         return;
       }
 
-      // 1. GRAB CLOTH
+      // 1. GRAB CLOTH (or interactive soft-body poke & reactive skin flush on bare avatar skin!)
       if (effectiveTool === 'grab') {
         const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
         if (hit && hit.hitType === 'garment-panel' && hit.vertexIndex !== undefined) {
@@ -528,6 +530,17 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
             radiusM: Math.max(0.12, sim.brushRadiusM),
             intensity: sim.grabIntensity
           });
+        } else if (hit && hit.hitType === 'avatar-zone') {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          adapterRef.current?.setOrbitEnabled(false);
+          skinPokeActiveRef.current = true;
+          skinPokeLastWorldRef.current = hit.worldPoint;
+          adapterRef.current?.applySkinPoke(hit.worldPoint, {
+            pressureNorm: Math.min(1.5, Math.max(0.65, sim.grabIntensity * 1.15)),
+            radiusM: Math.max(0.036, Math.min(0.078, sim.brushRadiusM * 0.42)),
+            isDragTrail: false
+          });
+          adapterRef.current?.setBrushPreview(hit.worldPoint, 0.042, '#E11D48');
         }
         return;
       }
@@ -535,7 +548,7 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
       // 2. 3D SCISSOR / SLASH CUT
       if (effectiveTool === 'cut') {
         const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
-        if (hit && hit.hitType === 'garment-panel') {
+        if (hit && (hit.hitType === 'garment-panel' || hit.hitType === 'avatar-zone')) {
           e.currentTarget.setPointerCapture(e.pointerId);
           adapterRef.current?.setOrbitEnabled(false);
           cutStartWorldRef.current = hit.worldPoint;
@@ -664,6 +677,17 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           adapterRef.current?.setOrbitEnabled(false);
           brushingToolRef.current = effectiveTool;
           applySculptBrushAtWorldPoint(effectiveTool, hit.worldPoint, e.shiftKey, hit.normal);
+        } else if (effectiveTool === 'push-cloth' && hit && hit.hitType === 'avatar-zone') {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          adapterRef.current?.setOrbitEnabled(false);
+          skinPokeActiveRef.current = true;
+          skinPokeLastWorldRef.current = hit.worldPoint;
+          adapterRef.current?.applySkinPoke(hit.worldPoint, {
+            pressureNorm: Math.min(1.5, 0.7 + sim.sculptStrength * 0.75),
+            radiusM: Math.max(0.036, Math.min(0.078, sim.brushRadiusM * 0.44)),
+            isDragTrail: false
+          });
+          adapterRef.current?.setBrushPreview(hit.worldPoint, 0.042, '#E11D48');
         }
       }
     };
@@ -731,6 +755,31 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
             radiusM: Math.max(0.12, sim.brushRadiusM),
             intensity: sim.grabIntensity
           });
+        }
+        return;
+      }
+
+      // 1B. DIRECT SOFT-BODY SKIN POKE & HEMODYNAMIC FLUSH DRAG TRAIL
+      if (skinPokeActiveRef.current) {
+        const hit = adapterRef.current?.pickAtClientPoint(e.clientX, e.clientY);
+        if (hit && hit.hitType === 'avatar-zone') {
+          const prev = skinPokeLastWorldRef.current;
+          const distM = prev
+            ? Math.hypot(
+                hit.worldPoint[0] - prev[0],
+                hit.worldPoint[1] - prev[1],
+                hit.worldPoint[2] - prev[2]
+              )
+            : 1;
+          if (distM >= 0.008) {
+            skinPokeLastWorldRef.current = hit.worldPoint;
+            adapterRef.current?.applySkinPoke(hit.worldPoint, {
+              pressureNorm: Math.min(1.45, Math.max(0.65, sim.grabIntensity * 1.1)),
+              radiusM: Math.max(0.036, Math.min(0.075, sim.brushRadiusM * 0.4)),
+              isDragTrail: true
+            });
+          }
+          adapterRef.current?.setBrushPreview(hit.worldPoint, 0.042, '#E11D48');
         }
         return;
       }
@@ -933,6 +982,14 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
       if (grabAnchorRef.current) {
         grabAnchorRef.current = null;
         sim.setGrabHandle(null);
+        releaseCaptureAndOrbit();
+        return;
+      }
+
+      if (skinPokeActiveRef.current) {
+        skinPokeActiveRef.current = false;
+        skinPokeLastWorldRef.current = null;
+        adapterRef.current?.setBrushPreview(null);
         releaseCaptureAndOrbit();
         return;
       }
@@ -1286,6 +1343,11 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           provenance: { authorityClass: 'prototype-simulation' }
         });
       } else if (hit.hitType === 'avatar-zone' && hit.zoneId) {
+        adapterRef.current?.applySkinPoke(hit.worldPoint, {
+          pressureNorm: 0.95,
+          radiusM: 0.042,
+          isDragTrail: false
+        });
         selectEntity({
           kind: 'avatar-zone',
           id: `avatar-zone:${hit.zoneId}`,

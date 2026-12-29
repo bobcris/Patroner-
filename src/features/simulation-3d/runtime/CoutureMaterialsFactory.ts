@@ -67,7 +67,7 @@ type TextileArchetype =
 function inferTextileArchetype(style: FabricVisualStyle, fabricId?: string): TextileArchetype {
   const id = (fabricId ?? '').toLowerCase();
   if (id.includes('leather') || id.includes('suede') || id.includes('scuba') || id.includes('neoprene')) return 'leather';
-  if (id.includes('chiffon') || id.includes('organza') || id.includes('tulle') || id.includes('lace') || id.includes('mesh') || id.includes('voile')) return 'sheer';
+  if (id.includes('chiffon') || id.includes('organza') || id.includes('tulle') || id.includes('lace') || id.includes('mesh') || id.includes('voile') || id.includes('hosiery') || id.includes('stocking') || id.includes('nylon')) return 'sheer';
   if (id.includes('denim') || id.includes('selvedge') || style.pattern === 'denim') return 'denim';
   if (id.includes('rib') || id.includes('corduroy')) return 'rib';
   if (id.includes('velvet') || id.includes('velour') || id.includes('fleece') || id.includes('cashmere')) return 'velvet';
@@ -271,45 +271,129 @@ export function createCoutureTextileMaps(
         }
       }
     } else if (archetype === 'sheer') {
-      repeat = 8;
-      roughness = 0.26;
-      sheen = 1.0;
-      sheenRoughness = 0.18;
+      const isHosiery = idLower.includes('hosiery') || idLower.includes('stocking') || idLower.includes('nylon');
+      const isLace = idLower.includes('lace');
+      repeat = isHosiery ? 12 : isLace ? 7 : 8;
+      roughness = isHosiery ? 0.34 : isLace ? 0.46 : 0.26;
+      sheen = isHosiery ? 0.96 : isLace ? 0.72 : 1.0;
+      sheenRoughness = isHosiery ? 0.22 : isLace ? 0.34 : 0.18;
       sheenColorHex = '#FFFDF9';
-      iridescence = 0.48;
-      clearcoat = 0.22;
-      clearcoatRoughness = 0.24;
-      envMapIntensity = 1.45;
+      iridescence = isHosiery ? 0.22 : isLace ? 0.12 : 0.48;
+      clearcoat = isHosiery ? 0.12 : isLace ? 0.04 : 0.22;
+      clearcoatRoughness = 0.28;
+      envMapIntensity = isHosiery ? 1.25 : 1.45;
       transparent = true;
-      opacity =
-        idLower.includes('tulle') || idLower.includes('mesh')
-          ? 0.48
-          : idLower.includes('chiffon') || idLower.includes('voile')
-            ? 0.64
-            : 0.72;
-      normalStrength = 1.8;
-      // Open crisp gauze filament weave
-      ctx.globalAlpha = 0.42;
-      ctx.lineWidth = 1.2;
-      bCtx.globalAlpha = 0.68;
-      bCtx.lineWidth = 1.3;
-      for (let p = 0; p < size; p += 6) {
-        ctx.beginPath();
-        ctx.moveTo(p, 0);
-        ctx.lineTo(p, size);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(0, p);
-        ctx.lineTo(size, p);
-        ctx.stroke();
-        bCtx.beginPath();
-        bCtx.moveTo(p, 0);
-        bCtx.lineTo(p, size);
-        bCtx.stroke();
-        bCtx.beginPath();
-        bCtx.moveTo(0, p);
-        bCtx.lineTo(size, p);
-        bCtx.stroke();
+      opacity = isHosiery
+        ? 0.68
+        : isLace
+          ? 0.72
+          : idLower.includes('tulle') || idLower.includes('mesh')
+            ? 0.48
+            : idLower.includes('chiffon') || idLower.includes('voile')
+              ? 0.64
+              : 0.72;
+      normalStrength = isHosiery ? 1.35 : isLace ? 3.2 : 1.8;
+
+      if (isHosiery) {
+        // Ultra-fine circular-knit 40-denier nylon micro-wales with subtle silky sheen
+        ctx.strokeStyle = style.weaveHex;
+        bCtx.strokeStyle = '#C8C8C8';
+        ctx.globalAlpha = 0.34;
+        ctx.lineWidth = 0.9;
+        bCtx.globalAlpha = 0.52;
+        bCtx.lineWidth = 1.0;
+        for (let p = 0; p < size; p += 4) {
+          ctx.beginPath();
+          ctx.moveTo(p, 0);
+          ctx.lineTo(p, size);
+          ctx.stroke();
+          bCtx.beginPath();
+          bCtx.moveTo(p, 0);
+          bCtx.lineTo(p, size);
+          bCtx.stroke();
+        }
+        ctx.globalAlpha = 0.16;
+        bCtx.globalAlpha = 0.26;
+        for (let p = 0; p < size; p += 5) {
+          ctx.beginPath();
+          ctx.moveTo(0, p);
+          ctx.lineTo(size, p);
+          ctx.stroke();
+          bCtx.beginPath();
+          bCtx.moveTo(0, p);
+          bCtx.lineTo(size, p);
+          bCtx.stroke();
+        }
+      } else if (isLace) {
+        // Procedural Chantilly bobbinet tulle ground + delicate floral medallion lace relief
+        ctx.strokeStyle = style.weaveHex;
+        bCtx.strokeStyle = '#DCDCDC';
+        ctx.globalAlpha = 0.28;
+        ctx.lineWidth = 1.0;
+        bCtx.globalAlpha = 0.48;
+        bCtx.lineWidth = 1.1;
+        for (let p = -size; p < size * 2; p += 10) {
+          ctx.beginPath();
+          ctx.moveTo(p, 0);
+          ctx.lineTo(p + size, size);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(p, size);
+          ctx.lineTo(p + size, 0);
+          ctx.stroke();
+          bCtx.beginPath();
+          bCtx.moveTo(p, 0);
+          bCtx.lineTo(p + size, size);
+          bCtx.stroke();
+          bCtx.beginPath();
+          bCtx.moveTo(p, size);
+          bCtx.lineTo(p + size, 0);
+          bCtx.stroke();
+        }
+        const cell = 64;
+        for (let cy = cell * 0.5; cy < size; cy += cell) {
+          for (let cx = cell * 0.5; cx < size; cx += cell) {
+            for (let petal = 0; petal < 6; petal++) {
+              const a = (petal / 6) * Math.PI * 2;
+              const px = cx + Math.cos(a) * 14;
+              const py = cy + Math.sin(a) * 14;
+              ctx.globalAlpha = 0.56;
+              ctx.lineWidth = 2.0;
+              ctx.beginPath();
+              ctx.arc(px, py, 8, 0, Math.PI * 2);
+              ctx.stroke();
+              bCtx.globalAlpha = 0.82;
+              bCtx.lineWidth = 2.4;
+              bCtx.beginPath();
+              bCtx.arc(px, py, 8, 0, Math.PI * 2);
+              bCtx.stroke();
+            }
+          }
+        }
+      } else {
+        // Open crisp gauze filament weave
+        ctx.globalAlpha = 0.42;
+        ctx.lineWidth = 1.2;
+        bCtx.globalAlpha = 0.68;
+        bCtx.lineWidth = 1.3;
+        for (let p = 0; p < size; p += 6) {
+          ctx.beginPath();
+          ctx.moveTo(p, 0);
+          ctx.lineTo(p, size);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(0, p);
+          ctx.lineTo(size, p);
+          ctx.stroke();
+          bCtx.beginPath();
+          bCtx.moveTo(p, 0);
+          bCtx.lineTo(p, size);
+          bCtx.stroke();
+          bCtx.beginPath();
+          bCtx.moveTo(0, p);
+          bCtx.lineTo(size, p);
+          bCtx.stroke();
+        }
       }
     } else if (archetype === 'denim') {
       repeat = 7.5;

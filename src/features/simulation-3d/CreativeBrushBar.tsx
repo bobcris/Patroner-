@@ -982,7 +982,7 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
             type="button"
             data-testid="sim3d-grab-autotear-toggle"
             aria-pressed={Boolean(sim.physicsEnv.autoTearEnabled)}
-            title="Enable live over-tension pull-to-tear fabric ripping with frayed yarn strands"
+            title="Enable live Griffith over-tension pull-to-tear fabric ripping with cross-yarns & knit ladders"
             onClick={() =>
               sim.updatePhysicsEnv({ autoTearEnabled: !sim.physicsEnv.autoTearEnabled })
             }
@@ -994,10 +994,46 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
           >
             Pull-to-Tear
           </button>
+          {sim.physicsEnv.autoTearEnabled && (
+            <label
+              className="flex items-center gap-1.5"
+              title="Critical rupture strain threshold for Griffith crack propagation (lower rips easier)"
+            >
+              <span className={`text-[10px] font-mono uppercase tracking-wide ${mutedCls}`}>
+                Rip Strain
+              </span>
+              <input
+                type="range"
+                aria-label="Tear strain threshold"
+                data-testid="sim3d-grab-tear-threshold-slider"
+                min={0.22}
+                max={0.75}
+                step={0.02}
+                value={sim.physicsEnv.tearStrainThreshold ?? 0.42}
+                onChange={e =>
+                  sim.updatePhysicsEnv({ tearStrainThreshold: Number(e.target.value) })
+                }
+                className="w-16 h-1 accent-rose-600 cursor-pointer"
+              />
+              <span className="text-[10px] font-mono tabular-nums font-semibold w-8">
+                {Math.round((sim.physicsEnv.tearStrainThreshold ?? 0.42) * 100)}%
+              </span>
+            </label>
+          )}
+          {sim.metrics.cutTriangleCount > 0 && (
+            <button
+              type="button"
+              data-testid="sim3d-grab-heal-cuts"
+              onClick={sim.healCuts}
+              className="h-6 px-2 rounded-xs border border-emerald-600/40 bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white text-[10px] font-mono cursor-pointer transition-colors"
+            >
+              Heal Tear
+            </button>
+          )}
           <span className={`text-[10px] font-mono ${mutedCls}`}>
             {sim.physicsEnv.autoTearEnabled
-              ? 'Pull hard to rip cloth & fray yarns'
-              : 'Drag garment in 3D (fabric stretch limits active)'}
+              ? 'Pull hard to rip cloth & run ladders · Press bare skin for soft-body & flush'
+              : 'Drag cloth to stretch · Press bare skin for soft-body & reactive flush'}
           </span>
         </div>
       )}

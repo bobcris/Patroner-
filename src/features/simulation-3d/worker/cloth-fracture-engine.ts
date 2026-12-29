@@ -49,6 +49,8 @@ export interface FrayedYarnStrand {
   readonly seed: number;
   /** Optional garment color tint index (base vertex a) */
   readonly sourceVertex: number;
+  /** Vertical stagger offset [m] for multi-rung horizontal ladder cross-yarns */
+  readonly rungOffsetY?: number;
 }
 
 export interface TensileSpringLike {
@@ -63,6 +65,7 @@ export interface AutoTearStepResult {
   readonly fracturedSprings: number;
   readonly fracturedTriangles: number;
   readonly spawnedStrands: number;
+  readonly fracturedVertices?: readonly number[];
 }
 
 /** Deterministic fast hash in [0, 1) so torn fiber variation is reproducible in unit tests */
@@ -76,24 +79,29 @@ export function deterministicFiberHash(a: number, b: number, salt = 0): number {
 
 /**
  * Spawns a frayed yarn bridge strand between vertices (a, b) if not duplicated and under budget.
+ * For knit snags / lenticular tears, also spawns staggered horizontal ladder cross-rungs so open
+ * tears exhibit authentic bridging threads spanning across the cavity.
  */
 export function trySpawnFrayedYarn(
   strands: FrayedYarnStrand[],
   a: number,
   b: number,
   positions: Float32Array,
-  maxStrands = 360,
+  maxStrands = 480,
   isKnitSnag = false
 ): boolean {
   if (strands.length >= maxStrands || a === b) return false;
   const lo = a < b ? a : b;
   const hi = a < b ? b : a;
+  let existingCount = 0;
   for (let i = 0; i < strands.length; i++) {
     const s = strands[i];
     const slo = s.a < s.b ? s.a : s.b;
     const shi = s.a < s.b ? s.b : s.a;
-    if (slo === lo && shi === hi) return false;
+    if (slo === lo && shi === hi) existingCount++;
   }
+  const targetRungs = isKnitSnag ? 3 : 2;
+  if (existingCount >= targetRungs) return false;
 
   const a3 = a * 3;
   const b3 = b * 3;
@@ -103,31 +111,115 @@ export function trySpawnFrayedYarn(
     positions[b3 + 1] - positions[a3 + 1],
     positions[b3 + 2] - positions[a3 + 2]
   );
-  const h1 = deterministicFiberHash(lo, hi, 11);
-  const h2 = deterministicFiberHash(lo, hi, 29);
-  const restLen = Math.max(0.006, dist * (0.85 + 0.25 * h1));
-  // Knit snags stretch further into iconic pulled loops/ladders before snapping!
-  const ruptureRatio = isKnitSnag ? 2.4 + h2 * 1.4 : 1.75 + h2 * 1.15;
 
-  strands.push({
-    a,
-    b,
-    restLen,
-    ruptureRatio,
-    stiffness: isKnitSnag ? 0.14 : 0.08,
-    snapped: false,
-    tension: 0.2,
-    seed: h1,
-    sourceVertex: a
-  });
-  return true;
+  let spawnedAny = false;
+  for (let rung = existingCount; rung < targetRungs && strands.length < maxStrands; rung++) {
+    const h1 = deterministicFiberHash(lo, hi, 11 + rung * 17);
+    const h2 = deterministicFiberHash(lo, hi, 29 + rung * 23);
+    const restLen = Math.max(0.006, dist * (0.82 + 0.28 * h1));
+    // Knit snags & ladder rungs stretch further into iconic bridging threads before snapping!
+    const ruptureRatio = isKnitSnag ? 2.6 + h2 * 1.65 : 1.9 + h2 * 1.35;
+    const rungSpreadM = isKnitSnag ? 0.0065 : 0.0042;
+    const rungOffsetY = (rung - (targetRungs - 1) * 0.5) * rungSpreadM;
+
+    strands.push({
+      a,
+      b,
+      restLen,
+      ruptureRatio,
+      stiffness: isKnitSnag ? 0.14 : 0.085,
+      snapped: false,
+      tension: 0.25,
+      seed: h1,
+      sourceVertex: a,
+      rungOffsetY
+    });
+    spawnedAny = true;
+  }
+  return spawnedAny;
 }
 
 /**
- * Evaluates live over-tension tensile fracture on stretch springs (Andrey Martynov pull-to-rip!).
+ * Propagates a dropped-stitch knit ladder-run field (`0..1` per vertex) upward and downward
+ * along warp/wale spring chains from newly torn vertices. Produces the realistic vertical
+ * semi-sheer run trail extending above and below an open stocking/knit tear!
+ */
+export function propagateKnitLadderRunField(
+  ladderDamage: Float32Array,
+  seedVertices: readonly number[],
+  springs: readonly TensileSpringLike[],
+  maxRings = 7,
+  ringDecay = 0.76
+): boolean {
+  if (ladderDamage.length === 0 || seedVertices.length === 0 || springs.length === 0) {
+    return false;
+  }
+  const nVerts = ladderDamage.length;
+  // Build lightweight warp-only adjacency for vertical wale run propagation
+  const warpAdj = new Map<number, number[]>();
+  for (let c = 0; c < springs.length; c++) {
+    const sp = springs[c];
+    if (sp.kind !== 'warp' && sp.kind !== 'bend-warp') continue;
+    let la = warpAdj.get(sp.a);
+    if (!la) {
+      la = [];
+      warpAdj.set(sp.a, la);
+    }
+    la.push(sp.b);
+    let lb = warpAdj.get(sp.b);
+    if (!lb) {
+      lb = [];
+      warpAdj.set(sp.b, lb);
+    }
+    lb.push(sp.a);
+  }
+
+  let modified = false;
+  let frontier: Array<{ v: number; dmg: number }> = [];
+  for (let i = 0; i < seedVertices.length; i++) {
+    const v = seedVertices[i];
+    if (v >= 0 && v < nVerts) {
+      if (ladderDamage[v] < 1.0) {
+        ladderDamage[v] = 1.0;
+        modified = true;
+      }
+      frontier.push({ v, dmg: 1.0 });
+    }
+  }
+
+  for (let ring = 0; ring < maxRings && frontier.length > 0; ring++) {
+    const nextFrontier: Array<{ v: number; dmg: number }> = [];
+    for (let i = 0; i < frontier.length; i++) {
+      const { v, dmg } = frontier[i];
+      const nextDmg = dmg * ringDecay;
+      if (nextDmg < 0.06) continue;
+      const neighbors = warpAdj.get(v);
+      if (!neighbors) continue;
+      for (let j = 0; j < neighbors.length; j++) {
+        const nb = neighbors[j];
+        if (nb < 0 || nb >= nVerts) continue;
+        if (nextDmg > ladderDamage[nb] + 0.01) {
+          ladderDamage[nb] = Math.min(1.0, nextDmg);
+          nextFrontier.push({ v: nb, dmg: nextDmg });
+          modified = true;
+        }
+      }
+    }
+    frontier = nextFrontier;
+  }
+
+  return modified;
+}
+
+/**
+ * Evaluates live over-tension tensile fracture on stretch springs using an anisotropic
+ * Griffith crack-tip stress intensity factor (K_I):
  *
- * Safely bounds fracture rate to `maxFracturesPerStep` (default 3) so a rip propagates smoothly
- * and organically across frames rather than shattering an entire panel instantaneously!
+ * - Intact springs adjacent to an existing crack tip receive a 1.48x stress concentration
+ *   amplification so tears unzip organically into clean lenticular / spindle openings instead
+ *   of scattered jagged pinholes.
+ * - Safely bounds fracture rate to `maxFracturesPerStep` (default 3) so rips open smoothly
+ *   across frames with multi-rung bridging cross-yarns.
  */
 export function evaluateOverTensionAutoTear(
   positions: Float32Array,
@@ -137,24 +229,35 @@ export function evaluateOverTensionAutoTear(
   cutTriangleMask: Uint8Array,
   tetherTopVertex: Int32Array,
   strands: FrayedYarnStrand[],
-  tearStrainThreshold = 0.48,
+  tearStrainThreshold = 0.42,
   focusCenter?: readonly [number, number, number] | null,
   focusRadiusM = 0.24,
-  maxFracturesPerStep = 3
+  maxFracturesPerStep = 3,
+  ladderDamage?: Float32Array | null
 ): AutoTearStepResult {
   const nSprings = springs.length;
   if (nSprings === 0 || baseIndices.length === 0) {
     return { fracturedSprings: 0, fracturedTriangles: 0, spawnedStrands: 0 };
   }
 
-  const threshold = Math.max(0.22, Math.min(1.6, tearStrainThreshold));
+  const threshold = Math.max(0.18, Math.min(1.6, tearStrainThreshold));
   const useFocus = Boolean(focusCenter);
   const fcx = focusCenter ? focusCenter[0] : 0;
   const fcy = focusCenter ? focusCenter[1] : 0;
   const fcz = focusCenter ? focusCenter[2] : 0;
   const fRadSq = focusRadiusM * focusRadiusM;
 
-  // Find up to `maxFracturesPerStep` highest-strain intact stretch springs above rupture threshold
+  // Identify existing crack-tip vertices for Griffith K_I stress concentration
+  const crackTipVerts = new Set<number>();
+  for (let c = 0; c < nSprings; c++) {
+    const sp = springs[c];
+    if (sp.severed && (sp.kind === 'warp' || sp.kind === 'weft' || sp.kind === 'shear')) {
+      crackTipVerts.add(sp.a);
+      crackTipVerts.add(sp.b);
+    }
+  }
+
+  // Find up to `maxFracturesPerStep` highest effective-strain intact stretch springs above threshold
   const candIndices: number[] = [];
   const candStrains: number[] = [];
 
@@ -173,8 +276,13 @@ export function evaluateOverTensionAutoTear(
     const dy = positions[b3 + 1] - positions[a3 + 1];
     const dz = positions[b3 + 2] - positions[a3 + 2];
     const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    const strain = (dist - sp.restLength) / sp.restLength;
-    if (strain <= threshold) continue;
+    const rawStrain = (dist - sp.restLength) / sp.restLength;
+
+    // Griffith crack-tip stress intensity amplification (K_I): cracks prefer extending along tips!
+    const touchesTip = crackTipVerts.has(a) || crackTipVerts.has(b);
+    const kFactor = touchesTip ? (sp.kind === 'weft' ? 1.52 : 1.38) : 1.0;
+    const effStrain = rawStrain * kFactor;
+    if (effStrain <= threshold) continue;
 
     if (useFocus) {
       const mx = 0.5 * (positions[a3] + positions[b3]) - fcx;
@@ -183,17 +291,17 @@ export function evaluateOverTensionAutoTear(
       if (mx * mx + my * my + mz * mz > fRadSq) continue;
     }
 
-    // Keep top `maxFracturesPerStep` candidates sorted descending by strain
+    // Keep top `maxFracturesPerStep` candidates sorted descending by effective strain
     let insertAt = candStrains.length;
     for (let k = 0; k < candStrains.length; k++) {
-      if (strain > candStrains[k]) {
+      if (effStrain > candStrains[k]) {
         insertAt = k;
         break;
       }
     }
     if (insertAt < maxFracturesPerStep) {
       candIndices.splice(insertAt, 0, c);
-      candStrains.splice(insertAt, 0, strain);
+      candStrains.splice(insertAt, 0, effStrain);
       if (candIndices.length > maxFracturesPerStep) {
         candIndices.pop();
         candStrains.pop();
@@ -206,6 +314,7 @@ export function evaluateOverTensionAutoTear(
   }
 
   const severedEdgeKeys = new Set<number>();
+  const fracturedVertSet = new Set<number>();
   const stride = Math.max(65536, Math.floor(positions.length / 3) + 1);
   let fracturedSprings = 0;
   let spawnedStrands = 0;
@@ -214,6 +323,8 @@ export function evaluateOverTensionAutoTear(
     const sp = springs[candIndices[i]];
     sp.severed = true;
     fracturedSprings++;
+    fracturedVertSet.add(sp.a);
+    fracturedVertSet.add(sp.b);
     if (sp.kind === 'warp' && sp.b < tetherTopVertex.length) {
       tetherTopVertex[sp.b] = -1;
     }
@@ -221,7 +332,9 @@ export function evaluateOverTensionAutoTear(
     const hi = sp.a < sp.b ? sp.b : sp.a;
     severedEdgeKeys.add(lo * stride + hi);
 
-    if (trySpawnFrayedYarn(strands, sp.a, sp.b, positions, 360, false)) {
+    // Spawn multi-rung horizontal bridging yarns across the opening tear
+    const isWeftLadder = sp.kind === 'weft' || sp.kind === 'shear';
+    if (trySpawnFrayedYarn(strands, sp.a, sp.b, positions, 480, isWeftLadder)) {
       spawnedStrands++;
     }
   }
@@ -244,15 +357,21 @@ export function evaluateOverTensionAutoTear(
     }
   }
 
-  return { fracturedSprings, fracturedTriangles, spawnedStrands };
+  const fracturedVertices = Array.from(fracturedVertSet);
+  if (ladderDamage && fracturedVertices.length > 0) {
+    propagateKnitLadderRunField(ladderDamage, fracturedVertices, springs, 7, 0.76);
+  }
+
+  return { fracturedSprings, fracturedTriangles, spawnedStrands, fracturedVertices };
 }
 
 /**
  * Steps viscoelastic frayed yarn bridge strands:
  * - Intact strands gently pull opposing tear lips with realistic fibrous resistance until
  *   they elongate beyond `restLen * ruptureRatio`, then snap dramatically!
- * - Builds compact 3D line-segment positions (`[ax,ay,az, bx,by,bz, ...]`) for WebGL rendering
- *   of BOTH taut stretched bridge fibers AND short swaying broken fray tails!
+ * - Builds compact 3D line-segment positions (`[ax,ay,az, bx,by,bz, ...]`) AND tension-shaded
+ *   RGB vertex colors (`segmentColors`) for WebGL rendering of BOTH taut stretched bridge fibers
+ *   (bright luminous tension sheen) AND short swaying broken fray tails!
  */
 export function stepFrayedYarnStrands(
   strands: FrayedYarnStrand[],
@@ -263,17 +382,24 @@ export function stepFrayedYarnStrands(
   windZ: number
 ): {
   readonly segmentPositions: Float32Array;
+  readonly segmentColors: Float32Array;
   readonly intactCount: number;
   readonly snappedCount: number;
 } {
   if (strands.length === 0) {
-    return { segmentPositions: new Float32Array(0), intactCount: 0, snappedCount: 0 };
+    return {
+      segmentPositions: new Float32Array(0),
+      segmentColors: new Float32Array(0),
+      intactCount: 0,
+      snappedCount: 0
+    };
   }
 
   const nVerts = Math.floor(positions.length / 3);
   // Each intact strand emits 2 micro-segments (3-point subtle gravity catenary sag),
   // each snapped strand emits 1 dangling frayed fiber tail at lip A and 1 at lip B (2 segments total!)
   const segPos = new Float32Array(strands.length * 12);
+  const segCol = new Float32Array(strands.length * 12);
   let writeIdx = 0;
   let intactCount = 0;
   let snappedCount = 0;
@@ -283,11 +409,12 @@ export function stepFrayedYarnStrands(
     if (s.a >= nVerts || s.b >= nVerts) continue;
     const a3 = s.a * 3;
     const b3 = s.b * 3;
+    const rungOffY = s.rungOffsetY ?? 0;
     const ax = positions[a3];
-    const ay = positions[a3 + 1];
+    const ay = positions[a3 + 1] + rungOffY;
     const az = positions[a3 + 2];
     const bx = positions[b3];
-    const by = positions[b3 + 1];
+    const by = positions[b3 + 1] + rungOffY;
     const bz = positions[b3 + 2];
 
     const dx = bx - ax;
@@ -297,7 +424,7 @@ export function stepFrayedYarnStrands(
 
     if (!s.snapped) {
       const stretchRatio = dist / Math.max(0.004, s.restLen);
-      if (stretchRatio > s.ruptureRatio || dist > 0.14) {
+      if (stretchRatio > s.ruptureRatio || dist > 0.16) {
         s.snapped = true;
         s.tension = 0;
       } else {
@@ -321,25 +448,43 @@ export function stepFrayedYarnStrands(
         s.tension = Math.max(0, Math.min(1, (stretchRatio - 0.95) / Math.max(0.25, s.ruptureRatio - 0.95)));
         // Midpoint with tiny natural catenary droop when slack, razor-taut when near rupture!
         const slack = Math.max(0, 1 - s.tension);
-        const sagY = -0.0035 * slack;
-        const flutter = Math.sin(simTimeSec * 9.0 + s.seed * 18.0) * 0.0012 * slack;
+        const sagY = -0.0032 * slack;
+        const flutter = Math.sin(simTimeSec * 9.0 + s.seed * 18.0) * 0.001 * slack;
         const mx = 0.5 * (ax + bx) + flutter;
         const my = 0.5 * (ay + by) + sagY;
         const mz = 0.5 * (az + bz) + flutter * 0.6;
 
+        // Taut strained cross-yarns catch bright silky highlight; slack yarns are softly shaded
+        const bright = 0.72 + 0.28 * s.tension;
+        const cr = Math.min(1, bright * 1.02);
+        const cg = Math.min(1, bright * 0.99);
+        const cb = Math.min(1, bright * 0.95);
+
         // Seg 1: A -> M
+        segCol[writeIdx] = cr;
         segPos[writeIdx++] = ax;
+        segCol[writeIdx] = cg;
         segPos[writeIdx++] = ay;
+        segCol[writeIdx] = cb;
         segPos[writeIdx++] = az;
+        segCol[writeIdx] = Math.min(1, cr + 0.08 * s.tension);
         segPos[writeIdx++] = mx;
+        segCol[writeIdx] = Math.min(1, cg + 0.08 * s.tension);
         segPos[writeIdx++] = my;
+        segCol[writeIdx] = Math.min(1, cb + 0.08 * s.tension);
         segPos[writeIdx++] = mz;
         // Seg 2: M -> B
+        segCol[writeIdx] = Math.min(1, cr + 0.08 * s.tension);
         segPos[writeIdx++] = mx;
+        segCol[writeIdx] = Math.min(1, cg + 0.08 * s.tension);
         segPos[writeIdx++] = my;
+        segCol[writeIdx] = Math.min(1, cb + 0.08 * s.tension);
         segPos[writeIdx++] = mz;
+        segCol[writeIdx] = cr;
         segPos[writeIdx++] = bx;
+        segCol[writeIdx] = cg;
         segPos[writeIdx++] = by;
+        segCol[writeIdx] = cb;
         segPos[writeIdx++] = bz;
         intactCount++;
         continue;
@@ -353,26 +498,40 @@ export function stepFrayedYarnStrands(
     const invD = dist > 1e-5 ? 1 / dist : 0;
     const dirX = dx * invD;
     const dirZ = dz * invD;
+    const frayShade = 0.62;
 
     // Loose tail on lip A
+    segCol[writeIdx] = frayShade;
     segPos[writeIdx++] = ax;
+    segCol[writeIdx] = frayShade * 0.97;
     segPos[writeIdx++] = ay;
+    segCol[writeIdx] = frayShade * 0.94;
     segPos[writeIdx++] = az;
+    segCol[writeIdx] = frayShade * 0.85;
     segPos[writeIdx++] = ax + dirX * tailLen * 0.35 + swayX;
+    segCol[writeIdx] = frayShade * 0.82;
     segPos[writeIdx++] = ay - tailLen * 0.88;
+    segCol[writeIdx] = frayShade * 0.8;
     segPos[writeIdx++] = az + dirZ * tailLen * 0.35 + swayZ;
     // Loose tail on lip B
+    segCol[writeIdx] = frayShade;
     segPos[writeIdx++] = bx;
+    segCol[writeIdx] = frayShade * 0.97;
     segPos[writeIdx++] = by;
+    segCol[writeIdx] = frayShade * 0.94;
     segPos[writeIdx++] = bz;
+    segCol[writeIdx] = frayShade * 0.85;
     segPos[writeIdx++] = bx - dirX * tailLen * 0.35 - swayX * 0.7;
+    segCol[writeIdx] = frayShade * 0.82;
     segPos[writeIdx++] = by - tailLen * 0.85;
+    segCol[writeIdx] = frayShade * 0.8;
     segPos[writeIdx++] = bz - dirZ * tailLen * 0.35 + swayZ * 0.7;
     snappedCount++;
   }
 
   return {
     segmentPositions: writeIdx === segPos.length ? segPos : segPos.subarray(0, writeIdx),
+    segmentColors: writeIdx === segCol.length ? segCol : segCol.subarray(0, writeIdx),
     intactCount,
     snappedCount
   };

@@ -129,6 +129,7 @@ import {
 } from './capillary-moisture-engine';
 import {
   evaluateOverTensionAutoTear,
+  propagateKnitLadderRunField,
   stepFrayedYarnStrands,
   trySpawnFrayedYarn,
   type FrayedYarnStrand
@@ -437,6 +438,9 @@ export class ClothSimKernel {
   private hasLocalWetness = false;
   private frayedYarns: FrayedYarnStrand[] = [];
   private lastFrayedSegments: Float32Array<ArrayBufferLike> = new Float32Array(0);
+  private lastFrayedColors: Float32Array<ArrayBufferLike> = new Float32Array(0);
+  private vertexLadderDamage = new Float32Array(0);
+  private hasLadderDamage = false;
   private fitMapHeatmapActive = true;
   private fitMapUpdateInterval = 1;
   private cachedFitSummary = {
@@ -459,6 +463,8 @@ export class ClothSimKernel {
   private featureAnchors: readonly CompiledFeature3DAnchor[] = [];
   /** Per-substep live radial hoop squeeze pressure (meters) feeding genuine Coulomb normal load on skin contact */
   private vertexHoopPressure = new Float32Array(0);
+  /** Seated skin-contact elevation (m) for viscoelastic silicone-grip stay-up welt bands (re-seats when grabbed!) */
+  private siliconeBandSeatY = new Float32Array(0);
   private springs: SpringConstraint[] = [];
   private dihedralConstraints: DihedralBendConstraint[] = [];
 
@@ -724,6 +730,12 @@ export class ClothSimKernel {
     this.grabHandle = null;
     this.frayedYarns = [];
     this.lastFrayedSegments = new Float32Array(0);
+    this.lastFrayedColors = new Float32Array(0);
+    if (this.vertexLadderDamage.length > 0) this.vertexLadderDamage.fill(0);
+    this.hasLadderDamage = false;
+    this.lastFrayedColors = new Float32Array(0);
+    this.vertexLadderDamage = new Float32Array(0);
+    this.hasLadderDamage = false;
     this.prevFrameCapsules = null;
     this.skipNextCapsuleVelocity = true;
     if (this.skeletonColliders) {
@@ -1835,6 +1847,23 @@ export class ClothSimKernel {
         this.positions[v3] += signX * partMag;
         this.positions[v3 + 1] -= 0.0022;
       }
+      if (isTearOrSnag && touchedVerts.size > 0) {
+        const nVerts = Math.floor(this.positions.length / 3);
+        if (this.vertexLadderDamage.length !== nVerts) {
+          this.vertexLadderDamage = new Float32Array(nVerts);
+        }
+        if (
+          propagateKnitLadderRunField(
+            this.vertexLadderDamage,
+            Array.from(touchedVerts),
+            this.springs,
+            isSnag ? 9 : 6,
+            isSnag ? 0.82 : 0.72
+          )
+        ) {
+          this.hasLadderDamage = true;
+        }
+      }
       if (this.frayedYarns.length > 0) {
         const frayRes = stepFrayedYarnStrands(
           this.frayedYarns,
@@ -1845,6 +1874,7 @@ export class ClothSimKernel {
           0
         );
         this.lastFrayedSegments = frayRes.segmentPositions;
+        this.lastFrayedColors = frayRes.segmentColors;
       }
       this.recomputeNormals();
       this.computeFitFieldMaps();
@@ -4521,6 +4551,9 @@ export class ClothSimKernel {
     // Live Pull-to-Tear Auto-Fracture & Viscoelastic Frayed Yarn Bridge Dynamics
     let autoTearTopologyChanged = false;
     if (env.autoTearEnabled && !this.isSplitPanelTopology && this.springs.length > 0) {
+      if (this.vertexLadderDamage.length !== nVerts) {
+        this.vertexLadderDamage = new Float32Array(nVerts);
+      }
       const tearRes = evaluateOverTensionAutoTear(
         pos,
         invM,
@@ -4529,13 +4562,15 @@ export class ClothSimKernel {
         this.cutTriangleMask,
         this.tetherTopVertex,
         this.frayedYarns,
-        env.tearStrainThreshold ?? 0.48,
+        env.tearStrainThreshold ?? 0.42,
         grab ? grab.targetPos : null,
         0.24,
-        3
+        3,
+        this.vertexLadderDamage
       );
       if (tearRes.fracturedSprings > 0 || tearRes.fracturedTriangles > 0) {
         this.soaDirty = true;
+        this.hasLadderDamage = true;
         this.rebuildActiveIndicesFromCutMask();
         autoTearTopologyChanged = true;
       }
@@ -4550,8 +4585,10 @@ export class ClothSimKernel {
         windZ
       );
       this.lastFrayedSegments = frayRes.segmentPositions;
+      this.lastFrayedColors = frayRes.segmentColors;
     } else if (this.lastFrayedSegments.length > 0) {
       this.lastFrayedSegments = new Float32Array(0);
+      this.lastFrayedColors = new Float32Array(0);
     }
 
     this.iterationCount += 1;
@@ -4689,6 +4726,43 @@ export class ClothSimKernel {
         // Preserve full physical Laplace normal load N = T/R on skin for real Coulomb static friction
         const squeezeM = Math.min(rawPullMag, maxStepPullM) + perVertExcess * 0.45;
         hoopPress[v] += squeezeM * hoop.contactGrip * 1.12;
+
+        // Medical-grade silicone stay-up strip on thigh-high hosiery (feet zone, contactGrip === 100 -> 2.40):
+        // Smooth Kelvin-Voigt viscoelastic shear bond resists passive gravity slip on conical thighs with zero chatter,
+        // and peels/re-seats smoothly whenever the user grabs & drags the cuff to a new height!
+        if (
+          hoop.zone === 'feet' &&
+          hoop.contactGrip >= 2.395 &&
+          v < this.siliconeBandSeatY.length &&
+          this.siliconeBandSeatY[v] > 0.05
+        ) {
+          let isGrabPeeling = false;
+          const grab = this.grabHandle;
+          if (grab) {
+            const gdx = pos[v3] - grab.target[0];
+            const gdy = pos[v3 + 1] - grab.target[1];
+            const gdz = pos[v3 + 2] - grab.target[2];
+            const peelR = grab.radiusM + 0.09;
+            if (gdx * gdx + gdy * gdy + gdz * gdz <= peelR * peelR) {
+              isGrabPeeling = true;
+              this.siliconeBandSeatY[v] = pos[v3 + 1];
+            }
+          }
+          if (!isGrabPeeling) {
+            let targetSeatY = this.siliconeBandSeatY[v];
+            if (
+              this.hasLiveSkinTargetsThisFrame &&
+              v3 + 1 < this.skinTargetPos.length &&
+              v3 + 1 < this.restPositions.length
+            ) {
+              targetSeatY += this.skinTargetPos[v3 + 1] - this.restPositions[v3 + 1];
+            }
+            const dySeat = targetSeatY - pos[v3 + 1];
+            const corrY = Math.max(-0.004, Math.min(0.004, dySeat * Math.min(0.45, 0.36 * substepScale)));
+            pos[v3 + 1] = Math.max(0.02, pos[v3 + 1] + corrY);
+            prev[v3 + 1] += corrY * 0.55;
+          }
+        }
       }
     }
   }
@@ -5548,21 +5622,47 @@ export class ClothSimKernel {
             const normalLoad =
               (radPen + (inwardApproach > 0 ? inwardApproach : 0) + hoopNormalLoad) *
               (gripBoost > 1.35 ? 1.85 : 1.0);
-            const cRes = computeSmoothCoulombFriction(
-              rvx,
-              rvy,
-              rvz,
-              nx,
-              ny,
-              nz,
-              normalLoad,
-              Math.min(3.2, this.subColEffectiveFriction * (1 + wet * this.subColWetFrictionBoost) * gripBoost),
-              Math.max(0.00018, 0.01 * this.subColSubDt),
-              this.coulombScratch
+            const vnRel = rvx * nx + rvy * ny + rvz * nz;
+            const vtx = rvx - nx * vnRel;
+            const vty = rvy - ny * vnRel;
+            const vtz = rvz - nz * vnRel;
+            const vtMag = Math.sqrt(vtx * vtx + vty * vty + vtz * vtz);
+            const baseMu = Math.min(
+              6.5,
+              this.subColEffectiveFriction * (1 + wet * this.subColWetFrictionBoost) * gripBoost
             );
-            prev[i3] = x - cRes.rvx;
-            prev[i3 + 1] = nextY - cRes.rvy;
-            prev[i3 + 2] = z - cRes.rvz;
+            const staticFrictionRatio = this.subColStaticFrictionRatio;
+            const stictionThresh =
+              Math.max(0.00022, 0.016 * this.subColSubDt) * Math.min(2.2, staticFrictionRatio);
+            if (
+              vtMag < stictionThresh &&
+              baseMu * staticFrictionRatio * Math.max(normalLoad, 0.00045) >= vtMag * 0.65
+            ) {
+              const outVn = vnRel > 0 ? vnRel : 0;
+              prev[i3] = x - nx * outVn;
+              prev[i3 + 1] = nextY - ny * outVn;
+              prev[i3 + 2] = z - nz * outVn;
+            } else {
+              const effMu =
+                vtMag < stictionThresh * 2.2
+                  ? Math.min(7.5, baseMu * staticFrictionRatio)
+                  : Math.min(4.8, baseMu);
+              const cRes = computeSmoothCoulombFriction(
+                rvx,
+                rvy,
+                rvz,
+                nx,
+                ny,
+                nz,
+                normalLoad,
+                effMu,
+                Math.max(0.00018, 0.01 * this.subColSubDt),
+                this.coulombScratch
+              );
+              prev[i3] = x - cRes.rvx;
+              prev[i3 + 1] = nextY - cRes.rvy;
+              prev[i3 + 2] = z - cRes.rvz;
+            }
           }
         }
       } else {
@@ -6788,6 +6888,18 @@ export class ClothSimKernel {
     this.bandHoops = compiled.bandHoops;
     this.featureAnchors = compiled.featureAnchors;
     this.vertexHoopPressure = new Float32Array(vCount);
+    this.siliconeBandSeatY = new Float32Array(vCount);
+    for (let h = 0; h < compiled.bandHoops.length; h++) {
+      const hoop = compiled.bandHoops[h];
+      if (hoop.zone === 'feet' && hoop.contactGrip >= 2.395) {
+        for (let k = 0; k < hoop.vertexIndices.length; k++) {
+          const vi = hoop.vertexIndices[k];
+          if (vi >= 0 && vi < vCount) {
+            this.siliconeBandSeatY[vi] = compiled.positions[vi * 3 + 1];
+          }
+        }
+      }
+    }
     this.gridRings = 16;
     this.gridCols = 24;
 
@@ -8015,6 +8127,12 @@ export class ClothSimKernel {
       wetnessMap: wetnessOut,
       frayedThreadSegments:
         this.lastFrayedSegments.length >= 6 ? new Float32Array(this.lastFrayedSegments) : undefined,
+      frayedThreadColors:
+        this.lastFrayedColors.length >= 6 ? new Float32Array(this.lastFrayedColors) : undefined,
+      ladderDamageMap:
+        this.hasLadderDamage && this.vertexLadderDamage.length > 0
+          ? new Float32Array(this.vertexLadderDamage)
+          : undefined,
       outwardDirs: includeTopology && this.restOutDirs.length > 0 ? new Float32Array(this.restOutDirs) : undefined,
       panels: includeTopology ? [...this.panels] : undefined,
       featureAnchors: includeTopology && this.featureAnchors.length > 0 ? [...this.featureAnchors] : undefined,

@@ -1345,7 +1345,7 @@ function map2DPointToAvatar3D(
     };
   }
 
-  // --- TROUSER LEG ZONES (Unified Non-Crossed Quadrant Wrapping + Smooth Pelvis-to-Leg Blend!) ---
+  // --- TROUSER & STOCKING LEG ZONES (Unified Non-Crossed Quadrant Wrapping + Smooth Pelvis-to-Leg Blend!) ---
   if (
     zone === 'leg-front-left' ||
     zone === 'leg-front-right' ||
@@ -1354,23 +1354,62 @@ function map2DPointToAvatar3D(
   ) {
     const isLeft = zone === 'leg-front-left' || zone === 'leg-back-left';
     const isFront = zone === 'leg-front-left' || zone === 'leg-front-right';
+    const isStockingTube = piece.customHeightM !== undefined;
     const thigh = isLeft ? profile?.limbSegments?.leftThigh : profile?.limbSegments?.rightThigh;
     const shin = isLeft ? profile?.limbSegments?.leftShin : profile?.limbSegments?.rightShin;
     const topX = thigh ? thigh.a[0] : isLeft ? 0.088 : -0.088;
     const botX = shin ? shin.b[0] : thigh ? thigh.b[0] : isLeft ? 0.075 : -0.075;
-    const legTopY = waistY - 0.025;
-    // Preserve full 2D trouser leg length down to ankle/floor without flat-clamping rows into zero-length edges!
+    const legTopY = isStockingTube ? piece.customHeightM! : waistY - 0.025;
+    // Preserve full 2D trouser/stocking leg length down to ankle/floor without flat-clamping rows into zero-length edges!
     const y = Math.max(0.03, legTopY - yDropM);
-    const legT = Math.max(0, Math.min(1, (hipY - y) / Math.max(0.25, hipY - ankleY)));
-    const legCx = topX + (botX - topX) * legT;
-    const topZ = thigh ? thigh.a[2] : 0;
-    const botZ = shin ? shin.b[2] : thigh ? thigh.b[2] : 0;
-    const legCz = topZ + (botZ - topZ) * legT;
-    const radTop = thigh ? thigh.radiusA : 0.084;
-    const radBot = shin ? shin.radiusB : thigh ? thigh.radiusB : 0.052;
-    const legR = Math.max(radTop + (radBot - radTop) * legT + 0.014, rowWidthM / Math.PI) + layerEaseM + explodeRadialM;
 
-    // Exact non-crossed leg angles matching TR-FR / TR-FL / TR-BL / TR-BR sewing lines:
+    let legCx: number;
+    let legCz: number;
+    let legR: number;
+
+    if (isStockingTube) {
+      // Anatomically segmented Thigh -> Knee -> Calf -> Ankle cylinder so sheer hosiery hugs every contour
+      // with crisp skin clearance (+5.5mm) and real circumferential hoop tension (driving Boussinesq skindentation!)
+      const thighTopY = thigh ? thigh.a[1] : hipY - 0.04;
+      const kneeY = shin ? shin.a[1] : thigh ? thigh.b[1] : ankleY + (hipY - ankleY) * 0.48;
+      const shinBotY = shin ? shin.b[1] : ankleY;
+      let baseRad: number;
+      if (y >= kneeY) {
+        const segT = Math.max(0, Math.min(1, (thighTopY - y) / Math.max(0.15, thighTopY - kneeY)));
+        const ax = thigh ? thigh.a[0] : isLeft ? 0.092 : -0.092;
+        const bx = thigh ? thigh.b[0] : isLeft ? 0.080 : -0.080;
+        const az = thigh ? thigh.a[2] : 0;
+        const bz = thigh ? thigh.b[2] : 0;
+        legCx = ax + (bx - ax) * segT;
+        legCz = az + (bz - az) * segT;
+        const rA = thigh ? thigh.radiusA : 0.088;
+        const rB = thigh ? thigh.radiusB : 0.056;
+        baseRad = rA + (rB - rA) * segT;
+      } else {
+        const segT = Math.max(0, Math.min(1, (kneeY - y) / Math.max(0.15, kneeY - shinBotY)));
+        const ax = shin ? shin.a[0] : isLeft ? 0.080 : -0.080;
+        const bx = shin ? shin.b[0] : isLeft ? 0.074 : -0.074;
+        const az = shin ? shin.a[2] : 0;
+        const bz = shin ? shin.b[2] : 0;
+        legCx = ax + (bx - ax) * segT;
+        legCz = az + (bz - az) * segT;
+        const rA = shin ? shin.radiusA : 0.056;
+        const rB = shin ? shin.radiusB : 0.036;
+        baseRad = rA + (rB - rA) * segT;
+      }
+      legR = baseRad + 0.0055 + layerEaseM + explodeRadialM;
+    } else {
+      const legT = Math.max(0, Math.min(1, (hipY - y) / Math.max(0.25, hipY - ankleY)));
+      legCx = topX + (botX - topX) * legT;
+      const topZ = thigh ? thigh.a[2] : 0;
+      const botZ = shin ? shin.b[2] : thigh ? thigh.b[2] : 0;
+      legCz = topZ + (botZ - topZ) * legT;
+      const radTop = thigh ? thigh.radiusA : 0.084;
+      const radBot = shin ? shin.radiusB : thigh ? thigh.radiusB : 0.052;
+      legR = Math.max(radTop + (radBot - radTop) * legT + 0.014, rowWidthM / Math.PI) + layerEaseM + explodeRadialM;
+    }
+
+    // Exact non-crossed leg angles matching TR-FR / TR-FL / TR-BL / TR-BR & STK-* sewing lines:
     // Front legs: uRow 0..1 -> -π/2 .. +π/2 (FR: Outseam -X -> Inseam +X; FL: Inseam -X -> Outseam +X)
     // Back legs:  uRow 0..1 -> +π/2 .. +1.5π (BL: Outseam +X -> Inseam -X; BR: Inseam +X -> Outseam -X)
     const legPhi = isFront
@@ -1378,9 +1417,9 @@ function map2DPointToAvatar3D(
       : Math.PI * 0.5 + uRow * Math.PI;
     const sinP = Math.sin(legPhi);
     const cosP = Math.cos(legPhi);
-    // Keep each trouser leg's medial inseam strictly inside its own half-space (never overlapping the opposite thigh's BVH!)
+    // Keep each leg's medial inseam strictly inside its own half-space (never overlapping the opposite thigh's BVH!)
     const isMedialDir = isLeft ? sinP < 0 : sinP > 0;
-    const maxMedialRx = Math.max(0.032, Math.abs(legCx) - 0.008);
+    const maxMedialRx = Math.max(0.032, Math.abs(legCx) - (isStockingTube ? 0.006 : 0.008));
     const rxEff = isMedialDir ? Math.min(legR, maxMedialRx) : legR;
     const legPt: BodySurfacePoint = {
       x: legCx + sinP * rxEff,
@@ -1392,6 +1431,24 @@ function map2DPointToAvatar3D(
       normalY: 0,
       normalZ: cosP
     };
+
+    if (isStockingTube) {
+      let sx = legPt.x;
+      const minMedialX = 0.006;
+      if (isLeft && sx < minMedialX) sx = minMedialX;
+      else if (!isLeft && sx > -minMedialX) sx = -minMedialX;
+      return {
+        x: sx,
+        y,
+        z: legPt.z,
+        // Length 0.5 sentinel marks bifurcated leg tube in AvatarSurfaceBVH (same-side collision, ZERO cross-leg mixing!)
+        outX: sinP * 0.5,
+        outZ: cosP * 0.5,
+        normalX: sinP,
+        normalY: 0,
+        normalZ: cosP
+      };
+    }
 
     // Upper pelvis quadrants (exact 360° flush waist & fly/seat seams):
     // FR: [-π/2 .. 0], FL: [0 .. +π/2], BL: [+π/2 .. +π], BR: [+π .. +1.5π]
@@ -2391,11 +2448,18 @@ export function compilePattern2DDocumentTo3DMesh(
         }
         if (hoopZone && absDx > absDy * 0.45) {
           const avgLocalY = (pa.y + pb.y) * 0.5;
-          const rimTag = isDedicatedBandPiece
-            ? avgLocalY <= bounds.minY + bounds.height * 0.5
-              ? 'top'
-              : 'bot'
-            : 'edge';
+          const isStockingLegTube =
+            piece.customHeightM !== undefined &&
+            (piece.arrangementZone === 'leg-front-left' ||
+              piece.arrangementZone === 'leg-front-right' ||
+              piece.arrangementZone === 'leg-back-left' ||
+              piece.arrangementZone === 'leg-back-right');
+          const rimTag =
+            isDedicatedBandPiece || isStockingLegTube
+              ? avgLocalY <= bounds.minY + bounds.height * 0.5
+                ? 'top'
+                : 'bot'
+              : 'edge';
           const sideTag =
             piece.arrangementZone === 'cuff-left' || piece.arrangementZone === 'sleeve-left' || piece.arrangementZone === 'ankle-left' || piece.arrangementZone === 'leg-front-left' || piece.arrangementZone === 'leg-back-left'
               ? 'L'

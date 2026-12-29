@@ -180,21 +180,21 @@ test('Cloth fracture engine: over-tension auto-tear ruptures stretched spring, s
   assert.equal(res.fracturedTriangles, 1);
   assert.equal(cutMask[0], 1);
   assert.equal(res.spawnedStrands, 1);
-  assert.equal(strands.length, 1);
+  assert.ok(strands.length >= 1, `Expected >= 1 bridging cross-yarn rung, got ${strands.length}`);
 
-  // Step while intact -> emits 2 micro-segments (12 floats)
+  // Step while intact -> emits 2 micro-segments (12 floats) per bridging cross-yarn rung
   const intactStep = stepFrayedYarnStrands(strands, pos, invMass, 0.1, 0, 0);
-  assert.equal(intactStep.intactCount, 1);
+  assert.equal(intactStep.intactCount, strands.length);
   assert.equal(intactStep.snappedCount, 0);
-  assert.equal(intactStep.segmentPositions.length, 12);
+  assert.equal(intactStep.segmentPositions.length, strands.length * 12);
 
   // Pull lips far apart past ruptureRatio -> snaps into loose swaying fray tails!
   pos[3] = 0.22;
   const snappedStep = stepFrayedYarnStrands(strands, pos, invMass, 0.2, 0.5, 0);
   assert.equal(snappedStep.intactCount, 0);
-  assert.equal(snappedStep.snappedCount, 1);
+  assert.equal(snappedStep.snappedCount, strands.length);
   assert.equal(strands[0].snapped, true);
-  assert.equal(snappedStep.segmentPositions.length, 12);
+  assert.equal(snappedStep.segmentPositions.length, strands.length * 12);
 
   // Duplicate strand guard works
   assert.equal(trySpawnFrayedYarn(strands, 0, 1, pos), false);

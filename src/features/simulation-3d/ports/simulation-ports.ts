@@ -153,6 +153,8 @@ export type GarmentArchetypeId =
   | 'sports-bra-shorts'
   | 'boxer-briefs'
   | 'bodysuit-base'
+  | 'lace-lingerie'
+  | 'thigh-stockings'
   | 'algerian-caftan'
   | 'algerian-karakou'
   | 'seroual-chelka'
@@ -1103,6 +1105,10 @@ export interface SimulationFrameOutput {
   readonly wetnessMap?: Float32Array;
   /** Live viscoelastic frayed yarn bridge & broken fray tail segments [ax,ay,az, bx,by,bz, ...] across tears */
   readonly frayedThreadSegments?: Float32Array;
+  /** Per-vertex tension-tinted RGB colors matching frayedThreadSegments */
+  readonly frayedThreadColors?: Float32Array;
+  /** Per-vertex dropped-stitch vertical knit ladder-run damage field (0..1) extending from tear tips */
+  readonly ladderDamageMap?: Float32Array;
   /** Per-vertex unit XZ outward direction from rest garment topology (stride 2: [ox, oz]) for side-aware knee/limb collision */
   readonly outwardDirs?: Float32Array;
   readonly panels?: readonly GarmentPanelDescriptor[];

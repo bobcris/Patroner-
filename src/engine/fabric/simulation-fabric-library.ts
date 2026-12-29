@@ -287,6 +287,28 @@ export const FABRIC_CHARACTERISTICS_DNA: Readonly<Record<string, FabricCharacter
     creaseMemory: 0.34,
     idealGarments: 'Draped evening dresses, operas, plush blazers'
   },
+  'sheer-hosiery': {
+    weaveStructure: '40-Denier Circular-Knit Nylon-Elastane Micro-Sheer',
+    handFeel: 'Silky · Second-Skin · High-Recovery Sheer',
+    drapeClass: 'liquid',
+    airPermeability: 0.78,
+    staticFrictionBonus: 1.38,
+    kesBendingGfCm: 0.016,
+    kesShearGfCmDeg: 0.28,
+    creaseMemory: 0.12,
+    idealGarments: 'Thigh-high stockings, sheer tights, couture hosiery'
+  },
+  'stretch-lace': {
+    weaveStructure: 'Scalloped Stretch Chantilly Polyamide-Elastane Lace',
+    handFeel: 'Delicate · Openwork · Elastic Couture',
+    drapeClass: 'fluid',
+    airPermeability: 0.86,
+    staticFrictionBonus: 1.44,
+    kesBendingGfCm: 0.032,
+    kesShearGfCmDeg: 0.42,
+    creaseMemory: 0.20,
+    idealGarments: 'Lingerie bralettes, cheeky briefs, sheer corsetry'
+  },
 
   // --- ALGERIAN & HAUTE COUTURE ---
   'velvet-qatifa': {
@@ -995,6 +1017,98 @@ const ADDITIONAL_SIMULATION_FABRICS: SimulationFabricPreset[] = [
       sheen: 0.95,
       sheenRoughness: 0.34,
       bumpScale: 0.0068,
+      pattern: 'plain'
+    }
+  }),
+  makeFabricPreset({
+    id: 'sheer-hosiery',
+    shortName: '40D Hosiery',
+    name: '40-Denier Sheer Nylon Hosiery',
+    category: 'silk-sheer',
+    composition: '82% Polyamide Microfilament / 18% Elastane (42 g/m²)',
+    weight: 'lightweight',
+    stretch: 'four-way',
+    gsm: 42,
+    thicknessMm: 0.14,
+    recommendedEaseCm: { waist: -6.0, hip: -5.5, bust: -4.5 },
+    drapeDescription: 'Second-skin translucent micro-denier stretch hosiery with luminous sheen and responsive laddering.',
+    warp: { shrink: 0.4, stretch: 48.0, modulusN: 72, recovery: 94 },
+    weft: { shrink: 0.4, stretch: 62.0, modulusN: 58, recovery: 95 },
+    bias: { stretch: 68.0, drapeCoeff: 0.24 },
+    moldingFactor: 0.88,
+    handlingNotes: [
+      'Circular-knit micro-denier nylon widens inter-yarn pores under tension, increasing optical sheerness.',
+      'Over-tension rupture propagates vertically along dropped knit wales with horizontal cross-yarn rungs.'
+    ],
+    cloPhysics: {
+      stretchWarp: 0.52,
+      stretchWeft: 0.32,
+      shearStiffness: 0.28,
+      bendWarp: 0.16,
+      bendWeft: 0.14,
+      bucklingRatio: 0.14,
+      bucklingStiffness: 0.12,
+      internalDamping: 0.78,
+      skinFriction: 0.68,
+      airDragMult: 0.76,
+      maxStretchLimit: 1.55,
+      elasticRecovery: 0.94,
+      grabFlexibility: 1.65
+    },
+    visual: {
+      baseHex: '#EFEAE4',
+      weaveHex: '#FAF7F2',
+      roughness: 0.34,
+      metalness: 0.02,
+      sheen: 0.94,
+      sheenRoughness: 0.22,
+      bumpScale: 0.0014,
+      pattern: 'knit'
+    }
+  }),
+  makeFabricPreset({
+    id: 'stretch-lace',
+    shortName: 'Stretch Lace',
+    name: 'Stretch Chantilly Lingerie Lace',
+    category: 'silk-sheer',
+    composition: '78% Polyamide / 22% Elastane Raschel Lace (92 g/m²)',
+    weight: 'lightweight',
+    stretch: 'four-way',
+    gsm: 92,
+    thicknessMm: 0.26,
+    recommendedEaseCm: { waist: -4.0, hip: -4.0, bust: -3.5 },
+    drapeDescription: 'Delicate openwork scalloped stretch lace with contoured elastic recovery for couture lingerie.',
+    warp: { shrink: 0.5, stretch: 28.0, modulusN: 105, recovery: 91 },
+    weft: { shrink: 0.5, stretch: 42.0, modulusN: 84, recovery: 92 },
+    bias: { stretch: 48.0, drapeCoeff: 0.32 },
+    moldingFactor: 0.78,
+    handlingNotes: [
+      'Stabilize cups and underbands with plush picot elastic and stretch zigzag overlock stitching.',
+      'Openwork floral motif subtly reveals skin undertone across curved tension peaks.'
+    ],
+    cloPhysics: {
+      stretchWarp: 0.44,
+      stretchWeft: 0.36,
+      shearStiffness: 0.32,
+      bendWarp: 0.24,
+      bendWeft: 0.22,
+      bucklingRatio: 0.18,
+      bucklingStiffness: 0.16,
+      internalDamping: 0.84,
+      skinFriction: 0.64,
+      airDragMult: 0.98,
+      maxStretchLimit: 1.38,
+      elasticRecovery: 0.91,
+      grabFlexibility: 1.54
+    },
+    visual: {
+      baseHex: '#F2EBE6',
+      weaveHex: '#FFFBF8',
+      roughness: 0.48,
+      metalness: 0.02,
+      sheen: 0.68,
+      sheenRoughness: 0.36,
+      bumpScale: 0.0036,
       pattern: 'plain'
     }
   }),
