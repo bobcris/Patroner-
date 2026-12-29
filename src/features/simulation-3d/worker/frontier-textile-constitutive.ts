@@ -623,7 +623,8 @@ export function solveMicrostructureYarnFemPass(
   viscoState?: MembraneViscoelasticState | null,
   vertexWetness?: Float32Array | null,
   ambientWetness = 0,
-  reverseSweep = false
+  reverseSweep = false,
+  shrinkFactor = 1.0
 ): {
   readonly invertedCount: number;
   readonly totalEnergyJ: number;
@@ -650,6 +651,9 @@ export function solveMicrostructureYarnFemPass(
   const hasVisco = viscoState !== undefined && viscoState !== null && viscoState.triCount >= nTri;
   const hasWet = vertexWetness !== undefined && vertexWetness !== null && vertexWetness.length > 0;
   const maxVertexStep = 0.014;
+  const safeShrink = Math.max(0.7, Math.min(1.3, shrinkFactor));
+  const invShrink = 1 / safeShrink;
+  const shrinkAreaScale = safeShrink * safeShrink;
 
   let invertedCount = 0;
   let totalEnergyJ = 0;
@@ -680,11 +684,11 @@ export function solveMicrostructureYarnFemPass(
     const by = positions[p2 + 1] - positions[p0 + 1];
     const bz = positions[p2 + 2] - positions[p0 + 2];
 
-    const d00 = dm00[t];
-    const d01 = dm01[t];
-    const d10 = dm10[t];
-    const d11 = dm11[t];
-    const area = areas[t];
+    const d00 = dm00[t] * invShrink;
+    const d01 = dm01[t] * invShrink;
+    const d10 = dm10[t] * invShrink;
+    const d11 = dm11[t] * invShrink;
+    const area = areas[t] * shrinkAreaScale;
     if (area < 1e-9) continue;
 
     // Deformation gradient F = [f0 (warp), f1 (weft)] (3x2)

@@ -128,20 +128,26 @@ export function applyWetCapillarySkinCling(
   contactDistM: Float32Array | null,
   nVerts: number,
   ambientRain: number,
-  subDt: number
+  subDt: number,
+  touchMask?: Uint8Array | null
 ): number {
   if (nVerts <= 0) return 0;
   let clungCount = 0;
   // Cap inward suction per substep strictly to <= 0.35mm so skin BVH never gets violated
   const maxClingStepM = Math.min(0.00035, 0.14 * subDt);
+  const hasTouch = touchMask !== undefined && touchMask !== null && touchMask.length >= nVerts;
 
   for (let i = 0; i < nVerts; i++) {
     if (invMass[i] <= 0) continue;
     const w = Math.max(wetness[i] ?? 0, ambientRain);
     if (w < 0.14) continue;
 
-    // Only cling when vertex is within meniscus range (~10mm) of body surface, or globally damp near skin
-    const nearSkin = contactDistM ? contactDistM[i] > 0 && contactDistM[i] < 0.012 : true;
+    // Only cling when vertex is within meniscus range (~12mm) of body surface or actively touching skin
+    const nearSkin = contactDistM
+      ? contactDistM[i] > 0 && contactDistM[i] < 0.012
+      : hasTouch
+        ? touchMask[i] === 1
+        : true;
     if (!nearSkin) continue;
 
     const i3 = i * 3;

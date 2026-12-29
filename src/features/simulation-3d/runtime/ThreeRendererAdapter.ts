@@ -3844,6 +3844,9 @@ export class ThreeRendererAdapter implements RendererPort {
         vertexColors: true,
         roughness: 0.8,
         metalness: 0,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
         side: THREE.FrontSide
       });
     const inner =
@@ -3855,8 +3858,8 @@ export class ThreeRendererAdapter implements RendererPort {
         metalness: 0,
         side: THREE.FrontSide,
         polygonOffset: true,
-        polygonOffsetFactor: 3,
-        polygonOffsetUnits: 4
+        polygonOffsetFactor: 4,
+        polygonOffsetUnits: 6
       });
 
     const texKey = `${style.fabric.id}::${style.printFinish}`;

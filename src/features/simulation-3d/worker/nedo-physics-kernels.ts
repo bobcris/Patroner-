@@ -2127,10 +2127,27 @@ export class DatCollisionTruncator {
               fnx /= fnLen;
               fny /= fnLen;
               fnz /= fnLen;
-              // Orient triangle normal outward from body centerline (0, y, 0)
-              const cxT = (proposedPos[a3] + proposedPos[b3] + proposedPos[c3]) * (1 / 3);
-              const czT = (proposedPos[a3 + 2] + proposedPos[b3 + 2] + proposedPos[c3 + 2]) * (1 / 3);
-              if (fnx * cxT + fnz * czT < 0) {
+              // Orient inner-triangle normal consistently outward using welded OGC Gauss normals when available,
+              // falling back to body-centerline radial test only when Gauss normals are absent or degenerate.
+              let flipNormal = false;
+              if (hasGaussNormals && gaussNormals) {
+                const gnx = gaussNormals[a3] + gaussNormals[b3] + gaussNormals[c3];
+                const gny = gaussNormals[a3 + 1] + gaussNormals[b3 + 1] + gaussNormals[c3 + 1];
+                const gnz = gaussNormals[a3 + 2] + gaussNormals[b3 + 2] + gaussNormals[c3 + 2];
+                const gDot = fnx * gnx + fny * gny + fnz * gnz;
+                if (Math.abs(gDot) > 1e-4) {
+                  flipNormal = gDot < 0;
+                } else {
+                  const cxT = (proposedPos[a3] + proposedPos[b3] + proposedPos[c3]) * (1 / 3);
+                  const czT = (proposedPos[a3 + 2] + proposedPos[b3 + 2] + proposedPos[c3 + 2]) * (1 / 3);
+                  flipNormal = fnx * cxT + fnz * czT < 0;
+                }
+              } else {
+                const cxT = (proposedPos[a3] + proposedPos[b3] + proposedPos[c3]) * (1 / 3);
+                const czT = (proposedPos[a3 + 2] + proposedPos[b3 + 2] + proposedPos[c3 + 2]) * (1 / 3);
+                flipNormal = fnx * cxT + fnz * czT < 0;
+              }
+              if (flipNormal) {
                 fnx = -fnx;
                 fny = -fny;
                 fnz = -fnz;

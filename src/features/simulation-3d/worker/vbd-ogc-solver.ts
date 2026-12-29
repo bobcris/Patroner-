@@ -612,7 +612,8 @@ export function solveVbdChebyshevPass(
         // Courant-regime under-relaxation + static-contact manifold damping:
         // Free-draping & high-strain morph vertices get full VBD convergence; calm skin-resting vertices
         // step gently so stretched curved bands never penetrate inward and ratchet uphill off conical skin!
-        let localAlpha = springTrace > mInvH2 * 24 ? stiffDampAlpha : dampAlpha;
+        const stiffBlend = springTrace / (springTrace + mInvH2 * 24);
+        let localAlpha = dampAlpha + (stiffDampAlpha - dampAlpha) * stiffBlend;
         if (inStaticSkinRegime) {
           localAlpha *= 0.28;
         }

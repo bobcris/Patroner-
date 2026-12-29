@@ -160,8 +160,8 @@ export function solveXpbdSpringIterationPass(
       const denom = wSum + alphaTilde;
       if (denom <= 1e-14) continue;
 
-      // Mild SOR under-relaxation for stiff Courant-regime edges (prevents 1-edge seam locking on curved bodies)
-      const relax = wSum > alphaTilde * 4 ? 0.49 : 0.85;
+      // Stiffness-invariant SOR relaxation: guarantees exact physical stretch ordering and zero knit overshoot
+      const relax = 0.70;
       let dLambda: number;
       if (useAccumulatedXpbd) {
         const prevL = spLambda[c];
@@ -229,7 +229,7 @@ export function solveXpbdSpringIterationPass(
     const denom = wSum + alphaTilde;
     if (denom <= 1e-14) continue;
 
-    const relax = wSum > alphaTilde * 4 ? 0.49 : 0.85;
+    const relax = 0.70;
     let dLambda: number;
     if (useAccumulatedXpbd) {
       const prevL = spLambda[c];
@@ -893,9 +893,12 @@ export function solveEdgeMidpointCapsulesPass(
   capMinY: Float32Array,
   capMaxY: Float32Array,
   capKindCode: Uint8Array,
-  capSideCode: Uint8Array
+  capSideCode: Uint8Array,
+  bilateralLegSide?: Int8Array | null
 ): void {
   const vRegLen = vertexRegion.length;
+  const hasBilateralLegSide =
+    bilateralLegSide !== undefined && bilateralLegSide !== null && bilateralLegSide.length > 0;
   for (let e = 0; e < nStruct; e++) {
     const spIdx = structIdx[e];
     const idxA = spA[spIdx];
@@ -926,6 +929,12 @@ export function solveEdgeMidpointCapsulesPass(
       is2DLegEdge = (la >= 0.04 && la < 0.55) || (lb >= 0.04 && lb < 0.55);
     }
     const edgeRestMx = is2DLegEdge ? (restPositions[a3] + restPositions[b3]) * 0.5 : 0;
+    const edgeLegSide =
+      hasBilateralLegSide && idxA < bilateralLegSide.length && idxB < bilateralLegSide.length
+        ? bilateralLegSide[idxA] !== 0 && bilateralLegSide[idxA] === bilateralLegSide[idxB]
+          ? bilateralLegSide[idxA]
+          : 0
+        : 0;
 
     for (let c = 0; c < activeCapCount; c++) {
       const capKind = capKindCode[c];
@@ -933,10 +942,17 @@ export function solveEdgeMidpointCapsulesPass(
       if (edgeRegion >= 0 && !canRegionCollideWithCapsule(edgeRegion, capKind, capSideCode[c])) {
         continue;
       }
-      if (is2DLegEdge && capKind === 1) {
+      if (capKind === 1) {
+        const sideC = capSideCode[c];
         if (
-          (edgeRestMx > 0.006 && capSideCode[c] === 2) ||
-          (edgeRestMx < -0.006 && capSideCode[c] === 1)
+          edgeLegSide !== 0 &&
+          ((edgeLegSide === 1 && sideC === 2) || (edgeLegSide === -1 && sideC === 1))
+        ) {
+          continue;
+        }
+        if (
+          is2DLegEdge &&
+          ((edgeRestMx > 0.006 && sideC === 2) || (edgeRestMx < -0.006 && sideC === 1))
         ) {
           continue;
         }
@@ -1131,7 +1147,7 @@ export function applyCalmSleepDampingPass(
   touchMask?: Uint8Array
 ): void {
   const skinStopSq = 0.00022 * 0.00022;
-  const skinRampHi = 0.00085;
+  const skinRampHi = 0.00095;
   const skinRampHiSq = skinRampHi * skinRampHi;
   const skinRampLo = 0.00022;
   const invSkinSpan = 1 / (skinRampHi - skinRampLo);
@@ -1591,13 +1607,16 @@ export function solveSkeletonCapsulesBatchPass(
   capSideCode: Uint8Array,
   coulombScratch: SmoothCoulombResult,
   skinTargetPos?: Float32Array,
-  hasSkinTargets?: boolean
+  hasSkinTargets?: boolean,
+  bilateralLegSide?: Int8Array | null
 ): void {
   if (activeCapCount === 0) return;
   const regLen = vertexRegion.length;
   const layerLen = vertexLayerOffset.length;
   const gripLen = vertexContactGrip.length;
   const useSurf = hasBvh && surfContacts !== undefined && contactStride > 0;
+  const hasBilateralLegSide =
+    bilateralLegSide !== undefined && bilateralLegSide !== null && bilateralLegSide.length >= nVerts;
   const frictionEps = Math.max(0.00018, 0.01 * subDt);
   const contactStickBand = isPattern2D ? 0 : 0.0022;
 
@@ -1655,6 +1674,17 @@ export function solveSkeletonCapsulesBatchPass(
       const kindCode = capKindCode[c];
       if (hasArticulatedMeta && !canRegionCollideWithCapsule(vRegion, kindCode, capSideCode[c])) {
         continue;
+      }
+      if (hasBilateralLegSide && kindCode === 1 && py < pelvisY + 0.12) {
+        const vSide = bilateralLegSide[i];
+        const sideC = capSideCode[c];
+        if (
+          vSide !== 0 &&
+          ((vSide === 1 && sideC === 2 && x > -0.035) ||
+            (vSide === -1 && sideC === 1 && x < 0.035))
+        ) {
+          continue;
+        }
       }
       if (isPattern2D) {
         if (kindCode === 2) {

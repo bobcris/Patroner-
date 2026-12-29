@@ -393,15 +393,25 @@ export function evaluateWrinkleAndCreviceField(
       const m2 = m * 2;
       const m3 = m * 3;
 
-      let dx = vDirX[u] + vDirX[v];
-      let dy = vDirY[u] + vDirY[v];
+      const ux = vDirX[u];
+      const uy = vDirY[u];
+      let vx = vDirX[v];
+      let vy = vDirY[v];
+      // Nematic (headless) eigenvector alignment: principal compression direction d and -d are identical,
+      // so align endpoints into the same half-plane before averaging to avoid ±π/2 branch-cut cancellation!
+      if (ux * vx + uy * vy < 0) {
+        vx = -vx;
+        vy = -vy;
+      }
+      let dx = ux + vx;
+      let dy = uy + vy;
       const dLen = Math.hypot(dx, dy);
       if (dLen > 1e-5) {
         dx /= dLen;
         dy /= dLen;
       } else {
-        dx = 1;
-        dy = 0;
+        dx = ux;
+        dy = uy;
       }
 
       const uvU = (subUvs[m2] ?? 0) * 0.65;

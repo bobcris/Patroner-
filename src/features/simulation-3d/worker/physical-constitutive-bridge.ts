@@ -292,8 +292,10 @@ export function resolveLiveConstitutiveMaterialSI(
   }
 
   // Scale with user stretch override & thickness ratio (1.0x default unchanged; extreme 0.25x high-stretch softens nonlinearly)
-  const userWarpScale = Math.pow(Math.max(0.05, ov.warpStretch), 1.85);
-  const userWeftScale = Math.pow(Math.max(0.05, ov.weftStretch), 1.85);
+  const warpStretchVal = Math.max(0.05, ov.warpStretch);
+  const weftStretchVal = Math.max(0.05, ov.weftStretch);
+  const userWarpScale = Math.pow(warpStretchVal, warpStretchVal < 1.0 ? 3.05 : 1.85);
+  const userWeftScale = Math.pow(weftStretchVal, weftStretchVal < 1.0 ? 3.05 : 1.85);
   const eWarpNM = Math.max(
     18,
     baseEWarpNM *
@@ -322,10 +324,13 @@ export function resolveLiveConstitutiveMaterialSI(
   if (isStretchFabric) {
     baseShearNM = Math.min(baseShearNM, 0.45 * Math.min(baseEWarpNM, baseEWeftNM));
   }
-  const gShearNM = Math.max(
+  const rawGShearNM = Math.max(
     25,
     baseShearNM * Math.max(0.05, ov.shearStiffness) * Math.max(0.2, stretchGlobalMult)
   );
+  // Orthotropic positive-definite stability bound: shear modulus cannot exceed geometric-mean tensile stiffness
+  const maxStableShearNM = Math.sqrt(eWarpNM * eWeftNM) * (isStretchFabric ? 0.45 : 0.65);
+  const gShearNM = Math.max(12, Math.min(rawGShearNM, maxStableShearNM));
 
   // Exact orthotropic Poisson symmetry: nu12 * E_2 = nu21 * E_1, 1 - nu12*nu21 > 0.15
   const maxSafeNu12 = Math.min(0.42, 0.85 * Math.sqrt(eWarpNM / eWeftNM));
