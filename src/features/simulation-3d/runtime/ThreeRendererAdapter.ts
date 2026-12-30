@@ -1747,16 +1747,39 @@ export class ThreeRendererAdapter implements RendererPort {
       this.panels = frame.panels;
       this.garmentVisualsDirty = true;
     }
-    if (frame.positions.length > 0) {
-      this.riggedAvatar.syncGarmentSkinPressure(frame.positions, frame.pressureMap, this.panels);
-    } else {
-      this.riggedAvatar.syncGarmentSkinPressure(new Float32Array(0), new Float32Array(0), []);
-    }
     if (frame.stressMap.length > 0) {
       this.cachedStressMap = frame.stressMap;
       this.cachedStrainMap = frame.strainMap;
       this.cachedPressureMap = frame.pressureMap;
       this.cachedEaseMap = frame.easeMap;
+    }
+    if (frame.positions.length > 0) {
+      const vertCount = frame.positions.length / 3;
+      const effectivePressure =
+        frame.pressureMap.length === vertCount
+          ? frame.pressureMap
+          : this.cachedPressureMap && this.cachedPressureMap.length === vertCount
+            ? this.cachedPressureMap
+            : frame.pressureMap;
+      const effectiveStrain =
+        frame.strainMap.length === vertCount
+          ? frame.strainMap
+          : this.cachedStrainMap && this.cachedStrainMap.length === vertCount
+            ? this.cachedStrainMap
+            : frame.strainMap;
+      this.riggedAvatar.syncGarmentSkinPressure(
+        frame.positions,
+        effectivePressure,
+        this.panels,
+        effectiveStrain
+      );
+    } else {
+      this.riggedAvatar.syncGarmentSkinPressure(
+        new Float32Array(0),
+        new Float32Array(0),
+        [],
+        new Float32Array(0)
+      );
     }
     if (frame.ladderDamageMap && frame.ladderDamageMap.length > 0) {
       this.cachedLadderDamageMap = frame.ladderDamageMap;

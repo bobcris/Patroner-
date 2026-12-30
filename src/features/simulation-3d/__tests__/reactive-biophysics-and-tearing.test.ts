@@ -767,6 +767,176 @@ test('Max-Relax <-> Tight Stocking Squeeze Continuum: 360° cuff pinch groove, c
   );
 });
 
+test('C-infinity soft-body smoothness: zero step cliffs in anatomical compliance and bare Max-Relax across full body height', () => {
+  const engine = new ReactiveBiophysicsEngine();
+  engine.setAvatarBounds(0.0, 1.70);
+
+  let maxCompJump = 0;
+  let maxDispJump = 0;
+  let prevComp = evaluateAnatomicalCompliance(0.05, 0.09);
+  let prevDisp = engine.evaluateTotalSkinDisplacementM(0.09, 0.05 * 1.70, 0.07);
+
+  for (let i = 1; i <= 180; i++) {
+    const yn = 0.05 + (i / 180) * 0.90;
+    const comp = evaluateAnatomicalCompliance(yn, 0.09);
+    const disp = engine.evaluateTotalSkinDisplacementM(0.09, yn * 1.70, 0.07);
+    maxCompJump = Math.max(maxCompJump, Math.abs(comp - prevComp));
+    maxDispJump = Math.max(maxDispJump, Math.abs(disp - prevDisp));
+    prevComp = comp;
+    prevDisp = disp;
+  }
+
+  assert.ok(
+    maxCompJump < 0.085,
+    `Expected C-infinity smooth anatomical compliance (max step < 0.085 per 0.5% height), got ${maxCompJump.toFixed(4)}`
+  );
+  assert.ok(
+    maxDispJump < 0.00070,
+    `Expected zero horizontal ledges in bare skin displacement (max step < 0.70mm), got ${(maxDispJump * 1000).toFixed(3)}mm`
+  );
+});
+
+test('2D Flesh-Wave PDE Field: strict tight-only localization (loose garments = 0 indent; tight stockings indent ONLY where tight + smooth incompressible overhang)', () => {
+  const engine = new ReactiveBiophysicsEngine();
+  engine.setAvatarBounds(0.0, 1.70);
+  engine.setAnatomicalAxes([0.092, 0.0], [-0.092, 0.0], [0.0, 0.0]);
+
+  // 1. Loose/normal-ease dress or blouse (low contact pressure <= 1.2 kPa, low strain <= 1.0%)
+  const looseVerts = 240;
+  const loosePos = new Float32Array(looseVerts * 3);
+  const loosePress = new Float32Array(looseVerts);
+  const looseStrain = new Float32Array(looseVerts);
+  for (let i = 0; i < looseVerts; i++) {
+    const angle = (i / looseVerts) * Math.PI * 2 * 6;
+    const y = 0.65 + (i / looseVerts) * 0.65;
+    loosePos[i * 3] = Math.cos(angle) * 0.16;
+    loosePos[i * 3 + 1] = y;
+    loosePos[i * 3 + 2] = Math.sin(angle) * 0.13;
+    loosePress[i] = 0.9; // gentle loose fabric drape contact
+    looseStrain[i] = 0.8; // minimal stretch
+  }
+  const loosePanels = [
+    {
+      name: 'Loose Dress Front',
+      garmentInstanceId: 'g-dress',
+      garmentSilhouette: 'a-line-dress',
+      vertexStart: 0,
+      vertexCount: looseVerts
+    }
+  ];
+  for (let i = 0; i < 30; i++) {
+    engine.syncTightGarmentFleshField(loosePos, loosePress, looseStrain, loosePanels);
+    engine.step(1 / 60);
+  }
+  const packLoose = engine.step(1 / 60);
+  let maxLooseFieldVal = 0;
+  for (let i = 0; i < packLoose.fleshFieldTexData.length; i += 4) {
+    maxLooseFieldVal = Math.max(
+      maxLooseFieldVal,
+      packLoose.fleshFieldTexData[i],
+      packLoose.fleshFieldTexData[i + 1]
+    );
+  }
+  assert.ok(
+    maxLooseFieldVal <= 2,
+    `Expected loose dress to exert ZERO indentation in 2D flesh field (max byte <= 2), got ${maxLooseFieldVal}`
+  );
+
+  // 2. Single-leg tight stocking on LEFT leg ONLY (x > 0): must indent left leg smoothly & leave right leg + upper torso completely untouched!
+  const stockCols = 32;
+  const stockRows = 28;
+  const stockVerts = stockCols * stockRows;
+  const stockPos = new Float32Array(stockVerts * 3);
+  const stockPress = new Float32Array(stockVerts);
+  const stockStrain = new Float32Array(stockVerts);
+  const cuffY = 0.72;
+  const bottomY = 0.18;
+  let idx = 0;
+  for (let r = 0; r < stockRows; r++) {
+    const t = r / (stockRows - 1);
+    const y = bottomY + t * (cuffY - bottomY);
+    const rad = 0.044 + t * 0.032;
+    for (let c = 0; c < stockCols; c++) {
+      const ang = (c / stockCols) * Math.PI * 2;
+      stockPos[idx * 3] = 0.092 + Math.cos(ang) * rad;
+      stockPos[idx * 3 + 1] = y;
+      stockPos[idx * 3 + 2] = Math.sin(ang) * rad;
+      stockPress[idx] = t > 0.88 ? 11.0 : 5.5;
+      stockStrain[idx] = t > 0.88 ? 18.0 : 12.0;
+      idx++;
+    }
+  }
+  const singleLegPanels = [
+    {
+      name: 'Left Stocking',
+      garmentInstanceId: 'g-stockings',
+      garmentSilhouette: 'thigh-stockings',
+      vertexStart: 0,
+      vertexCount: stockVerts
+    }
+  ];
+  for (let i = 0; i < 65; i++) {
+    engine.syncTightGarmentFleshField(stockPos, stockPress, stockStrain, singleLegPanels);
+    engine.step(1 / 60);
+  }
+
+  const leftCuffFront = engine.evaluateTotalSkinDisplacementM(0.092, cuffY - 0.008, 0.074);
+  const leftCuffBack = engine.evaluateTotalSkinDisplacementM(0.092, cuffY - 0.008, -0.074);
+  const leftSleeve = engine.evaluateTotalSkinDisplacementM(0.092, cuffY - 0.13, 0.068);
+  const leftOverhang = Math.min(
+    engine.evaluateTotalSkinDisplacementM(0.092, cuffY + 0.045, 0.076),
+    engine.evaluateTotalSkinDisplacementM(0.092, cuffY + 0.065, 0.076),
+    engine.evaluateTotalSkinDisplacementM(0.092, cuffY + 0.085, 0.076)
+  );
+  // Opposite RIGHT leg (bare) must stay in pure bare Max-Relax (no inward pinch bleed!)
+  const bareRightLeg = engine.evaluateTotalSkinDisplacementM(-0.092, cuffY - 0.008, 0.074);
+  // Bare upper chest/shoulder (y = 1.40) must be completely unaffected
+  const bareUpperChest = engine.evaluateTotalSkinDisplacementM(0.0, 1.40, 0.11);
+
+  assert.ok(
+    leftCuffFront > 0.006 && leftCuffBack > 0.006,
+    `Expected tight left stocking cuff groove > 6mm inward around 360°, got front=${(leftCuffFront * 1000).toFixed(2)}mm, back=${(leftCuffBack * 1000).toFixed(2)}mm`
+  );
+  assert.ok(
+    leftSleeve > 0.0025,
+    `Expected continuous tight sleeve compression > 2.5mm inward, got ${(leftSleeve * 1000).toFixed(2)}mm`
+  );
+  assert.ok(
+    leftOverhang < -0.0045,
+    `Expected smooth incompressible outward flesh overhang above tight cuff (< -4.5mm), got ${(leftOverhang * 1000).toFixed(2)}mm`
+  );
+  assert.ok(
+    bareRightLeg < -0.002,
+    `Expected bare unloaded opposite leg to remain in smooth Max-Relax (< -2mm, ZERO bleed), got ${(bareRightLeg * 1000).toFixed(2)}mm`
+  );
+  assert.ok(
+    Math.abs(bareUpperChest) < 0.001,
+    `Expected bare upper torso completely unaffected (< 1mm), got ${(bareUpperChest * 1000).toFixed(2)}mm`
+  );
+
+  // 3. Direct interactive poke propagates smoothly laterally across 2D Flesh-Wave PDE and settles cleanly
+  const bareEngine = new ReactiveBiophysicsEngine();
+  bareEngine.setAvatarBounds(0.0, 1.70);
+  bareEngine.setAnatomicalAxes([0.092, 0.0], [-0.092, 0.0], [0.0, 0.0]);
+  bareEngine.applySkinPoke([0.092, 0.72, 0.075], { pressureNorm: 1.0, radiusM: 0.05 });
+  bareEngine.step(0.04);
+  const pokeCenter = bareEngine.evaluateTotalSkinDisplacementM(0.092, 0.72, 0.075);
+  assert.ok(
+    pokeCenter > 0.003,
+    `Expected interactive poke to indent bare thigh > 3mm inward, got ${(pokeCenter * 1000).toFixed(2)}mm`
+  );
+  // Step forward until settled
+  for (let i = 0; i < 360; i++) {
+    bareEngine.step(1 / 60);
+  }
+  const settledDisp = bareEngine.evaluateTotalSkinDisplacementM(0.092, 0.72, 0.075);
+  assert.ok(
+    settledDisp < -0.002,
+    `Expected bare thigh to rebound cleanly back to smooth Max-Relax after poke settles, got ${(settledDisp * 1000).toFixed(2)}mm`
+  );
+});
+
+
 
 
 

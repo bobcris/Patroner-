@@ -30,6 +30,11 @@
  *  - CPU Collision Surface (`AvatarSurfaceBVH.ts`) for ZERO air gap between tight cloth and squeezed flesh!
  */
 
+import {
+  AnatomicalFleshWaveField,
+  evaluateSmoothAnatomicalCompliance
+} from './flesh-wave-pde-field';
+
 export const MAX_TISSUE_WELLS = 12;
 export const MAX_HEMODYNAMIC_STIMULI = 16;
 export const MAX_COMPRESSION_BANDS = 8;
@@ -195,6 +200,15 @@ export interface ReactiveBiophysicsUniformPack {
   readonly tearWinParams: Float32Array;
   /** Packed avatarMinY, avatarHeight, maxRelaxScale, compressionGain */
   readonly bodyStateParams: Float32Array;
+  /** Live 150x64 RGBA packed 2D Anatomical Viscoelastic Flesh-Wave PDE texture bytes */
+  readonly fleshFieldTexData: Uint8Array;
+  readonly fleshFieldTexVersion: number;
+  /** vec4(leftAxisX, leftAxisZ, rightAxisX, rightAxisZ) */
+  readonly fleshLegAxes: Float32Array;
+  /** vec4(torsoAxisX, torsoAxisZ, legYMin, legYMax) */
+  readonly fleshTorsoAndLegY: Float32Array;
+  /** vec4(torsoYMin, torsoYMax, maxDispM, activeWeight) */
+  readonly fleshTorsoYAndScale: Float32Array;
   readonly activeTissueCount: number;
   readonly activeFlushCount: number;
   readonly activeBandCount: number;
@@ -215,31 +229,11 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
- * Evaluates anatomical soft-tissue compliance [0.20..1.0] at avatar height fraction `yNorm`
- * (`(y - minY) / height`). Thighs, hips, glutes, abdomen, and bust are highly compliant jello-soft
- * tissue; knees, shins, clavicles, wrists, and skull are firmer skeletal zones.
+ * Evaluates C-infinity smooth anatomical soft-tissue compliance [0.16..1.0] at avatar height
+ * fraction `yNorm` (`(y - minY) / height`). Zero discontinuous cliffs anywhere on the body!
  */
 export function evaluateAnatomicalCompliance(yNorm: number, absX = 0.08): number {
-  const yn = clamp(yNorm, 0, 1);
-  // Bony feet / ankles / lower shins
-  if (yn < 0.21) return 0.22;
-  // Soft calf belly (~0.21..0.265)
-  if (yn < 0.265) return 0.56;
-  // Bony knee cap band (~0.265..0.315)
-  if (yn < 0.315) {
-    const t = Math.abs(yn - 0.29) / 0.025;
-    return 0.28 + 0.32 * clamp(t, 0, 1);
-  }
-  // Fleshy mid-to-upper thighs (~0.315..0.49) — highly compliant lush soft tissue!
-  if (yn < 0.49) return 0.96;
-  // Hips, glutes, lower abdomen (~0.49..0.63) — peak subcutaneous compliance!
-  if (yn < 0.63) return 1.0;
-  // Waist / upper abdomen (~0.63..0.70)
-  if (yn < 0.70) return 0.86;
-  // Bust / chest & upper arms (~0.70..0.80)
-  if (yn < 0.80) return absX > 0.16 ? 0.68 : 0.94;
-  // Shoulders / clavicle / neck / head (> 0.80) — firm skeletal regions
-  return 0.24;
+  return evaluateSmoothAnatomicalCompliance(yNorm, absX);
 }
 
 /**
@@ -367,8 +361,8 @@ export function evaluateCompressionBandAtPoint(
 
 /**
  * Evaluates bare unconstrained Max-Relax soft-tissue expansion [m] (negative = outward swelling).
- * Bare thighs, hips, glutes, abdomen, and bust relax gently outward by default; tight garments
- * suppress this relaxation to 0 and invert it into deep hyperelastic squeeze!
+ * Uses purely C-infinity smooth Gaussian envelopes with ZERO step cutoffs so knees, upper thighs,
+ * hips, and bust transition like silky real living flesh!
  */
 export function evaluateMaxRelaxDisplacementM(
   x: number,
@@ -380,15 +374,17 @@ export function evaluateMaxRelaxDisplacementM(
 ): number {
   if (maxRelaxScale <= 0.01) return 0;
   const yNorm = (y - avatarMinY) / Math.max(0.5, avatarHeight);
-  // Keep bony feet, ankles, knees, neck, head strictly unaffected; focus lush relaxation on
-  // upper thighs, hips, glutes, abdomen, and bust!
-  if (yNorm < 0.31 || yNorm > 0.80) return 0;
+  // Smooth C-infinity vertical envelope (no stacked steep transitions at knee or upper chest!)
+  const envLow = smoothstep(0.22, 0.38, yNorm);
+  const envHigh = 1.0 - smoothstep(0.75, 0.88, yNorm);
+  const vertEnv = envLow * envHigh;
+  if (vertEnv <= 1e-4) return 0;
   const comp = evaluateAnatomicalCompliance(yNorm, Math.abs(x));
-  const softWeight = smoothstep(0.45, 0.96, comp);
+  const softWeight = smoothstep(0.28, 0.94, comp) * vertEnv;
   if (softWeight <= 1e-4) return 0;
   const unconstrained = clamp(1.0 - squeezeCoverage * 1.15, 0, 1);
-  // Negative = outward soft relaxation (+4.6mm at 1.0x Max-Relax, up to +9.2mm at 2.0x!)
-  return -0.0046 * maxRelaxScale * softWeight * unconstrained;
+  // Natural supple Max-Relax (+3.9mm at 1.0x Max-Relax, smoothly reversing under tight garments)
+  return -0.0039 * maxRelaxScale * softWeight * unconstrained;
 }
 
 /**
@@ -573,7 +569,8 @@ export function extractGarmentCompressionBands(
     for (let i = 0; i < nVerts; i++) {
       if (hasHosieryPanels && isHosieryVert[i] === 1) continue;
       const p = pressureMap[i];
-      if (!Number.isFinite(p) || p < 2.2) continue;
+      // Strict tight-only threshold on torso: loose dresses/blouses (< 3.8 kPa) NEVER create fake torso bands!
+      if (!Number.isFinite(p) || p < 3.8) continue;
       const i3 = i * 3;
       const y = positions[i3 + 1];
       if (y < minTorsoY || y >= maxTorsoY) continue;
@@ -592,11 +589,10 @@ export function extractGarmentCompressionBands(
       if (x > sMaxX[bi]) sMaxX[bi] = x;
     }
 
-    // Pick up to 2 strongest separated torso bands (e.g., briefs waistband + bralette underbust)
+    // Pick up to 2 strongest separated tight torso bands (e.g., tight briefs waistband / corset waist)
     const torsoPeaks: Array<{ bi: number; score: number }> = [];
     for (let bi = 0; bi < numSlices; bi++) {
-      // Must wrap broadly across both sides of the torso (width > 12cm) with >= 10 high-pressure vertices
-      if (sCount[bi] >= 10 && sMaxX[bi] - sMinX[bi] > 0.12) {
+      if (sCount[bi] >= 12 && sMaxX[bi] - sMinX[bi] > 0.14) {
         torsoPeaks.push({ bi, score: sSumP[bi] });
       }
     }
@@ -609,7 +605,7 @@ export function extractGarmentCompressionBands(
       if (pickedTorsoY.some(py => Math.abs(py - cy) < 0.14)) continue;
       pickedTorsoY.push(cy);
       const meanP = sSumP[bi] / sCount[bi];
-      const pNorm = clamp((Math.max(meanP, sPeakP[bi] * 0.7) - 2.0) / 8.0, 0.22, 1.0);
+      const pNorm = clamp((Math.max(meanP, sPeakP[bi] * 0.72) - 3.6) / 8.5, 0.18, 1.0);
       const cx = sSumX[bi] / sCount[bi];
       const cz = sSumZ[bi] / sCount[bi];
       const halfSpan = Math.max(0.14, (sMaxX[bi] - sMinX[bi]) * 0.62);
@@ -620,10 +616,10 @@ export function extractGarmentCompressionBands(
         cuffY: cy,
         bottomY: cy - 0.036,
         captureRadiusM: clamp(halfSpan, 0.14, 0.23),
-        bandHalfWidthM: 0.028,
-        pinchDepthM: clamp(0.0048 * pNorm, 0.0015, 0.0065),
-        sleeveDepthM: clamp(0.0018 * pNorm, 0.0005, 0.0028),
-        bulgeHeightM: clamp(0.0042 * pNorm, 0.0012, 0.0058),
+        bandHalfWidthM: 0.030,
+        pinchDepthM: clamp(0.0044 * pNorm, 0.0012, 0.0062),
+        sleeveDepthM: clamp(0.0014 * pNorm, 0.0004, 0.0024),
+        bulgeHeightM: clamp(0.0038 * pNorm, 0.0010, 0.0054),
         isLimbSleeve: false,
         pressureKpa: sPeakP[bi]
       });
@@ -735,6 +731,7 @@ export class ReactiveBiophysicsEngine {
   private readonly flushStimuli: HemodynamicStimulusState[] = [];
   private readonly compressionBands: CompressionBandState[] = [];
   private readonly tearWindows: TearWindowState[] = [];
+  private readonly fleshField = new AnatomicalFleshWaveField();
 
   private readonly packedTissueCenters = new Float32Array(MAX_TISSUE_WELLS * 4);
   private readonly packedTissueParams = new Float32Array(MAX_TISSUE_WELLS * 4);
@@ -757,6 +754,8 @@ export class ReactiveBiophysicsEngine {
   public skinFlushScale = 1.0;
   /** Master enable flag */
   public enabled = true;
+  /** True when live cloth is driven through the smooth 2D Flesh-Wave PDE Field (suppresses discrete band double-counting) */
+  private usingFleshFieldMode = false;
 
   private avatarMinY = 0;
   private avatarHeight = 1.68;
@@ -840,6 +839,15 @@ export class ReactiveBiophysicsEngine {
   public setAvatarBounds(minY: number, height: number): void {
     this.avatarMinY = Number.isFinite(minY) ? minY : 0;
     this.avatarHeight = Number.isFinite(height) && height > 0.5 ? height : 1.68;
+    this.fleshField.setAvatarBounds(this.avatarMinY, this.avatarHeight);
+  }
+
+  public setAnatomicalAxes(
+    leftLegXZ?: readonly [number, number],
+    rightLegXZ?: readonly [number, number],
+    torsoXZ?: readonly [number, number]
+  ): void {
+    this.fleshField.setAnatomicalAxes(leftLegXZ, rightLegXZ, torsoXZ);
   }
 
   public getAvatarBounds(): { readonly minY: number; readonly height: number } {
@@ -884,6 +892,8 @@ export class ReactiveBiophysicsEngine {
       tw.velMps = 0;
       tw.ageSec = 0;
     }
+    this.fleshField.reset();
+    this.usingFleshFieldMode = false;
     this.packedTissueCenters.fill(0);
     this.packedTissueParams.fill(0);
     this.packedFlushCenters.fill(0);
@@ -901,6 +911,40 @@ export class ReactiveBiophysicsEngine {
       tw.zeta = 0.68;
       tw.velMps = -0.045;
     }
+  }
+
+  /**
+   * Projects live cloth contact pressure & tensile strain into the continuous 2D Viscoelastic
+   * Flesh-Wave PDE Field strictly in regions where garments are physically tight!
+   * Loose or floating clothing writes ZERO deformation so bare & loose regions stay silky smooth.
+   */
+  public syncTightGarmentFleshField(
+    positions: Float32Array,
+    pressureMap: Float32Array,
+    strainMap: Float32Array,
+    panels?: readonly GarmentPanelHint[] | null
+  ): void {
+    this.usingFleshFieldMode = true;
+    // Clear legacy analytic bands & garment point wells so there is ZERO double-counting or dot lumpiness
+    for (let i = 0; i < MAX_COMPRESSION_BANDS; i++) {
+      this.compressionBands[i].active = false;
+      this.compressionBands[i].pinchDepthM = 0;
+      this.compressionBands[i].sleeveDepthM = 0;
+      this.compressionBands[i].bulgeHeightM = 0;
+    }
+    for (let i = 6; i < MAX_TISSUE_WELLS; i++) {
+      this.tissueWells[i].active = false;
+      this.tissueWells[i].depthM = 0;
+    }
+    this.fleshField.projectTightGarmentContact(
+      positions,
+      pressureMap,
+      strainMap,
+      panels,
+      this.garmentSqueezeScale,
+      this.tissueSoftnessScale,
+      this.tearWindows
+    );
   }
 
   /**
@@ -958,7 +1002,8 @@ export class ReactiveBiophysicsEngine {
     slot.zeta = 0.16; // lush jello oscillation on tear-snap!
     slot.ageSec = 0;
 
-    // Also excite nearby compression band bulge with a snap recoil impulse!
+    // Also excite nearby compression band bulge & 2D flesh wave PDE with a snap recoil impulse!
+    this.fleshField.injectPokeWave(x, y, z, rad * 1.15, -slot.targetHerniaM * 1.1);
     for (let i = 0; i < MAX_COMPRESSION_BANDS; i++) {
       const b = this.compressionBands[i];
       if (!b.active) continue;
@@ -971,12 +1016,13 @@ export class ReactiveBiophysicsEngine {
   }
 
   /**
-   * Injects a jello recoil impulse into all active compression-band bulges (e.g., on walk heel strike
-   * or sudden pose acceleration) so the thigh flesh overhanging a tight stocking visibly jiggles!
+   * Injects a jello recoil impulse into all active compression-band bulges & 2D flesh-wave PDE
+   * (e.g., on walk heel strike or sudden pose acceleration) so overhanging flesh visibly jiggles!
    */
   public injectBandJelloImpulse(impulseScale: number): void {
     if (!this.enabled || Math.abs(impulseScale) < 1e-4) return;
     const imp = clamp(impulseScale, -1.5, 1.5);
+    this.fleshField.injectStrideWave(imp * this.tissueSoftnessScale);
     for (let i = 0; i < MAX_COMPRESSION_BANDS; i++) {
       const b = this.compressionBands[i];
       if (!b.active) continue;
@@ -990,6 +1036,7 @@ export class ReactiveBiophysicsEngine {
    * stocking cuffs & sleeves, waistbands, bralettes) with smooth Neo-Hookean jello spring transitions!
    */
   public syncGarmentCompressionBands(bands: readonly GarmentCompressionBandInput[]): void {
+    this.usingFleshFieldMode = false;
     const matched = new Uint8Array(MAX_COMPRESSION_BANDS);
 
     for (let k = 0; k < bands.length; k++) {
@@ -1148,7 +1195,8 @@ export class ReactiveBiophysicsEngine {
     targetWell.zeta = 0.24 - compliance * 0.095; // ~0.145 on thighs/hips = 3-4 lush jello wobbles!
     targetWell.ageSec = 0;
 
-    // Also couple interactive poke into any overlapping compression band bulge!
+    // Also couple interactive poke into the 2D Flesh-Wave PDE AND any overlapping compression band bulge!
+    this.fleshField.injectPokeWave(x, y, z, radiusM, targetDepthM * 0.72);
     for (let i = 0; i < MAX_COMPRESSION_BANDS; i++) {
       const b = this.compressionBands[i];
       if (!b.active) continue;
@@ -1568,6 +1616,15 @@ export class ReactiveBiophysicsEngine {
       this.packedFlushParams[i4 + 3] = 1.0;
     }
 
+    // 5. Step the continuous 2D Anatomical Viscoelastic Flesh-Wave PDE Field
+    if (this.enabled) {
+      this.fleshField.step(dt);
+    }
+    const fieldPeaks = this.fleshField.getPeakDisplacementsM();
+    if (fieldPeaks.peakInM > peakIndentM) peakIndentM = fieldPeaks.peakInM;
+    if (fieldPeaks.peakOutM > peakBulgeM) peakBulgeM = fieldPeaks.peakOutM;
+    const fieldMeta = this.fleshField.getMetaUniforms();
+
     this.packedBodyStateParams[0] = this.avatarMinY;
     this.packedBodyStateParams[1] = this.avatarHeight;
     this.packedBodyStateParams[2] = this.enabled ? this.maxRelaxScale : 0;
@@ -1584,6 +1641,11 @@ export class ReactiveBiophysicsEngine {
       tearWinCenters: this.packedTearWinCenters,
       tearWinParams: this.packedTearWinParams,
       bodyStateParams: this.packedBodyStateParams,
+      fleshFieldTexData: this.fleshField.texData,
+      fleshFieldTexVersion: this.fleshField.texVersion,
+      fleshLegAxes: fieldMeta.legAxes,
+      fleshTorsoAndLegY: fieldMeta.torsoAndLegY,
+      fleshTorsoYAndScale: fieldMeta.torsoYAndScale,
       activeTissueCount,
       activeFlushCount,
       activeBandCount,
@@ -1596,6 +1658,7 @@ export class ReactiveBiophysicsEngine {
 
   public hasActiveDynamics(): boolean {
     if (!this.enabled) return false;
+    if (this.fleshField.hasActiveDynamics()) return true;
     for (let i = 0; i < MAX_TISSUE_WELLS; i++) {
       const w = this.tissueWells[i];
       if (!w.active) continue;
@@ -1635,6 +1698,7 @@ export class ReactiveBiophysicsEngine {
 
   public hasActiveCompressionBands(): boolean {
     if (!this.enabled) return false;
+    if (this.fleshField.hasActiveDeformation()) return true;
     for (let i = 0; i < MAX_COMPRESSION_BANDS; i++) {
       if (this.compressionBands[i].active) return true;
     }
@@ -1698,6 +1762,11 @@ export class ReactiveBiophysicsEngine {
       squeezeCov = Math.max(squeezeCov, res.squeezeCoverage * (1.0 - tearReleaseMask * 0.85));
     }
 
+    // 2B. Continuous 2D Viscoelastic Flesh-Wave PDE Field (smooth localized tight-only deformation!)
+    const fieldSample = this.fleshField.sampleWorldDisplacementM(x, y, z);
+    const fieldDispInM = fieldSample.dispInwardM;
+    squeezeCov = Math.max(squeezeCov, fieldSample.squeezeCoverage * (1.0 - tearReleaseMask * 0.85));
+
     // 3. Bare unconstrained Max-Relax soft-tissue baseline (reverses seamlessly under tight garments!)
     const relaxDispM = evaluateMaxRelaxDisplacementM(
       x,
@@ -1709,21 +1778,25 @@ export class ReactiveBiophysicsEngine {
     );
 
     // 4. Localized Boussinesq–Rayleigh pokes & contact hotspots
+    //    (When Flesh-Wave PDE is driving pokes too, blend gently so there's zero overshoot!)
     let wellDispInM = 0;
+    const pokeScale = this.usingFleshFieldMode ? 0.55 : 1.0;
     for (let i = 0; i < MAX_TISSUE_WELLS; i++) {
       const w = this.tissueWells[i];
       if (!w.active) continue;
       const d = Math.hypot(x - w.x, y - w.y, z - w.z);
-      wellDispInM += evaluateBoussinesqKernelM(
-        d,
-        w.radiusM,
-        w.depthM,
-        w.bulgeRatio,
-        w.isGarmentBand ? 0 : w.ripplePhase
-      );
+      wellDispInM +=
+        evaluateBoussinesqKernelM(
+          d,
+          w.radiusM,
+          w.depthM,
+          w.bulgeRatio,
+          w.isGarmentBand ? 0 : w.ripplePhase
+        ) * pokeScale;
     }
 
-    return clamp(bandDispInM + relaxDispM + wellDispInM - tearHerniaOutM, -0.017, 0.022);
+    const totalTearOut = this.usingFleshFieldMode ? tearHerniaOutM * 0.35 : tearHerniaOutM;
+    return clamp(bandDispInM + fieldDispInM + relaxDispM + wellDispInM - totalTearOut, -0.017, 0.022);
   }
 
   /**

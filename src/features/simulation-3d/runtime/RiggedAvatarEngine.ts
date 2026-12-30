@@ -59,8 +59,6 @@ import {
 import { subdivideSkinnedBufferGeometry } from './skinned-mesh-subdivide';
 import {
   ReactiveBiophysicsEngine,
-  extractGarmentCompressionBands,
-  extractGarmentSkinPressureWells,
   type GarmentPanelHint
 } from './reactive-biophysics-engine';
 import {
@@ -296,6 +294,8 @@ export class RiggedAvatarEngine {
   private reactiveBiophysics = new ReactiveBiophysicsEngine();
   private reactiveSkinUniforms = createReactiveSkinUniforms();
   private reactiveUniformsSyncedClear = true;
+  private lastFleshFieldBvhVersion = -1;
+  private readonly emptyStrainFallback = new Float32Array(0);
   private softTissueMeshes: THREE.SkinnedMesh[] = [];
   private softTissueBounceIntensity = 0.85;
   private softTissueActiveTimerSec = 0;
@@ -653,8 +653,8 @@ export class RiggedAvatarEngine {
           nImg.data[idx + 3] = 255;
 
           const rVal = Math.max(
-            105,
-            Math.min(182, Math.round(142 + heightField[y * size + x] * 38))
+            200,
+            Math.min(242, Math.round(222 + heightField[y * size + x] * 22))
           );
           rImg.data[idx] = rVal;
           rImg.data[idx + 1] = rVal;
@@ -704,22 +704,22 @@ export class RiggedAvatarEngine {
       map: useTex ? origMaps?.map ?? null : null,
       normalMap: origMaps?.normalMap ?? (useTex ? dermal.normalMap : null),
       normalScale: new THREE.Vector2(
-        origMaps?.normalMap ? 0.65 : 0.28,
-        origMaps?.normalMap ? 0.65 : 0.28
+        origMaps?.normalMap ? 0.54 : 0.16,
+        origMaps?.normalMap ? 0.54 : 0.16
       ),
       roughnessMap: useTex ? origMaps?.roughnessMap ?? dermal.roughnessMap : null,
       roughness: useTex
-        ? Math.max(0.68, spec.roughness + 0.12)
+        ? Math.max(0.48, Math.min(0.60, spec.roughness - 0.04))
         : isJoint
           ? Math.max(0.28, spec.roughness - 0.08)
           : spec.roughness,
       metalness: useTex ? 0.0 : isJoint ? Math.min(0.6, spec.metalness + 0.25) : spec.metalness,
-      clearcoat: useTex ? 0.0 : spec.clearcoat,
-      clearcoatRoughness: useTex ? 0.72 : 0.42,
-      sheen: useTex ? 0.14 : spec.sheen,
-      sheenColor: new THREE.Color(useTex ? '#C97A5E' : '#FFFFFF'),
-      sheenRoughness: useTex ? 0.82 : 0.72,
-      envMapIntensity: useTex ? 0.22 : 0.82
+      clearcoat: useTex ? 0.11 : spec.clearcoat,
+      clearcoatRoughness: useTex ? 0.46 : 0.42,
+      sheen: useTex ? 0.24 : spec.sheen,
+      sheenColor: new THREE.Color(useTex ? '#E09278' : '#FFFFFF'),
+      sheenRoughness: useTex ? 0.62 : 0.72,
+      envMapIntensity: useTex ? 0.36 : 0.82
     });
     if (!isJoint) {
       installReactiveSkinShader(mat, this.reactiveSkinUniforms);
@@ -1761,44 +1761,105 @@ export class RiggedAvatarEngine {
   }
 
   /**
-   * Synchronizes continuous 360° circumferential garment compression bands (tight thigh-high
-   * stocking cuffs & sleeves, waistbands, bralette underbands) AND localized contact pressure wells
-   * into both the GPU Reactive Skin shader AND the CPU AvatarSurfaceBVH collision surface!
+   * Synchronizes the avatar's live left-leg, right-leg, and pelvis/torso world axes into the
+   * 3-domain 2D Viscoelastic Flesh-Wave PDE Field so cylindrical skin coordinates track stance & sway.
+   */
+  private syncAnatomicalAxesToBiophysics(): void {
+    const lUp = this.boneByCanonical.get('LeftUpLeg');
+    const lLo = this.boneByCanonical.get('LeftLeg');
+    const rUp = this.boneByCanonical.get('RightUpLeg');
+    const rLo = this.boneByCanonical.get('RightLeg');
+    const hips = this.boneByCanonical.get('Hips');
+    if (!lUp && !rUp && !hips) return;
+
+    let lx = 0.092;
+    let lz = 0.0;
+    let rx = -0.092;
+    let rz = 0.0;
+    let tx = 0.0;
+    let tz = 0.0;
+
+    if (hips) {
+      hips.getWorldPosition(_hipsWorld);
+      tx = _hipsWorld.x;
+      tz = _hipsWorld.z;
+    }
+    if (lUp) {
+      lUp.getWorldPosition(_vecA);
+      if (lLo) {
+        lLo.getWorldPosition(_vecB);
+        lx = _vecA.x * 0.62 + _vecB.x * 0.38;
+        lz = _vecA.z * 0.62 + _vecB.z * 0.38;
+      } else {
+        lx = _vecA.x;
+        lz = _vecA.z;
+      }
+    }
+    if (rUp) {
+      rUp.getWorldPosition(_vecA);
+      if (rLo) {
+        rLo.getWorldPosition(_vecB);
+        rx = _vecA.x * 0.62 + _vecB.x * 0.38;
+        rz = _vecA.z * 0.62 + _vecB.z * 0.38;
+      } else {
+        rx = _vecA.x;
+        rz = _vecA.z;
+      }
+    }
+    // Ensure Left leg axis corresponds to +X side relative to torso center
+    if (lx < rx) {
+      const tmpX = lx;
+      const tmpZ = lz;
+      lx = rx;
+      lz = rz;
+      rx = tmpX;
+      rz = tmpZ;
+    }
+    this.reactiveBiophysics.setAnatomicalAxes([lx, lz], [rx, rz], [tx, tz]);
+  }
+
+  /**
+   * Synchronizes localized, tight-only garment contact pressure & tensile strain into the continuous
+   * 3-domain 2D Viscoelastic Flesh-Wave PDE Field (and clears discrete legacy bands/wells so loose
+   * garments never create unwanted indentations or polka-dot dimples).
    */
   public syncGarmentSkinPressure(
     positions: Float32Array,
     pressureMap: Float32Array,
-    panels?: readonly GarmentPanelHint[] | null
+    panels?: readonly GarmentPanelHint[] | null,
+    strainMap?: Float32Array
   ): void {
     if (!this.reactiveBiophysics.enabled) {
       return;
     }
+    this.syncAnatomicalAxesToBiophysics();
     if (positions.length === 0) {
-      this.reactiveBiophysics.syncGarmentCompressionBands([]);
-      this.reactiveBiophysics.syncGarmentPressureWells([]);
+      this.reactiveBiophysics.syncTightGarmentFleshField(
+        this.emptyStrainFallback,
+        this.emptyStrainFallback,
+        this.emptyStrainFallback,
+        []
+      );
       this.reactiveBiophysics.clearTearWindows();
       this.reactiveUniformsSyncedClear = false;
       this.surfaceBvh?.markSkinDisplacementDirty();
       return;
     }
-    const bounds = this.reactiveBiophysics.getAvatarBounds();
-    const bands = extractGarmentCompressionBands(
+    this.reactiveBiophysics.syncTightGarmentFleshField(
       positions,
       pressureMap,
-      bounds.minY,
-      bounds.height,
+      strainMap ?? this.emptyStrainFallback,
       panels
     );
-    this.reactiveBiophysics.syncGarmentCompressionBands(bands);
-
-    if (pressureMap.length > 0) {
-      const wells = extractGarmentSkinPressureWells(positions, pressureMap, 1.5, 6);
-      this.reactiveBiophysics.syncGarmentPressureWells(wells);
-    }
-    if (bands.length > 0 || pressureMap.length > 0) {
-      const pack = this.reactiveBiophysics.step(0.016);
-      syncReactiveSkinUniformsFromPack(this.reactiveSkinUniforms, pack, this.reactiveBiophysics.enabled);
-      this.reactiveUniformsSyncedClear = false;
+    const pack = this.reactiveBiophysics.step(0.016);
+    syncReactiveSkinUniformsFromPack(
+      this.reactiveSkinUniforms,
+      pack,
+      this.reactiveBiophysics.enabled
+    );
+    this.reactiveUniformsSyncedClear = false;
+    if (pack.fleshFieldTexVersion !== this.lastFleshFieldBvhVersion) {
+      this.lastFleshFieldBvhVersion = pack.fleshFieldTexVersion;
       this.surfaceBvh?.markSkinDisplacementDirty();
     }
   }
@@ -2558,23 +2619,24 @@ export class RiggedAvatarEngine {
       }
     }
 
-    // Step spatial viscoelastic Neo-Hookean jello wells, 360° compression bands, tear-hole hernia & flush ODE -> GPU uniforms
+    // Step spatial viscoelastic 2D Flesh-Wave PDE, interactive pokes, tear-hole hernia & flush ODE -> GPU uniforms
     if (dtSec > 0 && (this.reactiveBiophysics.hasActiveDynamics() || !this.reactiveUniformsSyncedClear)) {
+      this.syncAnatomicalAxesToBiophysics();
       const pack = this.reactiveBiophysics.step(clampedDt);
       syncReactiveSkinUniformsFromPack(
         this.reactiveSkinUniforms,
         pack,
         this.reactiveBiophysics.enabled
       );
-      if (pack.activeBandCount > 0 || pack.activeTearWindowCount > 0) {
+      if (
+        pack.activeBandCount > 0 ||
+        pack.activeTearWindowCount > 0 ||
+        pack.fleshFieldTexVersion !== this.lastFleshFieldBvhVersion
+      ) {
+        this.lastFleshFieldBvhVersion = pack.fleshFieldTexVersion;
         this.surfaceBvh?.markSkinDisplacementDirty();
       }
-      if (
-        pack.activeTissueCount === 0 &&
-        pack.activeFlushCount === 0 &&
-        pack.activeBandCount === 0 &&
-        pack.activeTearWindowCount === 0
-      ) {
+      if (!this.reactiveBiophysics.hasActiveDynamics()) {
         this.reactiveUniformsSyncedClear = true;
       }
     }
