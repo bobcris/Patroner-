@@ -997,10 +997,13 @@ export function installFabricTensionAndLadderShader(
       ftWorldPos4.xyz += ftEvalClothSqueezeOffset( ftWorldPos4.xyz, ftWorldN );
       vec4 mvPosition = viewMatrix * ftWorldPos4;
       gl_Position = projectionMatrix * mvPosition;
+      // Subtle clip-space depth bias allows 0mm flush second-skin garments with zero z-fighting or skin bleed
+      gl_Position.z -= 0.00032 * gl_Position.w;
       vFtViewNormal = normalize( normalMatrix * objectNormal );
       vFtViewDir = normalize( -mvPosition.xyz );
       `
         : `#include <project_vertex>
+      gl_Position.z -= 0.00032 * gl_Position.w;
       vFtViewNormal = normalize( normalMatrix * objectNormal );
       vFtViewDir = normalize( -mvPosition.xyz );
       `
@@ -1026,21 +1029,33 @@ export function installFabricTensionAndLadderShader(
         float strain = vFabricTension.x;
         float ladder = clamp( vFabricTension.y, 0.0, 1.0 );
 
-        // 0. Filament-Grade Grazing-Angle Fresnel Beer-Lambert Sheer Hosiery Transmission
-        //    + Subtle Anisotropic Silk Micro-Luster along leg silhouette!
-        if ( diffuseColor.a < 0.95 && uTensionSheerGain > 0.72 ) {
+        // 0. Photorealistic Polyamide Sheer Nylon Hosiery Optics (Linear Color Space):
+        //    Beer-Lambert grazing-angle darkening (translucent warm skin-revealing center -> rich velvety black contours),
+        //    tension-driven sheer thinning, and crisp subtle linear-space polyamide specular sheen ribbon!
+        if ( diffuseColor.a < 0.72 && uTensionSheerGain > 0.72 ) {
           vec3 fn = normalize( vFtViewNormal );
           vec3 fv = normalize( vFtViewDir );
-          float ndv = clamp( abs( dot( fn, fv ) ), 0.12, 1.0 );
-          float baseDens = -log( max( 0.08, 1.0 - clamp( diffuseColor.a, 0.18, 0.92 ) ) );
-          float strainThin = clamp( 1.0 - max( 0.0, strain ) * 0.55, 0.54, 1.0 );
-          float opticalDepth = baseDens * strainThin / pow( ndv, 0.84 );
-          float fresnelAlpha = clamp( 1.0 - exp( -opticalDepth * 0.60 ), 0.36, 0.96 );
-          float rimDarken = mix( 0.46, 1.0, ndv );
-          // Subtle silky nylon sheen band right along mid-curvature (ndv ~ 0.65)
-          float silkBand = exp( -pow( ( ndv - 0.64 ) / 0.24, 2.0 ) ) * ( 0.032 + max( 0.0, strain ) * 0.04 );
-          diffuseColor.rgb = diffuseColor.rgb * rimDarken + vec3( silkBand * 0.95, silkBand * 0.90, silkBand * 1.05 );
+          float ndv = clamp( abs( dot( fn, fv ) ), 0.08, 1.0 );
+          float baseDens = -log( max( 0.08, 1.0 - clamp( diffuseColor.a, 0.16, 0.74 ) ) );
+          float strainThin = clamp( 1.0 - max( 0.0, strain ) * 0.62, 0.48, 1.0 );
+          // Longer grazing path length through nylon filament mesh at limb silhouette edges
+          float opticalDepth = baseDens * strainThin / pow( ndv, 1.24 );
+          float fresnelAlpha = clamp( 1.0 - exp( -opticalDepth * 0.78 ), 0.24, 0.96 );
+          // Deep velvety black nylon contour at grazing angles (ndv -> 0), sheer translucent center (ndv -> 1)
+          float rimDarken = mix( 0.22, 0.96, pow( ndv, 0.85 ) );
+          // Linear-space polyamide highlight corridor down the front of thigh/shin (avoids milky washout!)
+          float cylRibbon = pow( ndv, 8.0 ) * ( 1.0 - abs( fn.x ) * 0.55 ) * ( 0.022 + max( 0.0, strain ) * 0.028 );
+          float silkBand = exp( -pow( ( ndv - 0.58 ) / 0.18, 2.0 ) ) * ( 0.011 + max( 0.0, strain ) * 0.014 );
+          vec3 nylonTint = vec3( 0.88, 0.84, 0.96 );
+          diffuseColor.rgb = diffuseColor.rgb * rimDarken + nylonTint * ( cylRibbon + silkBand );
           diffuseColor.a = fresnelAlpha;
+        } else if ( diffuseColor.a < 0.95 && uTensionSheerGain > 0.72 ) {
+          // Delicate sheer lace / chiffon subtle grazing-angle Beer-Lambert depth
+          vec3 fn = normalize( vFtViewNormal );
+          vec3 fv = normalize( vFtViewDir );
+          float ndv = clamp( abs( dot( fn, fv ) ), 0.14, 1.0 );
+          float edgeBoost = pow( 1.0 - ndv, 2.0 ) * 0.14;
+          diffuseColor.a = clamp( diffuseColor.a + edgeBoost, 0.28, 0.96 );
         }
 
         // 1. Continuum Beer-Lambert yarn-pore opening under uniaxial/biaxial tension
@@ -1048,7 +1063,7 @@ export function installFabricTensionAndLadderShader(
         if ( taut > 0.005 ) {
           float sheerFactor = taut * clamp( uTensionSheerGain, 0.0, 1.25 );
           if ( diffuseColor.a < 0.95 ) {
-            diffuseColor.a = max( 0.26, diffuseColor.a * ( 1.0 - sheerFactor * 0.28 ) );
+            diffuseColor.a = max( 0.22, diffuseColor.a * ( 1.0 - sheerFactor * 0.26 ) );
           } else {
             diffuseColor.rgb = mix( diffuseColor.rgb, uSkinUnderTint, clamp( sheerFactor * 0.18, 0.0, 0.28 ) );
             diffuseColor.rgb += vec3( 0.032, 0.030, 0.028 ) * taut * 0.5;
@@ -1081,7 +1096,7 @@ export function installFabricTensionAndLadderShader(
       `#include <roughnessmap_fragment>
       if ( uTensionOpticsEnabled > 0.5 ) {
         float tautR = clamp( ( vFabricTension.x - 0.04 ) / 0.35, 0.0, 1.0 );
-        roughnessFactor *= clamp( 1.0 - tautR * 0.18, 0.72, 1.0 );
+        roughnessFactor *= clamp( 1.0 - tautR * 0.22, 0.66, 1.0 );
       }
       `
     );

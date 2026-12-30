@@ -342,7 +342,9 @@ export class AnatomicalFleshWaveField {
       readonly z: number;
       readonly radiusM: number;
       readonly herniaM: number;
-    }>
+    }>,
+    wetnessMap?: Float32Array | null,
+    defaultFabricElasticity = 0.22
   ): void {
     const nVerts = Math.floor(positions.length / 3);
     for (let d = 0; d < FLESH_FIELD_DOMAINS; d++) {
@@ -363,28 +365,38 @@ export class AnatomicalFleshWaveField {
 
     const hasP = pressureMap.length >= nVerts;
     const hasS = strainMap.length >= nVerts;
+    const hasW = Boolean(wetnessMap && wetnessMap.length >= nVerts);
     const gain = clamp(squeezeScale * (0.55 + 0.45 * softnessScale), 0, 2.2);
 
-    // Classify per-vertex garment type ONLY to recognize tight elastic hosiery / intimate garments
-    // (0 = standard/loose garment requiring strict high pressure+strain, 1 = tight intimate/lingerie, 2 = hosiery/stocking)
+    // Resolve per-vertex garment class (for stocking welt detection) AND constitutive fabric elasticity [0..1]
     const vertGarmentClass = new Uint8Array(nVerts);
+    const vertElasticity = new Float32Array(nVerts);
+    vertElasticity.fill(clamp(defaultFabricElasticity, 0.05, 1.0));
     if (panels && panels.length > 0) {
       for (let p = 0; p < panels.length; p++) {
         const panel = panels[p];
         const tag = `${panel.name ?? ''} ${panel.pieceCode ?? ''} ${panel.garmentInstanceId ?? ''} ${panel.fabricId ?? ''}`.toLowerCase();
         let cls = 0;
+        let inferredElast = clamp(defaultFabricElasticity, 0.05, 1.0);
         if (/stocking|hosiery|nylon|thigh-high|tights|\bstk-/.test(tag)) {
           cls = 2;
+          inferredElast = 0.94;
         } else if (/lingerie|brief|panty|bralette|\bbra\b|corset|bustier|bodysuit|legging|catsuit|bikini|swim/.test(tag)) {
           cls = 1;
+          inferredElast = 0.80;
+        } else if (/spandex|elastane|lycra|jersey|rib-knit|ponte|scuba|stretch|knit/.test(tag)) {
+          inferredElast = 0.72;
         }
-        if (cls > 0) {
-          const start = Math.max(0, panel.vertexStart ?? panel.startVertex ?? 0);
-          const count = Math.max(0, panel.vertexCount ?? 0);
-          const end = Math.min(nVerts, start + count);
-          for (let v = start; v < end; v++) {
-            vertGarmentClass[v] = cls;
-          }
+        const panelElast =
+          typeof panel.fabricElasticity === 'number' && Number.isFinite(panel.fabricElasticity)
+            ? clamp(panel.fabricElasticity, 0.05, 1.0)
+            : inferredElast;
+        const start = Math.max(0, panel.vertexStart ?? panel.startVertex ?? 0);
+        const count = Math.max(0, panel.vertexCount ?? 0);
+        const end = Math.min(nVerts, start + count);
+        for (let v = start; v < end; v++) {
+          if (cls > 0) vertGarmentClass[v] = cls;
+          vertElasticity[v] = panelElast;
         }
       }
     }
@@ -478,45 +490,62 @@ export class AnatomicalFleshWaveField {
       const z = positions[i3 + 2];
       const p = hasP ? Math.max(0, pressureMap[i]) : 0;
       const s = hasS ? Math.max(0, strainMap[i]) : 0;
+      const w = hasW && wetnessMap ? clamp(wetnessMap[i], 0, 1) : 0;
       const cls = vertGarmentClass[i];
+      const elast = vertElasticity[i];
 
-      // Determine localized tight-only inward indentation target [m] for THIS exact cloth vertex!
-      let localIndentM = 0;
+      // Constitutive localized soft-body compression:
+      // 1. Elastic Tension Squeeze: strictly driven by (fabric elasticity x live tensile strain x skin contact).
+      //    Slack or floating fabric (zero tension or zero skin pressure) produces ZERO compression!
+      // 2. Wet Capillary-Cling Squeeze: wet fabric (w > 0.15) clings flush to skin and gently compresses
+      //    underlying flesh in the wet clinging zone even on low-elasticity textiles!
+      let elasticIndentM = 0;
+      const contactGate = hasP ? smoothstep(0.30, 2.8, p) : 1.0;
+      const tensionNorm = hasS ? smoothstep(0.95, 5.8, s) : hasP ? smoothstep(1.4, 7.5, p) : 0;
 
       if (cls === 2) {
-        // Tight hosiery / thigh-high stocking:
-        // Only indents strictly where the stocking vertices exist!
-        // Smooth silicone top welt band right near legMaxY + continuous negative-ease thigh/calf sleeve!
+        // Elastic nylon hosiery / thigh-high stocking:
+        // Strictly modulated by real live elasticity x tension x contact!
         const legMax = x >= 0 ? lMaxY : rMaxY;
         const legSpan = x >= 0 ? lMaxY - lMinY : rMaxY - rMinY;
-        if (legSpan > 0.14) {
+        if (legSpan > 0.14 && tensionNorm > 0.005 && contactGate > 0.005) {
           const cuffY = legMax - 0.012;
           const dyCuff = y - cuffY;
-          // Smooth C-infinity cuff welt profile (2.6cm half-width -> plush organic indentation)
           const cuffEnv = Math.exp(-((dyCuff / 0.026) * (dyCuff / 0.026)));
-          // Real pressure modulation so tight spots indent deeper while relaxed spots stay gentler
-          const pMod = hasP ? clamp(0.76 + (p / 10.0) * 0.42, 0.72, 1.24) : 0.94;
-          const sMod = hasS ? clamp(0.84 + (s / 14.0) * 0.30, 0.80, 1.20) : 0.95;
-          const sleeveBase = 0.0050 * pMod * sMod;
-          const cuffBoost = 0.0074 * cuffEnv * pMod;
-          localIndentM = (sleeveBase + cuffBoost) * gain;
+          const pScale = hasP ? clamp(0.82 + (p / 9.0) * 0.42, 0.76, 1.26) : 0.96;
+          const sleeveBase = 0.0062 * elast * tensionNorm * contactGate * pScale;
+          const cuffBoost = 0.0086 * elast * cuffEnv * tensionNorm * contactGate * pScale;
+          elasticIndentM = sleeveBase + cuffBoost;
         }
-      } else if (cls === 1) {
-        // Tight lingerie / briefs / bralette / corset:
-        // STRICT tight-only threshold — only tight elastic edges / high contact pressure zones indent!
-        const effTight = p + s * 0.32;
-        if (effTight > 2.2 && p > 0.85) {
-          const tNorm = smoothstep(2.2, 9.5, effTight);
-          localIndentM = 0.0062 * tNorm * gain;
+      } else if (elast >= 0.34 || cls === 1) {
+        // Elastic garments & elastic panels (lingerie, stretch lace, jersey, rib-knit, leggings, athletic):
+        // Compresses flesh strictly where the elastic fabric is actually under tension against the skin!
+        if (tensionNorm > 0.01 && contactGate > 0.01) {
+          const highTensionBoost = smoothstep(3.0, 12.0, s) * 0.32;
+          elasticIndentM = 0.0076 * elast * tensionNorm * contactGate * (0.85 + highTensionBoost);
         }
       } else {
-        // Regular / woven / loose garments (dresses, coats, skirts, shirts, trousers):
-        // STRICT physical tightness gate! Loose or standard-ease clothing produces ZERO skin indentation!
+        // Non-elastic / woven garments (linen, denim, cotton, silk):
+        // Strict physical tightness gate — loose or standard-ease clothing produces ZERO indentation!
         if (p > 4.2 && s > 2.4) {
           const tNorm = smoothstep(4.2, 14.0, p) * smoothstep(2.4, 10.0, s);
-          localIndentM = 0.0046 * tNorm * gain;
+          elasticIndentM = 0.0046 * tNorm;
         }
       }
+
+      // Wet capillary-cling compression: wet cloth hugs skin flush and compresses soft tissue locally
+      let wetIndentM = 0;
+      if (w > 0.15) {
+        const wetStrength = smoothstep(0.15, 0.90, w);
+        // Capillary suction engages wherever wet cloth rests on or lightly touches skin
+        const wetContact = hasP ? smoothstep(0.10, 2.0, p + w * 1.15) : 1.0;
+        if (wetContact > 0.01) {
+          wetIndentM = 0.0062 * wetStrength * wetContact * (0.62 + 0.38 * elast);
+        }
+      }
+
+      let localIndentM =
+        (Math.max(elasticIndentM, wetIndentM) + Math.min(elasticIndentM, wetIndentM) * 0.25) * gain;
 
       if (localIndentM <= 0.00018) continue;
 

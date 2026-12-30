@@ -425,17 +425,17 @@ export const SimulationInspectorSection: React.FC = React.memo(() => {
                 <div className="flex justify-between text-[10px] font-mono">
                   <span className="text-neutral-600">Collision Offset</span>
                   <span className="tabular-nums font-medium text-neutral-900">
-                    {(sim.physicsOverride.collisionThicknessMm ?? 2.5).toFixed(1)} mm
+                    {(sim.physicsOverride.collisionThicknessMm ?? 0.4).toFixed(1)} mm
                   </span>
                 </div>
                 <input
                   type="range"
                   aria-label="Avatar collision offset"
                   data-testid="sim3d-param-collision-offset"
-                  min={0.5}
+                  min={0.0}
                   max={25.0}
-                  step={0.5}
-                  value={sim.physicsOverride.collisionThicknessMm ?? 2.5}
+                  step={0.1}
+                  value={sim.physicsOverride.collisionThicknessMm ?? 0.4}
                   onChange={e =>
                     sim.updatePhysicsOverride({ collisionThicknessMm: Number(e.target.value) })
                   }

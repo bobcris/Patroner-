@@ -4288,8 +4288,8 @@ export class ClothSimKernel {
       this.subColSoftTissueMaxIndentM = avatarSoftM;
       const fabricThicknessExtraM = Math.max(0, ((ov.thicknessMm || 0.6) - 0.6) * 0.00045);
       const collisionThickM = Math.max(
-        0.0015,
-        Math.min(0.018, (ov.collisionThicknessMm ?? 2.5) * 0.001 + fabricThicknessExtraM)
+        0.0002,
+        Math.min(0.018, (ov.collisionThicknessMm ?? 0.4) * 0.001 + fabricThicknessExtraM)
       );
       this.prepareSubstepCollisionContext(
         skel,
@@ -4910,7 +4910,9 @@ export class ClothSimKernel {
         : null;
     const subAlpha = (s + 1) / substeps;
     const invSubsteps = 1 / substeps;
-    const skelClearance = hasBvh ? collisionThickM : collisionThickM + 0.0015;
+    const skelClearance = hasBvh
+      ? collisionThickM
+      : Math.max(0.004, collisionThickM + 0.0015);
     const pelvisX = skel?.pelvisCenter ? skel.pelvisCenter[0] : (skel?.hipsDelta[0] ?? 0);
     const pelvisY = skel?.pelvisCenter ? skel.pelvisCenter[1] : 0.94;
     const pelvisZ = skel?.pelvisCenter ? skel.pelvisCenter[2] : (skel?.hipsDelta[2] ?? 0);
@@ -4928,7 +4930,7 @@ export class ClothSimKernel {
     this.subColContactStride = contactStride;
     this.subColBvhClearance = collisionThickM;
     this.subColSkelClearance = skelClearance;
-    this.subColMinClearance = collisionThickM;
+    this.subColMinClearance = hasBvh ? collisionThickM : Math.max(0.0025, collisionThickM);
     this.subColSkelFit = skel?.bodyFitScale ?? 1.06;
     this.subColPelvisX = pelvisX;
     this.subColPelvisY = pelvisY;
@@ -5077,14 +5079,17 @@ export class ClothSimKernel {
     }
 
     const layerExtra = i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
-    const effectiveBvhClearance = this.subColBvhClearance + layerExtra;
+    // Wet cloth clings flush (~0.15-0.2mm) to skin via capillary meniscus adhesion
+    const wetClearScale = wet > 0.12 ? Math.max(0.32, 1.0 - wet * 0.68) : 1.0;
+    const effectiveBvhClearance =
+      Math.max(0.00018, this.subColBvhClearance * wetClearScale) + layerExtra;
     const signedDist = (x - hx) * nx + (y - hy) * ny + (z - hz) * nz;
     const localHoopP = this.subColHasHoopPress ? this.vertexHoopPressure[i] : 0;
     const contactBand = this.isPattern2DTopology
       ? localHoopP > 1e-5
-        ? effectiveBvhClearance + 0.0045
-        : effectiveBvhClearance
-      : effectiveBvhClearance + 0.0024;
+        ? effectiveBvhClearance + 0.0038
+        : effectiveBvhClearance + (wet > 0.15 ? 0.0022 : 0)
+      : effectiveBvhClearance + 0.0020;
 
     if (signedDist < contactBand) {
       if (this.subColHasTouchMask) {
@@ -5184,6 +5189,17 @@ export class ClothSimKernel {
             prev[i3 + 1] = y - (sdy + cRes.rvy);
             prev[i3 + 2] = z - (sdz + cRes.rvz);
           }
+          // Resting contact sleep on a stationary skin surface eliminates sub-millimeter solver shimmer
+          if (sdx === 0 && sdy === 0 && sdz === 0) {
+            const postVx = x - prev[i3];
+            const postVy = y - prev[i3 + 1];
+            const postVz = z - prev[i3 + 2];
+            if (postVx * postVx + postVy * postVy + postVz * postVz < 0.00038 * 0.00038) {
+              prev[i3] = x - postVx * 0.18;
+              prev[i3 + 1] = y - postVy * 0.18;
+              prev[i3 + 2] = z - postVz * 0.18;
+            }
+          }
         }
       } else {
         pos[i3] = x;
@@ -5191,9 +5207,10 @@ export class ClothSimKernel {
         pos[i3 + 2] = z;
       }
       return true;
-    } else if (wet > 0.2 && signedDist < 0.018) {
-      const cling = (signedDist - this.subColBvhClearance) * wet * 0.08;
+    } else if (wet > 0.15 && signedDist < 0.022) {
+      const cling = (signedDist - effectiveBvhClearance) * wet * 0.18;
       pos[i3] = x - nx * cling;
+      pos[i3 + 1] = Math.max(0.02, y - ny * cling * 0.35);
       pos[i3 + 2] = z - nz * cling;
     }
     return false;
@@ -5330,7 +5347,7 @@ export class ClothSimKernel {
       this.isArticulatedTopology && i < this.vertexLayerOffset.length
         ? this.vertexLayerOffset[i]
         : 0;
-    let minR = sampleAvatarBodyProfileRadius(prof, py, theta0) + this.subColBvhClearance + layerExtra;
+    let minR = sampleAvatarBodyProfileRadius(prof, py, theta0) + this.subColMinClearance + layerExtra;
     // Deep-penetration directional safety for pure torso vertices (e.g., sudden XL body morph):
     // use yaw-rotated rest outward normal so vertices never teleport to the wrong side of the waist!
     if (isPureTorsoRestDir && rSq < minR * minR * 0.2025) {
@@ -5344,7 +5361,7 @@ export class ClothSimKernel {
         lz = woz / wLen;
         rSq = 1.0;
         const thetaRest = Math.atan2(rox, roz);
-        minR = sampleAvatarBodyProfileRadius(prof, py, thetaRest) + this.subColBvhClearance + layerExtra;
+        minR = sampleAvatarBodyProfileRadius(prof, py, thetaRest) + this.subColMinClearance + layerExtra;
       }
     }
     const r = Math.sqrt(rSq);

@@ -264,7 +264,7 @@ export class AvatarSurfaceBVH {
     let sourceMeshes: THREE.Mesh[];
     if (explicitSourceMeshes && explicitSourceMeshes.length > 0) {
       sourceMeshes = [...explicitSourceMeshes];
-      this.proxySurfaceMarginM = 0.0052;
+      this.proxySurfaceMarginM = 0.00055;
     } else {
       this.proxySurfaceMarginM = 0;
       const allMeshes: THREE.Mesh[] = [];
@@ -1935,7 +1935,7 @@ export class AvatarSurfaceBVH {
    */
   public projectClothOutsideSurface(
     clothPositions: Float32Array,
-    clearanceM = 0.0025,
+    clearanceM = 0.0006,
     indices?: Uint32Array | null,
     outwardDirs?: Float32Array | null,
     hipsYawRad = 0,
@@ -2518,11 +2518,10 @@ export class AvatarSurfaceBVH {
         (my - hit.point.y) * _faceN.y +
         (mz - hit.point.z) * _faceN.z;
 
-      // Give curved upper-thigh / glute brief hem triangles +1.4mm extra anti-slice chord clearance
-      // so 12mm mesh chords never dip through convex glute/hip skin and form sawtooth scallops.
+      // Subtle chord clearance on curved upper-thigh / glute triangles so flush cloth stays sleek
       const effectiveMidClear =
         isLegTubeTri && my > this.pelvisY - 0.26 && my < this.pelvisY + 0.08
-          ? midClearance + 0.0014
+          ? midClearance + 0.00045
           : midClearance;
       if (signedDist < effectiveMidClear - 0.00005) {
         const lift = Math.min(0.036, effectiveMidClear - signedDist);
@@ -2562,7 +2561,7 @@ export class AvatarSurfaceBVH {
     // Pass 2: Near-Surface Triangle Anti-Slice Pass (only inspects triangles touching near-skin vertices
     // whose skin or cloth vertices actually moved since the last verified Pass-2 sweep!)
     if (indices && indices.length >= 3) {
-      const midClearance = Math.max(effClearanceM + 0.0016, effClearanceM * 1.32);
+      const midClearance = Math.max(effClearanceM + 0.00045, effClearanceM * 1.15);
       const midSearch = Math.max(fastMode ? 0.028 : 0.036, effClearanceM * 4.0);
       // Exact mode checks every edge chord > 16.7mm so curved knees, thighs, bust & shoulders NEVER slice triangles!
       const longEdgeSq = fastMode ? 0.00052 : 0.00028;

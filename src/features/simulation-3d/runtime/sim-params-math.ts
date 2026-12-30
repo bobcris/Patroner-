@@ -60,7 +60,7 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
     description: 'Maximum 60+ FPS with fast capsule collision and matte shading',
     particleDistanceMm: 20,
     selfCollision: false,
-    collisionThicknessMm: 3.5,
+    collisionThicknessMm: 1.4,
     params: {
       substeps: 3,
       constraintIterations: 1,
@@ -89,7 +89,7 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
     description: 'High-FPS interactive drafting & smooth real-time walk cycles',
     particleDistanceMm: 20,
     selfCollision: false,
-    collisionThicknessMm: 3.0,
+    collisionThicknessMm: 0.9,
     params: {
       substeps: 4,
       constraintIterations: 2,
@@ -118,7 +118,7 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
     description: 'Atelier real-time drape with NeDO FEM, adaptive warm-start & DAT collision',
     particleDistanceMm: 12,
     selfCollision: true,
-    collisionThicknessMm: 2.5,
+    collisionThicknessMm: 0.4,
     params: {
       substeps: 6,
       constraintIterations: 3,
@@ -148,7 +148,7 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
     description: 'Fine 8mm mesh with full NeDO FEM, DAT separating-plane collision & exact BVH',
     particleDistanceMm: 8,
     selfCollision: true,
-    collisionThicknessMm: 2.0,
+    collisionThicknessMm: 0.3,
     params: {
       substeps: 10,
       constraintIterations: 5,
@@ -179,7 +179,7 @@ export const CLOTH_SOLVER_PRESETS: Readonly<Record<ClothSolverQualityPreset, Clo
     description: 'High-accuracy SI XPBD + orthotropic FEM + full VT/EE DAT collision & every-frame metrology',
     particleDistanceMm: 6,
     selfCollision: true,
-    collisionThicknessMm: 1.8,
+    collisionThicknessMm: 0.25,
     params: {
       substeps: 14,
       constraintIterations: 8,

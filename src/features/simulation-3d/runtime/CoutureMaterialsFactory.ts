@@ -273,14 +273,24 @@ export function createCoutureTextileMaps(
     } else if (archetype === 'sheer') {
       const isHosiery = idLower.includes('hosiery') || idLower.includes('stocking') || idLower.includes('nylon');
       const isLace = idLower.includes('lace');
-      repeat = isHosiery ? 14 : isLace ? 7 : 8;
-      if (isHosiery || isLace) {
+      repeat = isHosiery ? 22 : isLace ? 7 : 8;
+      if (isHosiery) {
+        // Photorealistic 20-denier polyamide/elastane sheer nylon hosiery (silky filament sheen, NOT matte cloth!)
+        iridescence = 0.08;
+        clearcoat = 0.48;
+        clearcoatRoughness = 0.22;
+        roughness = 0.27;
+        sheen = 0.86;
+        sheenRoughness = 0.24;
+        sheenColorHex = '#DDD6EA';
+        envMapIntensity = 1.08;
+      } else if (isLace) {
         iridescence = 0.0;
         clearcoat = 0.0;
         clearcoatRoughness = 0.65;
-        roughness = isHosiery ? 0.60 : 0.70;
-        sheen = isHosiery ? 0.34 : 0.28;
-        sheenRoughness = isHosiery ? 0.56 : 0.64;
+        roughness = 0.70;
+        sheen = 0.28;
+        sheenRoughness = 0.64;
         sheenColorHex = '#3D3648';
         envMapIntensity = 0.42;
       } else {
@@ -295,7 +305,7 @@ export function createCoutureTextileMaps(
       }
       transparent = true;
       opacity = isHosiery
-        ? 0.68
+        ? 0.46
         : isLace
           ? 0.78
           : idLower.includes('tulle') || idLower.includes('mesh')
@@ -303,17 +313,17 @@ export function createCoutureTextileMaps(
             : idLower.includes('chiffon') || idLower.includes('voile')
               ? 0.64
               : 0.72;
-      normalStrength = isHosiery ? 1.45 : isLace ? 3.2 : 1.8;
+      normalStrength = isHosiery ? 0.36 : isLace ? 3.2 : 1.8;
 
       if (isHosiery) {
-        // Ultra-fine circular-knit 40-denier nylon micro-wales with subtle silky sheen
+        // Ultra-fine 20-denier circular-knit polyamide micro-filaments (silky smooth at mid-distance, crisp micro-knit close up)
         ctx.strokeStyle = style.weaveHex;
-        bCtx.strokeStyle = '#C8C8C8';
-        ctx.globalAlpha = 0.34;
-        ctx.lineWidth = 0.9;
-        bCtx.globalAlpha = 0.52;
-        bCtx.lineWidth = 1.0;
-        for (let p = 0; p < size; p += 4) {
+        bCtx.strokeStyle = '#D4D4D4';
+        ctx.globalAlpha = 0.13;
+        ctx.lineWidth = 0.65;
+        bCtx.globalAlpha = 0.22;
+        bCtx.lineWidth = 0.7;
+        for (let p = 0; p < size; p += 3) {
           ctx.beginPath();
           ctx.moveTo(p, 0);
           ctx.lineTo(p, size);
@@ -323,9 +333,9 @@ export function createCoutureTextileMaps(
           bCtx.lineTo(p, size);
           bCtx.stroke();
         }
-        ctx.globalAlpha = 0.16;
-        bCtx.globalAlpha = 0.26;
-        for (let p = 0; p < size; p += 5) {
+        ctx.globalAlpha = 0.07;
+        bCtx.globalAlpha = 0.11;
+        for (let p = 0; p < size; p += 4) {
           ctx.beginPath();
           ctx.moveTo(0, p);
           ctx.lineTo(size, p);

@@ -791,7 +791,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const activeOutwardDirsRef = useRef<Float32Array | null>(null);
   const activeLockedSeamPairsRef = useRef<Uint32Array | null>(null);
   const collisionClearanceMRef = useRef<number>(
-    ((DEFAULT_FABRIC_PHYSICS_OVERRIDE.collisionThicknessMm ?? 2.5) * 0.001)
+    ((DEFAULT_FABRIC_PHYSICS_OVERRIDE.collisionThicknessMm ?? 0.4) * 0.001)
   );
   const riggedAvatarPresetRef = useRef<RiggedAvatarPresetId>('rpm-female');
 
@@ -820,10 +820,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     ...DEFAULT_FABRIC_PHYSICS_OVERRIDE
   });
   collisionClearanceMRef.current = Math.max(
-    0.0015,
+    0.0002,
     Math.min(
       0.022,
-      (physicsOverride.collisionThicknessMm ?? 2.5) * 0.001 +
+      (physicsOverride.collisionThicknessMm ?? 0.4) * 0.001 +
         Math.max(0, ((physicsOverride.thicknessMm ?? 0.6) - 0.6) * 0.00045)
     )
   );
@@ -910,6 +910,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   });
   const [avatarMotionClip, setAvatarMotionClipState] = useState<AvatarMotionClipId>('idle');
   const [avatarMotionPlaying, setAvatarMotionPlaying] = useState<boolean>(false);
+  const avatarMotionPlayingRef = useRef<boolean>(false);
+  avatarMotionPlayingRef.current = avatarMotionPlaying;
   const [avatarMotionSpeed, setAvatarMotionSpeedState] = useState<number>(1.0);
   const [avatarMotionNormTime, setAvatarMotionNormTime] = useState<number>(0);
   const [showSkeleton, setShowSkeletonState] = useState<boolean>(false);
@@ -2175,11 +2177,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       }
       isRunningRef.current = running;
       setIsRunningState(running);
-      setAvatarMotionPlaying(running);
-      rendererRef.current?.setAvatarMotionPlaying(running);
-      setRiggedAvatarStatus(prev => ({ ...prev, motionPlaying: running }));
+      // Keep the avatar strictly motionless on Drape until the user explicitly activates Idle/Walk/another clip.
       rendererRef.current?.setSimLockstepActive(
-        running && simulationSettingsRef.current.lockstepAvatarSync
+        running && avatarMotionPlayingRef.current && simulationSettingsRef.current.lockstepAvatarSync
       );
       if (running) {
         lastStepTimestampRef.current = performance.now();
@@ -3828,9 +3828,14 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       if (riggedAvatarPreset !== 'dress-form') {
         const nextClip: AvatarMotionClipId = next ? 'walk' : 'idle';
         setAvatarMotionClipState(nextClip);
-        setAvatarMotionPlaying(true);
-        rendererRef.current?.setAvatarMotionPlaying(true);
+        avatarMotionPlayingRef.current = next;
+        setAvatarMotionPlaying(next);
+        rendererRef.current?.setAvatarMotionPlaying(next);
         rendererRef.current?.setAvatarMotionClip(nextClip);
+        setRiggedAvatarStatus(s => ({ ...s, activeClip: nextClip, motionPlaying: next }));
+        rendererRef.current?.setSimLockstepActive(
+          (next || isRunningRef.current) && next && simulationSettingsRef.current.lockstepAvatarSync
+        );
         solverRef.current?.setWalkCycle(false);
         if (next && !isRunningRef.current) {
           setIsRunning(true);
@@ -4357,10 +4362,14 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         clipId === 'runway-stop-pose' ||
         clipId === 'atelier-turn';
       setWalkCycleActive(isRunwayMotion);
+      avatarMotionPlayingRef.current = true;
       setAvatarMotionPlaying(true);
       rendererRef.current?.setAvatarMotionPlaying(true);
       rendererRef.current?.setAvatarMotionClip(clipId);
       setRiggedAvatarStatus(prev => ({ ...prev, activeClip: clipId, motionPlaying: true }));
+      rendererRef.current?.setSimLockstepActive(
+        simulationSettingsRef.current.lockstepAvatarSync
+      );
       // Auto-start live cloth drape physics on EVERY showcase animation in the library so fabric,
       // cordons, buttons, and zippers respond dynamically to every continuous movement!
       if (!isRunningRef.current) {
@@ -4373,7 +4382,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   const toggleAvatarMotionPlaying = useCallback(() => {
     setAvatarMotionPlaying(prev => {
       const next = !prev;
+      avatarMotionPlayingRef.current = next;
       rendererRef.current?.setAvatarMotionPlaying(next);
+      rendererRef.current?.setSimLockstepActive(
+        isRunningRef.current && next && simulationSettingsRef.current.lockstepAvatarSync
+      );
       setRiggedAvatarStatus(s => ({ ...s, motionPlaying: next }));
       return next;
     });

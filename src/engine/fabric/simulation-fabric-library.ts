@@ -288,15 +288,15 @@ export const FABRIC_CHARACTERISTICS_DNA: Readonly<Record<string, FabricCharacter
     idealGarments: 'Draped evening dresses, operas, plush blazers'
   },
   'sheer-hosiery': {
-    weaveStructure: '40-Denier Circular-Knit Nylon-Elastane Micro-Sheer',
-    handFeel: 'Silky · Second-Skin · High-Recovery Sheer',
+    weaveStructure: '20-Denier Circular-Knit Polyamide Nylon-Elastane Micro-Sheer',
+    handFeel: 'Glossy · Silky Nylon · Second-Skin High-Recovery Sheer',
     drapeClass: 'liquid',
-    airPermeability: 0.78,
+    airPermeability: 0.82,
     staticFrictionBonus: 1.38,
-    kesBendingGfCm: 0.016,
-    kesShearGfCmDeg: 0.28,
-    creaseMemory: 0.12,
-    idealGarments: 'Thigh-high stockings, sheer tights, couture hosiery'
+    kesBendingGfCm: 0.014,
+    kesShearGfCmDeg: 0.24,
+    creaseMemory: 0.10,
+    idealGarments: 'Thigh-high nylon stockings, sheer tights, couture hosiery'
   },
   'stretch-lace': {
     weaveStructure: 'Scalloped Stretch Chantilly Polyamide-Elastane Lace',
@@ -1058,11 +1058,11 @@ const ADDITIONAL_SIMULATION_FABRICS: SimulationFabricPreset[] = [
     visual: {
       baseHex: '#EFEAE4',
       weaveHex: '#FAF7F2',
-      roughness: 0.34,
+      roughness: 0.26,
       metalness: 0.02,
-      sheen: 0.94,
-      sheenRoughness: 0.22,
-      bumpScale: 0.0014,
+      sheen: 0.96,
+      sheenRoughness: 0.20,
+      bumpScale: 0.0008,
       pattern: 'knit'
     }
   }),

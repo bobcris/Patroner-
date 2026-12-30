@@ -953,7 +953,7 @@ export const DEFAULT_FABRIC_PHYSICS_OVERRIDE: FabricPhysicsOverride = {
   globalSeamStrength: 1.0,
   bucklingRatio: 0.48,
   bucklingStiffness: 0.48,
-  collisionThicknessMm: 2.5,
+  collisionThicknessMm: 0.4,
   damping: 1.0,
   friction: 0.65,
   seamTension: 1.0,

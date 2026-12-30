@@ -9145,7 +9145,7 @@ export const MULTI_GARMENT_OUTFIT_PRESETS: readonly MultiGarmentOutfitPreset[] =
     label: 'Lingerie + Stockings',
     layers: [
       { instanceId: 'g-lingerie', archetypeId: 'lace-lingerie', label: 'Lingerie', layerIndex: 0, colorHex: '#18151D', fabricId: 'stretch-lace' },
-      { instanceId: 'g-stockings', archetypeId: 'thigh-stockings', label: 'Stockings', layerIndex: 0, colorHex: '#1A1720', fabricId: 'sheer-hosiery', opacityScale: 0.78 }
+      { instanceId: 'g-stockings', archetypeId: 'thigh-stockings', label: 'Stockings', layerIndex: 0, colorHex: '#17141D', fabricId: 'sheer-hosiery', opacityScale: 0.88 }
     ]
   }
 ];

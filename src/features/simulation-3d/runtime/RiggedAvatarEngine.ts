@@ -349,7 +349,7 @@ export class RiggedAvatarEngine {
 
   public projectClothOutsideSurface(
     positions: Float32Array,
-    clearanceM = 0.0095,
+    clearanceM = 0.0006,
     indices?: Uint32Array | null,
     outwardDirs?: Float32Array | null,
     fastMode = false,
@@ -1827,7 +1827,9 @@ export class RiggedAvatarEngine {
     positions: Float32Array,
     pressureMap: Float32Array,
     panels?: readonly GarmentPanelHint[] | null,
-    strainMap?: Float32Array
+    strainMap?: Float32Array,
+    wetnessMap?: Float32Array | null,
+    defaultFabricElasticity = 0.22
   ): void {
     if (!this.reactiveBiophysics.enabled) {
       return;
@@ -1838,7 +1840,9 @@ export class RiggedAvatarEngine {
         this.emptyStrainFallback,
         this.emptyStrainFallback,
         this.emptyStrainFallback,
-        []
+        [],
+        null,
+        0.22
       );
       this.reactiveBiophysics.clearTearWindows();
       this.reactiveUniformsSyncedClear = false;
@@ -1849,7 +1853,9 @@ export class RiggedAvatarEngine {
       positions,
       pressureMap,
       strainMap ?? this.emptyStrainFallback,
-      panels
+      panels,
+      wetnessMap,
+      defaultFabricElasticity
     );
     const pack = this.reactiveBiophysics.step(0.016);
     syncReactiveSkinUniformsFromPack(

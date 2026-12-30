@@ -177,6 +177,8 @@ export interface GarmentPanelHint {
   readonly indexCount?: number;
   readonly fabricId?: string;
   readonly layerIndex?: number;
+  /** Constitutive fabric elasticity factor [0..1] derived from stretch & elastic recovery */
+  readonly fabricElasticity?: number;
 }
 
 export interface ReactiveBiophysicsUniformPack {
@@ -922,7 +924,9 @@ export class ReactiveBiophysicsEngine {
     positions: Float32Array,
     pressureMap: Float32Array,
     strainMap: Float32Array,
-    panels?: readonly GarmentPanelHint[] | null
+    panels?: readonly GarmentPanelHint[] | null,
+    wetnessMap?: Float32Array | null,
+    defaultFabricElasticity = 0.22
   ): void {
     this.usingFleshFieldMode = true;
     // Clear legacy analytic bands & garment point wells so there is ZERO double-counting or dot lumpiness
@@ -943,7 +947,9 @@ export class ReactiveBiophysicsEngine {
       panels,
       this.garmentSqueezeScale,
       this.tissueSoftnessScale,
-      this.tearWindows
+      this.tearWindows,
+      wetnessMap,
+      defaultFabricElasticity
     );
   }
 

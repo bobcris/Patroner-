@@ -2602,7 +2602,7 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                         {AVATAR_MOTION_CATALOG.filter(
                           m => motionCategory === 'all' || m.category === motionCategory
                         ).map(motion => {
-                          const active = sim.avatarMotionClip === motion.id;
+                          const active = sim.avatarMotionPlaying && sim.avatarMotionClip === motion.id;
                           return (
                             <button
                               key={motion.id}

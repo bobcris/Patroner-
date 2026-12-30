@@ -936,6 +936,110 @@ test('2D Flesh-Wave PDE Field: strict tight-only localization (loose garments = 
   );
 });
 
+test('Constitutive Elasticity x Live Tension & Wet-Cling Localization: compresses strictly where elastic tension or wetness contacts skin', () => {
+  const engine = new ReactiveBiophysicsEngine();
+  engine.setAvatarBounds(0.0, 1.70);
+  engine.setAnatomicalAxes([0.092, 0.0], [-0.092, 0.0], [0.0, 0.0]);
+
+  // Build an elastic tube wrapping LEFT thigh (tensioned) and RIGHT thigh (slack, zero tension)
+  const cols = 28;
+  const rows = 20;
+  const perLeg = cols * rows;
+  const totalVerts = perLeg * 2;
+  const pos = new Float32Array(totalVerts * 3);
+  const press = new Float32Array(totalVerts);
+  const strain = new Float32Array(totalVerts);
+  const wet = new Float32Array(totalVerts);
+
+  let idx = 0;
+  for (let leg = 0; leg < 2; leg++) {
+    const axisX = leg === 0 ? 0.092 : -0.092;
+    for (let r = 0; r < rows; r++) {
+      const t = r / (rows - 1);
+      const y = 0.42 + t * 0.30;
+      const rad = 0.068;
+      for (let c = 0; c < cols; c++) {
+        const ang = (c / cols) * Math.PI * 2;
+        pos[idx * 3] = axisX + Math.cos(ang) * rad;
+        pos[idx * 3 + 1] = y;
+        pos[idx * 3 + 2] = Math.sin(ang) * rad;
+        // Left leg has real elastic tension + contact; right leg is completely slack (zero tension!)
+        press[idx] = leg === 0 ? 6.5 : 1.0;
+        strain[idx] = leg === 0 ? 11.5 : 0.2;
+        wet[idx] = 0;
+        idx++;
+      }
+    }
+  }
+
+  const elasticPanels = [
+    { name: 'Elastic Left Leg', fabricElasticity: 0.90, vertexStart: 0, vertexCount: perLeg },
+    { name: 'Elastic Right Leg', fabricElasticity: 0.90, vertexStart: perLeg, vertexCount: perLeg }
+  ];
+  for (let i = 0; i < 55; i++) {
+    engine.syncTightGarmentFleshField(pos, press, strain, elasticPanels, wet, 0.90);
+    engine.step(1 / 60);
+  }
+
+  const tenseLeft = engine.evaluateTotalSkinDisplacementM(0.092, 0.57, 0.068);
+  const slackRight = engine.evaluateTotalSkinDisplacementM(-0.092, 0.57, 0.068);
+  assert.ok(
+    tenseLeft > 0.0028,
+    `Expected tensioned elastic zone to compress flesh > 2.8mm inward, got ${(tenseLeft * 1000).toFixed(2)}mm`
+  );
+  assert.ok(
+    slackRight < -0.0015,
+    `Expected slack zero-tension zone on same elastic fabric to remain un-compressed in Max-Relax (< -1.5mm), got ${(slackRight * 1000).toFixed(2)}mm`
+  );
+
+  // Lower-elasticity panel at identical tension must compress noticeably less than high-elasticity panel
+  const lowElastEngine = new ReactiveBiophysicsEngine();
+  lowElastEngine.setAvatarBounds(0.0, 1.70);
+  lowElastEngine.setAnatomicalAxes([0.092, 0.0], [-0.092, 0.0], [0.0, 0.0]);
+  const lowElastPanels = [
+    { name: 'Moderate Stretch Left Leg', fabricElasticity: 0.42, vertexStart: 0, vertexCount: perLeg },
+    { name: 'Moderate Stretch Right Leg', fabricElasticity: 0.42, vertexStart: perLeg, vertexCount: perLeg }
+  ];
+  for (let i = 0; i < 55; i++) {
+    lowElastEngine.syncTightGarmentFleshField(pos, press, strain, lowElastPanels, wet, 0.42);
+    lowElastEngine.step(1 / 60);
+  }
+  const modElastLeft = lowElastEngine.evaluateTotalSkinDisplacementM(0.092, 0.57, 0.068);
+  assert.ok(
+    tenseLeft > modElastLeft + 0.0015,
+    `Expected high-elasticity compression (${(tenseLeft * 1000).toFixed(2)}mm) > moderate-elasticity (${(modElastLeft * 1000).toFixed(2)}mm)`
+  );
+
+  // Wet capillary-cling test on loose non-elastic garment: ONLY the wet left side compresses flesh!
+  const wetEngine = new ReactiveBiophysicsEngine();
+  wetEngine.setAvatarBounds(0.0, 1.70);
+  wetEngine.setAnatomicalAxes([0.092, 0.0], [-0.092, 0.0], [0.0, 0.0]);
+  press.fill(0.9);
+  strain.fill(0.4);
+  for (let i = 0; i < totalVerts; i++) {
+    wet[i] = i < perLeg ? 0.88 : 0.0;
+  }
+  const wovenPanels = [
+    { name: 'Wet Woven Left', fabricElasticity: 0.16, vertexStart: 0, vertexCount: perLeg },
+    { name: 'Dry Woven Right', fabricElasticity: 0.16, vertexStart: perLeg, vertexCount: perLeg }
+  ];
+  for (let i = 0; i < 55; i++) {
+    wetEngine.syncTightGarmentFleshField(pos, press, strain, wovenPanels, wet, 0.16);
+    wetEngine.step(1 / 60);
+  }
+  const wetClingLeft = wetEngine.evaluateTotalSkinDisplacementM(0.092, 0.57, 0.068);
+  const dryLooseRight = wetEngine.evaluateTotalSkinDisplacementM(-0.092, 0.57, 0.068);
+  assert.ok(
+    wetClingLeft > 0.0015,
+    `Expected wet clinging woven zone to induce smooth localized flesh compression > 1.5mm, got ${(wetClingLeft * 1000).toFixed(2)}mm`
+  );
+  assert.ok(
+    dryLooseRight < -0.0015,
+    `Expected dry loose half of same woven garment to exert ZERO compression (< -1.5mm Max-Relax), got ${(dryLooseRight * 1000).toFixed(2)}mm`
+  );
+});
+
+
 
 
 
