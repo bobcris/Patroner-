@@ -1730,9 +1730,11 @@ export function solveSkeletonCapsulesBatchPass(
       // Smooth anatomical perineum taper on the bottom hemisphere of the pelvis/torso capsule
       // for bifurcated pants/underwear so the wide pelvis never blasts crotch/inner-thigh vertices
       // radially outward while keeping full hip support above the hip fork with zero discontinuity!
-      if (isPattern2D && is2DLegVert && kindCode === 0 && dy < 0 && qy <= pelvisY + 0.04) {
+      const isPerineumPelvisBottom =
+        isPattern2D && is2DLegVert && kindCode === 0 && dy < 0 && qy <= pelvisY + 0.04;
+      if (isPerineumPelvisBottom) {
         const dropBelowPelvis = -dy;
-        const perineumTaper = Math.max(0.24, 1.0 - dropBelowPelvis * 8.5);
+        const perineumTaper = Math.max(0.20, 1.0 - dropBelowPelvis * 10.5);
         taperedRadius *= perineumTaper;
       }
       if (isPattern2D && is2DSleeveVert && kindCode === 0) {
@@ -1796,6 +1798,26 @@ export function solveSkeletonCapsulesBatchPass(
         let nx = dx / dist;
         let ny = dy / dist;
         let nz = dz / dist;
+        // Anatomical perineum floor normal: when a bifurcated crotch/brief vertex sits beneath
+        // the pelvis centerline (medial perineum saddle), push primarily downward (-y) instead of
+        // splitting adjacent front/back crotch seams horizontally in ±z across the pelvis during XL morphs.
+        if (isPerineumPelvisBottom && t <= 0.02 && dy < -0.015) {
+          const horizSq = dx * dx + dz * dz;
+          const saddleR = Math.max(0.055, capRadA[c] * 0.62);
+          if (horizSq < saddleR * saddleR) {
+            const saddleBlend = 1.0 - Math.sqrt(horizSq) / saddleR;
+            const horizScale = 1.0 - saddleBlend * 0.82;
+            nx *= horizScale;
+            nz *= horizScale;
+            ny = -Math.max(-ny, 0.72 + saddleBlend * 0.26);
+            const pLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
+            if (pLen > 1e-5) {
+              nx /= pLen;
+              ny /= pLen;
+              nz /= pLen;
+            }
+          }
+        }
         // Exact analytical frustum surface normal for tapered capsules (e.g. pelvis/hip flare below waist!):
         // A capsule whose radius narrows from A->B (capRadDelta < 0) slopes UPWARD along AB, supporting waistbands!
         const radDelta = capRadDelta[c];
