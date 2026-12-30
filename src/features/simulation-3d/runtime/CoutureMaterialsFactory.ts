@@ -273,26 +273,37 @@ export function createCoutureTextileMaps(
     } else if (archetype === 'sheer') {
       const isHosiery = idLower.includes('hosiery') || idLower.includes('stocking') || idLower.includes('nylon');
       const isLace = idLower.includes('lace');
-      repeat = isHosiery ? 12 : isLace ? 7 : 8;
-      roughness = isHosiery ? 0.34 : isLace ? 0.46 : 0.26;
-      sheen = isHosiery ? 0.96 : isLace ? 0.72 : 1.0;
-      sheenRoughness = isHosiery ? 0.22 : isLace ? 0.34 : 0.18;
-      sheenColorHex = '#FFFDF9';
-      iridescence = isHosiery ? 0.22 : isLace ? 0.12 : 0.48;
-      clearcoat = isHosiery ? 0.12 : isLace ? 0.04 : 0.22;
-      clearcoatRoughness = 0.28;
-      envMapIntensity = isHosiery ? 1.25 : 1.45;
+      repeat = isHosiery ? 14 : isLace ? 7 : 8;
+      if (isHosiery || isLace) {
+        iridescence = 0.0;
+        clearcoat = 0.0;
+        clearcoatRoughness = 0.65;
+        roughness = isHosiery ? 0.60 : 0.70;
+        sheen = isHosiery ? 0.34 : 0.28;
+        sheenRoughness = isHosiery ? 0.56 : 0.64;
+        sheenColorHex = '#3D3648';
+        envMapIntensity = 0.42;
+      } else {
+        roughness = 0.26;
+        sheen = 1.0;
+        sheenRoughness = 0.18;
+        sheenColorHex = '#FFFDF9';
+        iridescence = 0.48;
+        clearcoat = 0.22;
+        clearcoatRoughness = 0.24;
+        envMapIntensity = 1.45;
+      }
       transparent = true;
       opacity = isHosiery
         ? 0.68
         : isLace
-          ? 0.72
+          ? 0.78
           : idLower.includes('tulle') || idLower.includes('mesh')
             ? 0.48
             : idLower.includes('chiffon') || idLower.includes('voile')
               ? 0.64
               : 0.72;
-      normalStrength = isHosiery ? 1.35 : isLace ? 3.2 : 1.8;
+      normalStrength = isHosiery ? 1.45 : isLace ? 3.2 : 1.8;
 
       if (isHosiery) {
         // Ultra-fine circular-knit 40-denier nylon micro-wales with subtle silky sheen

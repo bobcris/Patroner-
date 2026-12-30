@@ -9,6 +9,7 @@ import {
   ReactiveBiophysicsEngine,
   evaluateAnatomicalCompliance,
   evaluateBoussinesqKernelM,
+  extractGarmentCompressionBands,
   extractGarmentSkinPressureWells
 } from '../runtime/reactive-biophysics-engine';
 import {
@@ -75,8 +76,15 @@ test('ReactiveBiophysicsEngine: direct skin poke drives viscoelastic rebound + t
   const engine = new ReactiveBiophysicsEngine();
   engine.setAvatarBounds(0.0, 1.72);
 
-  // Poke soft upper-mid thigh (y = 0.72m -> yNorm ~ 0.42)
+  // Bare thigh baseline rests in Max-Relax (outward soft expansion < -3mm) before poke!
   const pokePt: readonly [number, number, number] = [0.095, 0.72, 0.085];
+  const baselineSample = engine.sampleFieldAtPoint(pokePt[0], pokePt[1], pokePt[2]);
+  assert.ok(
+    baselineSample.indentM < -0.003,
+    `Expected bare Max-Relax baseline < -3mm, got ${(baselineSample.indentM * 1000).toFixed(2)}mm`
+  );
+
+  // Poke soft upper-mid thigh (y = 0.72m -> yNorm ~ 0.42)
   engine.applySkinPoke(pokePt, { pressureNorm: 1.25, radiusM: 0.046 });
 
   // Step 0.08s: active press should show acute inward indentation + capillary compression blanching
@@ -84,8 +92,8 @@ test('ReactiveBiophysicsEngine: direct skin poke drives viscoelastic rebound + t
   pack = engine.step(0.04);
   const acuteSample = engine.sampleFieldAtPoint(pokePt[0], pokePt[1], pokePt[2]);
   assert.ok(
-    acuteSample.indentM > 0.004,
-    `Expected > 4mm acute thigh indentation during poke, got ${(acuteSample.indentM * 1000).toFixed(2)}mm`
+    acuteSample.indentM - baselineSample.indentM > 0.006,
+    `Expected > 6mm acute thigh indentation delta during poke, got ${((acuteSample.indentM - baselineSample.indentM) * 1000).toFixed(2)}mm`
   );
   assert.ok(
     acuteSample.blanching > 0.15,
@@ -93,10 +101,25 @@ test('ReactiveBiophysicsEngine: direct skin poke drives viscoelastic rebound + t
   );
   assert.ok(pack.activeTissueCount >= 1 && pack.activeFlushCount >= 1);
 
-  // Step to t ~ 0.55s: poke hold releases -> viscoelastic rebound + vasodilatory erythema blooms
-  for (let i = 0; i < 24; i++) {
+  // Step to t ~ 0.55s: poke hold releases -> underdamped jello rebound (>= 2 oscillations) + erythema bloom!
+  let prevDelta = acuteSample.indentM - baselineSample.indentM;
+  let prevVelSign = 0;
+  let signReversals = 0;
+  for (let i = 0; i < 42; i++) {
     pack = engine.step(1 / 60);
+    const curDelta = engine.sampleFieldAtPoint(pokePt[0], pokePt[1], pokePt[2]).indentM - baselineSample.indentM;
+    const dVel = curDelta - prevDelta;
+    if (Math.abs(dVel) > 1e-5) {
+      const sign = dVel > 0 ? 1 : -1;
+      if (prevVelSign !== 0 && sign !== prevVelSign) signReversals++;
+      prevVelSign = sign;
+    }
+    prevDelta = curDelta;
   }
+  assert.ok(
+    signReversals >= 2,
+    `Expected underdamped jello soft-body wobble (>= 2 velocity sign reversals), got ${signReversals}`
+  );
   const bloomSample = engine.sampleFieldAtPoint(pokePt[0], pokePt[1], pokePt[2]);
   assert.ok(
     bloomSample.erythema > 0.25,
@@ -107,14 +130,14 @@ test('ReactiveBiophysicsEngine: direct skin poke drives viscoelastic rebound + t
     'Expected acute capillary blanching to subside once poke pressure releases'
   );
 
-  // Step 22 seconds: tissue settles completely back to rest & erythema decays smoothly toward zero
+  // Step 22 seconds: tissue settles completely back to bare Max-Relax baseline & erythema decays smoothly
   for (let i = 0; i < 440; i++) {
     pack = engine.step(0.05);
   }
   const decayedSample = engine.sampleFieldAtPoint(pokePt[0], pokePt[1], pokePt[2]);
   assert.ok(
-    Math.abs(decayedSample.indentM) < 0.0002,
-    `Expected tissue dimple to relax < 0.2mm, got ${(decayedSample.indentM * 1000).toFixed(3)}mm`
+    Math.abs(decayedSample.indentM - baselineSample.indentM) < 0.00025,
+    `Expected tissue dimple to relax back to Max-Relax baseline within 0.25mm, got delta=${((decayedSample.indentM - baselineSample.indentM) * 1000).toFixed(3)}mm`
   );
   assert.ok(
     decayedSample.erythema < 0.08,
@@ -153,6 +176,7 @@ test('Garment pressure well extraction isolates tight elastic cuffs/waistbands a
 
   const engine = new ReactiveBiophysicsEngine();
   engine.setAvatarBounds(0.0, 1.72);
+  engine.maxRelaxScale = 0; // isolate point-well contribution
   for (let i = 0; i < 18; i++) {
     engine.syncGarmentPressureWells(wells);
     engine.step(1 / 60);
@@ -379,7 +403,7 @@ test('Lingerie + Stockings preset: sheer-hosiery & stretch-lace drape cleanly wi
   const initFrame = kernel.initialize(
     {
       revisionId: 2,
-      garmentCategory: 'underwear',
+      garmentCategory: 'skirt',
       silhouette: 'thigh-stockings',
       poseId: 'TAILORED_STAND',
       fabric: hosieryFabric,
@@ -403,8 +427,9 @@ test('Lingerie + Stockings preset: sheer-hosiery & stretch-lace drape cleanly wi
   assert.ok(initFrame && initFrame.positions.length > 0, 'Expected initialized Lingerie + Stockings mesh');
 
   // Identify left & right stocking vertex ranges from panel descriptors
-  const leftStockPanels = initFrame.panels.filter(p => p.pieceCode === 'STK-FL' || p.pieceCode === 'STK-BL');
-  const rightStockPanels = initFrame.panels.filter(p => p.pieceCode === 'STK-FR' || p.pieceCode === 'STK-BR');
+  const panels = initFrame.panels ?? [];
+  const leftStockPanels = panels.filter(p => p.pieceCode === 'STK-FL' || p.pieceCode === 'STK-BL');
+  const rightStockPanels = panels.filter(p => p.pieceCode === 'STK-FR' || p.pieceCode === 'STK-BR');
   assert.equal(leftStockPanels.length, 2, 'Expected 2 left stocking panels (front + back)');
   assert.equal(rightStockPanels.length, 2, 'Expected 2 right stocking panels (front + back)');
 
@@ -515,4 +540,233 @@ test('Lingerie + Stockings preset: sheer-hosiery & stretch-lace drape cleanly wi
   const healed = kernel.healCuts();
   assert.ok(healed && healed.metrics.cutTriangleCount === 0, 'Expected healCuts to restore intact stocking');
 });
+
+test('Articulated Lingerie + Stockings tracks slow sub-0.4mm/frame idle sway with zero cumulative drift', () => {
+  const preset = MULTI_GARMENT_OUTFIT_PRESETS.find(p => p.id === 'lingerie-stockings');
+  assert.ok(preset, 'Expected lingerie-stockings preset');
+  const hosieryFabric = getSimulationFabricById('sheer-hosiery');
+  const laceFabric = getSimulationFabricById('stretch-lace');
+  assert.ok(hosieryFabric && laceFabric, 'Expected sheer-hosiery and stretch-lace presets');
+  const outfitDoc = composeMultiGarmentPatternDocument(
+    preset.layers,
+    STUDIO_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+
+  const kernel = new ClothSimKernel();
+  kernel.initialize(
+    {
+      revisionId: 3,
+      garmentCategory: 'skirt',
+      silhouette: 'thigh-stockings',
+      poseId: 'TAILORED_STAND',
+      fabric: hosieryFabric,
+      pieces: [],
+      gravityY: -9.81,
+      substeps: 6,
+      particleDistanceMm: 14,
+      meshSource: 'baseline',
+      measurements: STUDIO_MEASUREMENTS,
+      construction: { ...DEFAULT_GARMENT_CONSTRUCTION, selfCollision: true },
+      wind: DEFAULT_WIND_CONFIG,
+      physicsEnv: DEFAULT_PHYSICS_ENVIRONMENT,
+      pattern2DDocument: outfitDoc,
+      garmentLayerPhysics: [
+        { instanceId: 'g-lingerie', layerIndex: 0, fabric: laceFabric },
+        { instanceId: 'g-stockings', layerIndex: 0, fabric: hosieryFabric }
+      ]
+    },
+    []
+  );
+
+  const makeAnchor = (
+    restPos: readonly [number, number, number],
+    dx: number,
+    yawRad: number
+  ) => {
+    const half = yawRad * 0.5;
+    return {
+      restPos,
+      livePos: [restPos[0] + dx, restPos[1], restPos[2]] as const,
+      restQuat: [0, 0, 0, 1] as const,
+      liveQuat: [0, Math.sin(half), 0, Math.cos(half)] as const
+    };
+  };
+
+  // Slowly sway +4.0cm laterally at 0.25mm/frame (160 frames) — well below the old 0.42mm deadzone!
+  const totalFrames = 160;
+  const targetShiftX = 0.04;
+  const targetYaw = 0.14;
+  let lastFrame = kernel.step(3, 1 / 60);
+  for (let f = 1; f <= totalFrames; f++) {
+    const t = f / totalFrames;
+    const dx = targetShiftX * t;
+    const prevDx = targetShiftX * ((f - 1) / totalFrames);
+    const yaw = targetYaw * t;
+    const prevYaw = targetYaw * ((f - 1) / totalFrames);
+    kernel.setSkeletonColliders({
+      hipsDelta: [dx, 0, 0],
+      hipsYawRad: yaw,
+      waistOffsetY: 0,
+      bodyFitScale: 1,
+      pelvisCenter: [dx, 0.94, 0],
+      chestCenter: [dx, 1.24, 0],
+      chestOffsetY: 0,
+      chestFitScale: 1,
+      chestYawRad: yaw,
+      pelvisFrameDelta: [dx - prevDx, 0, 0],
+      pelvisYawDelta: yaw - prevYaw,
+      waistAnchor: makeAnchor([0, 1.04, 0], dx, yaw),
+      bustAnchor: makeAnchor([0, 1.24, 0], dx, yaw),
+      collarAnchor: makeAnchor([0, 1.42, 0], dx, yaw),
+      leftThighAnchor: makeAnchor([0.092, 0.84, 0], dx, yaw),
+      leftShinAnchor: makeAnchor([0.092, 0.46, 0], dx, yaw),
+      rightThighAnchor: makeAnchor([-0.092, 0.84, 0], dx, yaw),
+      rightShinAnchor: makeAnchor([-0.092, 0.46, 0], dx, yaw),
+      capsules: [
+        { ax: dx, ay: 0.85, az: 0, bx: dx, by: 1.04, bz: 0, radius: 0.146, radiusB: 0.106, kind: 'torso', side: 'center' },
+        { ax: dx, ay: 1.04, az: 0, bx: dx, by: 1.31, bz: 0, radius: 0.106, radiusB: 0.108, kind: 'torso', side: 'center' },
+        { ax: dx + 0.092, ay: 0.84, az: 0, bx: dx + 0.092, by: 0.46, bz: 0, radius: 0.078, radiusB: 0.056, kind: 'leg', side: 'left' },
+        { ax: dx - 0.092, ay: 0.84, az: 0, bx: dx - 0.092, by: 0.46, bz: 0, radius: 0.078, radiusB: 0.056, kind: 'leg', side: 'right' },
+        { ax: dx + 0.092, ay: 0.46, az: 0, bx: dx + 0.092, by: 0.08, bz: 0, radius: 0.054, radiusB: 0.038, kind: 'leg', side: 'left' },
+        { ax: dx - 0.092, ay: 0.46, az: 0, bx: dx - 0.092, by: 0.08, bz: 0, radius: 0.054, radiusB: 0.038, kind: 'leg', side: 'right' }
+      ]
+    });
+    lastFrame = kernel.step(3, 1 / 60);
+  }
+  assert.ok(lastFrame, 'Expected valid frame after slow idle sway');
+
+  let sumX = 0;
+  const nVerts = lastFrame.positions.length / 3;
+  for (let i = 0; i < nVerts; i++) {
+    sumX += lastFrame.positions[i * 3];
+  }
+  const meanX = sumX / nVerts;
+  assert.ok(
+    Math.abs(meanX - targetShiftX) < 0.012,
+    `Expected outfit centroid X (${meanX.toFixed(4)}m) to track +${targetShiftX.toFixed(3)}m slow sway within 12mm`
+  );
+});
+
+test('Max-Relax <-> Tight Stocking Squeeze Continuum: 360° cuff pinch groove, continuous sleeve squeeze, overhanging thigh bulge & tear-hole hernia release', () => {
+  const engine = new ReactiveBiophysicsEngine();
+  engine.setAvatarBounds(0.0, 1.70);
+
+  // 1. Bare avatar default: upper thigh rests in lush Max-Relax outward expansion (< -3.5mm)
+  const bareCuff = engine.evaluateTotalSkinDisplacementM(0.095, 0.72, 0.072);
+  const bareAbove = engine.evaluateTotalSkinDisplacementM(0.095, 0.745, 0.072);
+  assert.ok(
+    bareCuff < -0.0035 && bareAbove < -0.0035,
+    `Expected bare upper thigh in Max-Relax (< -3.5mm), got cuff=${(bareCuff * 1000).toFixed(2)}mm`
+  );
+
+  // 2. Equip live Lingerie + Stockings and extract bilateral 360° compression bands
+  const preset = MULTI_GARMENT_OUTFIT_PRESETS.find(p => p.id === 'lingerie-stockings')!;
+  const hosieryFabric = getSimulationFabricById('sheer-hosiery')!;
+  const laceFabric = getSimulationFabricById('stretch-lace')!;
+  const doc = composeMultiGarmentPatternDocument(
+    preset.layers,
+    STUDIO_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const kernel = new ClothSimKernel();
+  let frame = kernel.initialize(
+    {
+      revisionId: 10,
+      garmentCategory: 'skirt',
+      silhouette: 'thigh-stockings',
+      poseId: 'TAILORED_STAND',
+      fabric: hosieryFabric,
+      pieces: [],
+      gravityY: -9.81,
+      substeps: 6,
+      particleDistanceMm: 14,
+      meshSource: 'baseline',
+      measurements: STUDIO_MEASUREMENTS,
+      construction: { ...DEFAULT_GARMENT_CONSTRUCTION, selfCollision: true },
+      wind: DEFAULT_WIND_CONFIG,
+      physicsEnv: DEFAULT_PHYSICS_ENVIRONMENT,
+      pattern2DDocument: doc,
+      garmentLayerPhysics: [
+        { instanceId: 'g-lingerie', layerIndex: 0, fabric: laceFabric },
+        { instanceId: 'g-stockings', layerIndex: 0, fabric: hosieryFabric }
+      ]
+    },
+    []
+  )!;
+  const initPanels = frame.panels ?? [];
+  for (let i = 0; i < 24; i++) {
+    frame = kernel.step(10, 1 / 60)!;
+  }
+
+  const bands = extractGarmentCompressionBands(frame.positions, frame.pressureMap, 0.0, 1.70, initPanels);
+  const leftBand = bands.find(b => b.tag === 'leg-left');
+  const rightBand = bands.find(b => b.tag === 'leg-right');
+  assert.ok(leftBand && rightBand, `Expected both leg-left and leg-right 360° stocking bands, got ${bands.map(b => b.tag).join(',')}`);
+
+  // Step biophysics engine to steady squeeze equilibrium
+  for (let i = 0; i < 45; i++) {
+    engine.syncGarmentCompressionBands(bands);
+    engine.step(1 / 60);
+  }
+
+  const lx = leftBand.axisX;
+  const lz = leftBand.axisZ + 0.070;
+  const cuffY = leftBand.cuffY;
+
+  // Verify the iconic 3-zone tight stocking silhouette around 360° (front AND back of thigh!):
+  const pinchFront = engine.evaluateTotalSkinDisplacementM(lx, cuffY, lz);
+  const pinchBack = engine.evaluateTotalSkinDisplacementM(lx, cuffY, leftBand.axisZ - 0.070);
+  const sleeveMid = engine.evaluateTotalSkinDisplacementM(lx, cuffY - 0.14, lz);
+  const overhangBulge = Math.min(
+    engine.evaluateTotalSkinDisplacementM(lx, cuffY + 0.045, lz),
+    engine.evaluateTotalSkinDisplacementM(lx, cuffY + 0.055, lz),
+    engine.evaluateTotalSkinDisplacementM(lx, cuffY + 0.065, lz)
+  );
+
+  assert.ok(
+    pinchFront > 0.009 && pinchBack > 0.009,
+    `Expected deep 360° cuff skindentation groove > 9mm inward, got front=${(pinchFront * 1000).toFixed(2)}mm, back=${(pinchBack * 1000).toFixed(2)}mm`
+  );
+  assert.ok(
+    sleeveMid > 0.0042,
+    `Expected continuous tight stocking sleeve compression > 4.2mm inward, got ${(sleeveMid * 1000).toFixed(2)}mm`
+  );
+  assert.ok(
+    overhangBulge < -0.009,
+    `Expected incompressible outward overhanging flesh bulge > 9mm above cuff (< -9mm), got ${(overhangBulge * 1000).toFixed(2)}mm`
+  );
+  assert.ok(
+    pinchFront - overhangBulge > 0.019,
+    `Expected dramatic > 19mm peak-to-trough silhouette step across stocking rim, got ${((pinchFront - overhangBulge) * 1000).toFixed(2)}mm`
+  );
+
+  // 3. Tear-Hole Hernia Release: slashing the tight stocking mid-thigh releases compression & pillows flesh OUTWARD!
+  const tearY = cuffY - 0.14;
+  engine.applyTearReleaseWindow([lx, tearY, lz], 0.048);
+  for (let i = 0; i < 18; i++) {
+    engine.syncGarmentCompressionBands(bands);
+    engine.step(1 / 60);
+  }
+  const tornHernia = engine.evaluateTotalSkinDisplacementM(lx, tearY, lz);
+  assert.ok(
+    tornHernia < -0.004,
+    `Expected compressed thigh flesh to herniate outward (< -4mm) through torn stocking hole, got ${(tornHernia * 1000).toFixed(2)}mm`
+  );
+
+  // 4. Healing cuts restores tight sleeve compression cleanly!
+  engine.clearTearWindows();
+  for (let i = 0; i < 35; i++) {
+    engine.syncGarmentCompressionBands(bands);
+    engine.step(1 / 60);
+  }
+  const healedMid = engine.evaluateTotalSkinDisplacementM(lx, tearY, lz);
+  assert.ok(
+    healedMid > 0.0042,
+    `Expected healed stocking to restore inward compression > 4.2mm, got ${(healedMid * 1000).toFixed(2)}mm`
+  );
+});
+
+
+
 

@@ -59,7 +59,9 @@ import {
 import { subdivideSkinnedBufferGeometry } from './skinned-mesh-subdivide';
 import {
   ReactiveBiophysicsEngine,
-  extractGarmentSkinPressureWells
+  extractGarmentCompressionBands,
+  extractGarmentSkinPressureWells,
+  type GarmentPanelHint
 } from './reactive-biophysics-engine';
 import {
   createReactiveSkinUniforms,
@@ -1252,6 +1254,9 @@ export class RiggedAvatarEngine {
           wrapper,
           this.collisionProxyMeshes.length > 0 ? this.collisionProxyMeshes : undefined
         );
+        this.surfaceBvh.setSkinDisplacementEvaluator((x, y, z) =>
+          this.reactiveBiophysics.evaluateTotalSkinDisplacementM(x, y, z)
+        );
         const scannedProfile = this.surfaceBvh.scanBodyProfile(
           `${this.presetId}:${label}`,
           this.boneByCanonical
@@ -1645,6 +1650,9 @@ export class RiggedAvatarEngine {
     _box3.setFromObject(wrapper);
     if (Number.isFinite(_box3.min.y) && Number.isFinite(_box3.max.y) && _box3.max.y > _box3.min.y) {
       this.reactiveBiophysics.setAvatarBounds(_box3.min.y, _box3.max.y - _box3.min.y);
+      const initPack = this.reactiveBiophysics.step(0.016);
+      syncReactiveSkinUniformsFromPack(this.reactiveSkinUniforms, initPack, this.reactiveBiophysics.enabled);
+      this.surfaceBvh?.markSkinDisplacementDirty();
     }
 
     const readBoneWorld = (key: string, fallbackY: number): THREE.Vector3 => {
@@ -1753,27 +1761,93 @@ export class RiggedAvatarEngine {
   }
 
   /**
-   * Synchronizes spatial garment-to-skin elastic contact pressures (waistbands, bralettes,
-   * cuffs, tight knitwear) into the GPU Boussinesq skindentation & band erythema shader.
+   * Synchronizes continuous 360° circumferential garment compression bands (tight thigh-high
+   * stocking cuffs & sleeves, waistbands, bralette underbands) AND localized contact pressure wells
+   * into both the GPU Reactive Skin shader AND the CPU AvatarSurfaceBVH collision surface!
    */
   public syncGarmentSkinPressure(
     positions: Float32Array,
-    pressureMap: Float32Array
+    pressureMap: Float32Array,
+    panels?: readonly GarmentPanelHint[] | null
   ): void {
-    if (!this.reactiveBiophysics.enabled || positions.length === 0 || pressureMap.length === 0) {
+    if (!this.reactiveBiophysics.enabled) {
       return;
     }
-    const wells = extractGarmentSkinPressureWells(positions, pressureMap, 1.5, 6);
-    this.reactiveBiophysics.syncGarmentPressureWells(wells);
-    if (wells.length > 0) {
+    if (positions.length === 0) {
+      this.reactiveBiophysics.syncGarmentCompressionBands([]);
+      this.reactiveBiophysics.syncGarmentPressureWells([]);
+      this.reactiveBiophysics.clearTearWindows();
       this.reactiveUniformsSyncedClear = false;
+      this.surfaceBvh?.markSkinDisplacementDirty();
+      return;
+    }
+    const bounds = this.reactiveBiophysics.getAvatarBounds();
+    const bands = extractGarmentCompressionBands(
+      positions,
+      pressureMap,
+      bounds.minY,
+      bounds.height,
+      panels
+    );
+    this.reactiveBiophysics.syncGarmentCompressionBands(bands);
+
+    if (pressureMap.length > 0) {
+      const wells = extractGarmentSkinPressureWells(positions, pressureMap, 1.5, 6);
+      this.reactiveBiophysics.syncGarmentPressureWells(wells);
+    }
+    if (bands.length > 0 || pressureMap.length > 0) {
+      const pack = this.reactiveBiophysics.step(0.016);
+      syncReactiveSkinUniformsFromPack(this.reactiveSkinUniforms, pack, this.reactiveBiophysics.enabled);
+      this.reactiveUniformsSyncedClear = false;
+      this.surfaceBvh?.markSkinDisplacementDirty();
     }
   }
 
   /**
+   * Opens a torn-fabric hernia release window on a tight garment (e.g., slashed stocking),
+   * dropping local compression and popping bare flesh outward with underdamped jello bounce!
+   */
+  public applyTearReleaseWindow(
+    worldPoint: readonly [number, number, number],
+    radiusM = 0.044
+  ): void {
+    if (!this.reactiveBiophysics.enabled) return;
+    this.reactiveBiophysics.applyTearReleaseWindow(worldPoint, radiusM);
+    const pack = this.reactiveBiophysics.step(0.032);
+    syncReactiveSkinUniformsFromPack(this.reactiveSkinUniforms, pack, this.reactiveBiophysics.enabled);
+    this.reactiveUniformsSyncedClear = false;
+    this.surfaceBvh?.markSkinDisplacementDirty();
+    // Couple tear-snap into regional soft-tissue jiggle!
+    const y = worldPoint[1];
+    const signX = worldPoint[0] >= 0 ? 1 : -1;
+    const imp = 1.15 * Math.max(0.5, this.softTissueBounceIntensity);
+    if (y > 0.30 && y < 0.85) {
+      this.softTissueEngine.injectImpulse('legs', signX * 2.2 * imp, 1.8 * imp, 2.8 * imp);
+    } else if (y >= 0.85 && y < 1.12) {
+      this.softTissueEngine.injectImpulse('lowerHips', signX * 2.0 * imp, 1.6 * imp, 2.4 * imp);
+    } else if (y >= 1.12) {
+      this.softTissueEngine.injectImpulse('bust', signX * 1.6 * imp, 1.8 * imp, 2.6 * imp);
+    }
+    this.softTissueActiveTimerSec = Math.max(this.softTissueActiveTimerSec, 1.45);
+    this.surfaceDirty = true;
+  }
+
+  public clearTearWindows(): void {
+    this.reactiveBiophysics.clearTearWindows();
+    const pack = this.reactiveBiophysics.step(0.016);
+    syncReactiveSkinUniformsFromPack(this.reactiveSkinUniforms, pack, this.reactiveBiophysics.enabled);
+    this.reactiveUniformsSyncedClear = false;
+    this.surfaceBvh?.markSkinDisplacementDirty();
+  }
+
+  public getReactiveSkinUniforms() {
+    return this.reactiveSkinUniforms;
+  }
+
+  /**
    * Direct interactive tactile poke / press / drag on bare avatar skin:
-   * triggers localized viscoelastic Boussinesq indentation + volume-conserving cushion bulge,
-   * hemodynamic blanching-to-erythema flush, AND anatomical zone soft-tissue recoil!
+   * triggers localized viscoelastic Boussinesq–Rayleigh jello indentation + volume-conserving
+   * cushion bulge, hemodynamic blanching-to-erythema flush, AND anatomical zone soft-tissue recoil!
    */
   public applySkinPoke(
     worldPoint: readonly [number, number, number],
@@ -1788,38 +1862,38 @@ export class RiggedAvatarEngine {
     const pack = this.reactiveBiophysics.step(options?.isDragTrail ? 0.032 : 0.05);
     syncReactiveSkinUniformsFromPack(
       this.reactiveSkinUniforms,
-      pack.tissueCenters,
-      pack.tissueParams,
-      pack.flushCenters,
-      pack.flushParams,
+      pack,
       this.reactiveBiophysics.enabled
     );
     this.reactiveUniformsSyncedClear = false;
+    this.surfaceBvh?.markSkinDisplacementDirty();
 
-    // Couple localized poke into the nearest anatomical zone oscillator for subtle regional jiggle
+    // Couple localized poke into the nearest anatomical zone oscillator for lush jello recoil
     const y = worldPoint[1];
     const absX = Math.abs(worldPoint[0]);
-    const p = Math.max(0.25, Math.min(1.5, options?.pressureNorm ?? 0.9));
+    const p = Math.max(0.25, Math.min(1.5, options?.pressureNorm ?? 0.95));
     const signX = worldPoint[0] >= 0 ? 1 : -1;
-    const impulseScale = (options?.isDragTrail ? 0.35 : 0.95) * p * Math.max(0.35, this.softTissueBounceIntensity);
+    const impulseScale = (options?.isDragTrail ? 0.42 : 1.18) * p * Math.max(0.45, this.softTissueBounceIntensity);
     if (absX > 0.20 && y > 0.95 && y < 1.48) {
-      this.softTissueEngine.injectImpulse('arms', -signX * 1.4 * impulseScale, -1.6 * impulseScale, -1.2 * impulseScale);
+      this.softTissueEngine.injectImpulse('arms', -signX * 1.6 * impulseScale, -1.8 * impulseScale, -1.4 * impulseScale);
     } else if (y > 1.16) {
-      this.softTissueEngine.injectImpulse('bust', -signX * 1.2 * impulseScale, -2.4 * impulseScale, -3.2 * impulseScale);
+      this.softTissueEngine.injectImpulse('bust', -signX * 1.5 * impulseScale, -2.8 * impulseScale, -3.6 * impulseScale);
     } else if (y > 0.92) {
-      this.softTissueEngine.injectImpulse('hips', -signX * 1.8 * impulseScale, -2.1 * impulseScale, -2.4 * impulseScale);
+      this.softTissueEngine.injectImpulse('hips', -signX * 2.1 * impulseScale, -2.4 * impulseScale, -2.8 * impulseScale);
     } else if (y > 0.74) {
-      this.softTissueEngine.injectImpulse('lowerHips', -signX * 2.0 * impulseScale, -2.6 * impulseScale, -2.8 * impulseScale);
-    } else if (y > 0.32) {
-      this.softTissueEngine.injectImpulse('legs', -signX * 1.7 * impulseScale, -2.0 * impulseScale, -2.6 * impulseScale);
+      this.softTissueEngine.injectImpulse('lowerHips', -signX * 2.4 * impulseScale, -3.0 * impulseScale, -3.2 * impulseScale);
+    } else if (y > 0.30) {
+      this.softTissueEngine.injectImpulse('legs', -signX * 2.2 * impulseScale, -2.4 * impulseScale, -3.2 * impulseScale);
     }
-    this.softTissueActiveTimerSec = Math.max(this.softTissueActiveTimerSec, 1.35);
+    this.softTissueActiveTimerSec = Math.max(this.softTissueActiveTimerSec, 1.55);
     this.surfaceDirty = true;
   }
 
   public setReactiveSkinConfig(cfg: {
     readonly enabled?: boolean;
     readonly tissueSoftnessScale?: number;
+    readonly maxRelaxScale?: number;
+    readonly garmentSqueezeScale?: number;
     readonly skinFlushScale?: number;
   }): void {
     if (cfg.enabled !== undefined) {
@@ -1828,10 +1902,19 @@ export class RiggedAvatarEngine {
     if (cfg.tissueSoftnessScale !== undefined && Number.isFinite(cfg.tissueSoftnessScale)) {
       this.reactiveBiophysics.tissueSoftnessScale = Math.max(0, Math.min(2.0, cfg.tissueSoftnessScale));
     }
+    if (cfg.maxRelaxScale !== undefined && Number.isFinite(cfg.maxRelaxScale)) {
+      this.reactiveBiophysics.maxRelaxScale = Math.max(0, Math.min(2.0, cfg.maxRelaxScale));
+    }
+    if (cfg.garmentSqueezeScale !== undefined && Number.isFinite(cfg.garmentSqueezeScale)) {
+      this.reactiveBiophysics.garmentSqueezeScale = Math.max(0, Math.min(2.0, cfg.garmentSqueezeScale));
+    }
     if (cfg.skinFlushScale !== undefined && Number.isFinite(cfg.skinFlushScale)) {
       this.reactiveBiophysics.skinFlushScale = Math.max(0, Math.min(2.0, cfg.skinFlushScale));
     }
+    const pack = this.reactiveBiophysics.step(0.016);
+    syncReactiveSkinUniformsFromPack(this.reactiveSkinUniforms, pack, this.reactiveBiophysics.enabled);
     this.reactiveUniformsSyncedClear = false;
+    this.surfaceBvh?.markSkinDisplacementDirty();
   }
 
   public clearReactiveSkinMarks(): void {
@@ -1839,13 +1922,11 @@ export class RiggedAvatarEngine {
     const pack = this.reactiveBiophysics.step(0.016);
     syncReactiveSkinUniformsFromPack(
       this.reactiveSkinUniforms,
-      pack.tissueCenters,
-      pack.tissueParams,
-      pack.flushCenters,
-      pack.flushParams,
+      pack,
       this.reactiveBiophysics.enabled
     );
     this.reactiveUniformsSyncedClear = true;
+    this.surfaceBvh?.markSkinDisplacementDirty();
   }
 
   public getSoftTissueMetrics(): SoftTissueBounceOutput {
@@ -2471,21 +2552,29 @@ export class RiggedAvatarEngine {
             this.softTissueActiveTimerSec = 0.2;
           }
         }
+        if (Math.abs(strideImpulse) > 0.35 && this.reactiveBiophysics.hasActiveCompressionBands()) {
+          this.reactiveBiophysics.injectBandJelloImpulse(strideImpulse * 0.065);
+        }
       }
     }
 
-    // Step spatial viscoelastic Boussinesq tissue wells & cutaneous hemodynamic flush ODE -> GPU uniforms
+    // Step spatial viscoelastic Neo-Hookean jello wells, 360° compression bands, tear-hole hernia & flush ODE -> GPU uniforms
     if (dtSec > 0 && (this.reactiveBiophysics.hasActiveDynamics() || !this.reactiveUniformsSyncedClear)) {
       const pack = this.reactiveBiophysics.step(clampedDt);
       syncReactiveSkinUniformsFromPack(
         this.reactiveSkinUniforms,
-        pack.tissueCenters,
-        pack.tissueParams,
-        pack.flushCenters,
-        pack.flushParams,
+        pack,
         this.reactiveBiophysics.enabled
       );
-      if (pack.activeTissueCount === 0 && pack.activeFlushCount === 0) {
+      if (pack.activeBandCount > 0 || pack.activeTearWindowCount > 0) {
+        this.surfaceBvh?.markSkinDisplacementDirty();
+      }
+      if (
+        pack.activeTissueCount === 0 &&
+        pack.activeFlushCount === 0 &&
+        pack.activeBandCount === 0 &&
+        pack.activeTearWindowCount === 0
+      ) {
         this.reactiveUniformsSyncedClear = true;
       }
     }

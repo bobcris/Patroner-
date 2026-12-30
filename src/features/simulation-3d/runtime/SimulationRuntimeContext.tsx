@@ -4720,6 +4720,17 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         if (patch.avatarSoftTissueBounce !== undefined) {
           rendererRef.current?.setAvatarSoftTissueBounce(patch.avatarSoftTissueBounce);
         }
+        if (
+          patch.avatarMaxRelaxScale !== undefined ||
+          patch.avatarGarmentSqueezeScale !== undefined ||
+          patch.avatarSoftTissueBounce !== undefined
+        ) {
+          rendererRef.current?.setReactiveSkinConfig({
+            maxRelaxScale: next.avatarMaxRelaxScale ?? 1.0,
+            garmentSqueezeScale: next.avatarGarmentSqueezeScale ?? 1.15,
+            tissueSoftnessScale: Math.max(0.35, Math.min(2.0, next.avatarSoftTissueBounce ?? 1.15))
+          });
+        }
         return next;
       });
       if (patch.gravityPreset !== undefined) {
@@ -4730,7 +4741,14 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           return next;
         });
       }
-      if (patch.avatarSoftTissueBounce === undefined && !isRunningRef.current) setIsRunning(true);
+      if (
+        patch.avatarSoftTissueBounce === undefined &&
+        patch.avatarMaxRelaxScale === undefined &&
+        patch.avatarGarmentSqueezeScale === undefined &&
+        !isRunningRef.current
+      ) {
+        setIsRunning(true);
+      }
     },
     [setIsRunning]
   );
@@ -4853,6 +4871,20 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
   const applyCutStroke = useCallback(
     (stroke: ClothCutStroke) => {
+      // Trigger live Tear-Hole Hernia Release on compressed underlying flesh so ripping a tight
+      // stocking lets squeezed thigh skin immediately pop outward with underdamped jello recoil!
+      const midX = (stroke.start[0] + stroke.end[0]) * 0.5;
+      const midY = (stroke.start[1] + stroke.end[1]) * 0.5;
+      const midZ = (stroke.start[2] + stroke.end[2]) * 0.5;
+      const strokeLen = Math.hypot(
+        stroke.end[0] - stroke.start[0],
+        stroke.end[1] - stroke.start[1],
+        stroke.end[2] - stroke.start[2]
+      );
+      rendererRef.current?.applyTearReleaseWindow(
+        [midX, midY, midZ],
+        Math.max(0.036, Math.min(0.088, Math.max(stroke.radiusM * 1.45, strokeLen * 0.58)))
+      );
       void solverRef.current?.applyCutStroke(stroke).then(frame => {
         if (!frame) return;
         if (frame.indices) activeIndicesRef.current = frame.indices;
@@ -4867,6 +4899,10 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
   const applyCutoutStroke = useCallback(
     (stroke: CutoutPunchStroke) => {
+      rendererRef.current?.applyTearReleaseWindow(
+        stroke.center,
+        Math.max(0.034, Math.min(0.09, stroke.radiusM * 1.25))
+      );
       void solverRef.current?.applyCutoutStroke(stroke).then(frame => {
         if (!frame) return;
         if (frame.indices) activeIndicesRef.current = frame.indices;
@@ -4880,6 +4916,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   );
 
   const healCuts = useCallback(() => {
+    rendererRef.current?.clearTearWindows();
     void solverRef.current?.healCuts().then(frame => {
       if (!frame) return;
       if (frame.indices) activeIndicesRef.current = frame.indices;
@@ -5296,7 +5333,12 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         renderer.setAvatarMotionSpeed(avatarMotionSpeed);
         renderer.setAvatarMotionPlaying(avatarMotionPlaying);
         renderer.setAvatarJointOverrides(avatarJoints);
-        renderer.setAvatarSoftTissueBounce(physicsEnv.avatarSoftTissueBounce ?? 0.85);
+        renderer.setAvatarSoftTissueBounce(physicsEnv.avatarSoftTissueBounce ?? 1.15);
+        renderer.setReactiveSkinConfig({
+          maxRelaxScale: physicsEnv.avatarMaxRelaxScale ?? 1.0,
+          garmentSqueezeScale: physicsEnv.avatarGarmentSqueezeScale ?? 1.15,
+          tissueSoftnessScale: Math.max(0.35, Math.min(2.0, physicsEnv.avatarSoftTissueBounce ?? 1.15))
+        });
         if (riggedAvatarPreset !== 'custom-glb') {
           void renderer.setRiggedAvatarPreset(riggedAvatarPreset).then(status => {
             setRiggedAvatarStatus(status);
@@ -5362,7 +5404,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       avatarMotionSpeed,
       showSkeleton,
       avatarJoints,
-      physicsEnv.avatarSoftTissueBounce
+      physicsEnv.avatarSoftTissueBounce,
+      physicsEnv.avatarMaxRelaxScale,
+      physicsEnv.avatarGarmentSqueezeScale
     ]
   );
 

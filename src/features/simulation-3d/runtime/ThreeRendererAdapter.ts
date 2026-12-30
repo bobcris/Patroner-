@@ -964,7 +964,12 @@ export class ThreeRendererAdapter implements RendererPort {
       polygonOffsetUnits: -1,
       side: THREE.FrontSide
     });
-    installFabricTensionAndLadderShader(this.garmentMaterial, this.fabricTensionUniforms, 'std');
+    installFabricTensionAndLadderShader(
+      this.garmentMaterial,
+      this.fabricTensionUniforms,
+      'std',
+      this.riggedAvatar.getReactiveSkinUniforms()
+    );
     // Fallback interior lining material (warm lit, never dark/blackface)
     this.garmentBackfaceMaterial = new THREE.MeshStandardMaterial({
       color: '#EAE5DD',
@@ -993,7 +998,12 @@ export class ThreeRendererAdapter implements RendererPort {
       polygonOffsetUnits: -1,
       side: THREE.FrontSide
     });
-    installFabricTensionAndLadderShader(this.garmentThickMaterial, this.fabricTensionUniforms, 'thick');
+    installFabricTensionAndLadderShader(
+      this.garmentThickMaterial,
+      this.fabricTensionUniforms,
+      'thick',
+      this.riggedAvatar.getReactiveSkinUniforms()
+    );
     this.garmentMonochromeMaterial = new THREE.MeshStandardMaterial({
       color: '#E5E0D6',
       roughness: 0.86,
@@ -1733,10 +1743,14 @@ export class ThreeRendererAdapter implements RendererPort {
     if (frame.softTissueFeedback !== undefined) {
       this.riggedAvatar.applyGarmentCompressionFeedback(frame.softTissueFeedback);
     }
-    if (frame.positions.length > 0 && frame.pressureMap.length > 0) {
-      this.riggedAvatar.syncGarmentSkinPressure(frame.positions, frame.pressureMap);
-    } else if (frame.positions.length === 0) {
-      this.riggedAvatar.syncGarmentSkinPressure(new Float32Array(0), new Float32Array(0));
+    if (frame.panels) {
+      this.panels = frame.panels;
+      this.garmentVisualsDirty = true;
+    }
+    if (frame.positions.length > 0) {
+      this.riggedAvatar.syncGarmentSkinPressure(frame.positions, frame.pressureMap, this.panels);
+    } else {
+      this.riggedAvatar.syncGarmentSkinPressure(new Float32Array(0), new Float32Array(0), []);
     }
     if (frame.stressMap.length > 0) {
       this.cachedStressMap = frame.stressMap;
@@ -1748,6 +1762,7 @@ export class ThreeRendererAdapter implements RendererPort {
       this.cachedLadderDamageMap = frame.ladderDamageMap;
     } else if (frame.metrics.cutTriangleCount === 0 && this.cachedLadderDamageMap !== null) {
       this.cachedLadderDamageMap = null;
+      this.riggedAvatar.clearTearWindows();
     }
     if (appearance) {
       const nextAppSig = `${appearance.colorwayHex ?? ''}|${appearance.printFinish}|${appearance.topstitchHex ?? ''}|${appearance.strengthenActive ? 1 : 0}|${appearance.frozenActive ? 1 : 0}|${appearance.thicknessMm}|${appearance.arrangedExploded ? 1 : 0}`;
@@ -1756,10 +1771,6 @@ export class ThreeRendererAdapter implements RendererPort {
         this.garmentVisualsDirty = true;
       }
       this.appearance = appearance;
-    }
-    if (frame.panels) {
-      this.panels = frame.panels;
-      this.garmentVisualsDirty = true;
     }
     if (frame.seamEdges) {
       this.seamEdgeIndices = frame.seamEdges;
@@ -3971,7 +3982,12 @@ export class ThreeRendererAdapter implements RendererPort {
         side: THREE.FrontSide
       });
     if (!existing?.outer) {
-      installFabricTensionAndLadderShader(outer, this.fabricTensionUniforms, 'layer');
+      installFabricTensionAndLadderShader(
+        outer,
+        this.fabricTensionUniforms,
+        'layer',
+        this.riggedAvatar.getReactiveSkinUniforms()
+      );
     }
     const inner =
       existing?.inner ??
@@ -5445,9 +5461,26 @@ export class ThreeRendererAdapter implements RendererPort {
     this.requestRender();
   }
 
+  public applyTearReleaseWindow(
+    worldPoint: readonly [number, number, number],
+    radiusM = 0.044
+  ): void {
+    if (this.disposed) return;
+    this.riggedAvatar.applyTearReleaseWindow(worldPoint, radiusM);
+    this.requestRender();
+  }
+
+  public clearTearWindows(): void {
+    if (this.disposed) return;
+    this.riggedAvatar.clearTearWindows();
+    this.requestRender();
+  }
+
   public setReactiveSkinConfig(cfg: {
     readonly enabled?: boolean;
     readonly tissueSoftnessScale?: number;
+    readonly maxRelaxScale?: number;
+    readonly garmentSqueezeScale?: number;
     readonly skinFlushScale?: number;
   }): void {
     if (this.disposed) return;

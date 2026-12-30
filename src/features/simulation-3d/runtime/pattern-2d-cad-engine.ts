@@ -2547,7 +2547,7 @@ export function buildTailored2DPatternDocument(
     const frontExt = isBoxers ? 2.0 : 1.8;
     const backExt = isBoxers ? 3.2 : 2.8;
     const baseFill = isLingerieSet
-      ? '#F4EFEA'
+      ? '#1A1722'
       : isBraletteSet
         ? '#2C2A32'
         : isSportsSet
@@ -3405,8 +3405,8 @@ export function buildTailored2DPatternDocument(
     const stockingTopY = Number((heightM * 0.435).toFixed(3));
     const stockingLenCm = Math.max(44, Math.min(68, Math.round(heightCm * 0.342)));
     const thighScale = Math.max(0.82, Math.min(1.38, hipCm / 94));
-    // True anatomical circular-knit hosiery taper: snug silicone-grip thigh cuff for live Boussinesq skindentation
-    // with feasible knee/calf/ankle circumferences so XPBD weft springs glide cleanly without capsule-clearance chatter
+    // True negative-ease circular-knit hosiery taper: tight squeezing thigh welt + contoured compression sleeve
+    // coupled 1:1 with AvatarSurfaceBVH skindentation so stockings sink cleanly into the thigh groove with zero chatter!
     const thighHalf = Number((25.3 * thighScale).toFixed(1));
     const kneeHalf = Number((19.7 * thighScale).toFixed(1));
     const calfHalf = Number((18.6 * thighScale).toFixed(1));
@@ -3414,7 +3414,7 @@ export function buildTailored2DPatternDocument(
     const yKnee = Number((stockingLenCm * 0.41).toFixed(1));
     const yCalf = Number((stockingLenCm * 0.63).toFixed(1));
     const cx = Number((thighHalf * 0.5 + 2.5).toFixed(1));
-    const fillHex = '#ECE6DF';
+    const fillHex = '#1A1720';
 
     const makeStockingPanel = (
       id: string,
@@ -3449,7 +3449,7 @@ export function buildTailored2DPatternDocument(
       layerIndex: 0,
       anchorEdgeIndices: [0],
       edgeFinishes: {
-        // Edge 0: Compliant Lycra-elastane silicone-grip welt band (elasticStrength < 75 avoids rigid stay-tape fighting!)
+        // Edge 0: Tight Lycra-elastane silicone-grip welt band squeezing deeply into soft thigh tissue
         0: {
           ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish,
           elasticEnabled: true,
@@ -9144,8 +9144,8 @@ export const MULTI_GARMENT_OUTFIT_PRESETS: readonly MultiGarmentOutfitPreset[] =
     id: 'lingerie-stockings',
     label: 'Lingerie + Stockings',
     layers: [
-      { instanceId: 'g-lingerie', archetypeId: 'lace-lingerie', label: 'Lingerie', layerIndex: 0, colorHex: '#F4EFEA', fabricId: 'stretch-lace' },
-      { instanceId: 'g-stockings', archetypeId: 'thigh-stockings', label: 'Stockings', layerIndex: 0, colorHex: '#ECE6DF', fabricId: 'sheer-hosiery', opacityScale: 0.72 }
+      { instanceId: 'g-lingerie', archetypeId: 'lace-lingerie', label: 'Lingerie', layerIndex: 0, colorHex: '#18151D', fabricId: 'stretch-lace' },
+      { instanceId: 'g-stockings', archetypeId: 'thigh-stockings', label: 'Stockings', layerIndex: 0, colorHex: '#1A1720', fabricId: 'sheer-hosiery', opacityScale: 0.78 }
     ]
   }
 ];

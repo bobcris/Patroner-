@@ -3036,9 +3036,9 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
 
                       <label className="flex flex-col gap-0.5 col-span-2">
                         <div className="flex items-center justify-between text-[9.5px] font-mono">
-                          <span>Soft-Tissue Bounce (Bust, Hips, Legs &amp; Arms)</span>
+                          <span>Soft-Body Jello Bounce</span>
                           <span className="tabular-nums font-semibold">
-                            {Math.round((sim.physicsEnv.avatarSoftTissueBounce ?? 0.85) * 100)}%
+                            {Math.round((sim.physicsEnv.avatarSoftTissueBounce ?? 1.15) * 100)}%
                           </span>
                         </div>
                         <input
@@ -3047,9 +3047,51 @@ export const CloStudioBottomDock: React.FC = React.memo(() => {
                           min={0}
                           max={3.0}
                           step={0.05}
-                          value={sim.physicsEnv.avatarSoftTissueBounce ?? 0.85}
+                          value={sim.physicsEnv.avatarSoftTissueBounce ?? 1.15}
                           onChange={e =>
                             sim.updatePhysicsEnv({ avatarSoftTissueBounce: Number(e.target.value) })
+                          }
+                          className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                        />
+                      </label>
+
+                      <label className="flex flex-col gap-0.5">
+                        <div className="flex items-center justify-between text-[9.5px] font-mono">
+                          <span>Max-Relax Volume</span>
+                          <span className="tabular-nums font-semibold">
+                            {Math.round((sim.physicsEnv.avatarMaxRelaxScale ?? 1.0) * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="sim3d-avatar-max-relax"
+                          min={0}
+                          max={2.0}
+                          step={0.05}
+                          value={sim.physicsEnv.avatarMaxRelaxScale ?? 1.0}
+                          onChange={e =>
+                            sim.updatePhysicsEnv({ avatarMaxRelaxScale: Number(e.target.value) })
+                          }
+                          className="w-full h-1 accent-[#C2593F] cursor-pointer"
+                        />
+                      </label>
+
+                      <label className="flex flex-col gap-0.5">
+                        <div className="flex items-center justify-between text-[9.5px] font-mono">
+                          <span>Garment Squeeze</span>
+                          <span className="tabular-nums font-semibold">
+                            {Math.round((sim.physicsEnv.avatarGarmentSqueezeScale ?? 1.15) * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="sim3d-avatar-garment-squeeze"
+                          min={0}
+                          max={2.0}
+                          step={0.05}
+                          value={sim.physicsEnv.avatarGarmentSqueezeScale ?? 1.15}
+                          onChange={e =>
+                            sim.updatePhysicsEnv({ avatarGarmentSqueezeScale: Number(e.target.value) })
                           }
                           className="w-full h-1 accent-[#C2593F] cursor-pointer"
                         />

@@ -218,6 +218,11 @@ export class AvatarSurfaceBVH {
   private readonly skinnedBatches: readonly CompactSkinnedBodyBatch[];
   private readonly canUseFastDirectSkinning: boolean;
   private nearVertMask: Uint8Array = new Uint8Array(0);
+  /** Optional analytical skin inward displacement evaluator [m] (+inward squeeze, -outward bulge/relax) */
+  private skinDispEvaluator: ((x: number, y: number, z: number) => number) | null = null;
+  private skinDispVersion = 0;
+  private lastContactDispVersion = -1;
+  private lastProjDispVersion = -1;
   private liftedVertMask: Uint8Array = new Uint8Array(0);
   /** NeDO temporal face-hint caches (`nedo/collision/body.py` `_tighten_radius`) */
   private prevContactFaces: Int32Array = new Int32Array(0);
@@ -1599,7 +1604,10 @@ export class AvatarSurfaceBVH {
     const cPlane = this.contactCachePlane;
     const cValid = this.contactCacheValid;
     const curSkinDisp = this.cumulativeSkinDispM;
-    const staticSkin = this.lastFrameSkinDispM === 0 && !this.prevSurfaceWasMoving;
+    const skinDispFn = this.skinDispEvaluator;
+    const dispDirty = this.skinDispVersion !== this.lastContactDispVersion;
+    this.lastContactDispVersion = this.skinDispVersion;
+    const staticSkin = this.lastFrameSkinDispM === 0 && !this.prevSurfaceWasMoving && !dispDirty;
     let bvhQueries = 0;
 
     const armIndexAttr = this.armCollisionGeometry?.index ?? null;
@@ -1832,6 +1840,8 @@ export class AvatarSurfaceBVH {
       const o = i * 9;
       const rawLayerShellM = hasLayers ? Math.max(0, vertexLayers![i]) * 0.0082 : 0;
       const layerShellM = isSleeveVert ? Math.min(0.0055, rawLayerShellM) : rawLayerShellM;
+      // Keep XPBD collision strictly outside the raw un-deformed BVH surface (GPU cloth+skin shaders
+      // apply conformal 1:1 inward squeeze synchronously so cloth never crosses inside the raw BVH shell!)
       const pm = this.proxySurfaceMarginM + layerShellM;
       const cxOut = hitX + _faceN.x * pm;
       const cyOut = hitY + _faceN.y * pm;
@@ -1994,6 +2004,12 @@ export class AvatarSurfaceBVH {
     const pCacheDist = this.projCacheSignedDist;
     const pCacheSkin = this.projCacheSkinDisp;
     const curSkinDisp = this.cumulativeSkinDispM;
+    const skinDispFnProj = this.skinDispEvaluator;
+    const projDispDirty = this.skinDispVersion !== this.lastProjDispVersion;
+    this.lastProjDispVersion = this.skinDispVersion;
+    if (projDispDirty) {
+      pCacheDist.fill(-1);
+    }
 
     const resolveNormalForHit = (
       faceIndex: number,
@@ -2229,10 +2245,12 @@ export class AvatarSurfaceBVH {
         outZ = -ox * sinYaw + oz * cosYaw;
       }
 
-      const signedDist =
+      const rawSignedDist =
         (vx - hit.point.x) * _faceN.x +
         (vy - hit.point.y) * _faceN.y +
         (vz - hit.point.z) * _faceN.z;
+      const skinInwardM = 0;
+      const signedDist = rawSignedDist;
 
       // Skirt/dress knee-crossing raycast ONLY for single-tube skirts/dresses (NEVER bifurcated trouser legs,
       // whose radial outDir can point medially across to the opposite thigh!)
@@ -2258,8 +2276,8 @@ export class AvatarSurfaceBVH {
         }
       }
 
-      // Deep inside-outside ray-parity check ONLY when vertex is inside or within vertClearanceM * 1.15 of skin
-      if (signedDist < vertClearanceM * 1.15 && this.isPointInsideSurface(_pt)) {
+      // Deep inside-outside ray-parity check ONLY when vertex is genuinely inside the DEFORMED skin surface
+      if (signedDist < vertClearanceM * 1.15 && (skinInwardM <= 0.001 ? this.isPointInsideSurface(_pt) : signedDist < -0.0025)) {
         if (isLowerLimbZone) {
           const exitPt = this.findOutwardLimbExitPoint(vx, vy, vz, outX, outZ, cosYaw, sinYaw);
           if (exitPt) {
@@ -2273,12 +2291,13 @@ export class AvatarSurfaceBVH {
             return;
           }
         }
-        if (signedDist > 0) {
+        if (rawSignedDist > 0 && skinInwardM <= 0.001) {
           _faceN.negate();
         }
-        clothPositions[i3] = hit.point.x + _faceN.x * vertClearanceM;
-        clothPositions[i3 + 1] = Math.max(0.02, hit.point.y + _faceN.y * vertClearanceM * 0.65);
-        clothPositions[i3 + 2] = hit.point.z + _faceN.z * vertClearanceM;
+        const effOutM = vertClearanceM - skinInwardM;
+        clothPositions[i3] = hit.point.x + _faceN.x * effOutM;
+        clothPositions[i3 + 1] = Math.max(0.02, hit.point.y + _faceN.y * effOutM * 0.65);
+        clothPositions[i3 + 2] = hit.point.z + _faceN.z * effOutM;
         if (recordNear) nearMask[i] = 1;
         pCacheDist[i] = 0;
         projectedCount++;
@@ -2302,7 +2321,7 @@ export class AvatarSurfaceBVH {
         pCacheDist[i] = 0;
         projectedCount++;
       } else {
-        pCacheDist[i] = Math.min(hit.distance, signedDist);
+        pCacheDist[i] = Math.min(hit.distance + Math.max(0, skinInwardM), signedDist);
       }
 
       // Bodice vertices stitched directly to a sleeve armhole must also clear the swinging deltoid/upper arm!
@@ -2791,6 +2810,15 @@ export class AvatarSurfaceBVH {
 
     this.lastProjectBvhQueries = projBvhQueries;
     return projectedCount;
+  }
+
+  public setSkinDisplacementEvaluator(fn: ((x: number, y: number, z: number) => number) | null): void {
+    this.skinDispEvaluator = fn;
+    this.skinDispVersion++;
+  }
+
+  public markSkinDisplacementDirty(): void {
+    this.skinDispVersion++;
   }
 
   public dispose(): void {

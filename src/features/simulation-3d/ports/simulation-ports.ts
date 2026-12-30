@@ -668,8 +668,12 @@ export interface PhysicsEnvironmentConfig {
   readonly avatarSoftTissueMm?: number;
   /** Avatar body contact damping multiplier (0.5..2.0, default 1.0) */
   readonly avatarBodyDampingScale?: number;
-  /** Live soft-tissue bounce intensity for bust, hips, and lower hips (0..1.5, default 0.85) */
+  /** Live soft-tissue jello bounce intensity for bust, hips, lower hips, legs & arms (0..3.0, default 1.15) */
   readonly avatarSoftTissueBounce?: number;
+  /** Bare unconstrained Max-Relax soft-tissue volume scale (0..2.0, default 1.0) */
+  readonly avatarMaxRelaxScale?: number;
+  /** Tight garment circumferential compression & overhang bulge intensity (0..2.0, default 1.15) */
+  readonly avatarGarmentSqueezeScale?: number;
   /** Enable real-time tensile fracture tearing when cloth is pulled past rupture strain (Andrey Martynov pull-to-rip) */
   readonly autoTearEnabled?: boolean;
   /** Engineering strain threshold at which tensile auto-tear fractures springs (0.28..1.2, default 0.48) */
@@ -910,7 +914,9 @@ export const DEFAULT_PHYSICS_ENVIRONMENT: PhysicsEnvironmentConfig = {
   avatarSkinFrictionScale: 1.0,
   avatarSoftTissueMm: 0,
   avatarBodyDampingScale: 1.0,
-  avatarSoftTissueBounce: 0.85
+  avatarSoftTissueBounce: 1.15,
+  avatarMaxRelaxScale: 1.0,
+  avatarGarmentSqueezeScale: 1.15
 };
 
 export const DEFAULT_WIND_CONFIG: WindVectorConfig = {
@@ -1315,6 +1321,15 @@ export interface RendererPort {
   setAvatarJointOverrides(joints: AvatarRigJointOverrides): void;
   setAvatarMorphOverride(morph: AvatarMorphOverride): void;
   setAvatarSoftTissueBounce(intensity: number): void;
+  setReactiveSkinConfig(cfg: {
+    readonly enabled?: boolean;
+    readonly tissueSoftnessScale?: number;
+    readonly maxRelaxScale?: number;
+    readonly garmentSqueezeScale?: number;
+    readonly skinFlushScale?: number;
+  }): void;
+  applyTearReleaseWindow(worldPoint: readonly [number, number, number], radiusM?: number): void;
+  clearTearWindows(): void;
   triggerAvatarBounceTest(): void;
   getAvatarSoftTissueMetrics(): {
     readonly bustMagnitudeMm: number;

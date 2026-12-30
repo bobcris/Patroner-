@@ -2048,6 +2048,9 @@ export class ClothSimKernel {
     this.soaDirty = true;
     this.frayedYarns = [];
     this.lastFrayedSegments = new Float32Array(0);
+    this.lastFrayedColors = new Float32Array(0);
+    this.vertexLadderDamage.fill(0);
+    this.hasLadderDamage = false;
     this.cutTriangleMask.fill(0);
     this.cutTriangleCount = 0;
     this.indices = new Uint32Array(this.baseIndices);
@@ -3532,9 +3535,6 @@ export class ClothSimKernel {
         this.prevSkinTargetPos = new Float32Array(nVerts * 3);
         this.hasSkinTargetHistory = false;
       }
-      if (this.hasSkinTargetHistory) {
-        this.prevSkinTargetPos.set(this.skinTargetPos.subarray(0, nVerts * 3));
-      }
       const rest = this.restPositions;
       const sTarget = this.skinTargetPos;
       for (let i = 0; i < nVerts; i++) {
@@ -3623,22 +3623,26 @@ export class ClothSimKernel {
             prev[i3] = tx;
             prev[i3 + 1] = ty;
             prev[i3 + 2] = tz;
-          } else if (jumpSq > 0.00042 * 0.00042) {
-            // Limb-coupled inertial follow-through (with 0.42mm idle-breathing deadzone so idle garments stay rock-still!):
-            // Sleeves & trouser legs ride coaxially with fast limbs; free-hanging skirt/caftan hems decay smoothly to sway with gravity!
+          } else if (jumpSq > 0.00018 * 0.00018) {
+            // Zero-leak limb-coupled inertial follow-through: sub-0.18mm micro-motion accumulates cleanly
+            // in prevSkinTargetPos instead of leaking, so slow idle sway & torso twist never drift cloth off-body!
             const reg = regions[i];
-            let followW = 0.68;
+            const isBaseLayer = i < this.vertexLayerIndex.length && this.vertexLayerIndex[i] === 0;
+            let followW = isBaseLayer ? 0.96 : 0.78;
             if (reg === GARMENT_REGION.LEFT_ARM || reg === GARMENT_REGION.RIGHT_ARM) {
               followW = 0.96;
             } else if (reg === GARMENT_REGION.LEFT_LEG || reg === GARMENT_REGION.RIGHT_LEG) {
-              followW = 0.94;
+              followW = isBaseLayer ? 0.98 : 0.95;
             } else if (reg === GARMENT_REGION.TORSO || reg === GARMENT_REGION.JACKET_TORSO) {
-              followW = 0.78;
-            } else {
+              followW = isBaseLayer ? 0.96 : 0.88;
+            } else if (!isBaseLayer) {
               const pyHere = pos[i3 + 1];
-              if (pyHere < advHipY) {
-                const tHem = Math.max(0, Math.min(1, (advHipY - pyHere) / Math.max(0.15, advHipY - advKneeY)));
-                followW = 0.68 - tHem * 0.54; // 0.68 at hips -> 0.14 at/below knees for fluid skirt/caftan drape!
+              if (pyHere < advHipY - 0.05) {
+                const tHem = Math.max(
+                  0,
+                  Math.min(1, (advHipY - 0.05 - pyHere) / Math.max(0.15, advHipY - advKneeY))
+                );
+                followW = 0.74 - tHem * 0.58; // 0.74 at hips -> 0.16 at/below knees for fluid skirt/caftan drape!
               }
             }
             const sdx = dFrameX * invSub * followW;
@@ -4529,6 +4533,27 @@ export class ClothSimKernel {
       }
     }
 
+    // Commit last-applied articulated skin targets ONLY for vertices that crossed the micro-deadzone,
+    // so sub-0.18mm slow idle sway accumulates faithfully with zero cumulative cloth drift!
+    if (isArticulatedLive && this.hasSkinTargetHistory) {
+      const sTarget = this.skinTargetPos;
+      const pTarget = this.prevSkinTargetPos;
+      for (let i = 0; i < nVerts; i++) {
+        const i3 = i * 3;
+        const dx = sTarget[i3] - pTarget[i3];
+        const dy = sTarget[i3 + 1] - pTarget[i3 + 1];
+        const dz = sTarget[i3 + 2] - pTarget[i3 + 2];
+        if (
+          (this.baseInvMass[i] === 0 && invM[i] === 0) ||
+          dx * dx + dy * dy + dz * dz > 0.00018 * 0.00018
+        ) {
+          pTarget[i3] = sTarget[i3];
+          pTarget[i3 + 1] = sTarget[i3 + 1];
+          pTarget[i3 + 2] = sTarget[i3 + 2];
+        }
+      }
+    }
+
     // Finalize per-frame averaged SI contact forces & two-way soft-tissue feedback
     const invSubs = 1 / Math.max(1, substeps);
     for (let i = 0; i < nVerts; i++) {
@@ -4739,9 +4764,9 @@ export class ClothSimKernel {
           let isGrabPeeling = false;
           const grab = this.grabHandle;
           if (grab) {
-            const gdx = pos[v3] - grab.target[0];
-            const gdy = pos[v3 + 1] - grab.target[1];
-            const gdz = pos[v3 + 2] - grab.target[2];
+            const gdx = pos[v3] - grab.targetPos[0];
+            const gdy = pos[v3 + 1] - grab.targetPos[1];
+            const gdz = pos[v3 + 2] - grab.targetPos[2];
             const peelR = grab.radiusM + 0.09;
             if (gdx * gdx + gdy * gdy + gdz * gdz <= peelR * peelR) {
               isGrabPeeling = true;
@@ -6077,10 +6102,20 @@ export class ClothSimKernel {
     const touchMask = this.vertexTouchingSkin;
     const regions = this.vertexRegion;
     const regLen = regions.length;
+    const grab = this.grabHandle;
+    const grabR = grab ? grab.radiusM + 0.08 : 0;
+    const grabRSq = grabR * grabR;
     for (let i = 0; i < nVerts; i++) {
       if (invM[i] <= 0) continue;
       let maxD = maxDrifts[i];
       if (maxD <= 0) continue;
+      const i3 = i * 3;
+      if (grab) {
+        const gdx = pos[i3] - grab.targetPos[0];
+        const gdy = pos[i3 + 1] - grab.targetPos[1];
+        const gdz = pos[i3 + 2] - grab.targetPos[2];
+        if (gdx * gdx + gdy * gdy + gdz * gdz <= grabRSq) continue;
+      }
       if (hasTouchMask && touchMask[i] === 1) {
         const isSleeve =
           i < regLen &&
@@ -6090,7 +6125,6 @@ export class ClothSimKernel {
         // (allows XL arm-girth morphs to expand freely while still preventing exploded/shed sleeves).
         maxD *= 2.0;
       }
-      const i3 = i * 3;
       const tx = prevTargets[i3] + (currTargets[i3] - prevTargets[i3]) * subAlphaLeash;
       const ty = prevTargets[i3 + 1] + (currTargets[i3 + 1] - prevTargets[i3 + 1]) * subAlphaLeash;
       const tz = prevTargets[i3 + 2] + (currTargets[i3 + 2] - prevTargets[i3 + 2]) * subAlphaLeash;

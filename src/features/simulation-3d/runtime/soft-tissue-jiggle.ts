@@ -55,56 +55,56 @@ export interface SoftTissueZoneConfig {
 
 export const DEFAULT_SOFT_TISSUE_ZONE_CONFIGS: Readonly<Record<SoftTissueZoneId, SoftTissueZoneConfig>> = {
   bust: {
-    omega: 18.2,
-    zeta: 0.23,
-    accelGainX: 0.14,
-    accelGainY: 0.21,
-    accelGainZ: 0.15,
-    yawSwirlGain: 0.085,
-    maxExcursion: 1.35,
-    mmPerUnit: 20
-  },
-  hips: {
-    omega: 15.8,
-    zeta: 0.27,
-    accelGainX: 0.16,
-    accelGainY: 0.15,
-    accelGainZ: 0.12,
-    yawSwirlGain: 0.075,
-    maxExcursion: 1.15,
+    omega: 15.6,
+    zeta: 0.17,
+    accelGainX: 0.17,
+    accelGainY: 0.25,
+    accelGainZ: 0.18,
+    yawSwirlGain: 0.105,
+    maxExcursion: 1.5,
     mmPerUnit: 22
   },
-  lowerHips: {
-    omega: 14.0,
-    zeta: 0.24,
-    accelGainX: 0.17,
-    accelGainY: 0.20,
-    accelGainZ: 0.18,
-    yawSwirlGain: 0.09,
-    maxExcursion: 1.25,
-    mmPerUnit: 26
+  hips: {
+    omega: 13.8,
+    zeta: 0.19,
+    accelGainX: 0.19,
+    accelGainY: 0.18,
+    accelGainZ: 0.15,
+    yawSwirlGain: 0.095,
+    maxExcursion: 1.32,
+    mmPerUnit: 24
   },
-  // Thighs & posterior calves: firmer muscle + tissue, lower power than hips/bust
+  lowerHips: {
+    omega: 12.6,
+    zeta: 0.17,
+    accelGainX: 0.21,
+    accelGainY: 0.24,
+    accelGainZ: 0.22,
+    yawSwirlGain: 0.11,
+    maxExcursion: 1.42,
+    mmPerUnit: 28
+  },
+  // Upper thighs & posterior calves: supple jello-like soft tissue when bare, damped under tight hosiery
   legs: {
-    omega: 20.8,
-    zeta: 0.34,
+    omega: 16.4,
+    zeta: 0.21,
+    accelGainX: 0.135,
+    accelGainY: 0.175,
+    accelGainZ: 0.145,
+    yawSwirlGain: 0.072,
+    maxExcursion: 1.12,
+    mmPerUnit: 15
+  },
+  // Upper arms (triceps/biceps): soft muscle-tissue secondary bounce
+  arms: {
+    omega: 20.5,
+    zeta: 0.28,
     accelGainX: 0.085,
     accelGainY: 0.115,
-    accelGainZ: 0.095,
-    yawSwirlGain: 0.045,
-    maxExcursion: 0.85,
-    mmPerUnit: 11
-  },
-  // Upper arms (triceps/biceps): subtle, firm muscle-tissue secondary bounce
-  arms: {
-    omega: 23.2,
-    zeta: 0.37,
-    accelGainX: 0.07,
-    accelGainY: 0.095,
-    accelGainZ: 0.075,
-    yawSwirlGain: 0.04,
-    maxExcursion: 0.72,
-    mmPerUnit: 8
+    accelGainZ: 0.092,
+    yawSwirlGain: 0.05,
+    maxExcursion: 0.84,
+    mmPerUnit: 9.5
   }
 };
 
@@ -503,9 +503,13 @@ export class SoftTissueJiggleEngine {
           s.vz *= 0.7;
           continue;
         }
-        const fx = -k * s.x - c * s.vx + driveX;
-        const fy = -k * s.y - c * s.vy + driveY;
-        const fz = -k * (s.z - comp.targetZ) - c * s.vz + driveZ;
+        // Nonlinear Neo-Hookean Kelvin-Voigt spring-damper: soft jello wobble at small amplitude,
+        // progressive collagen stiffening at large excursion!
+        const dz = s.z - comp.targetZ;
+        const betaNH = k * 0.24;
+        const fx = -k * s.x - betaNH * s.x * s.x * s.x - c * s.vx + driveX;
+        const fy = -k * s.y - betaNH * s.y * s.y * s.y - c * s.vy + driveY;
+        const fz = -k * dz - betaNH * dz * dz * dz - c * s.vz + driveZ;
 
         s.vx += fx * subDt;
         s.vy += fy * subDt;

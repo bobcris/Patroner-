@@ -1743,8 +1743,16 @@ export function solveSkeletonCapsulesBatchPass(
       // When arm BVH already provides exact surface contact, arm capsule acts strictly as an inner anti-tunneling core (no extra ballooning!)
       const armSocketTaper = kindCode === 2 && t < 0.25 ? t / 0.25 : 1.0;
       const armMuscleBoost = isPattern2D && kindCode === 2 && !bvhHasValidHit ? 0.0065 * armSocketTaper : 0;
+      // Two-way soft-tissue compliance yield for tight Layer-0 leg sleeves/stockings on live BVH avatars:
+      // when BVH provides the exact deformed squeezed skin surface, yield the inner leg capsule core
+      // so the rigid bone/core backstop NEVER blocks tight stockings from seating into the 13mm cuff groove!
+      let softLegYieldM = 0;
+      if (isPattern2D && is2DLegVert && kindCode === 1 && vLayerOff <= 0.001 && bvhHasValidHit) {
+        const gripHere = i < gripLen ? vertexContactGrip[i] : 0;
+        softLegYieldM = gripHere >= 1.7 ? 0.0155 : 0.0105;
+      }
       const capLayerOff = kindCode === 0 ? vLayerOff * 0.72 : vLayerOff;
-      const minR = taperedRadius + skelClearance + armMuscleBoost + capLayerOff;
+      const minR = Math.max(0.022, taperedRadius - softLegYieldM) + skelClearance + armMuscleBoost + capLayerOff;
       const barrierR = minR + contactStickBand;
 
       if (distSq >= barrierR * barrierR) continue;
