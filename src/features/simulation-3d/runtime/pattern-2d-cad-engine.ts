@@ -3408,10 +3408,10 @@ export function buildTailored2DPatternDocument(
     // True negative-ease circular-knit nylon hosiery taper: tight squeezing thigh welt + second-skin leg sleeve
     // drafted ~18–26% smaller than leg circumference so elastane stretches taut flush onto thigh/knee/calf/ankle
     // and visibly indents upper-thigh soft tissue with an organic overhanging flesh pillow right above the cuff!
-    const thighHalf = Number((21.6 * thighScale).toFixed(1));
-    const kneeHalf = Number((15.4 * thighScale).toFixed(1));
-    const calfHalf = Number((14.6 * thighScale).toFixed(1));
-    const ankleHalf = Number((9.6 * thighScale).toFixed(1));
+    const thighHalf = Number((21.0 * thighScale).toFixed(1));
+    const kneeHalf = Number((12.6 * thighScale).toFixed(1));
+    const calfHalf = Number((11.8 * thighScale).toFixed(1));
+    const ankleHalf = Number((7.8 * thighScale).toFixed(1));
     const yKnee = Number((stockingLenCm * 0.41).toFixed(1));
     const yCalf = Number((stockingLenCm * 0.63).toFixed(1));
     const cx = Number((thighHalf * 0.5 + 2.5).toFixed(1));
@@ -3441,9 +3441,9 @@ export function buildTailored2DPatternDocument(
         [cx - kneeHalf * 0.5, yKnee]
       ]),
       edgeCurves: {
-        // Gentle anatomical calf curve on both side seams
-        2: { cpX: cx + calfHalf * 0.54, cpY: (yKnee + yCalf) * 0.52 },
-        6: { cpX: cx - calfHalf * 0.54, cpY: (yKnee + yCalf) * 0.52 }
+        // Sleek anatomical second-skin calf taper (zero baggy side-seam bulge!)
+        2: { cpX: cx + calfHalf * 0.51, cpY: (yKnee + yCalf) * 0.52 },
+        6: { cpX: cx - calfHalf * 0.51, cpY: (yKnee + yCalf) * 0.52 }
       },
       arrangementZone,
       customHeightM: stockingTopY,

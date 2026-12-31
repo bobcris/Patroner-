@@ -3587,6 +3587,49 @@ export class ClothSimKernel {
         pos.set(sTarget.subarray(0, nVerts * 3));
         prev.set(sTarget.subarray(0, nVerts * 3));
         this.hasSkinTargetHistory = true;
+      } else {
+        // Detect mesh-wide pose discontinuities (Stand->Walk clip switch, animation loop wrap, or large frame step)
+        // and shift ALL vertices atomically BEFORE the substep loop so a per-vertex threshold can NEVER split
+        // adjacent vertices across a limb boundary and shred the garment!
+        const pTarget = this.prevSkinTargetPos;
+        let maxJumpSq = 0;
+        for (let i = 0; i < nVerts; i++) {
+          const i3 = i * 3;
+          const jx = sTarget[i3] - pTarget[i3];
+          const jy = sTarget[i3 + 1] - pTarget[i3 + 1];
+          const jz = sTarget[i3 + 2] - pTarget[i3 + 2];
+          const jSq = jx * jx + jy * jy + jz * jz;
+          if (jSq > maxJumpSq) maxJumpSq = jSq;
+        }
+        if (maxJumpSq > 0.0064) {
+          const snapFull = maxJumpSq > 0.16;
+          for (let i = 0; i < nVerts; i++) {
+            const i3 = i * 3;
+            if (snapFull || (this.baseInvMass[i] === 0 && invM[i] === 0)) {
+              pos[i3] = sTarget[i3];
+              pos[i3 + 1] = sTarget[i3 + 1];
+              pos[i3 + 2] = sTarget[i3 + 2];
+              prev[i3] = sTarget[i3];
+              prev[i3 + 1] = sTarget[i3 + 1];
+              prev[i3 + 2] = sTarget[i3 + 2];
+            } else {
+              const jx = sTarget[i3] - pTarget[i3];
+              const jy = sTarget[i3 + 1] - pTarget[i3 + 1];
+              const jz = sTarget[i3 + 2] - pTarget[i3 + 2];
+              const nx = pos[i3] + jx;
+              const ny = Math.max(0.02, pos[i3 + 1] + jy);
+              const nz = pos[i3 + 2] + jz;
+              pos[i3] = nx;
+              pos[i3 + 1] = ny;
+              pos[i3 + 2] = nz;
+              // Zero velocity impulse on atomic pose switch while preserving local draped offset
+              prev[i3] = nx;
+              prev[i3 + 1] = ny;
+              prev[i3 + 2] = nz;
+            }
+          }
+          pTarget.set(sTarget.subarray(0, nVerts * 3));
+        }
       }
     }
     this.hasLiveSkinTargetsThisFrame =
@@ -3641,24 +3684,25 @@ export class ClothSimKernel {
             continue;
           }
 
+          const reg = regions[i];
+          const isLegReg = reg === GARMENT_REGION.LEFT_LEG || reg === GARMENT_REGION.RIGHT_LEG;
+          const isStockingLeg =
+            isLegReg &&
+            (this.fabric?.id === 'sheer-hosiery' ||
+              (i < this.vertexMaxDrift.length &&
+                this.vertexMaxDrift[i] > 0 &&
+                this.vertexMaxDrift[i] <= 0.032));
           const jumpSq = dFrameX * dFrameX + dFrameY * dFrameY + dFrameZ * dFrameZ;
-          if (jumpSq > 0.025) {
-            // Animation clip switch or loop wrap: teleport cleanly with zero velocity spike
-            pos[i3] = tx;
-            pos[i3 + 1] = ty;
-            pos[i3 + 2] = tz;
-            prev[i3] = tx;
-            prev[i3 + 1] = ty;
-            prev[i3 + 2] = tz;
-          } else if (jumpSq > 0.00018 * 0.00018) {
+          if (jumpSq > (isStockingLeg ? 1e-10 : 0.00018 * 0.00018)) {
             // Zero-leak limb-coupled inertial follow-through: sub-0.18mm micro-motion accumulates cleanly
-            // in prevSkinTargetPos instead of leaking, so slow idle sway & torso twist never drift cloth off-body!
-            const reg = regions[i];
+            // in prevSkinTargetPos instead of leaking, while tight hosiery rides 100% coaxially with moving legs!
             const isBaseLayer = i < this.vertexLayerIndex.length && this.vertexLayerIndex[i] === 0;
             let followW = isBaseLayer ? 0.96 : 0.78;
-            if (reg === GARMENT_REGION.LEFT_ARM || reg === GARMENT_REGION.RIGHT_ARM) {
+            if (isStockingLeg) {
+              followW = 1.0;
+            } else if (reg === GARMENT_REGION.LEFT_ARM || reg === GARMENT_REGION.RIGHT_ARM) {
               followW = 0.96;
-            } else if (reg === GARMENT_REGION.LEFT_LEG || reg === GARMENT_REGION.RIGHT_LEG) {
+            } else if (isLegReg) {
               followW = isBaseLayer ? 0.98 : 0.95;
             } else if (reg === GARMENT_REGION.TORSO || reg === GARMENT_REGION.JACKET_TORSO) {
               followW = isBaseLayer ? 0.96 : 0.88;
@@ -4259,7 +4303,9 @@ export class ClothSimKernel {
       if (cons.selfCollision && s === substeps - 1 && !this.isSplitPanelTopology) {
         const rawSelfMinDist = spParams.selfCollisionOffsetMm * 0.001 + (ov.thicknessMm || 0.6) * 0.0012;
         const meshScaleCap = Math.max(0.0028, (this.particleDistanceMm || 10) * 0.00075);
-        const selfMinDist = Math.min(rawSelfMinDist, meshScaleCap);
+        const isSecondSkinFabric =
+          this.fabric?.id === 'sheer-hosiery' || this.fabric?.id === 'stretch-lace';
+        const selfMinDist = Math.min(rawSelfMinDist, meshScaleCap, isSecondSkinFabric ? 0.0032 : meshScaleCap);
         if (spParams.datCollision !== false) {
           if (this.ogcGaussNormals.length < nVerts * 3) {
             this.ogcGaussNormals = new Float32Array(nVerts * 3);
@@ -4573,14 +4619,24 @@ export class ClothSimKernel {
     if (isArticulatedLive && this.hasSkinTargetHistory) {
       const sTarget = this.skinTargetPos;
       const pTarget = this.prevSkinTargetPos;
+      const regions = this.vertexRegion;
       for (let i = 0; i < nVerts; i++) {
         const i3 = i * 3;
         const dx = sTarget[i3] - pTarget[i3];
         const dy = sTarget[i3 + 1] - pTarget[i3 + 1];
         const dz = sTarget[i3 + 2] - pTarget[i3 + 2];
+        const reg = regions[i];
+        const isLegReg = reg === GARMENT_REGION.LEFT_LEG || reg === GARMENT_REGION.RIGHT_LEG;
+        const isStockingLeg =
+          isLegReg &&
+          (this.fabric?.id === 'sheer-hosiery' ||
+            (i < this.vertexMaxDrift.length &&
+              this.vertexMaxDrift[i] > 0 &&
+              this.vertexMaxDrift[i] <= 0.032));
+        const commitThreshSq = isStockingLeg ? 1e-10 : 0.00018 * 0.00018;
         if (
           (this.baseInvMass[i] === 0 && invM[i] === 0) ||
-          dx * dx + dy * dy + dz * dz > 0.00018 * 0.00018
+          dx * dx + dy * dy + dz * dz > commitThreshSq
         ) {
           pTarget[i3] = sTarget[i3];
           pTarget[i3 + 1] = sTarget[i3 + 1];
@@ -5115,15 +5171,32 @@ export class ClothSimKernel {
 
     const layerExtra = i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
     const fabId = this.fabric?.id ?? '';
+    const isStockingTubeHere =
+      isLegVert &&
+      i < this.vertexMaxDrift.length &&
+      this.vertexMaxDrift[i] > 0 &&
+      this.vertexMaxDrift[i] <= 0.032;
     const isElastomericSecondSkin =
       this.isPattern2DTopology &&
       layerExtra <= 0.001 &&
-      (fabId === 'sheer-hosiery' || fabId === 'stretch-lace');
+      (fabId === 'sheer-hosiery' || fabId === 'stretch-lace' || isStockingTubeHere);
+
+    // Pre-read live skin surface velocity so moving limbs enforce 100% hard anti-tunneling pushback!
+    const invSubsteps = this.subColInvSubsteps;
+    let sdx = surfContacts[o + 6] * invSubsteps;
+    let sdy = contactStride === 9 ? surfContacts[o + 7] * invSubsteps : 0;
+    let sdz = surfContacts[o + (contactStride === 9 ? 8 : 7)] * invSubsteps;
+    const avatarStaticHere = sdx * sdx + sdy * sdy + sdz * sdz < 0.00024 * 0.00024;
+    if (avatarStaticHere) {
+      sdx = 0;
+      sdy = 0;
+      sdz = 0;
+    }
 
     // Wet cloth & elastomeric second-skin hosiery/lingerie cling flush (~0.14–0.20mm) to skin
     const wetClearScale = wet > 0.12 ? Math.max(0.32, 1.0 - wet * 0.68) : 1.0;
     const baseClear = isElastomericSecondSkin
-      ? Math.min(this.subColBvhClearance, 0.00016)
+      ? Math.min(this.subColBvhClearance, avatarStaticHere ? 0.00016 : 0.00028)
       : this.subColBvhClearance;
     const effectiveBvhClearance = Math.max(0.00014, baseClear * wetClearScale) + layerExtra;
     let signedDist = (x - hx) * nx + (y - hy) * ny + (z - hz) * nz;
@@ -5132,11 +5205,12 @@ export class ClothSimKernel {
     // Sakura-Rabbit Elastomeric Second-Skin Membrane Suction (Laplace pressure P = T*kappa):
     // Pulls stretched nylon stockings & stretch-lace lingerie flush onto skin contours (thigh/knee/calf/ankle/waist/hip)
     // and applies real radial squeeze pressure — disabled seamlessly near active user Grab so peeling/stretching works!
+    const suctionRange = avatarStaticHere ? 0.038 : 0.028;
     if (
       isElastomericSecondSkin &&
       applyFriction &&
       signedDist > effectiveBvhClearance &&
-      signedDist < 0.038
+      signedDist < suctionRange
     ) {
       let grabPeeling = false;
       const grab = this.grabHandle;
@@ -5151,8 +5225,13 @@ export class ClothSimKernel {
       }
       if (!grabPeeling) {
         const gap = signedDist - effectiveBvhClearance;
-        const wrapRate = fabId === 'sheer-hosiery' ? 0.24 : 0.16;
-        const pullIn = Math.min(0.0024, gap * wrapRate);
+        const wrapRate =
+          fabId === 'sheer-hosiery' || isStockingTubeHere
+            ? avatarStaticHere
+              ? 0.24
+              : 0.26
+            : 0.18;
+        const pullIn = Math.min(avatarStaticHere ? 0.0024 : 0.0026, gap * wrapRate);
         x -= nx * pullIn;
         y = Math.max(0.02, y - ny * pullIn);
         z -= nz * pullIn;
@@ -5165,7 +5244,7 @@ export class ClothSimKernel {
         prev[i3 + 2] -= nz * pullIn * 0.72;
         signedDist -= pullIn;
         if (this.subColHasHoopPress && signedDist < effectiveBvhClearance + 0.0045) {
-          const elasticLoad = fabId === 'sheer-hosiery' ? 0.0034 : 0.0026;
+          const elasticLoad = fabId === 'sheer-hosiery' || isStockingTubeHere ? 0.0034 : 0.0026;
           this.vertexHoopPressure[i] += elasticLoad;
         }
       }
@@ -5185,36 +5264,34 @@ export class ClothSimKernel {
       let indentM = 0;
       if (signedDist < effectiveBvhClearance) {
         const rawPen = Math.min(0.035, effectiveBvhClearance - signedDist);
-        // Inward Winkler soft-tissue elastic indentation (replaces rigid outward ballooning!)
+        // Report full physical soft-tissue compression to the GPU Flesh-Wave PDE field (which renders
+        // the exact 1:1 conformal skindentation in sync with the skin shader), while keeping CPU
+        // penetration yield at 0mm on moving limbs (<= 2.2mm when static) so swinging knees/shins
+        // can NEVER slice through tight stockings!
         const softCap = isElastomericSecondSkin
           ? Math.max(this.subColSoftTissueMaxIndentM, 0.0115)
           : this.subColSoftTissueMaxIndentM;
-        if (softCap > 1e-5 && applyFriction) {
-          indentM = Math.min(softCap, rawPen * (isElastomericSecondSkin ? 0.52 : 0.45));
+        const reportedIndentM =
+          softCap > 1e-5 && applyFriction
+            ? Math.min(softCap, rawPen * (isElastomericSecondSkin ? 0.52 : 0.45))
+            : 0;
+        if (avatarStaticHere && softCap > 1e-5 && applyFriction) {
+          indentM = Math.min(0.0022, reportedIndentM);
         }
         pen = Math.max(0, rawPen - indentM);
         x += nx * pen;
         y = Math.max(0.02, y + ny * pen * (this.isPattern2DTopology ? 1.0 : 0.78));
         z += nz * pen;
         if (applyFriction && rawPen > 1e-6) {
-          this.recordContactForceAndSoftTissue(i, y, rawPen, indentM);
+          this.recordContactForceAndSoftTissue(i, y, rawPen, reportedIndentM);
         }
       } else if (isElastomericSecondSkin && applyFriction && signedDist < effectiveBvhClearance + 0.0028) {
         // Flush second-skin elastomeric hoop tension still transmits continuous contact load to soft tissue!
-        this.recordContactForceAndSoftTissue(i, y, fabId === 'sheer-hosiery' ? 0.0022 : 0.0017, 0.0012);
+        const isHosieryHere = fabId === 'sheer-hosiery' || isStockingTubeHere;
+        this.recordContactForceAndSoftTissue(i, y, isHosieryHere ? 0.0022 : 0.0017, 0.0012);
       }
 
       if (applyFriction) {
-        const invSubsteps = this.subColInvSubsteps;
-        let sdx = surfContacts[o + 6] * invSubsteps;
-        let sdy = contactStride === 9 ? surfContacts[o + 7] * invSubsteps : 0;
-        let sdz = surfContacts[o + (contactStride === 9 ? 8 : 7)] * invSubsteps;
-        const avatarStaticHere = sdx * sdx + sdy * sdy + sdz * sdz < 0.00024 * 0.00024;
-        if (avatarStaticHere) {
-          sdx = 0;
-          sdy = 0;
-          sdz = 0;
-        }
         // Anti-flicker high-tension normal rebound damper on static avatar:
         // absorbs outward normal bounce from tight springs pushing into convex body curves!
         if (avatarStaticHere && pen > 0.00018) {
@@ -6237,14 +6314,29 @@ export class ClothSimKernel {
         const gdz = pos[i3 + 2] - grab.targetPos[2];
         if (gdx * gdx + gdy * gdy + gdz * gdz <= grabRSq) continue;
       }
+      const isRegValid = i < regLen;
+      const regHere = isRegValid ? regions[i] : 0;
+      const isSleeve =
+        isRegValid && (regHere === GARMENT_REGION.LEFT_ARM || regHere === GARMENT_REGION.RIGHT_ARM);
+      const isLeg =
+        isRegValid && (regHere === GARMENT_REGION.LEFT_LEG || regHere === GARMENT_REGION.RIGHT_LEG);
+      const isStockingLeg =
+        isLeg && (this.fabric?.id === 'sheer-hosiery' || maxD <= 0.032);
       if (hasTouchMask && touchMask[i] === 1) {
-        const isSleeve =
-          i < regLen &&
-          (regions[i] === GARMENT_REGION.LEFT_ARM || regions[i] === GARMENT_REGION.RIGHT_ARM);
-        if (!isSleeve) continue;
-        // Even while sliding along arm skin, never let a sleeve drift > 2.0x its max coaxial leash
-        // (allows XL arm-girth morphs to expand freely while still preventing exploded/shed sleeves).
-        maxD *= 2.0;
+        if (isStockingLeg) {
+          // Elastomeric hosiery stays tightly coaxial to swinging thighs & bent shins even in full contact!
+          maxD = Math.min(maxD, 0.014);
+        } else if (isSleeve) {
+          // Even while sliding along arm skin, never let a sleeve drift > 2.0x its max coaxial leash
+          maxD *= 2.0;
+        } else if (isLeg) {
+          // Fitted trouser legs also keep a coaxial safety envelope during vigorous walking strides
+          maxD *= 1.8;
+        } else {
+          continue;
+        }
+      } else if (isStockingLeg) {
+        maxD = Math.min(maxD, 0.014);
       }
       const tx = prevTargets[i3] + (currTargets[i3] - prevTargets[i3]) * subAlphaLeash;
       const ty = prevTargets[i3 + 1] + (currTargets[i3 + 1] - prevTargets[i3 + 1]) * subAlphaLeash;
@@ -6255,7 +6347,8 @@ export class ClothSimKernel {
       const distSq = dx * dx + dy * dy + dz * dz;
       if (distSq > maxD * maxD) {
         const dist = Math.sqrt(distSq);
-        const clampedD = maxD + (dist - maxD) * 0.45;
+        const relaxRatio = isStockingLeg ? 0.16 : 0.45;
+        const clampedD = maxD + (dist - maxD) * relaxRatio;
         const sc = clampedD / dist;
         const nx = tx + dx * sc;
         const ny = Math.max(0.02, ty + dy * sc);
@@ -6263,9 +6356,10 @@ export class ClothSimKernel {
         pos[i3] = nx;
         pos[i3 + 1] = ny;
         pos[i3 + 2] = nz;
-        prev[i3] = nx - (nx - prev[i3]) * 0.82;
-        prev[i3 + 1] = ny - (ny - prev[i3 + 1]) * 0.82;
-        prev[i3 + 2] = nz - (nz - prev[i3 + 2]) * 0.82;
+        const velDamp = isStockingLeg ? 0.58 : 0.82;
+        prev[i3] = nx - (nx - prev[i3]) * velDamp;
+        prev[i3 + 1] = ny - (ny - prev[i3 + 1]) * velDamp;
+        prev[i3 + 2] = nz - (nz - prev[i3 + 2]) * velDamp;
       }
     }
   }

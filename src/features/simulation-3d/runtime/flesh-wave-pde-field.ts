@@ -392,8 +392,9 @@ export class AnatomicalFleshWaveField {
     const hasW = Boolean(wetnessMap && wetnessMap.length >= nVerts);
     const gain = clamp(squeezeScale * (0.55 + 0.45 * softnessScale), 0, 2.2);
 
-    // Resolve per-vertex garment class (for stocking welt detection) AND constitutive fabric elasticity [0..1]
+    // Resolve per-vertex garment class (for stocking welt detection), leg side (1=L, 2=R), AND constitutive elasticity
     const vertGarmentClass = new Uint8Array(nVerts);
+    const vertLegSide = new Uint8Array(nVerts);
     const vertElasticity = new Float32Array(nVerts);
     vertElasticity.fill(clamp(defaultFabricElasticity, 0.05, 1.0));
     if (panels && panels.length > 0) {
@@ -411,6 +412,12 @@ export class AnatomicalFleshWaveField {
         } else if (/spandex|elastane|lycra|jersey|rib-knit|ponte|scuba|stretch|knit/.test(tag)) {
           inferredElast = 0.72;
         }
+        let legSide = 0;
+        if (/\bleft\b|-l\b|_l\b|\bstk-l/.test(tag)) {
+          legSide = 1;
+        } else if (/\bright\b|-r\b|_r\b|\bstk-r/.test(tag)) {
+          legSide = 2;
+        }
         const panelElast =
           typeof panel.fabricElasticity === 'number' && Number.isFinite(panel.fabricElasticity)
             ? clamp(panel.fabricElasticity, 0.05, 1.0)
@@ -420,12 +427,13 @@ export class AnatomicalFleshWaveField {
         const end = Math.min(nVerts, start + count);
         for (let v = start; v < end; v++) {
           if (cls > 0) vertGarmentClass[v] = cls;
+          if (legSide > 0) vertLegSide[v] = legSide;
           vertElasticity[v] = panelElast;
         }
       }
     }
 
-    // Track live leg stocking cuff heights & axes directly from hosiery vertices (if worn)
+    // Track live leg stocking cuff heights & axes directly from hosiery vertices (panel-side aware for crossover walk!)
     let lMaxY = -1e9;
     let lMinY = 1e9;
     let lCuffSumX = 0;
@@ -442,7 +450,8 @@ export class AnatomicalFleshWaveField {
       const i3 = i * 3;
       const x = positions[i3];
       const y = positions[i3 + 1];
-      if (x >= 0) {
+      const isLeftLeg = vertLegSide[i] === 1 || (vertLegSide[i] === 0 && x >= 0);
+      if (isLeftLeg) {
         if (y > lMaxY) lMaxY = y;
         if (y < lMinY) lMinY = y;
       } else {
@@ -456,23 +465,24 @@ export class AnatomicalFleshWaveField {
       const x = positions[i3];
       const y = positions[i3 + 1];
       const z = positions[i3 + 2];
-      if (x >= 0 && y >= lMaxY - 0.045) {
+      const isLeftLeg = vertLegSide[i] === 1 || (vertLegSide[i] === 0 && x >= 0);
+      if (isLeftLeg && y >= lMaxY - 0.045) {
         lCuffSumX += x;
         lCuffSumZ += z;
         lCuffCnt++;
-      } else if (x < 0 && y >= rMaxY - 0.045) {
+      } else if (!isLeftLeg && y >= rMaxY - 0.045) {
         rCuffSumX += x;
         rCuffSumZ += z;
         rCuffCnt++;
       }
     }
     if (lCuffCnt >= 8) {
-      this.domains[0].axisX = this.domains[0].axisX * 0.5 + (lCuffSumX / lCuffCnt) * 0.5;
-      this.domains[0].axisZ = this.domains[0].axisZ * 0.5 + (lCuffSumZ / lCuffCnt) * 0.5;
+      this.domains[0].axisX = this.domains[0].axisX * 0.14 + (lCuffSumX / lCuffCnt) * 0.86;
+      this.domains[0].axisZ = this.domains[0].axisZ * 0.14 + (lCuffSumZ / lCuffCnt) * 0.86;
     }
     if (rCuffCnt >= 8) {
-      this.domains[1].axisX = this.domains[1].axisX * 0.5 + (rCuffSumX / rCuffCnt) * 0.5;
-      this.domains[1].axisZ = this.domains[1].axisZ * 0.5 + (rCuffSumZ / rCuffCnt) * 0.5;
+      this.domains[1].axisX = this.domains[1].axisX * 0.14 + (rCuffSumX / rCuffCnt) * 0.86;
+      this.domains[1].axisZ = this.domains[1].axisZ * 0.14 + (rCuffSumZ / rCuffCnt) * 0.86;
     }
 
     const h = this.avatarHeight;
@@ -530,8 +540,9 @@ export class AnatomicalFleshWaveField {
       if (cls === 2) {
         // Elastic nylon hosiery / thigh-high stocking:
         // Strictly modulated by real live elasticity x tension x contact!
-        const legMax = x >= 0 ? lMaxY : rMaxY;
-        const legSpan = x >= 0 ? lMaxY - lMinY : rMaxY - rMinY;
+        const isLeftHere = vertLegSide[i] === 1 || (vertLegSide[i] === 0 && x >= 0);
+        const legMax = isLeftHere ? lMaxY : rMaxY;
+        const legSpan = isLeftHere ? lMaxY - lMinY : rMaxY - rMinY;
         if (legSpan > 0.14 && tensionNorm > 0.005 && contactGate > 0.005) {
           const cuffY = legMax - 0.014;
           const dyCuff = y - cuffY;
@@ -581,9 +592,12 @@ export class AnatomicalFleshWaveField {
 
       anyTightContact = true;
 
-      // Project into appropriate anatomical domain(s)
+      // Project into appropriate anatomical domain(s) (panel-side aware so catwalk crossover never swaps leg domains!)
       if (y >= this.domains[0].yMin && y <= this.domains[0].yMax) {
-        if (x >= -0.005) {
+        const legSideHere = vertLegSide[i];
+        const allowLeft = legSideHere === 1 || (legSideHere === 0 && x >= -0.005);
+        const allowRight = legSideHere === 2 || (legSideHere === 0 && x <= 0.005);
+        if (allowLeft) {
           const dom = this.domains[0];
           const rH = Math.hypot(x - dom.axisX, z - dom.axisZ);
           if (rH > 0.01 && rH < 0.165) {
@@ -593,7 +607,7 @@ export class AnatomicalFleshWaveField {
             splatToDomain(0, uCol, vRow, localIndentM, 1.0);
           }
         }
-        if (x <= 0.005) {
+        if (allowRight) {
           const dom = this.domains[1];
           const rH = Math.hypot(x - dom.axisX, z - dom.axisZ);
           if (rH > 0.01 && rH < 0.165) {

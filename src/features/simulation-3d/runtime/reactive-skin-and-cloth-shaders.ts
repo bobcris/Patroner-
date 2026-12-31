@@ -304,10 +304,11 @@ const SHARED_FLESH_FIELD_GLSL = `
         float creaseSum = 0.0;
         float warmSum = 0.0;
 
-        // Domain 0: Left Leg (x > 0)
+        // Domain 0 (Left Leg) & Domain 1 (Right Leg): select by nearest live leg axis so catwalk crossover never clips!
         float rL = length( p.xz - legAxes.xy );
+        float rR = length( p.xz - legAxes.zw );
         float wL = ( 1.0 - smoothstep( 0.115, 0.165, rL ) )
-          * smoothstep( -0.016, 0.018, p.x )
+          * smoothstep( -0.022, 0.022, rR - rL )
           * smoothstep( legYMin, legYMin + 0.035, p.y )
           * ( 1.0 - smoothstep( legYMax - 0.065, legYMax, p.y ) );
         if ( wL > 0.0005 ) {
@@ -321,10 +322,8 @@ const SHARED_FLESH_FIELD_GLSL = `
           warmSum = max( warmSum, s.a * wL );
         }
 
-        // Domain 1: Right Leg (x < 0)
-        float rR = length( p.xz - legAxes.zw );
         float wR = ( 1.0 - smoothstep( 0.115, 0.165, rR ) )
-          * smoothstep( -0.016, 0.018, -p.x )
+          * smoothstep( -0.022, 0.022, rL - rR )
           * smoothstep( legYMin, legYMin + 0.035, p.y )
           * ( 1.0 - smoothstep( legYMax - 0.065, legYMax, p.y ) );
         if ( wR > 0.0005 ) {
@@ -976,7 +975,9 @@ export function installFabricTensionAndLadderShader(
           // keeping factor strictly < 1.0 (0.88x + 0.45mm normal clearance) so cloth NEVER sinks behind deformed skin!
           vec2 axisXZ = uFleshTorsoAndLegY.xy;
           if ( p.y < uFleshTorsoAndLegY.w - 0.02 ) {
-            axisXZ = p.x >= 0.0 ? uFleshLegAxes.xy : uFleshLegAxes.zw;
+            float dL = length( p.xz - uFleshLegAxes.xy );
+            float dR = length( p.xz - uFleshLegAxes.zw );
+            axisXZ = dL <= dR ? uFleshLegAxes.xy : uFleshLegAxes.zw;
           }
           vec2 radVec = p.xz - axisXZ;
           float radLen = length( radVec );

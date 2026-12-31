@@ -1058,11 +1058,11 @@ const ADDITIONAL_SIMULATION_FABRICS: SimulationFabricPreset[] = [
     visual: {
       baseHex: '#EFEAE4',
       weaveHex: '#FAF7F2',
-      roughness: 0.26,
-      metalness: 0.02,
-      sheen: 0.96,
-      sheenRoughness: 0.20,
-      bumpScale: 0.0008,
+      roughness: 0.44,
+      metalness: 0.0,
+      sheen: 0.68,
+      sheenRoughness: 0.48,
+      bumpScale: 0.0005,
       pattern: 'knit'
     }
   }),

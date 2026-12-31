@@ -2206,7 +2206,7 @@ export function compilePattern2DDocumentTo3DMesh(
         vMaxDrift = bounds.width > 40 ? 0.072 : 0.048;
       } else if (vReg === GARMENT_REGION.LEFT_LEG || vReg === GARMENT_REGION.RIGHT_LEG) {
         const isFittedStockingTube = piece.customHeightM !== undefined;
-        vMaxDrift = isFittedStockingTube ? 0.048 : bounds.width > 34 ? 0 : 0.078;
+        vMaxDrift = isFittedStockingTube ? 0.024 : bounds.width > 34 ? 0 : 0.078;
       }
 
       allVertexRegion.push(vReg);

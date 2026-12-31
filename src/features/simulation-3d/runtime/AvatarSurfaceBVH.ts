@@ -2203,11 +2203,12 @@ export class AvatarSurfaceBVH {
       const localVx = (vx - this.bodyCenterX) * cosYaw - (vz - this.bodyCenterZ) * sinYaw;
       const localHitX = (hit.point.x - this.bodyCenterX) * cosYaw - (hit.point.z - this.bodyCenterZ) * sinYaw;
 
-      // Bifurcated pant/boxer/brief legs must NEVER project onto the opposite thigh across the medial plane!
+      // Bifurcated leg tubes must not project onto the far opposite thigh, while allowing catwalk crossover near x = 0!
       if (
         isLegTube &&
-        Math.abs(localVx) > 0.006 &&
-        localVx * localHitX < -0.00005
+        Math.abs(localVx) > 0.025 &&
+        localVx * localHitX < -0.0006 &&
+        Math.abs(localVx - localHitX) > 0.045
       ) {
         pCacheDist[i] = -1;
         return;

@@ -22,6 +22,7 @@ import {
 import { ClothSimKernel } from '../worker/cloth-sim-kernel';
 import { getSimulationFabricById } from '../../../engine/fabric/simulation-fabric-library';
 import {
+  buildTailored2DPatternDocument,
   composeMultiGarmentPatternDocument,
   MULTI_GARMENT_OUTFIT_PRESETS
 } from '../runtime/pattern-2d-cad-engine';
@@ -1168,3 +1169,171 @@ test('0.5mm pinpoint grab/pinch precision, RGBA16F flesh field packing, and nega
   }
   assert.ok(nonZeroHalf > 0, 'Expected HalfFloat RGBA16F flesh field atlas to encode non-zero poke data');
 });
+
+test('Standalone Stockings stay coaxially locked and spike-free through full articulated catwalk walking strides', () => {
+  const hosieryFabric = getSimulationFabricById('sheer-hosiery');
+  assert.ok(hosieryFabric, 'Expected sheer-hosiery fabric preset');
+
+  const patternDoc = buildTailored2DPatternDocument(
+    'thigh-stockings',
+    STUDIO_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  const kernel = new ClothSimKernel();
+  let frame = kernel.initialize(
+    {
+      revisionId: 21,
+      garmentCategory: 'skirt',
+      silhouette: 'thigh-stockings',
+      poseId: 'CATWALK_WALK',
+      fabric: hosieryFabric,
+      pieces: [],
+      gravityY: -9.81,
+      substeps: 6,
+      particleDistanceMm: 14,
+      meshSource: 'baseline',
+      measurements: STUDIO_MEASUREMENTS,
+      construction: { ...DEFAULT_GARMENT_CONSTRUCTION, selfCollision: true },
+      wind: DEFAULT_WIND_CONFIG,
+      physicsEnv: DEFAULT_PHYSICS_ENVIRONMENT,
+      pattern2DDocument: patternDoc
+    },
+    []
+  );
+  assert.ok(frame, 'Expected initialized standalone stocking frame');
+
+  const quatX = (rad: number): readonly [number, number, number, number] => [
+    Math.sin(rad * 0.5),
+    0,
+    0,
+    Math.cos(rad * 0.5)
+  ];
+
+  // Point-to-segment distance helper to verify every vertex hugs its moving leg bone with zero spikes/detachment
+  const distToSegment = (
+    px: number,
+    py: number,
+    pz: number,
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number
+  ): number => {
+    const abx = bx - ax;
+    const aby = by - ay;
+    const abz = bz - az;
+    const lenSq = abx * abx + aby * aby + abz * abz;
+    let t = lenSq > 1e-8 ? ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / lenSq : 0;
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+    return Math.hypot(px - (ax + abx * t), py - (ay + aby * t), pz - (az + abz * t));
+  };
+
+  let worstDetachmentM = 0;
+  let worstStrainPct = 0;
+  let prevHipX = 0;
+  // Frames 0..9: Standing idle pose (establishes skin target history)
+  // Frame 10: Sudden Stand -> Mid-Stride Walk clip-switch discontinuity (~18-22cm ankle jump in 1 frame!)
+  // Frames 10..99: Full articulated catwalk walking strides with knee joint spheres + bent knees + crossover
+  const totalFrames = 100;
+  for (let f = 0; f < totalFrames; f++) {
+    const isStanding = f < 10;
+    const phase = isStanding ? 0 : ((f - 10) / 45) * Math.PI * 2 + Math.PI * 0.45;
+    const hipX = isStanding ? 0 : Math.sin(phase) * 0.022;
+    const hipY = isStanding ? 0.86 : 0.86 + Math.abs(Math.cos(phase)) * 0.012;
+    // Vigorous catwalk stride: ±0.46 rad (~26°) thigh swing + up to 0.72 rad (~41°) knee flexion!
+    const lThighPitch = isStanding ? 0 : Math.sin(phase) * 0.46;
+    const rThighPitch = isStanding ? 0 : Math.sin(phase + Math.PI) * 0.46;
+    const lKneeFlex = isStanding ? 0 : Math.max(0, -Math.cos(phase)) * 0.72;
+    const rKneeFlex = isStanding ? 0 : Math.max(0, Math.cos(phase)) * 0.72;
+    const lShinPitch = lThighPitch - lKneeFlex;
+    const rShinPitch = rThighPitch - rKneeFlex;
+
+    const thighLen = 0.39;
+    const shinLen = 0.38;
+    // Slight catwalk crossover toward x=0 on swing phase
+    const lHipX = hipX + 0.088;
+    const rHipX = hipX - 0.088;
+    const lKneeX = lHipX - (isStanding ? 0 : Math.max(0, Math.sin(phase)) * 0.028);
+    const rKneeX = rHipX + (isStanding ? 0 : Math.max(0, -Math.sin(phase)) * 0.028);
+    const lKneeY = hipY - Math.cos(lThighPitch) * thighLen;
+    const lKneeZ = Math.sin(lThighPitch) * thighLen;
+    const rKneeY = hipY - Math.cos(rThighPitch) * thighLen;
+    const rKneeZ = Math.sin(rThighPitch) * thighLen;
+
+    const lAnkX = lKneeX;
+    const lAnkY = Math.max(0.06, lKneeY - Math.cos(lShinPitch) * shinLen);
+    const lAnkZ = lKneeZ + Math.sin(lShinPitch) * shinLen;
+    const rAnkX = rKneeX;
+    const rAnkY = Math.max(0.06, rKneeY - Math.cos(rShinPitch) * shinLen);
+    const rAnkZ = rKneeZ + Math.sin(rShinPitch) * shinLen;
+
+    kernel.setSkeletonColliders({
+      hipsDelta: [hipX, hipY - 0.86, 0],
+      hipsYawRad: isStanding ? 0 : Math.sin(phase) * 0.06,
+      waistOffsetY: 0,
+      bodyFitScale: 1,
+      pelvisCenter: [hipX, hipY, 0],
+      chestCenter: [-hipX * 0.5, hipY + 0.38, 0],
+      chestOffsetY: 0,
+      chestFitScale: 1,
+      chestYawRad: isStanding ? 0 : -Math.sin(phase) * 0.04,
+      pelvisFrameDelta: [hipX - prevHipX, 0, 0],
+      pelvisYawDelta: 0,
+      waistAnchor: { restPos: [0, 1.04, 0], livePos: [hipX, hipY + 0.18, 0], restQuat: [0, 0, 0, 1], liveQuat: [0, 0, 0, 1] },
+      bustAnchor: { restPos: [0, 1.24, 0], livePos: [-hipX * 0.5, hipY + 0.38, 0], restQuat: [0, 0, 0, 1], liveQuat: [0, 0, 0, 1] },
+      leftThighAnchor: { restPos: [0.088, 0.86, 0], livePos: [lHipX, hipY, 0], restQuat: [0, 0, 0, 1], liveQuat: quatX(-lThighPitch) },
+      leftShinAnchor: { restPos: [0.088, 0.47, 0], livePos: [lKneeX, lKneeY, lKneeZ], restQuat: [0, 0, 0, 1], liveQuat: quatX(-lShinPitch) },
+      rightThighAnchor: { restPos: [-0.088, 0.86, 0], livePos: [rHipX, hipY, 0], restQuat: [0, 0, 0, 1], liveQuat: quatX(-rThighPitch) },
+      rightShinAnchor: { restPos: [-0.088, 0.47, 0], livePos: [rKneeX, rKneeY, rKneeZ], restQuat: [0, 0, 0, 1], liveQuat: quatX(-rShinPitch) },
+      capsules: [
+        { ax: hipX, ay: hipY - 0.02, az: 0, bx: hipX, by: hipY + 0.18, bz: 0, radius: 0.145, radiusB: 0.106, kind: 'torso', side: 'center' },
+        { ax: lHipX, ay: hipY, az: 0, bx: lKneeX, by: lKneeY, bz: lKneeZ, radius: 0.082, radiusB: 0.058, kind: 'leg', side: 'left' },
+        { ax: lKneeX, ay: lKneeY, az: lKneeZ, bx: lKneeX, by: lKneeY, bz: lKneeZ, radius: 0.057, radiusB: 0.057, kind: 'leg', side: 'left' },
+        { ax: lKneeX, ay: lKneeY, az: lKneeZ, bx: lAnkX, by: lAnkY, bz: lAnkZ, radius: 0.056, radiusB: 0.038, kind: 'leg', side: 'left' },
+        { ax: rHipX, ay: hipY, az: 0, bx: rKneeX, by: rKneeY, bz: rKneeZ, radius: 0.082, radiusB: 0.058, kind: 'leg', side: 'right' },
+        { ax: rKneeX, ay: rKneeY, az: rKneeZ, bx: rKneeX, by: rKneeY, bz: rKneeZ, radius: 0.057, radiusB: 0.057, kind: 'leg', side: 'right' },
+        { ax: rKneeX, ay: rKneeY, az: rKneeZ, bx: rAnkX, by: rAnkY, bz: rAnkZ, radius: 0.056, radiusB: 0.038, kind: 'leg', side: 'right' }
+      ]
+    });
+    prevHipX = hipX;
+
+    const stepFrame = kernel.step(21, 1 / 60);
+    assert.ok(stepFrame, `Expected valid frame at walk step ${f}`);
+
+    const pos = stepFrame.positions;
+    const nV = pos.length / 3;
+    for (let i = 0; i < nV; i++) {
+      const x = pos[i * 3];
+      const y = pos[i * 3 + 1];
+      const z = pos[i * 3 + 2];
+      assert.ok(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z), `NaN vertex ${i} at walk step ${f}`);
+      const dL = Math.min(
+        distToSegment(x, y, z, lHipX, hipY, 0, lKneeX, lKneeY, lKneeZ),
+        distToSegment(x, y, z, lKneeX, lKneeY, lKneeZ, lAnkX, lAnkY, lAnkZ)
+      );
+      const dR = Math.min(
+        distToSegment(x, y, z, rHipX, hipY, 0, rKneeX, rKneeY, rKneeZ),
+        distToSegment(x, y, z, rKneeX, rKneeY, rKneeZ, rAnkX, rAnkY, rAnkZ)
+      );
+      const nearestLegR = Math.min(dL, dR);
+      if (nearestLegR > worstDetachmentM) worstDetachmentM = nearestLegR;
+    }
+    if (stepFrame.metrics.maxStrainPct > worstStrainPct) {
+      worstStrainPct = stepFrame.metrics.maxStrainPct;
+    }
+  }
+
+  // Max thigh radius is ~8.2cm; anything > 13.5cm radial distance from the nearest leg bone would be a spike or detachment!
+  assert.ok(
+    worstDetachmentM < 0.135,
+    `Expected all walking stocking vertices to stay coaxially within 13.5cm of moving leg axes (no spikes/detachment), worst=${(worstDetachmentM * 100).toFixed(2)}cm`
+  );
+  assert.ok(
+    worstStrainPct < 130,
+    `Expected walking stocking max strain to stay physical (< 130%, no spike explosion), got ${worstStrainPct.toFixed(1)}%`
+  );
+});
+

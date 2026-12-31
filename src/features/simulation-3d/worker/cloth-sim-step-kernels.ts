@@ -1743,13 +1743,12 @@ export function solveSkeletonCapsulesBatchPass(
       // When arm BVH already provides exact surface contact, arm capsule acts strictly as an inner anti-tunneling core (no extra ballooning!)
       const armSocketTaper = kindCode === 2 && t < 0.25 ? t / 0.25 : 1.0;
       const armMuscleBoost = isPattern2D && kindCode === 2 && !bvhHasValidHit ? 0.0065 * armSocketTaper : 0;
-      // Two-way soft-tissue compliance yield for tight Layer-0 leg sleeves/stockings on live BVH avatars:
-      // when BVH provides the exact deformed squeezed skin surface, yield the inner leg capsule core
-      // so the rigid bone/core backstop NEVER blocks tight stockings from seating into the 13mm cuff groove!
+      // Keep inner leg capsule core a solid anti-tunneling backstop (max 2.4mm yield):
+      // GPU Flesh-Wave PDE handles the full 10-15mm visual skindentation cleanly without letting swinging shins slice cloth!
       let softLegYieldM = 0;
       if (isPattern2D && is2DLegVert && kindCode === 1 && vLayerOff <= 0.001 && bvhHasValidHit) {
         const gripHere = i < gripLen ? vertexContactGrip[i] : 0;
-        softLegYieldM = gripHere >= 1.7 ? 0.0155 : 0.0105;
+        softLegYieldM = gripHere >= 1.7 ? 0.0024 : 0.0018;
       }
       const capLayerOff = kindCode === 0 ? vLayerOff * 0.72 : vLayerOff;
       const minR = Math.max(0.022, taperedRadius - softLegYieldM) + skelClearance + armMuscleBoost + capLayerOff;
@@ -1880,58 +1879,98 @@ export function solveSkeletonCapsulesBatchPass(
           isPattern2D &&
           is2DLegVert &&
           kindCode === 1 &&
-          hasRestOutDirs &&
           py < pelvisY - 0.04
         ) {
-          const rawLOx = restOutDirs[i * 2];
-          const rawLOz = restOutDirs[i * 2 + 1];
-          const rawLLen = Math.sqrt(rawLOx * rawLOx + rawLOz * rawLOz);
-          if (rawLLen > 0.15) {
-            const invL = 1 / rawLLen;
-            const lOx = rawLOx * invL;
-            const lOz = rawLOz * invL;
-            const legOutX = lOx * cosHipsYaw + lOz * sinHipsYaw;
-            const legOutZ = -lOx * sinHipsYaw + lOz * cosHipsYaw;
-            const horizLen = Math.sqrt(dx * dx + dz * dz);
-            const hnx = horizLen > 1e-5 ? dx / horizLen : nx;
-            const hnz = horizLen > 1e-5 ? dz / horizLen : nz;
-            const legSideDot = hnx * legOutX + hnz * legOutZ;
-            const sideC = capSideCode[c];
-            const sameSideCap =
-              sideC === 1
-                ? vertRestX >= -0.01
-                : sideC === 2
-                  ? vertRestX <= 0.01
-                  : (vertRestX >= -0.01 && qx > -0.075) || (vertRestX <= 0.01 && qx < 0.075);
-            if (sameSideCap && py < pelvisY - 0.24 && legSideDot < -0.05) {
-              // Lower-thigh / shin fast stride: directly restore tunneled vertex onto true side of leg capsule
-              const pushR = minR + 0.0012;
-              let nextX = qx + legOutX * pushR + cDx;
-              const nextZ = qz + legOutZ * pushR + cDz;
-              if (sideC === 1 && vertRestX > 0.004 && nextX < 0.002) nextX = 0.002;
-              if (sideC === 2 && vertRestX < -0.004 && nextX > -0.002) nextX = -0.002;
-              x = nextX;
-              py = Math.max(0.02, py + cDy);
-              z = nextZ;
-              pos[i3] = x;
-              pos[i3 + 1] = py;
-              pos[i3 + 2] = z;
-              prev[i3] = x - cDx;
-              prev[i3 + 1] = py - cDy;
-              prev[i3 + 2] = z - cDz;
-              continue;
-            } else if (sameSideCap && py >= pelvisY - 0.24 && legSideDot < -0.1) {
-              // Upper-thigh / underwear / bodysuit: prevent inner-thigh, front-thigh, or back-thigh
-              // vertices from flipping across the thigh diameter during XL girth morphs & walks
-              if (legSideDot < -0.35) {
+          const sideC = capSideCode[c];
+          const sameSideCap =
+            sideC === 1
+              ? vertRestX >= -0.01
+              : sideC === 2
+                ? vertRestX <= 0.01
+                : (vertRestX >= -0.01 && qx > -0.075) || (vertRestX <= 0.01 && qx < 0.075);
+
+          // Primary: true 3D 2-bone LBS radial outward vector around bent thighs/shins (strictly interior to
+          // cylindrical bone segments — NEVER on knee joint spheres where invAbLenSq === 0 or clamped capsule
+          // hemisphere endpoints where st - qt points axially along the bone and would teleport knee vertices!)
+          let handled3DLegRecovery = false;
+          if (
+            sameSideCap &&
+            invAbLenSq > 1e-4 &&
+            t > 0.04 &&
+            t < 0.96 &&
+            hasSkinTargets &&
+            skinTargetPos !== undefined &&
+            i3 + 2 < skinTargetPos.length
+          ) {
+            const stx = skinTargetPos[i3];
+            const sty = skinTargetPos[i3 + 1];
+            const stz = skinTargetPos[i3 + 2];
+            const tTarget = ((stx - ax) * abx + (sty - ay) * aby + (stz - az) * abz) * invAbLenSq;
+            if (tTarget > 0.04 && tTarget < 0.96) {
+              const qtx = ax + abx * tTarget;
+              const qty = ay + aby * tTarget;
+              const qtz = az + abz * tTarget;
+              const trx = stx - qtx;
+              const try_ = sty - qty;
+              const trz = stz - qtz;
+              const trLenSq = trx * trx + try_ * try_ + trz * trz;
+              if (trLenSq > 1e-6) {
+                handled3DLegRecovery = true;
+                const invTr = 1 / Math.sqrt(trLenSq);
+                const trNx = trx * invTr;
+                const trNy = try_ * invTr;
+                const trNz = trz * invTr;
+                const legSideDot3D = nx * trNx + ny * trNy + nz * trNz;
+                const deepTunnel = dist < taperedRadius * 0.48;
+                if (
+                  (py < pelvisY - 0.16 && (legSideDot3D < -0.10 || deepTunnel)) ||
+                  (py >= pelvisY - 0.16 && (legSideDot3D < -0.32 || deepTunnel))
+                ) {
+                  const pushR = minR + 0.0014;
+                  x = qx + trNx * pushR + cDx;
+                  py = Math.max(0.02, qy + trNy * pushR + cDy);
+                  z = qz + trNz * pushR + cDz;
+                  pos[i3] = x;
+                  pos[i3 + 1] = py;
+                  pos[i3 + 2] = z;
+                  prev[i3] = x - cDx;
+                  prev[i3 + 1] = py - cDy;
+                  prev[i3 + 2] = z - cDz;
+                  continue;
+                } else if (legSideDot3D < 0.20) {
+                  nx = nx * 0.35 + trNx * 0.65;
+                  ny = ny * 0.35 + trNy * 0.65;
+                  nz = nz * 0.35 + trNz * 0.65;
+                  const snLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
+                  if (snLen > 1e-5) {
+                    nx /= snLen;
+                    ny /= snLen;
+                    nz /= snLen;
+                  }
+                }
+              }
+            }
+          }
+
+          if (!handled3DLegRecovery && !hasSkinTargets && hasRestOutDirs) {
+            const rawLOx = restOutDirs[i * 2];
+            const rawLOz = restOutDirs[i * 2 + 1];
+            const rawLLen = Math.sqrt(rawLOx * rawLOx + rawLOz * rawLOz);
+            if (rawLLen > 0.15) {
+              const invL = 1 / rawLLen;
+              const lOx = rawLOx * invL;
+              const lOz = rawLOz * invL;
+              const legOutX = lOx * cosHipsYaw + lOz * sinHipsYaw;
+              const legOutZ = -lOx * sinHipsYaw + lOz * cosHipsYaw;
+              const horizLen = Math.sqrt(dx * dx + dz * dz);
+              const hnx = horizLen > 1e-5 ? dx / horizLen : nx;
+              const hnz = horizLen > 1e-5 ? dz / horizLen : nz;
+              const legSideDot = hnx * legOutX + hnz * legOutZ;
+              if (sameSideCap && py < pelvisY - 0.24 && legSideDot < -0.05) {
                 const pushR = minR + 0.0012;
-                let nextX = qx + legOutX * pushR + cDx;
-                const nextZ = qz + legOutZ * pushR + cDz;
-                if (sideC === 1 && vertRestX > 0.004 && nextX < 0.002) nextX = 0.002;
-                if (sideC === 2 && vertRestX < -0.004 && nextX > -0.002) nextX = -0.002;
-                x = nextX;
+                x = qx + legOutX * pushR + cDx;
                 py = Math.max(0.02, py + cDy);
-                z = nextZ;
+                z = qz + legOutZ * pushR + cDz;
                 pos[i3] = x;
                 pos[i3 + 1] = py;
                 pos[i3 + 2] = z;
@@ -1939,15 +1978,29 @@ export function solveSkeletonCapsulesBatchPass(
                 prev[i3 + 1] = py - cDy;
                 prev[i3 + 2] = z - cDz;
                 continue;
-              }
-              nx = nx * 0.25 + legOutX * 0.75;
-              nz = nz * 0.25 + legOutZ * 0.75;
-              ny *= 0.25;
-              const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
-              if (nLen > 1e-5) {
-                nx /= nLen;
-                ny /= nLen;
-                nz /= nLen;
+              } else if (sameSideCap && py >= pelvisY - 0.24 && legSideDot < -0.1) {
+                if (legSideDot < -0.35) {
+                  const pushR = minR + 0.0012;
+                  x = qx + legOutX * pushR + cDx;
+                  py = Math.max(0.02, py + cDy);
+                  z = qz + legOutZ * pushR + cDz;
+                  pos[i3] = x;
+                  pos[i3 + 1] = py;
+                  pos[i3 + 2] = z;
+                  prev[i3] = x - cDx;
+                  prev[i3 + 1] = py - cDy;
+                  prev[i3 + 2] = z - cDz;
+                  continue;
+                }
+                nx = nx * 0.25 + legOutX * 0.75;
+                nz = nz * 0.25 + legOutZ * 0.75;
+                ny *= 0.25;
+                const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
+                if (nLen > 1e-5) {
+                  nx /= nLen;
+                  ny /= nLen;
+                  nz /= nLen;
+                }
               }
             }
           }
