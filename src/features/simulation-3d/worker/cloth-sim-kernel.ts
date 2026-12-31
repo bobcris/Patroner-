@@ -1134,10 +1134,13 @@ export class ClothSimKernel {
         }
       }
 
-      // Reset velocity history and DAT broadphase so sudden preset jumps (M -> XL -> XS) settle smoothly without recoil
+      // Reset velocity history, capsule CCD history, and DAT broadphase so sudden preset jumps (M -> XL -> XS)
+      // never mix pre-morph capsule heights with post-morph expanded radii or inject morph recoil!
       if (this.prevPositions.length === this.positions.length) {
         this.prevPositions.set(this.positions);
       }
+      this.prevFrameCapsules = null;
+      this.skipNextCapsuleVelocity = true;
       this.datTruncator.invalidate();
       this.recomputeNormals();
       this.computeFitFieldMaps();
