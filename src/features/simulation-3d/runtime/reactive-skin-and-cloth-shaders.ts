@@ -983,13 +983,13 @@ export function installFabricTensionAndLadderShader(
           float radLen = length( radVec );
           if ( radLen > 0.008 ) {
             vec2 inDir = -radVec / radLen;
-            float inwardM = fieldNetIn * 0.88;
+            float inwardM = fieldNetIn * 0.985;
             totalOffset.x += inDir.x * inwardM;
             totalOffset.z += inDir.y * inwardM;
           } else {
-            totalOffset -= worldN * ( fieldNetIn * 0.86 );
+            totalOffset -= worldN * ( fieldNetIn * 0.97 );
           }
-          totalOffset += worldN * 0.00045;
+          totalOffset += worldN * 0.00012;
         } else if ( fieldNetIn < -0.0001 ) {
           // Overlying cloth lifts cleanly OVER overhanging flesh cushions & tear hernias
           outwardBulgeSum += -fieldNetIn * 1.05;

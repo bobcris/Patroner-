@@ -641,6 +641,8 @@ export class ClothSimKernel {
   private prevRainWetness = 0;
   private slotMaterialsSI: LiveConstitutiveMaterialSI[] = [];
   private slotMicroParams: TextileMicrostructureParams[] = [];
+  private slotElastomeric: number[] = [];
+  private vertexElastomeric = new Float32Array(0);
   private subColWetFrictionBoost = 0.45;
   private lastFemInvertedTriCount = 0;
   private subColSoftTissueMaxIndentM = 0;
@@ -2870,18 +2872,45 @@ export class ClothSimKernel {
       }
     }
 
+    const computeFabElastomeric = (fab: EnhancedFabricProperty | undefined): number => {
+      if (!fab) return 0;
+      if (fab.id === 'sheer-hosiery' || fab.id === 'power-lycra') return 1.0;
+      if (fab.id === 'power-mesh-elastic') return 0.96;
+      if (fab.id === 'stretch-lace') return 0.94;
+      const maxStr = Math.max(
+        fab.warp?.stretch ?? 0,
+        fab.weft?.stretch ?? 0,
+        fab.bias?.stretch ?? 0
+      );
+      const rec = Math.max(fab.warp?.recovery ?? 0, fab.weft?.recovery ?? 0);
+      if (fab.stretch === 'high-stretch' && rec >= 85) {
+        return Math.max(0.65, Math.min(0.95, (maxStr - 25) / 55));
+      }
+      if (maxStr >= 32 && rec >= 82) {
+        return Math.max(0.35, Math.min(0.75, (maxStr - 22) / 55));
+      }
+      return 0;
+    };
+    const slotElast = slotFabrics.map(f => computeFabElastomeric(f));
+    this.slotElastomeric = slotElast;
+
     this.slotMaterialsSI = slotMats;
     this.slotMicroParams = slotMats.map((m, idx) => {
       const fab = slotFabrics[idx] ?? this.fabric;
       const weaveHint = FABRIC_CHARACTERISTICS_DNA[fab.id]?.weaveStructure ?? '';
       const baseMicro = deriveTextileMicrostructureParams(fab, m, weaveHint);
-      if (strengthenMult <= 1.001) return baseMicro;
+      const elast = slotElast[idx] ?? 0;
+      // High-stretch elastomers (40D Hosiery, Power Lycra, Stretch Lace, Power Mesh) act as fluid
+      // isotropic hyperelastic membranes rather than rigid woven-crimp cloth sheets!
+      const wovenScale = elast >= 0.45 ? Math.max(0.10, 1.0 - elast * 0.88) : 1.0;
+      const effMult = strengthenMult * wovenScale;
+      if (Math.abs(effMult - 1.0) <= 1e-3) return baseMicro;
       return {
         ...baseMicro,
-        eWarpNM: baseMicro.eWarpNM * strengthenMult,
-        eWeftNM: baseMicro.eWeftNM * strengthenMult,
-        c12NM: baseMicro.c12NM * strengthenMult,
-        gShearNM: baseMicro.gShearNM * strengthenMult
+        eWarpNM: baseMicro.eWarpNM * effMult,
+        eWeftNM: baseMicro.eWeftNM * effMult,
+        c12NM: baseMicro.c12NM * effMult,
+        gShearNM: baseMicro.gShearNM * effMult
       };
     });
     this.subColWetFrictionBoost = this.slotMicroParams[0]?.moistureFrictionBoost ?? 0.45;
@@ -2889,6 +2918,7 @@ export class ClothSimKernel {
     const nVerts = this.baseInvMass.length;
     if (this.vertexGarmentSlot.length !== nVerts) {
       this.vertexGarmentSlot = new Int16Array(nVerts);
+      this.vertexElastomeric = new Float32Array(nVerts);
       this.vertexFrozenFlag = new Uint8Array(nVerts);
       this.vertexMassScale = new Float32Array(nVerts);
       this.vertexAirPorosity = new Float32Array(nVerts);
@@ -2897,6 +2927,8 @@ export class ClothSimKernel {
       this.vertexLayerPressureAccel = new Float32Array(nVerts);
       this.vertexArealDensityKgM2 = new Float32Array(nVerts);
       this.vertexMaxWaterKgM2 = new Float32Array(nVerts);
+    } else if (this.vertexElastomeric.length !== nVerts) {
+      this.vertexElastomeric = new Float32Array(nVerts);
     }
     if (this.vertexPlanarAreaM2.length !== nVerts && nVerts > 0) {
       this.applyPhysicalAreaMasses(nVerts);
@@ -2917,7 +2949,9 @@ export class ClothSimKernel {
     this.femDirty = true;
 
     for (let i = 0; i < nVerts; i++) {
-      const m = slotMats[this.vertexGarmentSlot[i]] ?? defaultMat;
+      const slotI = this.vertexGarmentSlot[i];
+      const m = slotMats[slotI] ?? defaultMat;
+      this.vertexElastomeric[i] = slotElast[slotI] ?? slotElast[0] ?? 0;
       this.vertexFrozenFlag[i] = m.frozen ? 1 : 0;
       this.vertexArealDensityKgM2[i] = m.arealDensityKgM2;
       this.vertexMaxWaterKgM2[i] = m.maxWaterCapacityKgM2;
@@ -2935,10 +2969,30 @@ export class ClothSimKernel {
     // True SI XPBD spring compliances α = 1 / k_SI [m/N = s²/kg]
     const vAreas = this.vertexPlanarAreaM2;
     const hasAreas = vAreas.length === nVerts;
+    const regions = this.vertexRegion;
+    const regLen = regions.length;
+    const maxDrifts = this.vertexMaxDrift;
+    const driftLen = maxDrifts.length;
     for (let i = 0; i < this.springs.length; i++) {
       const sp = this.springs[i];
       const slotIdx = sp.a >= 0 && sp.a < nVerts ? this.vertexGarmentSlot[sp.a] : 0;
       const m = slotMats[slotIdx] ?? defaultMat;
+      const elast = slotElast[slotIdx] ?? slotElast[0] ?? 0;
+      const isLegA = sp.a >= 0 && sp.a < regLen &&
+        (regions[sp.a] === GARMENT_REGION.LEFT_LEG || regions[sp.a] === GARMENT_REGION.RIGHT_LEG);
+      const isStockingSpring =
+        isLegA && sp.a < driftLen && maxDrifts[sp.a] > 0 && maxDrifts[sp.a] <= 0.032;
+      // Elastomeric second-skin negative-ease pre-tension guarantees strictly positive 360° hoop tension
+      // everywhere (eliminating side-seam fins & loose folds); stockings already carry exact pattern negative ease,
+      // while non-stretch wovens on stocking patterns adapt to snug tailored circumference without over-stretch!
+      const elastWeftScale =
+        elast >= 0.45
+          ? (isStockingSpring ? 1.0 - elast * 0.03 : 1.0 - elast * 0.08)
+          : isStockingSpring && elast < 0.25
+            ? 1.15
+            : 1.0;
+      const elastWarpScale = elast >= 0.45 ? (isStockingSpring ? 1.0 - elast * 0.015 : 1.0 - elast * 0.03) : 1.0;
+      const elastWeftCompBoost = elast >= 0.45 ? 1.0 + elast * 0.45 : 1.0;
       const localStiff = sp.stiffnessScale ?? 1.0;
       const L0 = Math.max(0.002, sp.baseRestLength);
       const areaAvg = hasAreas
@@ -2948,26 +3002,26 @@ export class ClothSimKernel {
 
       if (sp.kind === 'warp') {
         const kSi = m.eWarpNM * wTribRatio * strengthenMult * localStiff;
-        sp.compliance = Math.min(0.05, Math.max(1e-7, 1 / Math.max(20, kSi)));
-        sp.restLength = sp.baseRestLength * m.shrinkFactor;
+        sp.compliance = Math.min(0.08, Math.max(1e-7, 1 / Math.max(20, kSi)));
+        sp.restLength = sp.baseRestLength * m.shrinkFactor * elastWarpScale;
       } else if (sp.kind === 'weft') {
         const kSi = m.eWeftNM * wTribRatio * strengthenMult * localStiff;
-        sp.compliance = Math.min(0.08, Math.max(1e-7, 1 / Math.max(15, kSi)));
-        sp.restLength = sp.baseRestLength * m.shrinkFactor;
+        sp.compliance = Math.min(0.12, Math.max(1e-7, (1 / Math.max(15, kSi)) * elastWeftCompBoost));
+        sp.restLength = sp.baseRestLength * m.shrinkFactor * elastWeftScale;
       } else if (sp.kind === 'seam') {
         const kSi = Math.max(m.eWarpNM, m.eWeftNM) * 2.2 * wTribRatio * strengthenMult * localStiff;
-        sp.compliance = Math.min(0.01, Math.max(5e-8, 1 / Math.max(100, kSi)));
-        sp.restLength = sp.baseRestLength * m.shrinkFactor * m.seamTension;
+        sp.compliance = Math.min(0.02, Math.max(5e-8, (1 / Math.max(100, kSi)) * (1.0 + elast * 0.35)));
+        sp.restLength = sp.baseRestLength * m.shrinkFactor * m.seamTension * elastWeftScale;
       } else if (sp.kind === 'shear') {
         const kSi = m.gShearNM * wTribRatio * strengthenMult * localStiff;
-        sp.compliance = Math.min(0.25, Math.max(2e-6, 1 / Math.max(10, kSi)));
-        sp.restLength = sp.baseRestLength * m.shrinkFactor;
+        sp.compliance = Math.min(0.32, Math.max(2e-6, (1 / Math.max(10, kSi)) * elastWeftCompBoost));
+        sp.restLength = sp.baseRestLength * m.shrinkFactor * elastWeftScale;
       } else if (sp.kind === 'bend-warp') {
         const kBend = ((4 * m.bWarpNm) / (L0 * L0)) * strengthenMult * pleatStiffMult * localStiff;
-        sp.compliance = Math.min(1e6, Math.max(1e-4, 1 / Math.max(1e-5, kBend)));
+        sp.compliance = Math.min(1e6, Math.max(1e-4, (1 / Math.max(1e-5, kBend)) * (1.0 + elast * 16.0)));
       } else {
         const kBend = ((4 * m.bWeftNm) / (L0 * L0)) * strengthenMult * pleatStiffMult * localStiff;
-        sp.compliance = Math.min(1e6, Math.max(1e-4, 1 / Math.max(1e-5, kBend)));
+        sp.compliance = Math.min(1e6, Math.max(1e-4, (1 / Math.max(1e-5, kBend)) * (1.0 + elast * 16.0)));
       }
     }
 
@@ -2981,6 +3035,7 @@ export class ClothSimKernel {
       const dc = this.dihedralConstraints[k];
       const slotIdx = dc.p1 >= 0 && dc.p1 < nVerts ? this.vertexGarmentSlot[dc.p1] : 0;
       const m = slotMats[slotIdx] ?? defaultMat;
+      const elast = slotElast[slotIdx] ?? slotElast[0] ?? 0;
       const localStiff = dc.stiffnessScale ?? 1.0;
 
       // Compute exact hinge rest length l_e and mean altitude h_e = 2*(A1+A2)/(3*l_e)
@@ -3016,11 +3071,18 @@ export class ClothSimKernel {
       const theta = baseTheta + grainRad;
       const bThetaNm = evaluateDirectionalBendingRigidityNm(m, Math.cos(theta), Math.sin(theta));
       const kPhiNm = Math.max(1e-7, (bThetaNm * lEdge * strengthenMult * pleatStiffMult * localStiff) / hMean);
-      dc.compliance = Math.min(1e7, Math.max(1e-2, 1 / kPhiNm));
+      // Pure elastomeric membranes have virtually zero cloth bending rigidity so they melt seamlessly onto skin!
+      dc.compliance = Math.min(1e7, Math.max(1e-2, (1 / kPhiNm) * (1.0 + elast * 24.0)));
     }
 
-    this.slotBendWarpGain = slotMats.map(m => Math.min(0.95, Math.max(0.05, Math.pow(m.bWarpNm / 1e-4, 0.25))));
-    this.slotBendWeftGain = slotMats.map(m => Math.min(0.95, Math.max(0.05, Math.pow(m.bWeftNm / 1e-4, 0.25))));
+    this.slotBendWarpGain = slotMats.map((m, idx) => {
+      const elast = slotElast[idx] ?? 0;
+      return Math.min(0.95, Math.max(0.03, Math.pow(m.bWarpNm / 1e-4, 0.25) * (1.0 - elast * 0.90)));
+    });
+    this.slotBendWeftGain = slotMats.map((m, idx) => {
+      const elast = slotElast[idx] ?? 0;
+      return Math.min(0.95, Math.max(0.03, Math.pow(m.bWeftNm / 1e-4, 0.25) * (1.0 - elast * 0.90)));
+    });
     this.soaDirty = true;
     this.syncSoABuffers();
   }
@@ -3371,10 +3433,13 @@ export class ClothSimKernel {
     const airPorosity = Math.max(0.01, Math.min(0.95, fProf.airPermeability ?? 0.35));
     const airNormalDrag = 0;
     const elasticRecScale = Math.max(0.1, Math.min(3.0, ov.elasticRecoveryScale ?? 1.0));
+    const primaryElastomeric = this.slotElastomeric[0] ?? 0;
+    const allPureElastomer =
+      this.slotElastomeric.length > 0 && this.slotElastomeric.every(e => e >= 0.78);
     const maxFabricStretch = this.strengthenActive
       ? 1.04
       : Math.max(
-          1.015,
+          primaryElastomeric >= 0.45 ? 1.44 : 1.015,
           Math.min(
             2.45,
             (fProf.maxStretchLimit / Math.sqrt(Math.max(0.12, ov.weftStretch * spParams.stretchStiffness))) *
@@ -4181,8 +4246,10 @@ export class ClothSimKernel {
 
       // 2-fem. Microstructure Yarn-Frame Hyperelastic + Prony-Maxwell Viscoelastic Continuum FEM
       // (Crimp interchange J-curve + Gent trellis shear locking + tension-field + hygral swelling)
+      // Skip woven-crimp FEM on pure isotropic elastomeric membranes (40D Hosiery, Power Lycra, Stretch Lace)
+      // so they behave like true hyperelastic second-skin membranes rather than stiff woven sheets!
       const isEngineeringProfile = spParams.executionProfile === 'engineering';
-      const runFemThisSubstep = spParams.femMembrane !== false;
+      const runFemThisSubstep = spParams.femMembrane !== false && !allPureElastomer;
       if (runFemThisSubstep) {
         if (this.femDirty || !this.femRestData) {
           this.femRestData = buildTriangleFemRestData(
@@ -4303,9 +4370,8 @@ export class ClothSimKernel {
       if (cons.selfCollision && s === substeps - 1 && !this.isSplitPanelTopology) {
         const rawSelfMinDist = spParams.selfCollisionOffsetMm * 0.001 + (ov.thicknessMm || 0.6) * 0.0012;
         const meshScaleCap = Math.max(0.0028, (this.particleDistanceMm || 10) * 0.00075);
-        const isSecondSkinFabric =
-          this.fabric?.id === 'sheer-hosiery' || this.fabric?.id === 'stretch-lace';
-        const selfMinDist = Math.min(rawSelfMinDist, meshScaleCap, isSecondSkinFabric ? 0.0032 : meshScaleCap);
+        const isSecondSkinFabric = primaryElastomeric >= 0.45;
+        const selfMinDist = Math.min(rawSelfMinDist, meshScaleCap, isSecondSkinFabric ? 0.0016 : meshScaleCap);
         if (spParams.datCollision !== false) {
           if (this.ogcGaussNormals.length < nVerts * 3) {
             this.ogcGaussNormals = new Float32Array(nVerts * 3);
@@ -4421,7 +4487,7 @@ export class ClothSimKernel {
           this.subColPelvisY,
           this.subColCosHipsYaw,
           this.subColSinHipsYaw,
-          this.subColSkelClearance + 0.003,
+          this.subColSkelClearance + (primaryElastomeric >= 0.45 ? 0 : 0.003),
           this.subColActiveCapCount,
           this.capAx,
           this.capAy,
@@ -4466,7 +4532,7 @@ export class ClothSimKernel {
           this.capAbz,
           this.capKindCode,
           this.capSideCode,
-          0.0045
+          primaryElastomeric >= 0.45 ? 0.0014 : 0.0045
         );
       }
 
@@ -4488,8 +4554,8 @@ export class ClothSimKernel {
         );
       }
 
-      // 3g. Frontier 4th-Order Discrete Biharmonic Rim Stabilizer & Anti-Fold-Back Guard (all open extremities)
-      if (!this.isSplitPanelTopology && this.openBoundaryRimTopo) {
+      // 3g. Frontier 4th-Order Discrete Biharmonic Rim Stabilizer & Anti-Fold-Back Guard (skip on pure elastomers so cuffs hug flush!)
+      if (!this.isSplitPanelTopology && this.openBoundaryRimTopo && !allPureElastomer) {
         solveDiscreteElasticRimPass(
           pos,
           prev,
@@ -5171,6 +5237,7 @@ export class ClothSimKernel {
 
     const layerExtra = i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
     const fabId = this.fabric?.id ?? '';
+    const elastHere = i < this.vertexElastomeric.length ? this.vertexElastomeric[i] : 0;
     const isStockingTubeHere =
       isLegVert &&
       i < this.vertexMaxDrift.length &&
@@ -5179,7 +5246,7 @@ export class ClothSimKernel {
     const isElastomericSecondSkin =
       this.isPattern2DTopology &&
       layerExtra <= 0.001 &&
-      (fabId === 'sheer-hosiery' || fabId === 'stretch-lace' || isStockingTubeHere);
+      (elastHere >= 0.45 || fabId === 'sheer-hosiery' || fabId === 'stretch-lace' || isStockingTubeHere);
 
     // Pre-read live skin surface velocity so moving limbs enforce 100% hard anti-tunneling pushback!
     const invSubsteps = this.subColInvSubsteps;
@@ -5193,22 +5260,26 @@ export class ClothSimKernel {
       sdz = 0;
     }
 
-    // Wet cloth & elastomeric second-skin hosiery/lingerie cling flush (~0.14–0.20mm) to skin
+    // True zero-gap (0.04mm) conformal contact for elastomeric second-skin hosiery, Lycra, and lingerie
+    // (WebGL polygonOffset prevents z-fighting while eliminating visible air gaps even at close zoom!)
     const wetClearScale = wet > 0.12 ? Math.max(0.32, 1.0 - wet * 0.68) : 1.0;
     const baseClear = isElastomericSecondSkin
-      ? Math.min(this.subColBvhClearance, avatarStaticHere ? 0.00016 : 0.00028)
+      ? elastHere >= 0.45
+        ? avatarStaticHere
+          ? 0.00004
+          : 0.00012
+        : Math.min(this.subColBvhClearance, 0.00018)
       : this.subColBvhClearance;
-    const effectiveBvhClearance = Math.max(0.00014, baseClear * wetClearScale) + layerExtra;
+    const effectiveBvhClearance = Math.max(0.00004, baseClear * wetClearScale) + layerExtra;
     let signedDist = (x - hx) * nx + (y - hy) * ny + (z - hz) * nz;
     const localHoopP = this.subColHasHoopPress ? this.vertexHoopPressure[i] : 0;
 
-    // Sakura-Rabbit Elastomeric Second-Skin Membrane Suction (Laplace pressure P = T*kappa):
-    // Pulls stretched nylon stockings & stretch-lace lingerie flush onto skin contours (thigh/knee/calf/ankle/waist/hip)
-    // and applies real radial squeeze pressure — disabled seamlessly near active user Grab so peeling/stretching works!
-    const suctionRange = avatarStaticHere ? 0.038 : 0.028;
+    // Sakura-Rabbit Elastomeric Second-Skin Laplace Membrane Projection (P = T * kappa):
+    // Pulls BOTH interior AND stitched side-seam vertices flush onto skin contours (0.04mm)
+    // across thigh/knee/calf/ankle/waist/hip, eliminating floating side-seam fins — disabled near user Grab!
+    const suctionRange = elastHere >= 0.45 ? 0.048 : 0.032;
     if (
       isElastomericSecondSkin &&
-      applyFriction &&
       signedDist > effectiveBvhClearance &&
       signedDist < suctionRange
     ) {
@@ -5226,12 +5297,15 @@ export class ClothSimKernel {
       if (!grabPeeling) {
         const gap = signedDist - effectiveBvhClearance;
         const wrapRate =
-          fabId === 'sheer-hosiery' || isStockingTubeHere
-            ? avatarStaticHere
+          elastHere >= 0.45
+            ? applyFriction
+              ? 0.48
+              : 0.62
+            : applyFriction
               ? 0.24
-              : 0.26
-            : 0.18;
-        const pullIn = Math.min(avatarStaticHere ? 0.0024 : 0.0026, gap * wrapRate);
+              : 0.35;
+        const maxPull = elastHere >= 0.45 ? 0.0048 : 0.0024;
+        const pullIn = Math.min(maxPull, gap * wrapRate);
         x -= nx * pullIn;
         y = Math.max(0.02, y - ny * pullIn);
         z -= nz * pullIn;
@@ -5239,12 +5313,12 @@ export class ClothSimKernel {
         pos[i3 + 1] = y;
         pos[i3 + 2] = z;
         // Absorb quasi-static elastomeric cling into prev so second-skin never bounces radially!
-        prev[i3] -= nx * pullIn * 0.72;
-        prev[i3 + 1] = Math.max(0.02, prev[i3 + 1] - ny * pullIn * 0.72);
-        prev[i3 + 2] -= nz * pullIn * 0.72;
+        prev[i3] -= nx * pullIn * 0.82;
+        prev[i3 + 1] = Math.max(0.02, prev[i3 + 1] - ny * pullIn * 0.82);
+        prev[i3 + 2] -= nz * pullIn * 0.82;
         signedDist -= pullIn;
-        if (this.subColHasHoopPress && signedDist < effectiveBvhClearance + 0.0045) {
-          const elasticLoad = fabId === 'sheer-hosiery' || isStockingTubeHere ? 0.0034 : 0.0026;
+        if (applyFriction && this.subColHasHoopPress && signedDist < effectiveBvhClearance + 0.0045) {
+          const elasticLoad = elastHere >= 0.45 ? 0.0038 * elastHere : 0.0024;
           this.vertexHoopPressure[i] += elasticLoad;
         }
       }
@@ -6320,12 +6394,13 @@ export class ClothSimKernel {
         isRegValid && (regHere === GARMENT_REGION.LEFT_ARM || regHere === GARMENT_REGION.RIGHT_ARM);
       const isLeg =
         isRegValid && (regHere === GARMENT_REGION.LEFT_LEG || regHere === GARMENT_REGION.RIGHT_LEG);
+      const elastHere = i < this.vertexElastomeric.length ? this.vertexElastomeric[i] : 0;
       const isStockingLeg =
-        isLeg && (this.fabric?.id === 'sheer-hosiery' || maxD <= 0.032);
+        isLeg && (elastHere >= 0.45 || maxD <= 0.032);
       if (hasTouchMask && touchMask[i] === 1) {
         if (isStockingLeg) {
-          // Elastomeric hosiery stays tightly coaxial to swinging thighs & bent shins even in full contact!
-          maxD = Math.min(maxD, 0.014);
+          // Elastomeric hosiery stays tightly coaxial to swinging thighs & bent shins without fighting seam welds!
+          maxD = Math.min(maxD, 0.022);
         } else if (isSleeve) {
           // Even while sliding along arm skin, never let a sleeve drift > 2.0x its max coaxial leash
           maxD *= 2.0;
@@ -6336,7 +6411,7 @@ export class ClothSimKernel {
           continue;
         }
       } else if (isStockingLeg) {
-        maxD = Math.min(maxD, 0.014);
+        maxD = Math.min(maxD, 0.022);
       }
       const tx = prevTargets[i3] + (currTargets[i3] - prevTargets[i3]) * subAlphaLeash;
       const ty = prevTargets[i3 + 1] + (currTargets[i3 + 1] - prevTargets[i3 + 1]) * subAlphaLeash;

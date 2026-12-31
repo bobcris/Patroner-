@@ -1397,7 +1397,7 @@ function map2DPointToAvatar3D(
         const rB = shin ? shin.radiusB : 0.036;
         baseRad = rA + (rB - rA) * segT;
       }
-      legR = baseRad + 0.0055 + layerEaseM + explodeRadialM;
+      legR = baseRad + 0.0012 + layerEaseM + explodeRadialM;
     } else {
       const legT = Math.max(0, Math.min(1, (hipY - y) / Math.max(0.25, hipY - ankleY)));
       legCx = topX + (botX - topX) * legT;
@@ -1419,7 +1419,7 @@ function map2DPointToAvatar3D(
     const cosP = Math.cos(legPhi);
     // Keep each leg's medial inseam strictly inside its own half-space (never overlapping the opposite thigh's BVH!)
     const isMedialDir = isLeft ? sinP < 0 : sinP > 0;
-    const maxMedialRx = Math.max(0.032, Math.abs(legCx) - (isStockingTube ? 0.006 : 0.008));
+    const maxMedialRx = Math.max(0.032, Math.abs(legCx) - (isStockingTube ? 0.002 : 0.008));
     const rxEff = isMedialDir ? Math.min(legR, maxMedialRx) : legR;
     const legPt: BodySurfacePoint = {
       x: legCx + sinP * rxEff,
@@ -1434,7 +1434,7 @@ function map2DPointToAvatar3D(
 
     if (isStockingTube) {
       let sx = legPt.x;
-      const minMedialX = 0.006;
+      const minMedialX = 0.002;
       if (isLeft && sx < minMedialX) sx = minMedialX;
       else if (!isLeft && sx > -minMedialX) sx = -minMedialX;
       return {
