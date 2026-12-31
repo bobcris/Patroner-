@@ -1039,8 +1039,132 @@ test('Constitutive Elasticity x Live Tension & Wet-Cling Localization: compresse
   );
 });
 
+test('0.5mm pinpoint grab/pinch precision, RGBA16F flesh field packing, and negative-ease dark nylon stockings', () => {
+  // 1. Standalone thigh-stockings pattern must be tight negative-ease nylon (dark obsidian, snug calf/ankle!)
+  const hosiery = getSimulationFabricById('sheer-hosiery');
+  assert.ok(hosiery, 'Expected sheer-hosiery fabric preset');
+  const doc = composeMultiGarmentPatternDocument(
+    [
+      {
+        instanceId: 'g-stockings',
+        archetypeId: 'thigh-stockings',
+        label: 'Stockings',
+        layerIndex: 0,
+        colorHex: '#15121B',
+        fabricId: 'sheer-hosiery'
+      }
+    ],
+    STUDIO_MEASUREMENTS,
+    DEFAULT_GARMENT_CONSTRUCTION
+  );
+  assert.ok(doc.pieces.length === 4, `Expected 4 stocking panels, got ${doc.pieces.length}`);
+  assert.equal(doc.pieces[0].fillHex, '#15121B', 'Stockings must default to dark sheer obsidian nylon');
+  const xs = doc.pieces[0].vertices.map(v => v.x);
+  const maxWidthCm = Math.max(...xs) - Math.min(...xs);
+  assert.ok(
+    maxWidthCm < 24.0,
+    `Expected tight negative-ease thigh stocking half-width < 24cm (got ${maxWidthCm.toFixed(1)}cm)`
+  );
 
+  // 2. 0.5mm pinpoint grab pulls the exact grabbed vertex sharply without dragging distant vertices
+  const kernel = new ClothSimKernel();
+  const initFrame = kernel.initialize(
+    {
+      revisionId: 10,
+      garmentCategory: 'skirt',
+      silhouette: 'thigh-stockings',
+      poseId: 'TAILORED_STAND',
+      fabric: hosiery,
+      pieces: [],
+      gravityY: -9.81,
+      substeps: 6,
+      particleDistanceMm: 16,
+      meshSource: 'baseline',
+      measurements: STUDIO_MEASUREMENTS,
+      construction: { ...DEFAULT_GARMENT_CONSTRUCTION, selfCollision: true },
+      wind: DEFAULT_WIND_CONFIG,
+      physicsEnv: { ...DEFAULT_PHYSICS_ENVIRONMENT },
+      pattern2DDocument: doc,
+      garmentLayerPhysics: [{ instanceId: 'g-stockings', layerIndex: 0, fabric: hosiery }]
+    },
+    []
+  );
+  assert.ok(initFrame && initFrame.positions.length > 0, 'Expected initialized stockings mesh');
 
+  let before = initFrame;
+  for (let s = 0; s < 14; s++) {
+    before = kernel.step(10, 1 / 60) ?? before;
+  }
 
+  // Pick a movable vertex on the right stocking front panel
+  const pickIdx = Math.min(24, Math.floor(before.positions.length / 3) - 1);
+  const px0 = before.positions[pickIdx * 3];
+  const py0 = before.positions[pickIdx * 3 + 1];
+  const pz0 = before.positions[pickIdx * 3 + 2];
 
+  // Find a distant vertex (> 14cm away) on the same garment
+  let farIdx = -1;
+  for (let i = 0; i < before.positions.length / 3; i++) {
+    const d = Math.hypot(
+      before.positions[i * 3] - px0,
+      before.positions[i * 3 + 1] - py0,
+      before.positions[i * 3 + 2] - pz0
+    );
+    if (d > 0.14) {
+      farIdx = i;
+      break;
+    }
+  }
+  assert.ok(farIdx >= 0, 'Expected distant vertex > 14cm away');
+  const fx0 = before.positions[farIdx * 3];
+  const fy0 = before.positions[farIdx * 3 + 1];
+  const fz0 = before.positions[farIdx * 3 + 2];
 
+  // Grab with surgical 0.5mm (0.0005m) pinpoint radius and pull 4.5cm outward in +Z!
+  kernel.setGrabHandle({
+    vertexIndex: pickIdx,
+    targetPos: [px0, py0, pz0 + 0.045],
+    radiusM: 0.0005,
+    intensity: 1.0
+  });
+  let after = before;
+  for (let s = 0; s < 10; s++) {
+    after = kernel.step(10, 1 / 60) ?? after;
+  }
+  kernel.setGrabHandle(null);
+
+  const pickDisp = Math.hypot(
+    after.positions[pickIdx * 3] - px0,
+    after.positions[pickIdx * 3 + 1] - py0,
+    after.positions[pickIdx * 3 + 2] - pz0
+  );
+  const farDisp = Math.hypot(
+    after.positions[farIdx * 3] - fx0,
+    after.positions[farIdx * 3 + 1] - fy0,
+    after.positions[farIdx * 3 + 2] - fz0
+  );
+  assert.ok(
+    pickDisp > 0.006,
+    `Expected 0.5mm pinpoint grab to pull exact grabbed vertex > 6mm, got ${(pickDisp * 1000).toFixed(2)}mm`
+  );
+  assert.ok(
+    pickDisp > farDisp * 2.5,
+    `Expected 0.5mm pinpoint grab to stay tightly localized (picked ${(pickDisp * 1000).toFixed(2)}mm vs far ${(farDisp * 1000).toFixed(2)}mm)`
+  );
+
+  // 3. Verify HalfFloat RGBA16F flesh field atlas is populated cleanly alongside Uint8 texData
+  const engine = new ReactiveBiophysicsEngine();
+  engine.setAvatarBounds(0, 1.70);
+  engine.setAnatomicalAxes([0.092, 0.0], [-0.092, 0.0], [0.0, 0.0]);
+  engine.applySkinPoke([0.092, 0.65, 0.07], { radiusM: 0.004, pressureNorm: 1.1 });
+  for (let i = 0; i < 12; i++) engine.step(1 / 60);
+  const pack = engine.step(1 / 60);
+  assert.equal(pack.fleshFieldHalfFloatData.length, pack.fleshFieldTexData.length);
+  let nonZeroHalf = 0;
+  for (let i = 0; i < pack.fleshFieldHalfFloatData.length; i += 4) {
+    if (pack.fleshFieldHalfFloatData[i] > 0 || pack.fleshFieldHalfFloatData[i + 1] > 0) {
+      nonZeroHalf++;
+    }
+  }
+  assert.ok(nonZeroHalf > 0, 'Expected HalfFloat RGBA16F flesh field atlas to encode non-zero poke data');
+});

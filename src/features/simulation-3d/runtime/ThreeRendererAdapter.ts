@@ -593,6 +593,7 @@ export class ThreeRendererAdapter implements RendererPort {
   private baseFabricTensionBuf = new Float32Array(0);
   private subdivFabricTensionBuf = new Float32Array(0);
   private renderStabilizedPosBuf = new Float32Array(0);
+  private renderPrevRawPosBuf = new Float32Array(0);
   private renderStabilizedNormBuf = new Float32Array(0);
 
   private wrinkleFieldStencil: WrinkleFieldStencil | null = null;
@@ -873,6 +874,7 @@ export class ThreeRendererAdapter implements RendererPort {
       keyLight.shadow.camera.top = d;
       keyLight.shadow.camera.bottom = -d;
       keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.normalBias = 0.022;
     }
     this.keyLight = keyLight;
     scene.add(keyLight);
@@ -903,6 +905,7 @@ export class ThreeRendererAdapter implements RendererPort {
       stageKeySpot.shadow.camera.near = 0.8;
       stageKeySpot.shadow.camera.far = 9.5;
       stageKeySpot.shadow.bias = -0.0004;
+      stageKeySpot.shadow.normalBias = 0.022;
     }
     this.stageKeySpot = stageKeySpot;
     scene.add(stageKeySpot);
@@ -1913,6 +1916,7 @@ export class ThreeRendererAdapter implements RendererPort {
     if (!posAttr || posAttr.array.length !== frame.positions.length || idxChangedOnSameVerts) {
       topologyChanged = true;
       this.renderStabilizedPosBuf = new Float32Array(frame.positions);
+      this.renderPrevRawPosBuf = new Float32Array(frame.positions);
       this.renderStabilizedNormBuf = new Float32Array(frame.normals);
       displayPositions = this.renderStabilizedPosBuf;
       displayNormals = this.renderStabilizedNormBuf;
@@ -1939,36 +1943,66 @@ export class ThreeRendererAdapter implements RendererPort {
       this.garmentGroupsSig = '';
       prevGeo.dispose();
     } else {
-      // Zero-flicker micro-jitter stabilizer on static avatar: damps sub-0.55mm resting solver buzz
-      // and specular normal shimmer cleanly while passing any real drape/grab/tear motion through 1:1!
+      // Zero-flicker oscillation-aware stabilizer on static avatar:
+      // detects sign-reversing high-tension BVH/XPBD chatter up to 3.2mm and damps it rock-solid
+      // while passing unidirectional drape, grab, or tear motion through 1:1 with zero lag!
       const avatarMoving = this.riggedAvatar.getStatus().motionPlaying;
       if (
         !avatarMoving &&
         this.renderStabilizedPosBuf.length === frame.positions.length &&
         this.renderStabilizedNormBuf.length === frame.normals.length
       ) {
+        if (this.renderPrevRawPosBuf.length !== frame.positions.length) {
+          this.renderPrevRawPosBuf = new Float32Array(frame.positions);
+        }
         const sPos = this.renderStabilizedPosBuf;
+        const pRaw = this.renderPrevRawPosBuf;
         const sNorm = this.renderStabilizedNormBuf;
         const srcPos = frame.positions;
         const srcNorm = frame.normals;
-        const jitterThreshSq = 0.00055 * 0.00055;
-        const deadbandSq = 0.00009 * 0.00009;
+        const deadbandSq = 0.00018 * 0.00018;
+        const microJitterSq = 0.00125 * 0.00125;
+        const oscJitterSq = 0.0034 * 0.0034;
         for (let i = 0; i < srcPos.length; i += 3) {
-          const dx = srcPos[i] - sPos[i];
-          const dy = srcPos[i + 1] - sPos[i + 1];
-          const dz = srcPos[i + 2] - sPos[i + 2];
+          const sx = srcPos[i];
+          const sy = srcPos[i + 1];
+          const sz = srcPos[i + 2];
+          const dx = sx - sPos[i];
+          const dy = sy - sPos[i + 1];
+          const dz = sz - sPos[i + 2];
           const dSq = dx * dx + dy * dy + dz * dz;
+          // Check whether raw solver motion reversed direction since previous frame (tension ping-pong!)
+          const rx = sx - pRaw[i];
+          const ry = sy - pRaw[i + 1];
+          const rz = sz - pRaw[i + 2];
+          const px = pRaw[i] - sPos[i];
+          const py = pRaw[i + 1] - sPos[i + 1];
+          const pz = pRaw[i + 2] - sPos[i + 2];
+          const isReversing = rx * px + ry * py + rz * pz < 0;
+          pRaw[i] = sx;
+          pRaw[i + 1] = sy;
+          pRaw[i + 2] = sz;
+
           if (dSq < deadbandSq) {
-            // Hold completely steady inside 0.09mm deadband (zero resting shimmer)
-          } else if (dSq < jitterThreshSq) {
-            sPos[i] += dx * 0.24;
-            sPos[i + 1] += dy * 0.24;
-            sPos[i + 2] += dz * 0.24;
+            // Hold completely rock-steady inside 0.18mm deadband (zero resting shimmer)
+          } else if (dSq < microJitterSq) {
+            const blend = isReversing ? 0.10 : 0.22;
+            sPos[i] += dx * blend;
+            sPos[i + 1] += dy * blend;
+            sPos[i + 2] += dz * blend;
+          } else if (isReversing && dSq < oscJitterSq) {
+            // High-tension oscillating chatter (e.g. crotch/underbust/hip under 200%+ strain)
+            sPos[i] += dx * 0.14;
+            sPos[i + 1] += dy * 0.14;
+            sPos[i + 2] += dz * 0.14;
           } else {
-            sPos[i] = srcPos[i];
-            sPos[i + 1] = srcPos[i + 1];
-            sPos[i + 2] = srcPos[i + 2];
+            // Smooth unidirectional drape/grab/tear passes through cleanly
+            const blend = dSq < oscJitterSq ? 0.65 : 1.0;
+            sPos[i] += dx * blend;
+            sPos[i + 1] += dy * blend;
+            sPos[i + 2] += dz * blend;
           }
+
           const nx = srcNorm[i];
           const ny = srcNorm[i + 1];
           const nz = srcNorm[i + 2];
@@ -1976,12 +2010,13 @@ export class ThreeRendererAdapter implements RendererPort {
           const ony = sNorm[i + 1];
           const onz = sNorm[i + 2];
           const ndot = nx * onx + ny * ony + nz * onz;
-          if (ndot > 0.9996) {
-            // Hold specular normal steady inside tiny resting noise
-          } else if (ndot > 0.994) {
-            let bx = onx + (nx - onx) * 0.30;
-            let by = ony + (ny - ony) * 0.30;
-            let bz = onz + (nz - onz) * 0.30;
+          if (ndot > 0.9992) {
+            // Hold specular normal completely steady inside resting noise
+          } else if (ndot > 0.965) {
+            const nBlend = isReversing ? 0.14 : 0.28;
+            const bx = onx + (nx - onx) * nBlend;
+            const by = ony + (ny - ony) * nBlend;
+            const bz = onz + (nz - onz) * nBlend;
             const bLen = Math.hypot(bx, by, bz) || 1;
             sNorm[i] = bx / bLen;
             sNorm[i + 1] = by / bLen;
@@ -1997,9 +2032,11 @@ export class ThreeRendererAdapter implements RendererPort {
       } else {
         if (this.renderStabilizedPosBuf.length !== frame.positions.length) {
           this.renderStabilizedPosBuf = new Float32Array(frame.positions);
+          this.renderPrevRawPosBuf = new Float32Array(frame.positions);
           this.renderStabilizedNormBuf = new Float32Array(frame.normals);
         } else {
           this.renderStabilizedPosBuf.set(frame.positions);
+          this.renderPrevRawPosBuf.set(frame.positions);
           this.renderStabilizedNormBuf.set(frame.normals);
         }
         displayPositions = frame.positions;
@@ -2196,12 +2233,20 @@ export class ThreeRendererAdapter implements RendererPort {
     // Continuum fabric tension optics (Beer-Lambert pore sheer + nylon Fresnel sheen + knit ladder-run field)
     this.fabricTensionUniforms.uTensionOpticsEnabled.value = isHeatmapMode ? 0.0 : 1.0;
     const fabKey = `${fabric.id} ${fabric.name}`.toLowerCase();
+    let hasHosieryLayerStyle = /hosiery|stocking|nylon/.test(fabKey);
     let hasSheerLayerStyle = false;
     for (const k in this.garmentLayerStyles) {
       const lFab = this.garmentLayerStyles[k]?.fabric;
-      if (lFab && /hosiery|stocking|nylon|sheer|lace|mesh|chiffon|organza|tulle/.test(`${lFab.id} ${lFab.name}`.toLowerCase())) {
-        hasSheerLayerStyle = true;
-        break;
+      if (lFab) {
+        const lKey = `${lFab.id} ${lFab.name}`.toLowerCase();
+        if (/hosiery|stocking|nylon/.test(lKey)) {
+          hasHosieryLayerStyle = true;
+          hasSheerLayerStyle = true;
+          break;
+        }
+        if (/sheer|lace|mesh|chiffon|organza|tulle/.test(lKey)) {
+          hasSheerLayerStyle = true;
+        }
       }
     }
     const isSheerOrKnit =
@@ -2209,12 +2254,14 @@ export class ThreeRendererAdapter implements RendererPort {
       Boolean(this.activeFabricMaps?.transparent) ||
       /knit|jersey|mesh|sheer|chiffon|organza|voile|lace|spandex|elastane|lycra|tulle|stocking|hosiery|nylon|rib/.test(fabKey);
     const isHeavyStructured = !hasSheerLayerStyle && /denim|leather|canvas|tweed|wool-coat|heavy|felt|velvet/.test(fabKey);
-    this.fabricTensionUniforms.uTensionSheerGain.value = isSheerOrKnit
-      ? 0.98
-      : isHeavyStructured
-        ? 0.24
-        : 0.48;
-    this.updateFabricTensionAttributes(frame);
+    this.fabricTensionUniforms.uTensionSheerGain.value = hasHosieryLayerStyle
+      ? 1.12
+      : isSheerOrKnit
+        ? 0.94
+        : isHeavyStructured
+          ? 0.24
+          : 0.48;
+    this.updateFabricTensionAttributes(frame, fabric);
 
     // Update true reversed-winding inner fabric shell + 3D open-edge rim thickness wall!
     this.updateThickInnerShell(frame, topologyChanged, needsVisualsUpdate);
@@ -2252,12 +2299,13 @@ export class ThreeRendererAdapter implements RendererPort {
     this.requestRender();
   }
 
-  private updateFabricTensionAttributes(frame: SimulationFrameOutput): void {
+  private updateFabricTensionAttributes(frame: SimulationFrameOutput, fallbackFabric: EnhancedFabricProperty): void {
     if (!this.garmentGeo) return;
     const baseVertCount = Math.floor(frame.positions.length / 3);
     if (baseVertCount <= 0) return;
-    const neededBaseLen = baseVertCount * 2;
-    if (this.baseFabricTensionBuf.length !== neededBaseLen) {
+    const neededBaseLen = baseVertCount * 4;
+    const freshTensionBuf = this.baseFabricTensionBuf.length !== neededBaseLen;
+    if (freshTensionBuf) {
       this.baseFabricTensionBuf = new Float32Array(neededBaseLen);
     }
     const baseBuf = this.baseFabricTensionBuf;
@@ -2265,19 +2313,79 @@ export class ThreeRendererAdapter implements RendererPort {
     const ladderSrc = this.cachedLadderDamageMap;
     const hasStrain = Boolean(strainSrc && strainSrc.length >= baseVertCount);
     const hasLadder = Boolean(ladderSrc && ladderSrc.length >= baseVertCount);
+    const pos = frame.positions;
+
+    // Classify each vertex's optical textile class (1.0 = sheer nylon hosiery, 0.5 = stretch Chantilly lace, 0.0 = woven/knit)
+    // and compute exact world-height top welt band ONLY on top ~4.4cm of stocking panels!
+    const fallbackKey = `${fallbackFabric.id} ${fallbackFabric.name}`.toLowerCase();
+    const defaultClass = /hosiery|stocking|nylon/.test(fallbackKey)
+      ? 1.0
+      : /lace/.test(fallbackKey)
+        ? 0.5
+        : 0.0;
 
     for (let i = 0; i < baseVertCount; i++) {
-      const i2 = i * 2;
-      // Convert strainPct -> fractional strain [0..0.65] for Beer-Lambert optical pore widening
-      const strainFrac = hasStrain ? Math.min(0.65, Math.max(-0.25, strainSrc![i] * 0.01)) : 0;
+      const i4 = i * 4;
+      const strainTarget = hasStrain ? Math.min(0.65, Math.max(-0.25, strainSrc![i] * 0.01)) : 0;
       const ladderVal = hasLadder ? Math.min(1, Math.max(0, ladderSrc![i])) : 0;
-      baseBuf[i2] = strainFrac;
-      baseBuf[i2 + 1] = ladderVal;
+      baseBuf[i4] = freshTensionBuf ? strainTarget : baseBuf[i4] + (strainTarget - baseBuf[i4]) * 0.24;
+      baseBuf[i4 + 1] = ladderVal;
+      baseBuf[i4 + 2] = defaultClass;
+      baseBuf[i4 + 3] = 0;
+    }
+
+    if (this.panels.length > 0) {
+      for (let pIdx = 0; pIdx < this.panels.length; pIdx++) {
+        const panel = this.panels[pIdx];
+        const start = Math.max(0, panel.vertexStart);
+        const end = Math.min(baseVertCount, start + Math.max(0, panel.vertexCount));
+        if (end <= start) continue;
+        const gKey = panel.materialKey ?? panel.garmentInstanceId;
+        const layerStyle =
+          (gKey ? this.garmentLayerStyles[gKey] : undefined) ??
+          (panel.garmentInstanceId ? this.garmentLayerStyles[panel.garmentInstanceId] : undefined);
+        const pFab = layerStyle?.fabric ?? fallbackFabric;
+        const pKey = `${pFab.id} ${pFab.name} ${panel.pieceId} ${panel.name}`.toLowerCase();
+        const isHosieryPanel = /hosiery|stocking|nylon/.test(pKey);
+        const isLacePanel = !isHosieryPanel && (/lace/.test(pKey) || /lingerie/.test(pKey));
+        const optClass = isHosieryPanel ? 1.0 : isLacePanel ? 0.5 : 0.0;
+
+        let panelMaxY = -1e9;
+        if (isHosieryPanel) {
+          for (let v = start; v < end; v++) {
+            const y = pos[v * 3 + 1];
+            if (y > panelMaxY) panelMaxY = y;
+          }
+        }
+        for (let v = start; v < end; v++) {
+          const v4 = v * 4;
+          baseBuf[v4 + 2] = optClass;
+          if (isHosieryPanel) {
+            const dyFromTop = panelMaxY - pos[v * 3 + 1];
+            // Exact top 4.2cm reinforced stay-up thigh welt band (0.0 below 4.4cm -> 1.0 at top 1.4cm)
+            const t = Math.max(0, Math.min(1, (0.044 - dyFromTop) / 0.030));
+            baseBuf[v4 + 3] = t * t * (3 - 2 * t);
+          } else {
+            baseBuf[v4 + 3] = 0;
+          }
+        }
+      }
+    } else if (defaultClass >= 0.8) {
+      let maxY = -1e9;
+      for (let i = 0; i < baseVertCount; i++) {
+        const y = pos[i * 3 + 1];
+        if (y > maxY) maxY = y;
+      }
+      for (let i = 0; i < baseVertCount; i++) {
+        const dyFromTop = maxY - pos[i * 3 + 1];
+        const t = Math.max(0, Math.min(1, (0.044 - dyFromTop) / 0.030));
+        baseBuf[i * 4 + 3] = t * t * (3 - 2 * t);
+      }
     }
 
     let baseAttr = this.garmentGeo.getAttribute('aFabricTension') as THREE.BufferAttribute | undefined;
-    if (!baseAttr || baseAttr.count !== baseVertCount) {
-      baseAttr = new THREE.BufferAttribute(new Float32Array(baseBuf), 2);
+    if (!baseAttr || baseAttr.count !== baseVertCount || baseAttr.itemSize !== 4) {
+      baseAttr = new THREE.BufferAttribute(new Float32Array(baseBuf), 4);
       this.garmentGeo.setAttribute('aFabricTension', baseAttr);
     } else {
       (baseAttr.array as Float32Array).set(baseBuf);
@@ -2287,30 +2395,34 @@ export class ThreeRendererAdapter implements RendererPort {
     if (this.garmentSubdivGeo && this.loopSubdivStencil) {
       const stencil = this.loopSubdivStencil;
       const subVerts = stencil.subVertCount;
-      const neededSubLen = subVerts * 2;
+      const neededSubLen = subVerts * 4;
       if (this.subdivFabricTensionBuf.length !== neededSubLen) {
         this.subdivFabricTensionBuf = new Float32Array(neededSubLen);
       }
       const subBuf = this.subdivFabricTensionBuf;
       const evenCount = Math.min(baseVertCount, stencil.baseVertCount);
       for (let i = 0; i < evenCount; i++) {
-        const i2 = i * 2;
-        subBuf[i2] = baseBuf[i2];
-        subBuf[i2 + 1] = baseBuf[i2 + 1];
+        const i4 = i * 4;
+        subBuf[i4] = baseBuf[i4];
+        subBuf[i4 + 1] = baseBuf[i4 + 1];
+        subBuf[i4 + 2] = baseBuf[i4 + 2];
+        subBuf[i4 + 3] = baseBuf[i4 + 3];
       }
       const edgeA = stencil.edgeA;
       const edgeB = stencil.edgeB;
       const edgeCount = stencil.edgeCount;
       for (let e = 0; e < edgeCount; e++) {
-        const a2 = edgeA[e] * 2;
-        const b2 = edgeB[e] * 2;
-        const dst2 = (stencil.baseVertCount + e) * 2;
-        subBuf[dst2] = (baseBuf[a2] + baseBuf[b2]) * 0.5;
-        subBuf[dst2 + 1] = (baseBuf[a2 + 1] + baseBuf[b2 + 1]) * 0.5;
+        const a4 = edgeA[e] * 4;
+        const b4 = edgeB[e] * 4;
+        const dst4 = (stencil.baseVertCount + e) * 4;
+        subBuf[dst4] = (baseBuf[a4] + baseBuf[b4]) * 0.5;
+        subBuf[dst4 + 1] = (baseBuf[a4 + 1] + baseBuf[b4 + 1]) * 0.5;
+        subBuf[dst4 + 2] = (baseBuf[a4 + 2] + baseBuf[b4 + 2]) * 0.5;
+        subBuf[dst4 + 3] = (baseBuf[a4 + 3] + baseBuf[b4 + 3]) * 0.5;
       }
       let subAttr = this.garmentSubdivGeo.getAttribute('aFabricTension') as THREE.BufferAttribute | undefined;
-      if (!subAttr || subAttr.count !== subVerts) {
-        subAttr = new THREE.BufferAttribute(new Float32Array(subBuf), 2);
+      if (!subAttr || subAttr.count !== subVerts || subAttr.itemSize !== 4) {
+        subAttr = new THREE.BufferAttribute(new Float32Array(subBuf), 4);
         this.garmentSubdivGeo.setAttribute('aFabricTension', subAttr);
       } else {
         (subAttr.array as Float32Array).set(subBuf);
@@ -4007,7 +4119,7 @@ export class ThreeRendererAdapter implements RendererPort {
     subGeo.setAttribute('normal', new THREE.BufferAttribute(buffers.normals, 3));
     subGeo.setAttribute('uv', new THREE.BufferAttribute(stencil.subUvs, 2));
     subGeo.setAttribute('color', new THREE.BufferAttribute(buffers.colors, 3));
-    subGeo.setAttribute('aFabricTension', new THREE.BufferAttribute(new Float32Array(stencil.subVertCount * 2), 2));
+    subGeo.setAttribute('aFabricTension', new THREE.BufferAttribute(new Float32Array(stencil.subVertCount * 4), 4));
     subGeo.setIndex(new THREE.BufferAttribute(stencil.subIndices, 1));
 
     this.loopSubdivStencil = stencil;

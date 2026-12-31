@@ -2688,8 +2688,10 @@ export class ClothSimKernel {
   public applyPinchFoldStroke(stroke: ClothPinchFoldStroke): void {
     const nVerts = this.positions.length / 3;
     if (nVerts === 0) return;
-    const r = Math.max(0.03, stroke.radiusM);
-    const rSq = r * r;
+    const r = Math.max(0.0005, stroke.radiusM);
+    // For sub-centimeter pinpoint pinch (down to 0.5mm), guarantee capture of nearest vertex + tight 1-ring!
+    const effCaptureR = Math.max(r, 0.016);
+    const rSq = effCaptureR * effCaptureR;
     const str = Math.max(-0.55, Math.min(0.55, stroke.strength));
     if (Math.abs(str) < 1e-4) return;
 
@@ -2699,6 +2701,9 @@ export class ClothSimKernel {
     }
 
     for (const [cx, cy, cz] of centers) {
+      let anyMoved = false;
+      let nearestIdx = -1;
+      let nearestDistSq = Infinity;
       for (let i = 0; i < nVerts; i++) {
         if (this.invMass[i] <= 0) continue;
         const i3 = i * 3;
@@ -2706,13 +2711,32 @@ export class ClothSimKernel {
         const dy = cy - this.positions[i3 + 1];
         const dz = cz - this.positions[i3 + 2];
         const dSq = dx * dx + dy * dy + dz * dz;
-        if (dSq >= rSq || dSq < 1e-7) continue;
+        if (dSq < nearestDistSq) {
+          nearestDistSq = dSq;
+          nearestIdx = i;
+        }
+        if (dSq >= rSq || dSq < 1e-9) continue;
         const dist = Math.sqrt(dSq);
-        const u = 1 - dist / r;
-        const w = u * u * str * 0.32;
+        const u = 1 - dist / effCaptureR;
+        // Tighter pinpoint falloff when user dials brush down toward 0.5mm..1cm
+        const sharpExp = r < 0.012 ? u * u * u : u * u;
+        const w = sharpExp * str * 0.34;
         const ox = dx * w;
         const oy = dy * w * 0.45;
         const oz = dz * w;
+        this.positions[i3] += ox;
+        this.positions[i3 + 1] = Math.max(0.02, this.positions[i3 + 1] + oy);
+        this.positions[i3 + 2] += oz;
+        this.prevPositions[i3] = this.positions[i3] - ox * 0.2;
+        this.prevPositions[i3 + 1] = this.positions[i3 + 1] - oy * 0.2;
+        this.prevPositions[i3 + 2] = this.positions[i3 + 2] - oz * 0.2;
+        anyMoved = true;
+      }
+      if (!anyMoved && nearestIdx >= 0 && nearestDistSq < 0.04 * 0.04) {
+        const i3 = nearestIdx * 3;
+        const ox = (cx - this.positions[i3]) * str * 0.36;
+        const oy = (cy - this.positions[i3 + 1]) * str * 0.18;
+        const oz = (cz - this.positions[i3 + 2]) * str * 0.36;
         this.positions[i3] += ox;
         this.positions[i3 + 1] = Math.max(0.02, this.positions[i3 + 1] + oy);
         this.positions[i3 + 2] += oz;
@@ -3916,23 +3940,31 @@ export class ClothSimKernel {
         const dzTarget = effTargetZ - gz;
 
         // Soft spring pull gain scaled by fabric compliance, user intensity & substep count (never teleports vertices!)
-        const rad = Math.max(0.045, Math.min(0.18, grab.radiusM * (1.12 - fabricYield01 * 0.22)));
-        const invTwoRadSq = 1 / (2 * rad * rad);
+        // Supports pinpoint precision all the way down to 0.5mm (0.0005m) grab/pinch radius!
+        const rad = Math.max(0.0005, Math.min(0.18, grab.radiusM * (1.08 - fabricYield01 * 0.18)));
+        const invTwoRadSq = 1 / Math.max(1e-7, 2 * rad * rad);
         const gainIntensityScale = 0.30 + pullIntensity * 0.70;
         const pullGain = Math.min(
-          0.32,
+          0.34,
           Math.max(0.025, (0.085 + fabricYield01 * 0.145) * gainIntensityScale * Math.min(1.15, 6 / Math.max(4, substeps)))
         );
 
+        const cutoffSq = Math.max(rad * rad * 3.6, 1e-6);
         for (let i = 0; i < nVerts; i++) {
           if (invM[i] <= 0) continue;
           const i3 = i * 3;
-          const rx = pos[i3] - gx;
-          const ry = pos[i3 + 1] - gy;
-          const rz = pos[i3 + 2] - gz;
-          const distSq = rx * rx + ry * ry + rz * rz;
-          if (distSq > rad * rad * 3.6) continue;
-          const weight = Math.exp(-distSq * invTwoRadSq) * pullGain;
+          let weight = 0;
+          if (i === grab.vertexIndex) {
+            // Exact pinched vertex ALWAYS responds crisply even at 0.5mm brush size against surrounding stretch springs!
+            weight = rad < 0.015 ? Math.min(0.68, pullGain * 2.2) : pullGain;
+          } else {
+            const rx = pos[i3] - gx;
+            const ry = pos[i3 + 1] - gy;
+            const rz = pos[i3 + 2] - gz;
+            const distSq = rx * rx + ry * ry + rz * rz;
+            if (distSq > cutoffSq) continue;
+            weight = Math.exp(-distSq * invTwoRadSq) * pullGain;
+          }
           pos[i3] += dxTarget * weight;
           pos[i3 + 1] += dyTarget * weight;
           pos[i3 + 2] += dzTarget * weight;
@@ -5082,15 +5114,66 @@ export class ClothSimKernel {
     }
 
     const layerExtra = i < this.vertexLayerOffset.length ? this.vertexLayerOffset[i] : 0;
-    // Wet cloth clings flush (~0.15-0.2mm) to skin via capillary meniscus adhesion
+    const fabId = this.fabric?.id ?? '';
+    const isElastomericSecondSkin =
+      this.isPattern2DTopology &&
+      layerExtra <= 0.001 &&
+      (fabId === 'sheer-hosiery' || fabId === 'stretch-lace');
+
+    // Wet cloth & elastomeric second-skin hosiery/lingerie cling flush (~0.14–0.20mm) to skin
     const wetClearScale = wet > 0.12 ? Math.max(0.32, 1.0 - wet * 0.68) : 1.0;
-    const effectiveBvhClearance =
-      Math.max(0.00018, this.subColBvhClearance * wetClearScale) + layerExtra;
-    const signedDist = (x - hx) * nx + (y - hy) * ny + (z - hz) * nz;
+    const baseClear = isElastomericSecondSkin
+      ? Math.min(this.subColBvhClearance, 0.00016)
+      : this.subColBvhClearance;
+    const effectiveBvhClearance = Math.max(0.00014, baseClear * wetClearScale) + layerExtra;
+    let signedDist = (x - hx) * nx + (y - hy) * ny + (z - hz) * nz;
     const localHoopP = this.subColHasHoopPress ? this.vertexHoopPressure[i] : 0;
+
+    // Sakura-Rabbit Elastomeric Second-Skin Membrane Suction (Laplace pressure P = T*kappa):
+    // Pulls stretched nylon stockings & stretch-lace lingerie flush onto skin contours (thigh/knee/calf/ankle/waist/hip)
+    // and applies real radial squeeze pressure — disabled seamlessly near active user Grab so peeling/stretching works!
+    if (
+      isElastomericSecondSkin &&
+      applyFriction &&
+      signedDist > effectiveBvhClearance &&
+      signedDist < 0.038
+    ) {
+      let grabPeeling = false;
+      const grab = this.grabHandle;
+      if (grab) {
+        const gdx = x - grab.targetPos[0];
+        const gdy = y - grab.targetPos[1];
+        const gdz = z - grab.targetPos[2];
+        const peelR = Math.max(0.06, grab.radiusM + 0.055);
+        if (gdx * gdx + gdy * gdy + gdz * gdz <= peelR * peelR) {
+          grabPeeling = true;
+        }
+      }
+      if (!grabPeeling) {
+        const gap = signedDist - effectiveBvhClearance;
+        const wrapRate = fabId === 'sheer-hosiery' ? 0.24 : 0.16;
+        const pullIn = Math.min(0.0024, gap * wrapRate);
+        x -= nx * pullIn;
+        y = Math.max(0.02, y - ny * pullIn);
+        z -= nz * pullIn;
+        pos[i3] = x;
+        pos[i3 + 1] = y;
+        pos[i3 + 2] = z;
+        // Absorb quasi-static elastomeric cling into prev so second-skin never bounces radially!
+        prev[i3] -= nx * pullIn * 0.72;
+        prev[i3 + 1] = Math.max(0.02, prev[i3 + 1] - ny * pullIn * 0.72);
+        prev[i3 + 2] -= nz * pullIn * 0.72;
+        signedDist -= pullIn;
+        if (this.subColHasHoopPress && signedDist < effectiveBvhClearance + 0.0045) {
+          const elasticLoad = fabId === 'sheer-hosiery' ? 0.0034 : 0.0026;
+          this.vertexHoopPressure[i] += elasticLoad;
+        }
+      }
+    }
+
     const contactBand = this.isPattern2DTopology
-      ? localHoopP > 1e-5
-        ? effectiveBvhClearance + 0.0038
+      ? localHoopP > 1e-5 || isElastomericSecondSkin
+        ? effectiveBvhClearance + 0.0042
         : effectiveBvhClearance + (wet > 0.15 ? 0.0022 : 0)
       : effectiveBvhClearance + 0.0020;
 
@@ -5103,8 +5186,11 @@ export class ClothSimKernel {
       if (signedDist < effectiveBvhClearance) {
         const rawPen = Math.min(0.035, effectiveBvhClearance - signedDist);
         // Inward Winkler soft-tissue elastic indentation (replaces rigid outward ballooning!)
-        if (this.subColSoftTissueMaxIndentM > 1e-5 && applyFriction) {
-          indentM = Math.min(this.subColSoftTissueMaxIndentM, rawPen * 0.45);
+        const softCap = isElastomericSecondSkin
+          ? Math.max(this.subColSoftTissueMaxIndentM, 0.0115)
+          : this.subColSoftTissueMaxIndentM;
+        if (softCap > 1e-5 && applyFriction) {
+          indentM = Math.min(softCap, rawPen * (isElastomericSecondSkin ? 0.52 : 0.45));
         }
         pen = Math.max(0, rawPen - indentM);
         x += nx * pen;
@@ -5113,6 +5199,9 @@ export class ClothSimKernel {
         if (applyFriction && rawPen > 1e-6) {
           this.recordContactForceAndSoftTissue(i, y, rawPen, indentM);
         }
+      } else if (isElastomericSecondSkin && applyFriction && signedDist < effectiveBvhClearance + 0.0028) {
+        // Flush second-skin elastomeric hoop tension still transmits continuous contact load to soft tissue!
+        this.recordContactForceAndSoftTissue(i, y, fabId === 'sheer-hosiery' ? 0.0022 : 0.0017, 0.0012);
       }
 
       if (applyFriction) {
@@ -5120,10 +5209,22 @@ export class ClothSimKernel {
         let sdx = surfContacts[o + 6] * invSubsteps;
         let sdy = contactStride === 9 ? surfContacts[o + 7] * invSubsteps : 0;
         let sdz = surfContacts[o + (contactStride === 9 ? 8 : 7)] * invSubsteps;
-        if (sdx * sdx + sdy * sdy + sdz * sdz < 0.00024 * 0.00024) {
+        const avatarStaticHere = sdx * sdx + sdy * sdy + sdz * sdz < 0.00024 * 0.00024;
+        if (avatarStaticHere) {
           sdx = 0;
           sdy = 0;
           sdz = 0;
+        }
+        // Anti-flicker high-tension normal rebound damper on static avatar:
+        // absorbs outward normal bounce from tight springs pushing into convex body curves!
+        if (avatarStaticHere && pen > 0.00018) {
+          const outV = (x - prev[i3]) * nx + (y - prev[i3 + 1]) * ny + (z - prev[i3 + 2]) * nz;
+          if (outV > 0) {
+            const dampN = outV * 0.78;
+            prev[i3] += nx * dampN;
+            prev[i3 + 1] += ny * dampN;
+            prev[i3 + 2] += nz * dampN;
+          }
         }
 
         x += sdx;

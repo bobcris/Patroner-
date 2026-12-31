@@ -3051,8 +3051,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         layerIndex: nextLayer,
         fabricId: meta?.defaultFabricId,
         colorHex:
-          meta?.defaultColorHex ?? (UNDERWEAR_ARCHETYPES.has(archetypeId) ? '#2C2A32' : undefined),
-        opacityScale: isHosiery ? 0.72 : undefined
+          meta?.defaultColorHex ??
+          (isHosiery ? '#0D0C14' : UNDERWEAR_ARCHETYPES.has(archetypeId) ? '#181420' : undefined),
+        opacityScale: isHosiery ? 0.90 : undefined
       };
       const combined = [...filtered, newLayer].sort((a, b) => a.layerIndex - b.layerIndex);
       commitEquippedLayers(combined, `Add ${newLayer.label}`);
@@ -3123,8 +3124,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           label: getArchetypeShortLabel(archetypeId),
           layerIndex: 0,
           fabricId: meta?.defaultFabricId ?? 'sheer-hosiery',
-          colorHex: meta?.defaultColorHex ?? '#ECE6DF',
-          opacityScale: 0.72
+          colorHex: meta?.defaultColorHex ?? '#0D0C14',
+          opacityScale: 0.90
         };
         const nextLayers = [...nonHosiery, stockLayer].sort((a, b) => a.layerIndex - b.layerIndex);
         commitEquippedLayers(nextLayers, `Wear ${stockLayer.label}`);

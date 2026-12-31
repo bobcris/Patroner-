@@ -202,8 +202,10 @@ export interface ReactiveBiophysicsUniformPack {
   readonly tearWinParams: Float32Array;
   /** Packed avatarMinY, avatarHeight, maxRelaxScale, compressionGain */
   readonly bodyStateParams: Float32Array;
-  /** Live 150x64 RGBA packed 2D Anatomical Viscoelastic Flesh-Wave PDE texture bytes */
+  /** Live 198x96 RGBA packed 2D Anatomical Viscoelastic Flesh-Wave PDE texture bytes */
   readonly fleshFieldTexData: Uint8Array;
+  /** High-precision 198x96 RGBA16F HalfFloat GPU texture data (zero 8-bit quantization) */
+  readonly fleshFieldHalfFloatData: Uint16Array;
   readonly fleshFieldTexVersion: number;
   /** vec4(leftAxisX, leftAxisZ, rightAxisX, rightAxisZ) */
   readonly fleshLegAxes: Float32Array;
@@ -1143,7 +1145,7 @@ export class ReactiveBiophysicsEngine {
     const yNorm = (y - this.avatarMinY) / Math.max(0.5, this.avatarHeight);
     const compliance = evaluateAnatomicalCompliance(yNorm, Math.abs(x));
     const pressureNorm = clamp(options?.pressureNorm ?? 0.95, 0.15, 1.6);
-    const radiusM = clamp(options?.radiusM ?? 0.052, 0.024, 0.095);
+    const radiusM = clamp(options?.radiusM ?? 0.052, 0.002, 0.095);
     const isDrag = Boolean(options?.isDragTrail);
 
     // Deeper, juicier Neo-Hookean jello poke indentation!
@@ -1648,6 +1650,7 @@ export class ReactiveBiophysicsEngine {
       tearWinParams: this.packedTearWinParams,
       bodyStateParams: this.packedBodyStateParams,
       fleshFieldTexData: this.fleshField.texData,
+      fleshFieldHalfFloatData: this.fleshField.texHalfFloatData,
       fleshFieldTexVersion: this.fleshField.texVersion,
       fleshLegAxes: fieldMeta.legAxes,
       fleshTorsoAndLegY: fieldMeta.torsoAndLegY,

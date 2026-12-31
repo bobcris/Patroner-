@@ -2525,9 +2525,9 @@ export function buildTailored2DPatternDocument(
     const sewingLines: Pattern2DSewingLine[] = [];
 
     // Shared snug contoured lower-body brief / boyshort / boxer-brief / cheeky lingerie builder (zero crossed seams!)
-    // Uses genuine negative compression stretch ease so underwear hugs hips/waist/thighs tightly during walking!
-    const waistQuarter = Math.max(11.8, (waistCm * (isBoxers || isLingerieSet ? 0.85 : 0.86) + easeCm * 0.12) * 0.25);
-    const hipQuarter = Math.max(15.4, (hipCm * (isBoxers || isLingerieSet ? 0.89 : 0.90) + easeCm * 0.15) * 0.25);
+    // Uses genuine negative compression stretch ease so underwear hugs hips/waist/thighs tightly and indents soft tissue!
+    const waistQuarter = Math.max(11.2, (waistCm * (isLingerieSet ? 0.80 : isBoxers ? 0.85 : 0.86) + easeCm * 0.12) * 0.25);
+    const hipQuarter = Math.max(14.8, (hipCm * (isLingerieSet ? 0.84 : isBoxers ? 0.89 : 0.90) + easeCm * 0.15) * 0.25);
     const wbHeightCm = isBoxers ? 4.2 : isSportsSet ? 3.8 : isLingerieSet ? 2.4 : 2.8;
     const crotchDrop = Math.max(19.5, Math.min(25.5, waistToHipCm * 1.12));
     const legLen = isBoxers
@@ -2535,19 +2535,19 @@ export function buildTailored2DPatternDocument(
       : isSportsSet
         ? Math.max(26, crotchDrop + 6.5)
         : isLingerieSet
-          ? Math.max(23.2, crotchDrop + 3.2)
+          ? Math.max(22.8, crotchDrop + 2.8)
           : Math.max(23.5, crotchDrop + 3.8);
     const hemHalf = isBoxers
       ? Math.max(9.8, hipQuarter * 0.46)
       : isSportsSet
         ? Math.max(10.2, hipQuarter * 0.50)
         : isLingerieSet
-          ? Math.max(8.2, hipQuarter * 0.41)
+          ? Math.max(7.8, hipQuarter * 0.39)
           : Math.max(8.4, hipQuarter * 0.42);
     const frontExt = isBoxers ? 2.0 : 1.8;
     const backExt = isBoxers ? 3.2 : 2.8;
     const baseFill = isLingerieSet
-      ? '#1A1722'
+      ? '#181420'
       : isBraletteSet
         ? '#2C2A32'
         : isSportsSet
@@ -2618,13 +2618,13 @@ export function buildTailored2DPatternDocument(
         layerIndex: 0,
         anchorEdgeIndices: [0],
         edgeFinishes: {
-          // Closed-loop thigh elastic band (uses ankle-foot-cuff hoop zone so each leg tube hugs its thigh tightly during walking!)
+          // Closed-loop thigh elastic band (uses ankle-foot-cuff hoop zone so each leg tube hugs & indents its thigh tightly!)
           [isAvatarLeft ? 3 : 4]: {
             ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish,
             elasticEnabled: true,
-            elasticRatioPct: isBoxers ? 83 : isSportsSet ? 86 : 91,
-            elasticStrength: 97,
-            contactGrip: 99
+            elasticRatioPct: isLingerieSet ? 82 : isBoxers ? 83 : isSportsSet ? 86 : 91,
+            elasticStrength: isLingerieSet ? 99 : 97,
+            contactGrip: 100
           }
         }
       };
@@ -2694,9 +2694,9 @@ export function buildTailored2DPatternDocument(
           [isAvatarLeft ? 4 : 3]: {
             ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish,
             elasticEnabled: true,
-            elasticRatioPct: isBoxers ? 83 : isSportsSet ? 86 : 91,
-            elasticStrength: 97,
-            contactGrip: 99
+            elasticRatioPct: isLingerieSet ? 82 : isBoxers ? 83 : isSportsSet ? 86 : 91,
+            elasticStrength: isLingerieSet ? 99 : 97,
+            contactGrip: 100
           }
         }
       };
@@ -3405,16 +3405,17 @@ export function buildTailored2DPatternDocument(
     const stockingTopY = Number((heightM * 0.435).toFixed(3));
     const stockingLenCm = Math.max(44, Math.min(68, Math.round(heightCm * 0.342)));
     const thighScale = Math.max(0.82, Math.min(1.38, hipCm / 94));
-    // True negative-ease circular-knit hosiery taper: tight squeezing thigh welt + contoured compression sleeve
-    // coupled 1:1 with AvatarSurfaceBVH skindentation so stockings sink cleanly into the thigh groove with zero chatter!
-    const thighHalf = Number((25.3 * thighScale).toFixed(1));
-    const kneeHalf = Number((19.7 * thighScale).toFixed(1));
-    const calfHalf = Number((18.6 * thighScale).toFixed(1));
-    const ankleHalf = Number((14.9 * thighScale).toFixed(1));
+    // True negative-ease circular-knit nylon hosiery taper: tight squeezing thigh welt + second-skin leg sleeve
+    // drafted ~18–26% smaller than leg circumference so elastane stretches taut flush onto thigh/knee/calf/ankle
+    // and visibly indents upper-thigh soft tissue with an organic overhanging flesh pillow right above the cuff!
+    const thighHalf = Number((21.6 * thighScale).toFixed(1));
+    const kneeHalf = Number((15.4 * thighScale).toFixed(1));
+    const calfHalf = Number((14.6 * thighScale).toFixed(1));
+    const ankleHalf = Number((9.6 * thighScale).toFixed(1));
     const yKnee = Number((stockingLenCm * 0.41).toFixed(1));
     const yCalf = Number((stockingLenCm * 0.63).toFixed(1));
     const cx = Number((thighHalf * 0.5 + 2.5).toFixed(1));
-    const fillHex = '#1A1720';
+    const fillHex = '#0D0C14';
 
     const makeStockingPanel = (
       id: string,
@@ -3441,8 +3442,8 @@ export function buildTailored2DPatternDocument(
       ]),
       edgeCurves: {
         // Gentle anatomical calf curve on both side seams
-        2: { cpX: cx + calfHalf * 0.53, cpY: (yKnee + yCalf) * 0.52 },
-        6: { cpX: cx - calfHalf * 0.53, cpY: (yKnee + yCalf) * 0.52 }
+        2: { cpX: cx + calfHalf * 0.54, cpY: (yKnee + yCalf) * 0.52 },
+        6: { cpX: cx - calfHalf * 0.54, cpY: (yKnee + yCalf) * 0.52 }
       },
       arrangementZone,
       customHeightM: stockingTopY,
@@ -3453,20 +3454,20 @@ export function buildTailored2DPatternDocument(
         0: {
           ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish,
           elasticEnabled: true,
-          elasticRatioPct: 92,
-          elasticStrength: 68,
+          elasticRatioPct: 82,
+          elasticStrength: 94,
           contactGrip: 100,
           foldEnabled: false,
-          foldWidthMm: 22,
+          foldWidthMm: 24,
           foldStrength: 0
         },
-        // Edge 4: Sleek knitted ankle cuff
+        // Edge 4: Sleek knitted second-skin ankle cuff
         4: {
           ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish,
           elasticEnabled: true,
-          elasticRatioPct: 94,
-          elasticStrength: 62,
-          contactGrip: 94
+          elasticRatioPct: 86,
+          elasticStrength: 86,
+          contactGrip: 98
         }
       }
     });
@@ -8850,7 +8851,7 @@ export const GARMENT_ARCHETYPE_CATALOG: readonly GarmentArchetypeCatalogMeta[] =
     label: 'Lingerie',
     category: 'underwear',
     defaultLayerIndex: 0,
-    defaultColorHex: '#F4EFEA',
+    defaultColorHex: '#181420',
     defaultFabricId: 'stretch-lace',
     svgPath: 'M10 7l3 4l3-2l3 2l3-4v6c-3 2-9 2-12 0zM9 18h14l-1.5 5l-5.5 3.5l-5.5-3.5z'
   },
@@ -8859,7 +8860,7 @@ export const GARMENT_ARCHETYPE_CATALOG: readonly GarmentArchetypeCatalogMeta[] =
     label: 'Stockings',
     category: 'underwear',
     defaultLayerIndex: 0,
-    defaultColorHex: '#ECE6DF',
+    defaultColorHex: '#0D0C14',
     defaultFabricId: 'sheer-hosiery',
     svgPath: 'M9 6h5l-.6 10l-.8 11H10l-.8-11zM18 6h5l-.2 10l-.8 11h-2.6l-.8-11zM9 8h5M18 8h5'
   },
@@ -9145,7 +9146,7 @@ export const MULTI_GARMENT_OUTFIT_PRESETS: readonly MultiGarmentOutfitPreset[] =
     label: 'Lingerie + Stockings',
     layers: [
       { instanceId: 'g-lingerie', archetypeId: 'lace-lingerie', label: 'Lingerie', layerIndex: 0, colorHex: '#18151D', fabricId: 'stretch-lace' },
-      { instanceId: 'g-stockings', archetypeId: 'thigh-stockings', label: 'Stockings', layerIndex: 0, colorHex: '#17141D', fabricId: 'sheer-hosiery', opacityScale: 0.88 }
+      { instanceId: 'g-stockings', archetypeId: 'thigh-stockings', label: 'Stockings', layerIndex: 0, colorHex: '#0D0C14', fabricId: 'sheer-hosiery', opacityScale: 0.88 }
     ]
   }
 ];

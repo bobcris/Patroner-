@@ -30,18 +30,40 @@
 
 import type { GarmentPanelHint } from './reactive-biophysics-engine';
 
-export const FLESH_FIELD_COLS = 48;
-export const FLESH_FIELD_ROWS = 64;
+export const FLESH_FIELD_COLS = 64;
+export const FLESH_FIELD_ROWS = 96;
 export const FLESH_FIELD_DOMAINS = 3;
-/** Each domain stores 1 left periodic halo col + 48 interior cols + 1 right periodic halo col = 50 cols */
+/** Each domain stores 1 left periodic halo col + 64 interior cols + 1 right periodic halo col = 66 cols */
 export const FLESH_FIELD_DOMAIN_STRIDE = FLESH_FIELD_COLS + 2;
-export const FLESH_FIELD_TEX_WIDTH = FLESH_FIELD_DOMAIN_STRIDE * FLESH_FIELD_DOMAINS; // 150
-export const FLESH_FIELD_TEX_HEIGHT = FLESH_FIELD_ROWS; // 64
-/** Full-scale displacement encoded in 8-bit R (inward) & G (outward) channels [m] -> 0.078 mm precision */
+export const FLESH_FIELD_TEX_WIDTH = FLESH_FIELD_DOMAIN_STRIDE * FLESH_FIELD_DOMAINS; // 198
+export const FLESH_FIELD_TEX_HEIGHT = FLESH_FIELD_ROWS; // 96
+/** Full-scale displacement encoded in RGBA16F / 8-bit R (inward) & G (outward) channels [m] */
 export const FLESH_FIELD_MAX_DISP_M = 0.020;
 
 const TWO_PI = Math.PI * 2;
 const CELL_COUNT = FLESH_FIELD_COLS * FLESH_FIELD_ROWS;
+
+// Fast zero-dependency IEEE-754 float32 -> float16 packer for core WebGL2 RGBA16F linear-filtered textures
+const _f32View = new Float32Array(1);
+const _u32View = new Uint32Array(_f32View.buffer);
+function floatToHalf(val: number): number {
+  if (val <= 0) return 0;
+  if (val >= 65504) return 0x7bff;
+  _f32View[0] = val;
+  const x = _u32View[0];
+  const bits = (x >> 16) & 0x8000;
+  let m = (x >> 12) & 0x07ff;
+  const e = (x >> 23) & 0xff;
+  if (e < 103) return bits;
+  if (e > 142) {
+    return bits | 0x7c00 | (e === 255 && (x & 0x007fffff) ? 1 : 0);
+  }
+  if (e < 113) {
+    m |= 0x0800;
+    return bits | ((m >> (114 - e)) + ((m >> (113 - e)) & 1));
+  }
+  return bits | ((e - 112) << 10) | (m >> 1) + (m & 1);
+}
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
@@ -158,8 +180,10 @@ export class AnatomicalFleshWaveField {
   private readonly scratchB = new Float32Array(CELL_COUNT);
   private readonly broadBuf = new Float32Array(CELL_COUNT);
 
-  /** Packed 150 x 64 RGBA UnsignedByte GPU texture buffer */
+  /** Packed 198 x 96 RGBA UnsignedByte texture buffer (used for diagnostics & unit tests) */
   public readonly texData = new Uint8Array(FLESH_FIELD_TEX_WIDTH * FLESH_FIELD_TEX_HEIGHT * 4);
+  /** High-precision 198 x 96 RGBA16F HalfFloat GPU texture buffer (zero 8-bit normal stair-stepping!) */
+  public readonly texHalfFloatData = new Uint16Array(FLESH_FIELD_TEX_WIDTH * FLESH_FIELD_TEX_HEIGHT * 4);
   public texVersion = 0;
 
   private readonly legAxesPack = new Float32Array(4);
@@ -500,8 +524,8 @@ export class AnatomicalFleshWaveField {
       // 2. Wet Capillary-Cling Squeeze: wet fabric (w > 0.15) clings flush to skin and gently compresses
       //    underlying flesh in the wet clinging zone even on low-elasticity textiles!
       let elasticIndentM = 0;
-      const contactGate = hasP ? smoothstep(0.30, 2.8, p) : 1.0;
-      const tensionNorm = hasS ? smoothstep(0.95, 5.8, s) : hasP ? smoothstep(1.4, 7.5, p) : 0;
+      const contactGate = hasP ? smoothstep(0.18, 2.2, p) : 1.0;
+      const tensionNorm = hasS ? smoothstep(0.65, 4.8, s) : hasP ? smoothstep(1.2, 6.8, p) : 0;
 
       if (cls === 2) {
         // Elastic nylon hosiery / thigh-high stocking:
@@ -509,20 +533,20 @@ export class AnatomicalFleshWaveField {
         const legMax = x >= 0 ? lMaxY : rMaxY;
         const legSpan = x >= 0 ? lMaxY - lMinY : rMaxY - rMinY;
         if (legSpan > 0.14 && tensionNorm > 0.005 && contactGate > 0.005) {
-          const cuffY = legMax - 0.012;
+          const cuffY = legMax - 0.014;
           const dyCuff = y - cuffY;
-          const cuffEnv = Math.exp(-((dyCuff / 0.026) * (dyCuff / 0.026)));
-          const pScale = hasP ? clamp(0.82 + (p / 9.0) * 0.42, 0.76, 1.26) : 0.96;
-          const sleeveBase = 0.0062 * elast * tensionNorm * contactGate * pScale;
-          const cuffBoost = 0.0086 * elast * cuffEnv * tensionNorm * contactGate * pScale;
+          const cuffEnv = Math.exp(-((dyCuff / 0.030) * (dyCuff / 0.030)));
+          const pScale = hasP ? clamp(0.90 + (p / 8.0) * 0.46, 0.84, 1.38) : 1.02;
+          const sleeveBase = 0.0082 * elast * tensionNorm * contactGate * pScale;
+          const cuffBoost = 0.0132 * elast * cuffEnv * tensionNorm * contactGate * pScale;
           elasticIndentM = sleeveBase + cuffBoost;
         }
       } else if (elast >= 0.34 || cls === 1) {
         // Elastic garments & elastic panels (lingerie, stretch lace, jersey, rib-knit, leggings, athletic):
         // Compresses flesh strictly where the elastic fabric is actually under tension against the skin!
         if (tensionNorm > 0.01 && contactGate > 0.01) {
-          const highTensionBoost = smoothstep(3.0, 12.0, s) * 0.32;
-          elasticIndentM = 0.0076 * elast * tensionNorm * contactGate * (0.85 + highTensionBoost);
+          const highTensionBoost = smoothstep(2.5, 11.0, s) * 0.38;
+          elasticIndentM = 0.0094 * elast * tensionNorm * contactGate * (0.90 + highTensionBoost);
         }
       } else {
         // Non-elastic / woven garments (linen, denim, cotton, silk):
@@ -552,7 +576,7 @@ export class AnatomicalFleshWaveField {
       // Attenuate cleanly by C-infinity anatomical compliance (bony knees/shins/clavicles resist indentation!)
       const yNorm = (y - this.avatarMinY) / h;
       const comp = evaluateSmoothAnatomicalCompliance(yNorm, Math.abs(x));
-      localIndentM = clamp(localIndentM * comp, 0, 0.0175);
+      localIndentM = clamp(localIndentM * comp, 0, 0.0195);
       if (localIndentM <= 0.00018) continue;
 
       anyTightContact = true;
@@ -915,16 +939,20 @@ export class AnatomicalFleshWaveField {
           }
           if (wBuf[idx] < 0.003) wBuf[idx] = 0;
 
-          const rByte = Math.round(clamp(inM / FLESH_FIELD_MAX_DISP_M, 0, 1) * 255);
-          const gByte = Math.round(clamp(outM / FLESH_FIELD_MAX_DISP_M, 0, 1) * 255);
-          const bByte = Math.round(creaseVal * 255);
-          const aByte = Math.round(clamp(wBuf[idx], 0, 1) * 255);
+          const inNorm = clamp(inM / FLESH_FIELD_MAX_DISP_M, 0, 1);
+          const outNorm = clamp(outM / FLESH_FIELD_MAX_DISP_M, 0, 1);
+          const warmNorm = clamp(wBuf[idx], 0, 1);
 
           const texOffset = (texRowBase + domainColBase + 1 + c) * 4;
-          this.texData[texOffset] = rByte;
-          this.texData[texOffset + 1] = gByte;
-          this.texData[texOffset + 2] = bByte;
-          this.texData[texOffset + 3] = aByte;
+          this.texData[texOffset] = Math.round(inNorm * 255);
+          this.texData[texOffset + 1] = Math.round(outNorm * 255);
+          this.texData[texOffset + 2] = Math.round(creaseVal * 255);
+          this.texData[texOffset + 3] = Math.round(warmNorm * 255);
+
+          this.texHalfFloatData[texOffset] = floatToHalf(inNorm);
+          this.texHalfFloatData[texOffset + 1] = floatToHalf(outNorm);
+          this.texHalfFloatData[texOffset + 2] = floatToHalf(creaseVal);
+          this.texHalfFloatData[texOffset + 3] = floatToHalf(warmNorm);
         }
 
         // Copy periodic halo columns so hardware bilinear filtering wraps around theta=±PI with ZERO seam!
@@ -933,15 +961,12 @@ export class AnatomicalFleshWaveField {
         const rightHaloOff = (texRowBase + domainColBase + cols + 1) * 4;
         const firstColOff = (texRowBase + domainColBase + 1) * 4;
 
-        this.texData[leftHaloOff] = this.texData[lastColOff];
-        this.texData[leftHaloOff + 1] = this.texData[lastColOff + 1];
-        this.texData[leftHaloOff + 2] = this.texData[lastColOff + 2];
-        this.texData[leftHaloOff + 3] = this.texData[lastColOff + 3];
-
-        this.texData[rightHaloOff] = this.texData[firstColOff];
-        this.texData[rightHaloOff + 1] = this.texData[firstColOff + 1];
-        this.texData[rightHaloOff + 2] = this.texData[firstColOff + 2];
-        this.texData[rightHaloOff + 3] = this.texData[firstColOff + 3];
+        for (let ch = 0; ch < 4; ch++) {
+          this.texData[leftHaloOff + ch] = this.texData[lastColOff + ch];
+          this.texData[rightHaloOff + ch] = this.texData[firstColOff + ch];
+          this.texHalfFloatData[leftHaloOff + ch] = this.texHalfFloatData[lastColOff + ch];
+          this.texHalfFloatData[rightHaloOff + ch] = this.texHalfFloatData[firstColOff + ch];
+        }
       }
     }
 
@@ -996,6 +1021,7 @@ export class AnatomicalFleshWaveField {
     };
 
     let dispSum = 0;
+    let wSum = 0;
     let maxCov = 0;
 
     // Domain 0: Left Leg (x > 0)
@@ -1005,12 +1031,13 @@ export class AnatomicalFleshWaveField {
       (1.0 - smoothstep(0.115, 0.165, rL)) *
       smoothstep(-0.016, 0.018, x) *
       smoothstep(d0.yMin, d0.yMin + 0.035, y) *
-      (1.0 - smoothstep(d0.yMax - 0.055, d0.yMax, y));
+      (1.0 - smoothstep(d0.yMax - 0.065, d0.yMax, y));
     if (wL > 1e-4) {
       const uA = (Math.atan2(x - d0.axisX, z - d0.axisZ) + Math.PI) / TWO_PI;
       const vN = (y - d0.yMin) / (d0.yMax - d0.yMin);
       const s = sampleDomainBilinear(0, uA, vN);
       dispSum += (s.inM - s.outM) * wL;
+      wSum += wL;
       maxCov = Math.max(maxCov, clamp(s.inM / 0.0032, 0, 1) * wL);
     }
 
@@ -1021,12 +1048,13 @@ export class AnatomicalFleshWaveField {
       (1.0 - smoothstep(0.115, 0.165, rR)) *
       smoothstep(-0.016, 0.018, -x) *
       smoothstep(d1.yMin, d1.yMin + 0.035, y) *
-      (1.0 - smoothstep(d1.yMax - 0.055, d1.yMax, y));
+      (1.0 - smoothstep(d1.yMax - 0.065, d1.yMax, y));
     if (wR > 1e-4) {
       const uA = (Math.atan2(x - d1.axisX, z - d1.axisZ) + Math.PI) / TWO_PI;
       const vN = (y - d1.yMin) / (d1.yMax - d1.yMin);
       const s = sampleDomainBilinear(1, uA, vN);
       dispSum += (s.inM - s.outM) * wR;
+      wSum += wR;
       maxCov = Math.max(maxCov, clamp(s.inM / 0.0032, 0, 1) * wR);
     }
 
@@ -1036,18 +1064,20 @@ export class AnatomicalFleshWaveField {
     const wT =
       (1.0 - smoothstep(0.20, 0.27, Math.abs(x - d2.axisX))) *
       (1.0 - smoothstep(0.22, 0.30, rT)) *
-      smoothstep(d2.yMin, d2.yMin + 0.045, y) *
+      smoothstep(d2.yMin, d2.yMin + 0.055, y) *
       (1.0 - smoothstep(d2.yMax - 0.04, d2.yMax, y));
     if (wT > 1e-4) {
       const uA = (Math.atan2(x - d2.axisX, z - d2.axisZ) + Math.PI) / TWO_PI;
       const vN = (y - d2.yMin) / (d2.yMax - d2.yMin);
       const s = sampleDomainBilinear(2, uA, vN);
       dispSum += (s.inM - s.outM) * wT;
+      wSum += wT;
       maxCov = Math.max(maxCov, clamp(s.inM / 0.0032, 0, 1) * wT);
     }
 
+    const normDiv = wSum > 1.0 ? wSum : 1.0;
     return {
-      dispInwardM: clamp(dispSum, -0.017, 0.019),
+      dispInwardM: clamp(dispSum / normDiv, -0.017, 0.019),
       squeezeCoverage: clamp(maxCov, 0, 1)
     };
   }

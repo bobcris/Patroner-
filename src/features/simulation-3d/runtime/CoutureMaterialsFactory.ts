@@ -275,24 +275,25 @@ export function createCoutureTextileMaps(
       const isLace = idLower.includes('lace');
       repeat = isHosiery ? 22 : isLace ? 7 : 8;
       if (isHosiery) {
-        // Photorealistic 20-denier polyamide/elastane sheer nylon hosiery (silky filament sheen, NOT matte cloth!)
-        iridescence = 0.08;
-        clearcoat = 0.48;
+        // Photorealistic 30-denier polyamide/elastane sheer nylon hosiery (silky anisotropic filament sheen, razor-smooth silhouette)
+        iridescence = 0.04;
+        clearcoat = 0.42;
         clearcoatRoughness = 0.22;
-        roughness = 0.27;
+        roughness = 0.26;
         sheen = 0.86;
         sheenRoughness = 0.24;
-        sheenColorHex = '#DDD6EA';
-        envMapIntensity = 1.08;
+        sheenColorHex = '#C6C4DC';
+        envMapIntensity = 0.96;
       } else if (isLace) {
+        // Velvety matte-silk Chantilly stretch lace (ZERO vinyl/latex clearcoat glare!)
         iridescence = 0.0;
         clearcoat = 0.0;
-        clearcoatRoughness = 0.65;
-        roughness = 0.70;
+        clearcoatRoughness = 0.85;
+        roughness = 0.84;
         sheen = 0.28;
-        sheenRoughness = 0.64;
-        sheenColorHex = '#3D3648';
-        envMapIntensity = 0.42;
+        sheenRoughness = 0.68;
+        sheenColorHex = '#443E4E';
+        envMapIntensity = 0.26;
       } else {
         roughness = 0.26;
         sheen = 1.0;
@@ -305,15 +306,15 @@ export function createCoutureTextileMaps(
       }
       transparent = true;
       opacity = isHosiery
-        ? 0.46
+        ? 0.44
         : isLace
-          ? 0.78
+          ? 0.86
           : idLower.includes('tulle') || idLower.includes('mesh')
             ? 0.48
             : idLower.includes('chiffon') || idLower.includes('voile')
               ? 0.64
               : 0.72;
-      normalStrength = isHosiery ? 0.36 : isLace ? 3.2 : 1.8;
+      normalStrength = isHosiery ? 0.12 : isLace ? 2.1 : 1.8;
 
       if (isHosiery) {
         // Ultra-fine 20-denier circular-knit polyamide micro-filaments (silky smooth at mid-distance, crisp micro-knit close up)

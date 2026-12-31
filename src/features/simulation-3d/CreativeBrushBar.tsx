@@ -234,7 +234,19 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
     tool === 'fold' ||
     tool === 'steam';
 
-  const radiusCm = Math.round(sim.brushRadiusM * 100);
+  const MIN_BRUSH_M = 0.0005; // 0.5mm pinpoint pinch precision!
+  const MAX_BRUSH_M = 0.22; // 22cm broad drape sweep
+  const LOG_RATIO = Math.log(MAX_BRUSH_M / MIN_BRUSH_M);
+  const clampedBrushM = Math.max(MIN_BRUSH_M, Math.min(MAX_BRUSH_M, sim.brushRadiusM));
+  const brushSliderPos = Math.round((Math.log(clampedBrushM / MIN_BRUSH_M) / LOG_RATIO) * 100);
+  const radiusMm = clampedBrushM * 1000;
+  const radiusLabel =
+    radiusMm < 10
+      ? `${radiusMm.toFixed(1)}mm`
+      : radiusMm < 100
+        ? `${(radiusMm / 10).toFixed(1)}cm`
+        : `${Math.round(radiusMm / 10)}cm`;
+  const dotPx = Math.max(4, Math.min(18, 4 + (brushSliderPos / 100) * 14));
 
   return (
     <div
@@ -247,28 +259,54 @@ export const CreativeBrushBar: React.FC = React.memo(() => {
         {tool}
       </span>
 
-      {/* Universal Brush Radius Dial */}
+      {/* Universal Brush Radius Dial (0.5mm pinpoint pinch -> 22cm broad brush) */}
       {supportsRadius && (
-        <label className="flex items-center gap-1.5" title="Brush Size">
+        <div className="flex items-center gap-1.5" title="Brush Size (0.5mm pinpoint to 22cm)">
           <span
             className="rounded-full border border-current opacity-70 shrink-0"
             style={{
-              width: `${Math.max(8, Math.min(18, radiusCm * 0.9))}px`,
-              height: `${Math.max(8, Math.min(18, radiusCm * 0.9))}px`
+              width: `${dotPx}px`,
+              height: `${dotPx}px`
             }}
           />
           <input
             type="range"
             data-testid="sim3d-brush-radius-slider"
-            min={0.04}
-            max={0.22}
-            step={0.01}
-            value={sim.brushRadiusM}
-            onChange={e => sim.setBrushRadiusM(Number(e.target.value))}
-            className="w-16 h-1 accent-[#C2593F] cursor-pointer"
+            min={0}
+            max={100}
+            step={1}
+            value={brushSliderPos}
+            onChange={e => {
+              const t = Number(e.target.value) / 100;
+              const rawM = t <= 0 ? MIN_BRUSH_M : MIN_BRUSH_M * Math.exp(LOG_RATIO * t);
+              const roundedM =
+                rawM < 0.01
+                  ? Math.round(rawM * 2000) / 2000 // 0.5mm steps below 1cm
+                  : Math.round(rawM * 1000) / 1000; // 1mm steps above 1cm
+              sim.setBrushRadiusM(Math.max(MIN_BRUSH_M, Math.min(MAX_BRUSH_M, roundedM)));
+            }}
+            className="w-20 h-1 accent-[#C2593F] cursor-pointer"
           />
-          <span className={`text-[9.5px] font-mono tabular-nums w-7 ${mutedCls}`}>{radiusCm}cm</span>
-        </label>
+          <span
+            data-testid="sim3d-brush-radius-value"
+            className={`text-[9.5px] font-mono tabular-nums min-w-[36px] ${mutedCls}`}
+          >
+            {radiusLabel}
+          </span>
+          {(tool === 'grab' || tool === 'pinch-fold') && (
+            <button
+              type="button"
+              data-testid="sim3d-pinpoint-05mm-btn"
+              title="Set pinpoint 0.5mm micro-pinch size"
+              onClick={() => sim.setBrushRadiusM(0.0005)}
+              className={`h-5 px-1.5 rounded-xs border text-[9px] font-mono cursor-pointer transition-colors ${
+                radiusMm <= 0.6 ? 'bg-[#C2593F] text-white border-[#C2593F]' : tileIdleCls
+              }`}
+            >
+              0.5mm
+            </button>
+          )}
+        </div>
       )}
 
       {/* Universal L<->R Symmetry Mirror Toggle */}

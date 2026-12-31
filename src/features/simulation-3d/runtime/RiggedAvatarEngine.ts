@@ -62,6 +62,7 @@ import {
   type GarmentPanelHint
 } from './reactive-biophysics-engine';
 import {
+  createReactiveSkinDepthMaterial,
   createReactiveSkinUniforms,
   installReactiveSkinShader,
   syncReactiveSkinUniformsFromPack
@@ -704,8 +705,8 @@ export class RiggedAvatarEngine {
       map: useTex ? origMaps?.map ?? null : null,
       normalMap: origMaps?.normalMap ?? (useTex ? dermal.normalMap : null),
       normalScale: new THREE.Vector2(
-        origMaps?.normalMap ? 0.54 : 0.16,
-        origMaps?.normalMap ? 0.54 : 0.16
+        origMaps?.normalMap ? 0.34 : 0.14,
+        origMaps?.normalMap ? 0.34 : 0.14
       ),
       roughnessMap: useTex ? origMaps?.roughnessMap ?? dermal.roughnessMap : null,
       roughness: useTex
@@ -743,6 +744,9 @@ export class RiggedAvatarEngine {
         if (m && m !== nextMat) m.dispose();
       }
       entry.mesh.material = nextMat;
+      if (!entry.isJoint && !entry.mesh.customDepthMaterial) {
+        entry.mesh.customDepthMaterial = createReactiveSkinDepthMaterial(this.reactiveSkinUniforms);
+      }
     }
   }
 
@@ -981,6 +985,9 @@ export class RiggedAvatarEngine {
               if (m && m !== nextMat) m.dispose();
             }
             mesh.material = nextMat;
+            if (!isJoint) {
+              mesh.customDepthMaterial = createReactiveSkinDepthMaterial(this.reactiveSkinUniforms);
+            }
             this.studioBodyMeshes.push({
               mesh,
               isJoint,

@@ -72,13 +72,13 @@ export function createReactiveSkinUniforms(): ReactiveSkinUniforms {
     uTearWinParams.push(new THREE.Vector4(0, 0, 0, 0));
   }
 
-  const initialTexBuf = new Uint8Array(FLESH_FIELD_TEX_WIDTH * FLESH_FIELD_TEX_HEIGHT * 4);
+  const initialTexBuf = new Uint16Array(FLESH_FIELD_TEX_WIDTH * FLESH_FIELD_TEX_HEIGHT * 4);
   const fleshTex = new THREE.DataTexture(
     initialTexBuf,
     FLESH_FIELD_TEX_WIDTH,
     FLESH_FIELD_TEX_HEIGHT,
     THREE.RGBAFormat,
-    THREE.UnsignedByteType
+    THREE.HalfFloatType
   );
   fleshTex.minFilter = THREE.LinearFilter;
   fleshTex.magFilter = THREE.LinearFilter;
@@ -125,7 +125,7 @@ export function syncReactiveSkinUniformsFromPack(
     tearWinCenters,
     tearWinParams,
     bodyStateParams,
-    fleshFieldTexData,
+    fleshFieldHalfFloatData,
     fleshFieldTexVersion,
     fleshLegAxes,
     fleshTorsoAndLegY,
@@ -159,9 +159,9 @@ export function syncReactiveSkinUniformsFromPack(
   );
 
   if (uniforms.lastFleshFieldTexVersion !== fleshFieldTexVersion) {
-    const dst = uniforms.uFleshFieldMap.value.image.data as Uint8Array;
-    if (dst && dst.length === fleshFieldTexData.length) {
-      dst.set(fleshFieldTexData);
+    const dst = uniforms.uFleshFieldMap.value.image.data as Uint16Array;
+    if (dst && dst.length === fleshFieldHalfFloatData.length) {
+      dst.set(fleshFieldHalfFloatData);
       uniforms.uFleshFieldMap.value.needsUpdate = true;
     }
     uniforms.lastFleshFieldTexVersion = fleshFieldTexVersion;
@@ -265,15 +265,22 @@ const SHARED_FLESH_FIELD_GLSL = `
         return clamp( 0.16 + 0.84 * rawPad * kneeGuard * ankleGuard * shoulderGuard, 0.16, 1.0 );
       }
 
-      // Seamless periodic-halo sampling inside one of the 3 anatomical domains (0=LeftLeg, 1=RightLeg, 2=Torso)
+      // Seamless periodic-halo C1-smooth cubic-warped sampling inside one of the 3 anatomical domains
       vec4 rbSampleFleshDomain( sampler2D fieldMap, float domainIdx, float uAngle, float vNorm ) {
         float uWrap = fract( uAngle );
-        float texU = ( domainIdx * ${FLESH_FIELD_DOMAIN_STRIDE.toFixed(1)} + 1.0 + uWrap * ${FLESH_FIELD_COLS.toFixed(1)} ) / ${FLESH_FIELD_TEX_WIDTH.toFixed(1)};
-        float texV = ( 0.5 + clamp( vNorm, 0.0, 1.0 ) * ${(FLESH_FIELD_ROWS - 1).toFixed(1)} ) / ${FLESH_FIELD_TEX_HEIGHT.toFixed(1)};
+        // C1 Hermite fractional-texel warp eliminates piecewise-linear bilinear grid facets with 1 fetch!
+        float colCoord = uWrap * ${FLESH_FIELD_COLS.toFixed(1)} - 0.5;
+        float colF = fract( colCoord );
+        float colSmooth = floor( colCoord ) + colF * colF * ( 3.0 - 2.0 * colF ) + 0.5;
+        float rowCoord = clamp( vNorm, 0.0, 1.0 ) * ${(FLESH_FIELD_ROWS - 1).toFixed(1)};
+        float rowF = fract( rowCoord );
+        float rowSmooth = floor( rowCoord ) + rowF * rowF * ( 3.0 - 2.0 * rowF );
+        float texU = ( domainIdx * ${FLESH_FIELD_DOMAIN_STRIDE.toFixed(1)} + 1.0 + colSmooth ) / ${FLESH_FIELD_TEX_WIDTH.toFixed(1)};
+        float texV = ( 0.5 + rowSmooth ) / ${FLESH_FIELD_TEX_HEIGHT.toFixed(1)};
         return texture2D( fieldMap, vec2( texU, texV ) );
       }
 
-      // Evaluates smooth 3-domain Flesh-Wave PDE field at world point p:
+      // Evaluates smooth normalized 3-domain Flesh-Wave PDE field at world point p:
       // returns vec4( inwardM, outwardM, creaseAO, warmth )
       vec4 rbSampleFleshField(
         sampler2D fieldMap,
@@ -293,6 +300,7 @@ const SHARED_FLESH_FIELD_GLSL = `
 
         float inSum = 0.0;
         float outSum = 0.0;
+        float wSum = 0.0;
         float creaseSum = 0.0;
         float warmSum = 0.0;
 
@@ -301,13 +309,14 @@ const SHARED_FLESH_FIELD_GLSL = `
         float wL = ( 1.0 - smoothstep( 0.115, 0.165, rL ) )
           * smoothstep( -0.016, 0.018, p.x )
           * smoothstep( legYMin, legYMin + 0.035, p.y )
-          * ( 1.0 - smoothstep( legYMax - 0.055, legYMax, p.y ) );
+          * ( 1.0 - smoothstep( legYMax - 0.065, legYMax, p.y ) );
         if ( wL > 0.0005 ) {
           float uA = ( atan( p.x - legAxes.x, p.z - legAxes.y ) + RB_PI ) / RB_TWO_PI;
           float vN = ( p.y - legYMin ) / legSpan;
           vec4 s = rbSampleFleshDomain( fieldMap, 0.0, uA, vN );
           inSum += s.r * maxD * wL;
           outSum += s.g * maxD * wL;
+          wSum += wL;
           creaseSum = max( creaseSum, s.b * wL );
           warmSum = max( warmSum, s.a * wL );
         }
@@ -317,13 +326,14 @@ const SHARED_FLESH_FIELD_GLSL = `
         float wR = ( 1.0 - smoothstep( 0.115, 0.165, rR ) )
           * smoothstep( -0.016, 0.018, -p.x )
           * smoothstep( legYMin, legYMin + 0.035, p.y )
-          * ( 1.0 - smoothstep( legYMax - 0.055, legYMax, p.y ) );
+          * ( 1.0 - smoothstep( legYMax - 0.065, legYMax, p.y ) );
         if ( wR > 0.0005 ) {
           float uA = ( atan( p.x - legAxes.z, p.z - legAxes.w ) + RB_PI ) / RB_TWO_PI;
           float vN = ( p.y - legYMin ) / legSpan;
           vec4 s = rbSampleFleshDomain( fieldMap, 1.0, uA, vN );
           inSum += s.r * maxD * wR;
           outSum += s.g * maxD * wR;
+          wSum += wR;
           creaseSum = max( creaseSum, s.b * wR );
           warmSum = max( warmSum, s.a * wR );
         }
@@ -332,7 +342,7 @@ const SHARED_FLESH_FIELD_GLSL = `
         float rT = length( p.xz - torsoAndLegY.xy );
         float wT = ( 1.0 - smoothstep( 0.20, 0.27, abs( p.x - torsoAndLegY.x ) ) )
           * ( 1.0 - smoothstep( 0.22, 0.30, rT ) )
-          * smoothstep( torsoYMin, torsoYMin + 0.045, p.y )
+          * smoothstep( torsoYMin, torsoYMin + 0.055, p.y )
           * ( 1.0 - smoothstep( torsoYMax - 0.04, torsoYMax, p.y ) );
         if ( wT > 0.0005 ) {
           float uA = ( atan( p.x - torsoAndLegY.x, p.z - torsoAndLegY.y ) + RB_PI ) / RB_TWO_PI;
@@ -340,11 +350,13 @@ const SHARED_FLESH_FIELD_GLSL = `
           vec4 s = rbSampleFleshDomain( fieldMap, 2.0, uA, vN );
           inSum += s.r * maxD * wT;
           outSum += s.g * maxD * wT;
+          wSum += wT;
           creaseSum = max( creaseSum, s.b * wT );
           warmSum = max( warmSum, s.a * wT );
         }
 
-        return vec4( clamp( inSum, 0.0, 0.019 ), clamp( outSum, 0.0, 0.017 ), clamp( creaseSum, 0.0, 1.0 ), clamp( warmSum, 0.0, 1.0 ) );
+        float normDiv = max( 1.0, wSum );
+        return vec4( clamp( inSum / normDiv, 0.0, 0.019 ), clamp( outSum / normDiv, 0.0, 0.017 ), clamp( creaseSum, 0.0, 1.0 ), clamp( warmSum, 0.0, 1.0 ) );
       }
 `;
 
@@ -508,9 +520,9 @@ export function installReactiveSkinShader(
           float vertEnv = envLow * envHigh;
           if ( vertEnv > 0.0005 ) {
             float comp = rbAnatomicalCompliance( yNorm, abs( p.x ) );
-            float softW = smoothstep( 0.28, 0.94, comp ) * vertEnv;
+            float softW = smoothstep( 0.22, 0.96, comp ) * vertEnv;
             float unconstrained = clamp( 1.0 - squeezeCov * 1.15, 0.0, 1.0 );
-            relaxDisp = -0.0039 * maxRelax * softW * unconstrained;
+            relaxDisp = -0.0022 * maxRelax * softW * unconstrained;
           }
         }
 
@@ -657,15 +669,15 @@ export function installReactiveSkinShader(
         vec3 rbUpRef = abs( rbNw.y ) < 0.94 ? vec3( 0.0, 1.0, 0.0 ) : vec3( 0.0, 0.0, 1.0 );
         vec3 rbTy = normalize( rbUpRef - rbNw * dot( rbUpRef, rbNw ) );
         vec3 rbTh = normalize( cross( rbTy, rbNw ) );
-        float rbEps = 0.0115;
+        float rbEps = 0.0145;
         float hUp = rbEvalPixelDispM( vRbRestWorldPos + rbTy * rbEps );
         float hDn = rbEvalPixelDispM( vRbRestWorldPos - rbTy * rbEps );
         float hRt = rbEvalPixelDispM( vRbRestWorldPos + rbTh * rbEps );
         float hLt = rbEvalPixelDispM( vRbRestWorldPos - rbTh * rbEps );
-        float dHdY = clamp( ( hUp - hDn ) / ( 2.0 * rbEps ), -0.62, 0.62 );
-        float dHdH = clamp( ( hRt - hLt ) / ( 2.0 * rbEps ), -0.62, 0.62 );
+        float dHdY = clamp( ( hUp - hDn ) / ( 2.0 * rbEps ), -0.52, 0.52 );
+        float dHdH = clamp( ( hRt - hLt ) / ( 2.0 * rbEps ), -0.52, 0.52 );
         // Exact first-order surface normal tilt for displaced surface P' = P - h * N
-        vec3 rbTiltWorld = rbTy * ( dHdY * 0.58 ) + rbTh * ( dHdH * 0.58 );
+        vec3 rbTiltWorld = rbTy * ( dHdY * 0.48 ) + rbTh * ( dHdH * 0.48 );
         vec3 rbTiltView = ( viewMatrix * vec4( rbTiltWorld, 0.0 ) ).xyz;
         normal = normalize( normal + rbTiltView );
       }
@@ -705,11 +717,9 @@ export function installReactiveSkinShader(
         // Subtle physiological hyperemic warmth ONLY along tight compressed rims & pokes
         float pxCrease = max( fPx.z, vRbCreaseShadow );
         float pxWarm = max( fPx.w, vRbFieldWarmth );
-        float cuffWarmth = clamp( pxWarm * 0.34 + pxCrease * 0.14, 0.0, 0.24 );
+        float cuffWarmth = clamp( pxWarm * 0.22 + pxCrease * 0.08, 0.0, 0.16 );
         rbErythema = min( 1.0, rbErythema + cuffWarmth );
-
-        float capNoise = 0.92 + 0.08 * sin( vRbWorldPos.x * 165.0 + vRbWorldPos.y * 125.0 ) * cos( vRbWorldPos.z * 145.0 - vRbWorldPos.y * 110.0 );
-        float effEry = clamp( rbErythema * capNoise, 0.0, 1.0 );
+        float effEry = clamp( rbErythema, 0.0, 1.0 );
 
         // Stage 1: Acute capillary compression blanching
         if ( rbBlanch > 0.005 ) {
@@ -719,16 +729,15 @@ export function installReactiveSkinShader(
 
         // Stage 2: Linear-space Beer-Lambert oxygenated-hemoglobin vasodilatory erythema
         if ( effEry > 0.004 ) {
-          vec3 absorbed = diffuseColor.rgb * vec3( 1.12, 0.52, 0.46 );
-          vec3 roseFlush = mix( absorbed, vec3( 0.48, 0.085, 0.078 ), 0.26 );
-          diffuseColor.rgb = mix( diffuseColor.rgb, roseFlush, clamp( effEry * 0.68, 0.0, 0.74 ) );
+          vec3 absorbed = diffuseColor.rgb * vec3( 1.08, 0.62, 0.58 );
+          vec3 roseFlush = mix( absorbed, vec3( 0.52, 0.14, 0.12 ), 0.20 );
+          diffuseColor.rgb = mix( diffuseColor.rgb, roseFlush, clamp( effEry * 0.54, 0.0, 0.62 ) );
         }
 
-        // Stage 3: Soft warm translucent subsurface crease occlusion ONLY in tight cuff/strap folds
-        // (warmer red/amber absorption so flesh folds look luminous & alive, never muddy dark grey!)
+        // Stage 3: Delicate translucent subsurface crease occlusion ONLY inside tight cuff/strap folds
         float pxIndent = max( fPx.x, vRbIndentDepth );
-        float creaseAO = clamp( pxIndent * 14.0 + pxCrease * 0.22 + rbBandShadow * 0.16, 0.0, 0.30 );
-        diffuseColor.rgb *= ( 1.0 - creaseAO * vec3( 0.38, 0.74, 0.88 ) );
+        float creaseAO = clamp( pxIndent * 9.5 + pxCrease * 0.12 + rbBandShadow * 0.10, 0.0, 0.17 );
+        diffuseColor.rgb *= ( 1.0 - creaseAO * vec3( 0.34, 0.66, 0.80 ) );
       }
       `
     );
@@ -764,6 +773,101 @@ export function installReactiveSkinShader(
     );
   };
   material.needsUpdate = true;
+}
+
+/**
+ * Creates a synchronized shadow-map `MeshDepthMaterial` that runs the EXACT same soft-body
+ * vertex displacement as `installReactiveSkinShader`! Prevents undisplaced shadow geometry
+ * from casting polygonal low-poly self-shadow patches onto displaced thighs, hips, and waist.
+ */
+export function createReactiveSkinDepthMaterial(
+  uniforms: ReactiveSkinUniforms
+): THREE.MeshDepthMaterial {
+  const depthMat = new THREE.MeshDepthMaterial({
+    depthPacking: THREE.RGBADepthPacking
+  });
+  depthMat.customProgramCacheKey = () => 'patroner-reactive-skin-depth-v1';
+  depthMat.onBeforeCompile = shader => {
+    shader.uniforms.uTissueCenters = uniforms.uTissueCenters;
+    shader.uniforms.uTissueParams = uniforms.uTissueParams;
+    shader.uniforms.uBodyStateParams = uniforms.uBodyStateParams;
+    shader.uniforms.uFleshFieldMap = uniforms.uFleshFieldMap;
+    shader.uniforms.uFleshLegAxes = uniforms.uFleshLegAxes;
+    shader.uniforms.uFleshTorsoAndLegY = uniforms.uFleshTorsoAndLegY;
+    shader.uniforms.uFleshTorsoYAndScale = uniforms.uFleshTorsoYAndScale;
+    shader.uniforms.uReactiveEnabled = uniforms.uReactiveEnabled;
+
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <common>',
+      `#include <common>
+      uniform vec4 uTissueCenters[${MAX_TISSUE_WELLS}];
+      uniform vec4 uTissueParams[${MAX_TISSUE_WELLS}];
+      uniform vec4 uBodyStateParams;
+      uniform sampler2D uFleshFieldMap;
+      uniform vec4 uFleshLegAxes;
+      uniform vec4 uFleshTorsoAndLegY;
+      uniform vec4 uFleshTorsoYAndScale;
+      uniform float uReactiveEnabled;
+
+      ${SHARED_FLESH_FIELD_GLSL}
+      `
+    );
+
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <project_vertex>',
+      `
+      vec4 rbDepthWorld4 = vec4( transformed, 1.0 );
+      #ifdef USE_BATCHING
+        rbDepthWorld4 = batchingMatrix * rbDepthWorld4;
+      #endif
+      #ifdef USE_INSTANCING
+        rbDepthWorld4 = instanceMatrix * rbDepthWorld4;
+      #endif
+      rbDepthWorld4 = modelMatrix * rbDepthWorld4;
+
+      if ( uReactiveEnabled > 0.5 ) {
+        vec3 rbDepthP = rbDepthWorld4.xyz;
+        vec3 rbDepthN = normalize( mat3( modelMatrix ) * objectNormal );
+        vec4 fS = rbSampleFleshField(
+          uFleshFieldMap,
+          rbDepthP,
+          uFleshLegAxes,
+          uFleshTorsoAndLegY,
+          uFleshTorsoYAndScale
+        );
+        float dIn = fS.x - fS.y;
+        float sqCov = clamp( fS.x / 0.0032, 0.0, 1.0 );
+        float maxR = uBodyStateParams.z;
+        if ( maxR > 0.01 ) {
+          float yNorm = ( rbDepthP.y - uBodyStateParams.x ) / max( 0.5, uBodyStateParams.y );
+          float vEnv = smoothstep( 0.22, 0.38, yNorm ) * ( 1.0 - smoothstep( 0.75, 0.88, yNorm ) );
+          if ( vEnv > 0.0005 ) {
+            float comp = rbAnatomicalCompliance( yNorm, abs( rbDepthP.x ) );
+            dIn += -0.0022 * maxR * smoothstep( 0.22, 0.96, comp ) * vEnv * clamp( 1.0 - sqCov * 1.15, 0.0, 1.0 );
+          }
+        }
+        float pokeG = uFleshTorsoYAndScale.w > 0.5 ? 0.55 : 1.0;
+        for ( int k = 0; k < 6; k++ ) {
+          vec4 tp = uTissueParams[k];
+          if ( tp.z < 0.5 || abs( tp.x ) < 0.00005 ) continue;
+          vec4 tc = uTissueCenters[k];
+          float rad = max( 0.015, tc.w );
+          vec3 diff = rbDepthP - tc.xyz;
+          float u2 = dot( diff, diff ) / ( rad * rad );
+          if ( u2 < 6.5 ) {
+            float cBulge = clamp( tp.y * 2.45, 0.38, 1.08 );
+            dIn += tp.x * ( 1.0 - cBulge * u2 ) * exp( -u2 * 1.12 ) * pokeG;
+          }
+        }
+        rbDepthWorld4.xyz -= rbDepthN * clamp( dIn, -0.016, 0.018 );
+      }
+
+      vec4 mvPosition = viewMatrix * rbDepthWorld4;
+      gl_Position = projectionMatrix * mvPosition;
+      `
+    );
+  };
+  return depthMat;
 }
 
 /**
@@ -803,7 +907,7 @@ export function installFabricTensionAndLadderShader(
 ): void {
   const hasSkinSync = Boolean(skinUniforms);
   material.customProgramCacheKey = () =>
-    `patroner-fabric-tension-ladder-v4-flesh-pde-${hasSkinSync ? 'sync' : 'nosync'}-${cacheTag}`;
+    `patroner-fabric-tension-ladder-v5-flesh-pde-${hasSkinSync ? 'sync' : 'nosync'}-${cacheTag}`;
   material.onBeforeCompile = shader => {
     shader.uniforms.uTensionSheerGain = uniforms.uTensionSheerGain;
     shader.uniforms.uSkinUnderTint = uniforms.uSkinUnderTint;
@@ -826,8 +930,8 @@ export function installFabricTensionAndLadderShader(
     shader.vertexShader = shader.vertexShader.replace(
       '#include <common>',
       `#include <common>
-      attribute vec2 aFabricTension;
-      varying vec2 vFabricTension;
+      attribute vec4 aFabricTension;
+      varying vec4 vFabricTension;
       varying vec2 vFabricTensionUv;
       varying vec3 vFtViewNormal;
       varying vec3 vFtViewDir;
@@ -868,7 +972,8 @@ export function installFabricTensionAndLadderShader(
         float fieldNetIn = fSample.x - fSample.y;
         squeezeCov = clamp( fSample.x / 0.0032, 0.0, 1.0 );
         if ( fieldNetIn > 0.0001 ) {
-          // Pull tight stocking / strap cloth smoothly INWARD along anatomical radial axis into the squeezed groove
+          // Pull tight stocking / strap cloth smoothly INWARD along anatomical radial axis into the squeezed groove,
+          // keeping factor strictly < 1.0 (0.88x + 0.45mm normal clearance) so cloth NEVER sinks behind deformed skin!
           vec2 axisXZ = uFleshTorsoAndLegY.xy;
           if ( p.y < uFleshTorsoAndLegY.w - 0.02 ) {
             axisXZ = p.x >= 0.0 ? uFleshLegAxes.xy : uFleshLegAxes.zw;
@@ -877,15 +982,16 @@ export function installFabricTensionAndLadderShader(
           float radLen = length( radVec );
           if ( radLen > 0.008 ) {
             vec2 inDir = -radVec / radLen;
-            float inwardM = fieldNetIn * 1.08;
+            float inwardM = fieldNetIn * 0.88;
             totalOffset.x += inDir.x * inwardM;
             totalOffset.z += inDir.y * inwardM;
           } else {
-            totalOffset -= worldN * ( fieldNetIn * 1.02 );
+            totalOffset -= worldN * ( fieldNetIn * 0.86 );
           }
+          totalOffset += worldN * 0.00045;
         } else if ( fieldNetIn < -0.0001 ) {
-          // Overlying cloth lifts smoothly OVER overhanging flesh cushions & tear hernias
-          outwardBulgeSum += -fieldNetIn * 1.04;
+          // Overlying cloth lifts cleanly OVER overhanging flesh cushions & tear hernias
+          outwardBulgeSum += -fieldNetIn * 1.05;
         }
 
         // 2. Legacy band fallback (inactive when PDE field mode is active)
@@ -959,9 +1065,9 @@ export function installFabricTensionAndLadderShader(
           float vertEnv = envLow * envHigh;
           if ( vertEnv > 0.0005 ) {
             float comp = rbAnatomicalCompliance( yNorm, abs( p.x ) );
-            float softW = smoothstep( 0.28, 0.94, comp ) * vertEnv;
+            float softW = smoothstep( 0.22, 0.96, comp ) * vertEnv;
             float unconstrained = clamp( 1.0 - squeezeCov * 1.15, 0.0, 1.0 );
-            relaxOutM = 0.0041 * maxRelax * softW * unconstrained;
+            relaxOutM = 0.0024 * maxRelax * softW * unconstrained;
           }
         }
         float totalOut = clamp( outwardBulgeSum + relaxOutM, 0.0, 0.016 );
@@ -1015,7 +1121,7 @@ export function installFabricTensionAndLadderShader(
       uniform float uTensionSheerGain;
       uniform vec3 uSkinUnderTint;
       uniform float uTensionOpticsEnabled;
-      varying vec2 vFabricTension;
+      varying vec4 vFabricTension;
       varying vec2 vFabricTensionUv;
       varying vec3 vFtViewNormal;
       varying vec3 vFtViewDir;
@@ -1028,34 +1134,62 @@ export function installFabricTensionAndLadderShader(
       if ( uTensionOpticsEnabled > 0.5 ) {
         float strain = vFabricTension.x;
         float ladder = clamp( vFabricTension.y, 0.0, 1.0 );
+        float opticalClass = vFabricTension.z;
+        float topWeltBand = clamp( vFabricTension.w, 0.0, 1.0 );
 
-        // 0. Photorealistic Polyamide Sheer Nylon Hosiery Optics (Linear Color Space):
-        //    Beer-Lambert grazing-angle darkening (translucent warm skin-revealing center -> rich velvety black contours),
-        //    tension-driven sheer thinning, and crisp subtle linear-space polyamide specular sheen ribbon!
-        if ( diffuseColor.a < 0.72 && uTensionSheerGain > 0.72 ) {
+        // 0. Per-Vertex Isolated Optical Shaders (Zero Cross-Layer Leakage!):
+        //    opticalClass >= 0.80 -> Sakura-Rabbit Sheer Polyamide Nylon Hosiery
+        //    0.30 <= opticalClass < 0.80 -> Velvety Couture Chantilly Stretch Lace (Zero Latex Glare!)
+        //    opticalClass < 0.30 -> Standard Woven / Knit Textile
+        bool isNylonHosiery = ( opticalClass >= 0.80 );
+        bool isStretchLace = ( opticalClass >= 0.30 && opticalClass < 0.80 );
+        if ( isNylonHosiery ) {
           vec3 fn = normalize( vFtViewNormal );
           vec3 fv = normalize( vFtViewDir );
-          float ndv = clamp( abs( dot( fn, fv ) ), 0.08, 1.0 );
-          float baseDens = -log( max( 0.08, 1.0 - clamp( diffuseColor.a, 0.16, 0.74 ) ) );
+          float ndv = clamp( abs( dot( fn, fv ) ), 0.05, 1.0 );
+          // Exact world-height reinforced stay-up top welt band (ONLY top ~4cm of stocking cuff!)
+          float weltBand = smoothstep( 0.08, 0.88, topWeltBand );
+          float effBaseAlpha = mix( 0.36, 0.80, weltBand * 0.78 );
+          float baseDens = -log( max( 0.06, 1.0 - effBaseAlpha ) );
           float strainThin = clamp( 1.0 - max( 0.0, strain ) * 0.62, 0.48, 1.0 );
-          // Longer grazing path length through nylon filament mesh at limb silhouette edges
-          float opticalDepth = baseDens * strainThin / pow( ndv, 1.24 );
-          float fresnelAlpha = clamp( 1.0 - exp( -opticalDepth * 0.78 ), 0.24, 0.96 );
-          // Deep velvety black nylon contour at grazing angles (ndv -> 0), sheer translucent center (ndv -> 1)
-          float rimDarken = mix( 0.22, 0.96, pow( ndv, 0.85 ) );
-          // Linear-space polyamide highlight corridor down the front of thigh/shin (avoids milky washout!)
-          float cylRibbon = pow( ndv, 8.0 ) * ( 1.0 - abs( fn.x ) * 0.55 ) * ( 0.022 + max( 0.0, strain ) * 0.028 );
-          float silkBand = exp( -pow( ( ndv - 0.58 ) / 0.18, 2.0 ) ) * ( 0.011 + max( 0.0, strain ) * 0.014 );
-          vec3 nylonTint = vec3( 0.88, 0.84, 0.96 );
-          diffuseColor.rgb = diffuseColor.rgb * rimDarken + nylonTint * ( cylRibbon + silkBand );
+          // True Beer-Lambert optical path length through 30D polyamide mesh: translucent skin center -> velvety jet-black silhouette
+          float opticalDepth = baseDens * strainThin / pow( ndv, 1.46 );
+          float fresnelAlpha = clamp( 1.0 - exp( -opticalDepth * 0.86 ), 0.24, 0.96 );
+          float rimDarken = mix( 0.08, 0.90, pow( ndv, 0.96 ) );
+          // Cool subtle anisotropic filament sheen corridor down front of thigh/shin (dimmed over matte stay-up welt)
+          float cylRibbon = pow( ndv, 8.0 ) * ( 1.0 - abs( fn.x ) * 0.52 ) * ( 0.024 + max( 0.0, strain ) * 0.028 );
+          float silkBand = exp( -pow( ( ndv - 0.58 ) / 0.17, 2.0 ) ) * ( 0.012 + max( 0.0, strain ) * 0.014 );
+          vec3 nylonSheenTint = vec3( 0.82, 0.85, 0.96 );
+          // Neutralize warm brown shift on sheer black nylon over warm skin
+          vec3 coolBase = diffuseColor.rgb * vec3( 0.86, 0.88, 1.04 );
+          diffuseColor.rgb = coolBase * rimDarken * ( 1.0 - weltBand * 0.28 ) + nylonSheenTint * ( cylRibbon + silkBand ) * ( 1.0 - weltBand * 0.62 );
           diffuseColor.a = fresnelAlpha;
-        } else if ( diffuseColor.a < 0.95 && uTensionSheerGain > 0.72 ) {
-          // Delicate sheer lace / chiffon subtle grazing-angle Beer-Lambert depth
+        } else if ( isStretchLace ) {
+          // Authentic matte-silk Chantilly floral stretch lace: delicate bobbinet tulle pores + raised opaque floral embroidery
           vec3 fn = normalize( vFtViewNormal );
           vec3 fv = normalize( vFtViewDir );
-          float ndv = clamp( abs( dot( fn, fv ) ), 0.14, 1.0 );
-          float edgeBoost = pow( 1.0 - ndv, 2.0 ) * 0.14;
-          diffuseColor.a = clamp( diffuseColor.a + edgeBoost, 0.28, 0.96 );
+          float ndv = clamp( abs( dot( fn, fv ) ), 0.10, 1.0 );
+          // Procedural multi-scale floral Chantilly filigree + hexagonal bobbinet tulle openwork
+          vec2 luv = vFabricTensionUv * 26.0;
+          vec2 cellF = fract( luv ) - 0.5;
+          float rCell = length( cellF );
+          float angCell = atan( cellF.y, cellF.x );
+          // 6-petal Chantilly floral medallion + center eyelet + delicate vine tendrils
+          float petalRing = abs( rCell - ( 0.24 + 0.095 * cos( angCell * 6.0 ) ) );
+          float floralThread = smoothstep( 0.075, 0.018, petalRing ) + smoothstep( 0.10, 0.03, rCell ) * 0.72;
+          // Secondary diagonal scalloped lace lattice
+          float scallop = smoothstep( 0.86, 0.98, abs( sin( luv.x * 3.14159 + luv.y * 3.14159 ) ) )
+                        + smoothstep( 0.86, 0.98, abs( sin( luv.x * 3.14159 - luv.y * 3.14159 ) ) );
+          // Fine hexagonal bobbinet tulle micro-mesh in background pores
+          vec2 muv = vFabricTensionUv * 150.0;
+          float tulleMesh = smoothstep( 0.68, 0.96, max( abs( sin( muv.x + muv.y * 0.58 ) ), abs( sin( muv.x - muv.y * 0.58 ) ) ) );
+          float laceSolid = clamp( max( floralThread, scallop * 0.65 ), 0.0, 1.0 );
+          float laceDensity = clamp( 0.34 + tulleMesh * 0.20 + laceSolid * 0.54, 0.34, 0.96 );
+          float edgeBoost = pow( 1.0 - ndv, 1.9 ) * 0.22;
+          // Matte velvety embroidery contrast (slightly richer thread luminance, soft silhouette depth, zero glossy glare)
+          float laceRimDark = mix( 0.52, 0.98, pow( ndv, 0.68 ) );
+          diffuseColor.rgb = diffuseColor.rgb * laceRimDark * ( 0.88 + laceSolid * 0.24 );
+          diffuseColor.a = clamp( laceDensity + edgeBoost, 0.38, 0.96 );
         }
 
         // 1. Continuum Beer-Lambert yarn-pore opening under uniaxial/biaxial tension

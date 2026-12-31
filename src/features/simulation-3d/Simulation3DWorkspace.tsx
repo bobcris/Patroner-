@@ -527,7 +527,7 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           sim.setGrabHandle({
             vertexIndex: hit.vertexIndex,
             targetPos: hit.worldPoint,
-            radiusM: Math.max(0.12, sim.brushRadiusM),
+            radiusM: Math.max(0.0005, sim.brushRadiusM),
             intensity: sim.grabIntensity
           });
         } else if (hit && hit.hitType === 'avatar-zone') {
@@ -535,12 +535,13 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           adapterRef.current?.setOrbitEnabled(false);
           skinPokeActiveRef.current = true;
           skinPokeLastWorldRef.current = hit.worldPoint;
+          const pokeR = Math.max(0.002, Math.min(0.078, sim.brushRadiusM * 0.45));
           adapterRef.current?.applySkinPoke(hit.worldPoint, {
             pressureNorm: Math.min(1.5, Math.max(0.65, sim.grabIntensity * 1.15)),
-            radiusM: Math.max(0.036, Math.min(0.078, sim.brushRadiusM * 0.42)),
+            radiusM: pokeR,
             isDragTrail: false
           });
-          adapterRef.current?.setBrushPreview(hit.worldPoint, 0.042, '#E11D48');
+          adapterRef.current?.setBrushPreview(hit.worldPoint, Math.max(0.004, pokeR), '#E11D48');
         }
         return;
       }
@@ -564,7 +565,7 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
         if (hit && hit.hitType === 'garment-panel') {
           sim.applyCutoutStroke({
             center: hit.worldPoint,
-            radiusM: Math.max(0.035, sim.brushRadiusM * 0.65),
+            radiusM: Math.max(0.008, sim.brushRadiusM * 0.65),
             shape: sim.cutoutShape,
             mirrorX: sim.symmetryMirror
           });
@@ -752,7 +753,7 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
           sim.setGrabHandle({
             vertexIndex: grabAnchorRef.current.vertexIndex,
             targetPos: projected,
-            radiusM: Math.max(0.12, sim.brushRadiusM),
+            radiusM: Math.max(0.0005, sim.brushRadiusM),
             intensity: sim.grabIntensity
           });
         }
@@ -771,15 +772,16 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
                 hit.worldPoint[2] - prev[2]
               )
             : 1;
-          if (distM >= 0.008) {
+          const pokeR = Math.max(0.002, Math.min(0.075, sim.brushRadiusM * 0.45));
+          if (distM >= Math.min(0.008, Math.max(0.0015, pokeR * 0.4))) {
             skinPokeLastWorldRef.current = hit.worldPoint;
             adapterRef.current?.applySkinPoke(hit.worldPoint, {
               pressureNorm: Math.min(1.45, Math.max(0.65, sim.grabIntensity * 1.1)),
-              radiusM: Math.max(0.036, Math.min(0.075, sim.brushRadiusM * 0.4)),
+              radiusM: pokeR,
               isDragTrail: true
             });
           }
-          adapterRef.current?.setBrushPreview(hit.worldPoint, 0.042, '#E11D48');
+          adapterRef.current?.setBrushPreview(hit.worldPoint, Math.max(0.004, pokeR), '#E11D48');
         }
         return;
       }
@@ -937,10 +939,10 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
               effectiveTool === 'cut' || effectiveTool === 'chalk' || effectiveTool === 'seam-draw'
                 ? 0.035
                 : effectiveTool === 'cutout'
-                  ? Math.max(0.035, sim.brushRadiusM * 0.65)
+                  ? Math.max(0.008, sim.brushRadiusM * 0.65)
                   : effectiveTool === 'paint' || effectiveTool === 'stamp'
-                    ? Math.max(0.03, sim.brushRadiusM * 0.5)
-                    : sim.brushRadiusM,
+                    ? Math.max(0.008, sim.brushRadiusM * 0.5)
+                    : Math.max(0.0025, sim.brushRadiusM),
               effectiveTool === 'paint'
                 ? sim.paintColorHex
                 : effectiveTool === 'seam-draw'
