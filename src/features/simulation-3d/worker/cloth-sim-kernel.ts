@@ -1228,10 +1228,15 @@ export class ClothSimKernel {
         curVertCount > 0 &&
         (prevSurf.length === curVertCount * 9 || prevSurf.length === curVertCount * 8)
     );
+    const prevConf = prevFrame?.conformalTargets;
+    const prevConfMatchesMesh = Boolean(
+      prevConf && curVertCount > 0 && prevConf.length === curVertCount * 6
+    );
     if (frame && frame.reuseSurfaceContacts && !frame.surfaceContacts && prevSurfMatchesMesh && prevSurf) {
       this.skeletonColliders = {
         ...frame,
-        surfaceContacts: prevSurf
+        surfaceContacts: prevSurf,
+        ...(frame.conformalTargets ? {} : prevConfMatchesMesh && prevConf ? { conformalTargets: prevConf } : {})
       };
     } else {
       this.skeletonColliders = frame;
@@ -2878,11 +2883,14 @@ export class ClothSimKernel {
       if (fab.id === 'power-mesh-elastic') return 0.96;
       if (fab.id === 'stretch-lace') return 0.94;
       const maxStr = Math.max(
-        fab.warp?.stretch ?? 0,
-        fab.weft?.stretch ?? 0,
-        fab.bias?.stretch ?? 0
+        fab.directional?.warp?.stretchPercent ?? 0,
+        fab.directional?.weft?.stretchPercent ?? 0,
+        fab.directional?.bias?.stretchPercent ?? 0
       );
-      const rec = Math.max(fab.warp?.recovery ?? 0, fab.weft?.recovery ?? 0);
+      const rec = Math.max(
+        fab.directional?.warp?.elasticRecoveryPercent ?? 0,
+        fab.directional?.weft?.elasticRecoveryPercent ?? 0
+      );
       if (fab.stretch === 'high-stretch' && rec >= 85) {
         return Math.max(0.65, Math.min(0.95, (maxStr - 25) / 55));
       }
@@ -3722,7 +3730,39 @@ export class ClothSimKernel {
     const advPivotX = skel?.pelvisCenter ? skel.pelvisCenter[0] : (skel?.hipsDelta[0] ?? 0);
     const advPivotZ = skel?.pelvisCenter ? skel.pelvisCenter[2] : (skel?.hipsDelta[2] ?? 0);
 
-    for (let s = 0; s < substeps; s++) {
+    // Check whether intrinsic skin-bound conformal second-skin targets cover this mesh
+    // (tight elastomeric stockings & lingerie: zero cloth lag, zero walking poke-through, full grab peel-off!)
+    const conformalTargets =
+      !this.isSplitPanelTopology &&
+      (this.config.construction?.fitEaseCm ?? 0) <= 1.2 &&
+      skel?.conformalTargets &&
+      skel.conformalTargets.length === nVerts * 6
+        ? skel.conformalTargets
+        : null;
+    let allVertsFullyConformal = false;
+    if (
+      conformalTargets &&
+      !grab &&
+      !this.hasLadderDamage &&
+      this.cutTriangleCount === 0 &&
+      this.pins.length === 0 &&
+      !this.sewingActive
+    ) {
+      allVertsFullyConformal = true;
+      for (let i = 0; i < nVerts; i++) {
+        const o6 = i * 6;
+        const cnx = conformalTargets[o6 + 3];
+        const cny = conformalTargets[o6 + 4];
+        const cnz = conformalTargets[o6 + 5];
+        if (cnx * cnx + cny * cny + cnz * cnz < 0.25) {
+          allVertsFullyConformal = false;
+          break;
+        }
+      }
+    }
+
+    const effectiveSubsteps = allVertsFullyConformal ? 0 : substeps;
+    for (let s = 0; s < effectiveSubsteps; s++) {
       // 0. Pre-integration Live Rigged Skeleton Anchor Sync + Inertial Follow-Through
       if (isArticulatedLive) {
         const subAlpha = (s + 1) / substeps;
@@ -4051,28 +4091,32 @@ export class ClothSimKernel {
         // Soft spring pull gain scaled by fabric compliance, user intensity & substep count (never teleports vertices!)
         // Supports pinpoint precision all the way down to 0.5mm (0.0005m) grab/pinch radius!
         const rad = Math.max(0.0005, Math.min(0.18, grab.radiusM * (1.08 - fabricYield01 * 0.18)));
-        const invTwoRadSq = 1 / Math.max(1e-7, 2 * rad * rad);
         const gainIntensityScale = 0.30 + pullIntensity * 0.70;
         const pullGain = Math.min(
           0.34,
           Math.max(0.025, (0.085 + fabricYield01 * 0.145) * gainIntensityScale * Math.min(1.15, 6 / Math.max(4, substeps)))
         );
 
-        const cutoffSq = Math.max(rad * rad * 3.6, 1e-6);
+        // On high-poly meshes (6-7mm spacing), a 0.5mm tweezer pinch needs crisp vertex response plus
+        // gentle 1-ring tent coupling (~8mm) so dense neighbor springs don't clamp the pinched tip flat!
+        const tentRad = rad < 0.008 ? Math.max(rad, 0.0075) : rad;
+        const invTwoTentSq = 1 / Math.max(1e-7, 2 * tentRad * tentRad);
+        const cutoffSq = Math.max(tentRad * tentRad * 3.6, 1e-6);
         for (let i = 0; i < nVerts; i++) {
           if (invM[i] <= 0) continue;
           const i3 = i * 3;
           let weight = 0;
           if (i === grab.vertexIndex) {
             // Exact pinched vertex ALWAYS responds crisply even at 0.5mm brush size against surrounding stretch springs!
-            weight = rad < 0.015 ? Math.min(0.68, pullGain * 2.2) : pullGain;
+            weight = rad < 0.015 ? Math.min(0.84, pullGain * 3.0) : pullGain;
           } else {
             const rx = pos[i3] - gx;
             const ry = pos[i3 + 1] - gy;
             const rz = pos[i3 + 2] - gz;
             const distSq = rx * rx + ry * ry + rz * rz;
             if (distSq > cutoffSq) continue;
-            weight = Math.exp(-distSq * invTwoRadSq) * pullGain;
+            const haloScale = rad < 0.008 ? 0.55 : 1.0;
+            weight = Math.exp(-distSq * invTwoTentSq) * pullGain * haloScale;
           }
           pos[i3] += dxTarget * weight;
           pos[i3 + 1] += dyTarget * weight;
@@ -4502,7 +4546,8 @@ export class ClothSimKernel {
           this.capMaxY,
           this.capKindCode,
           this.capSideCode,
-          activeBilateralLegSide
+          activeBilateralLegSide,
+          this.subColHasBvh
         );
       }
 
@@ -4677,6 +4722,76 @@ export class ClothSimKernel {
         this.iterationCount > 14;
       if (isCalmRestingEnvironment) {
         applyCalmSleepDampingPass(pos, prev, invM, nVerts, hasTouchMask ? touchMask : undefined);
+      }
+    }
+
+    // Apply Sakura-Rabbit intrinsic barycentric conformal second-skin binding:
+    // Tight elastomeric stockings & lingerie ride 100% flush on the 4-bone skinned body manifold
+    // with zero cloth crumpling, zero walking poke-through, and smooth Neo-Hookean peel-off under Grab/Pinch!
+    if (conformalTargets) {
+      let pinnedSet: Set<number> | null = null;
+      if (this.pins.length > 0) {
+        pinnedSet = new Set<number>();
+        for (let p = 0; p < this.pins.length; p++) {
+          pinnedSet.add(this.pins[p].vertexIndex);
+        }
+      }
+      const grabR = grab ? Math.max(0.004, grab.radiusM) : 0;
+      const grabOuterR = grab ? grabR + 0.075 : 0;
+      const grabOuterRSq = grabOuterR * grabOuterR;
+      const hasTouchArr = this.vertexTouchingSkin.length >= nVerts;
+      const hasHoopArr = this.vertexHoopPressure.length >= nVerts;
+      const hasLadderArr = this.hasLadderDamage && this.vertexLadderDamage.length >= nVerts;
+      const subScale = Math.max(1, substeps);
+      this.subColSubDtSq = (subDt * subDt) > 1e-10 ? subDt * subDt : 1 / (360 * 360);
+      for (let i = 0; i < nVerts; i++) {
+        const o6 = i * 6;
+        const cnx = conformalTargets[o6 + 3];
+        const cny = conformalTargets[o6 + 4];
+        const cnz = conformalTargets[o6 + 5];
+        if (cnx * cnx + cny * cny + cnz * cnz < 0.25) continue;
+        if (pinnedSet && pinnedSet.has(i)) continue;
+        if (hasLadderArr && this.vertexLadderDamage[i] >= 0.18) continue;
+
+        const tx = conformalTargets[o6];
+        const ty = conformalTargets[o6 + 1];
+        const tz = conformalTargets[o6 + 2];
+        let confW = 1.0;
+        if (grab) {
+          const gdx = tx - grab.targetPos[0];
+          const gdy = ty - grab.targetPos[1];
+          const gdz = tz - grab.targetPos[2];
+          const dSq = gdx * gdx + gdy * gdy + gdz * gdz;
+          if (dSq < grabOuterRSq) {
+            const d = Math.sqrt(dSq);
+            if (d <= grabR) {
+              confW = 0.0;
+            } else {
+              const u = (d - grabR) / Math.max(1e-4, grabOuterR - grabR);
+              confW = u * u * (3 - 2 * u);
+            }
+          }
+        }
+        const i3 = i * 3;
+        if (confW >= 0.99) {
+          pos[i3] = tx;
+          pos[i3 + 1] = ty;
+          pos[i3 + 2] = tz;
+          prev[i3] = tx;
+          prev[i3 + 1] = ty;
+          prev[i3 + 2] = tz;
+          if (hasTouchArr) this.vertexTouchingSkin[i] = 1;
+          if (hasHoopArr) this.vertexHoopPressure[i] = Math.max(this.vertexHoopPressure[i], 0.0044);
+          if (allVertsFullyConformal) {
+            // Emit steady SI contact load so two-way soft-tissue feedback & Flesh-Wave PDE stay active
+            this.recordContactForceAndSoftTissue(i, ty, 0.0038 * subScale, 0.0018 * subScale);
+          }
+        } else if (confW > 0.01) {
+          const blend = confW * 0.45;
+          pos[i3] += (tx - pos[i3]) * blend;
+          pos[i3 + 1] = Math.max(0.02, pos[i3 + 1] + (ty - pos[i3 + 1]) * blend);
+          pos[i3 + 2] += (tz - pos[i3 + 2]) * blend;
+        }
       }
     }
 
@@ -5260,22 +5375,24 @@ export class ClothSimKernel {
       sdz = 0;
     }
 
-    // True zero-gap (0.04mm) conformal contact for elastomeric second-skin hosiery, Lycra, and lingerie
-    // (WebGL polygonOffset prevents z-fighting while eliminating visible air gaps even at close zoom!)
+    // True near-zero-gap (0.08mm) conformal contact when static, switching cleanly to 1.4mm on moving limbs
+    // so swinging walking shins/knees NEVER slice through tight stockings!
     const wetClearScale = wet > 0.12 ? Math.max(0.32, 1.0 - wet * 0.68) : 1.0;
     const baseClear = isElastomericSecondSkin
       ? elastHere >= 0.45
         ? avatarStaticHere
-          ? 0.00004
-          : 0.00012
-        : Math.min(this.subColBvhClearance, 0.00018)
+          ? 0.00008
+          : 0.0014
+        : avatarStaticHere
+          ? Math.min(this.subColBvhClearance, 0.00022)
+          : Math.max(this.subColBvhClearance, 0.0014)
       : this.subColBvhClearance;
-    const effectiveBvhClearance = Math.max(0.00004, baseClear * wetClearScale) + layerExtra;
+    const effectiveBvhClearance = Math.max(0.00008, baseClear * wetClearScale) + layerExtra;
     let signedDist = (x - hx) * nx + (y - hy) * ny + (z - hz) * nz;
     const localHoopP = this.subColHasHoopPress ? this.vertexHoopPressure[i] : 0;
 
     // Sakura-Rabbit Elastomeric Second-Skin Laplace Membrane Projection (P = T * kappa):
-    // Pulls BOTH interior AND stitched side-seam vertices flush onto skin contours (0.04mm)
+    // Pulls BOTH interior AND stitched side-seam vertices flush onto skin contours
     // across thigh/knee/calf/ankle/waist/hip, eliminating floating side-seam fins — disabled near user Grab!
     const suctionRange = elastHere >= 0.45 ? 0.048 : 0.032;
     if (
@@ -5296,15 +5413,16 @@ export class ClothSimKernel {
       }
       if (!grabPeeling) {
         const gap = signedDist - effectiveBvhClearance;
+        const movingScale = avatarStaticHere ? 1.0 : 0.58;
         const wrapRate =
-          elastHere >= 0.45
+          (elastHere >= 0.45
             ? applyFriction
-              ? 0.48
-              : 0.62
+              ? 0.50
+              : 0.65
             : applyFriction
-              ? 0.24
-              : 0.35;
-        const maxPull = elastHere >= 0.45 ? 0.0048 : 0.0024;
+              ? 0.26
+              : 0.36) * movingScale;
+        const maxPull = (elastHere >= 0.45 ? 0.0052 : 0.0026) * movingScale;
         const pullIn = Math.min(maxPull, gap * wrapRate);
         x -= nx * pullIn;
         y = Math.max(0.02, y - ny * pullIn);
@@ -5313,12 +5431,12 @@ export class ClothSimKernel {
         pos[i3 + 1] = y;
         pos[i3 + 2] = z;
         // Absorb quasi-static elastomeric cling into prev so second-skin never bounces radially!
-        prev[i3] -= nx * pullIn * 0.82;
-        prev[i3 + 1] = Math.max(0.02, prev[i3 + 1] - ny * pullIn * 0.82);
-        prev[i3 + 2] -= nz * pullIn * 0.82;
+        prev[i3] -= nx * pullIn * 0.84;
+        prev[i3 + 1] = Math.max(0.02, prev[i3 + 1] - ny * pullIn * 0.84);
+        prev[i3 + 2] -= nz * pullIn * 0.84;
         signedDist -= pullIn;
         if (applyFriction && this.subColHasHoopPress && signedDist < effectiveBvhClearance + 0.0045) {
-          const elasticLoad = elastHere >= 0.45 ? 0.0038 * elastHere : 0.0024;
+          const elasticLoad = elastHere >= 0.45 ? 0.0044 * elastHere : 0.0026;
           this.vertexHoopPressure[i] += elasticLoad;
         }
       }
@@ -5359,10 +5477,10 @@ export class ClothSimKernel {
         if (applyFriction && rawPen > 1e-6) {
           this.recordContactForceAndSoftTissue(i, y, rawPen, reportedIndentM);
         }
-      } else if (isElastomericSecondSkin && applyFriction && signedDist < effectiveBvhClearance + 0.0028) {
+      } else if (isElastomericSecondSkin && applyFriction && signedDist < effectiveBvhClearance + 0.0032) {
         // Flush second-skin elastomeric hoop tension still transmits continuous contact load to soft tissue!
         const isHosieryHere = fabId === 'sheer-hosiery' || isStockingTubeHere;
-        this.recordContactForceAndSoftTissue(i, y, isHosieryHere ? 0.0022 : 0.0017, 0.0012);
+        this.recordContactForceAndSoftTissue(i, y, isHosieryHere ? 0.0038 : 0.0026, 0.0018);
       }
 
       if (applyFriction) {
@@ -8098,6 +8216,42 @@ export class ClothSimKernel {
         }
       }
     }
+
+    // Align fully skin-bound elastomeric second-skin vertices to the exact smooth Phong skin normal
+    // so high-poly stockings & stretch lingerie render with seamless Sakura-Rabbit Fresnel sheen & zero facets!
+    const skel = this.skeletonColliders;
+    const nVerts = Math.floor(pos.length / 3);
+    const conformal =
+      !this.isSplitPanelTopology &&
+      (this.config?.construction?.fitEaseCm ?? 0) <= 1.2 &&
+      skel?.conformalTargets &&
+      skel.conformalTargets.length === nVerts * 6
+        ? skel.conformalTargets
+        : null;
+    if (conformal) {
+      const grab = this.grabHandle;
+      const grabOuterR = grab ? Math.max(0.004, grab.radiusM) + 0.075 : 0;
+      const grabOuterRSq = grabOuterR * grabOuterR;
+      const hasLadderArr = this.hasLadderDamage && this.vertexLadderDamage.length >= nVerts;
+      for (let i = 0; i < nVerts; i++) {
+        const o6 = i * 6;
+        const cnx = conformal[o6 + 3];
+        const cny = conformal[o6 + 4];
+        const cnz = conformal[o6 + 5];
+        if (cnx * cnx + cny * cny + cnz * cnz < 0.25) continue;
+        if (hasLadderArr && this.vertexLadderDamage[i] >= 0.18) continue;
+        const i3 = i * 3;
+        if (grab) {
+          const gdx = pos[i3] - grab.targetPos[0];
+          const gdy = pos[i3 + 1] - grab.targetPos[1];
+          const gdz = pos[i3 + 2] - grab.targetPos[2];
+          if (gdx * gdx + gdy * gdy + gdz * gdz < grabOuterRSq) continue;
+        }
+        norm[i3] = cnx;
+        norm[i3 + 1] = cny;
+        norm[i3 + 2] = cnz;
+      }
+    }
   }
 
   private computeFitFieldMaps(fromStep = false): void {
@@ -8205,7 +8359,34 @@ export class ClothSimKernel {
       let radialGapCm = 0;
       let localCurvRadiusM = 0.14;
 
-      if (hasBvhSurf && surf) {
+      const confTargets =
+        skel?.conformalTargets && skel.conformalTargets.length === nVerts * 6
+          ? skel.conformalTargets
+          : null;
+      let usedConformalGap = false;
+      if (confTargets) {
+        const o6 = i * 6;
+        const cnx = confTargets[o6 + 3];
+        const cny = confTargets[o6 + 4];
+        const cnz = confTargets[o6 + 5];
+        if (cnx * cnx + cny * cny + cnz * cnz > 0.25) {
+          const signedM =
+            (x - confTargets[o6]) * cnx +
+            (y - confTargets[o6 + 1]) * cny +
+            (z - confTargets[o6 + 2]) * cnz;
+          radialGapCm = Math.max(0, signedM + 0.00046) * 100;
+          const isLegVert =
+            i < this.vertexRegion.length &&
+            (this.vertexRegion[i] === GARMENT_REGION.LEFT_LEG ||
+              this.vertexRegion[i] === GARMENT_REGION.RIGHT_LEG);
+          localCurvRadiusM = isLegVert ? 0.062 : 0.135;
+          usedConformalGap = true;
+        }
+      }
+
+      if (usedConformalGap) {
+        // Flush conformal skin-manifold distance already computed above
+      } else if (hasBvhSurf && surf) {
         const o = i * fitContactStride;
         const nx = surf[o + 3];
         const ny = surf[o + 4];

@@ -1651,6 +1651,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         }
       }
       // Stage 2: Extract exact BVH contacts on the aligned cloth & settle
+      renderer.primeConformalContext(
+        readyFrame.panels,
+        selectedFabricRef.current,
+        activeIndicesRef.current,
+        activeLockedSeamPairsRef.current,
+        initLayerStyles
+      );
       const skelFrame = renderer.getSkeletonColliderFrame(
         readyFrame.positions,
         activeOutwardDirsRef.current,
@@ -2177,7 +2184,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       }
       isRunningRef.current = running;
       setIsRunningState(running);
-      // Keep the avatar strictly motionless on Drape until the user explicitly activates Idle/Walk/another clip.
+      // Keep the avatar strictly motionless when paused or until the user explicitly activates Idle/Walk/another clip.
+      rendererRef.current?.setAvatarMotionPlaying(running && avatarMotionPlayingRef.current);
       rendererRef.current?.setSimLockstepActive(
         running && avatarMotionPlayingRef.current && simulationSettingsRef.current.lockstepAvatarSync
       );
@@ -2754,6 +2762,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
             }
           }
           // Stage 2: Now that vertices live on the exact moving limbs, extract accurate BVH contacts & settle!
+          renderer.primeConformalContext(
+            readyFrame.panels,
+            selectedFabricRef.current,
+            activeIndicesRef.current,
+            activeLockedSeamPairsRef.current,
+            renderStyles
+          );
           const bvhSkelFrame = renderer.getSkeletonColliderFrame(
             readyFrame.positions,
             activeOutwardDirsRef.current,
@@ -4208,6 +4223,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       if (draftedFrame.lockedSeamPairs) {
         activeLockedSeamPairsRef.current = draftedFrame.lockedSeamPairs;
       }
+      const { physicsSpecs: readyPhysSpecs, renderStyles: readyRenderStyles } =
+        buildLayerPhysicsAndRenderStyles(
+          equippedGarmentsRef.current,
+          selectedFabric,
+          physicsOverride
+        );
+      solver.setGarmentLayerPhysics?.(readyPhysSpecs);
       let finalFrame: SimulationFrameOutput = draftedFrame;
       if (draftedFrame.positions.length > 0) {
         const poseOnlySkel = renderer.getSkeletonColliderFrame(null, null, true);
@@ -4229,6 +4251,13 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
             };
           }
         }
+        renderer.primeConformalContext(
+          finalFrame.panels,
+          selectedFabric,
+          activeIndicesRef.current,
+          activeLockedSeamPairsRef.current,
+          readyRenderStyles
+        );
         const skelFrame = renderer.getSkeletonColliderFrame(
           finalFrame.positions,
           activeOutwardDirsRef.current,
@@ -4276,9 +4305,19 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       setLatestFrame(finalFrame);
       setMetrics(finalFrame.metrics);
       if (finalFrame.panels) setPanels(finalFrame.panels);
+      renderer.setGarmentLayerStyles?.(readyRenderStyles);
       renderer.updateGarmentMesh(finalFrame, selectedFabric, appearanceRef.current);
     },
-    [avatarMorph, buildDocumentForLayers, construction, measurements, selectedFabric, setPattern2DDocumentState]
+    [
+      avatarMorph,
+      buildDocumentForLayers,
+      buildLayerPhysicsAndRenderStyles,
+      construction,
+      measurements,
+      physicsOverride,
+      selectedFabric,
+      setPattern2DDocumentState
+    ]
   );
 
   scheduleNextStepRef.current = scheduleNextStep;

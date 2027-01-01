@@ -275,15 +275,15 @@ export function createCoutureTextileMaps(
       const isLace = idLower.includes('lace');
       repeat = isHosiery ? 22 : isLace ? 7 : 8;
       if (isHosiery) {
-        // Photorealistic 30-denier polyamide/elastane sheer nylon hosiery (silky anisotropic filament sheen, razor-smooth silhouette)
-        iridescence = 0.04;
-        clearcoat = 0.42;
-        clearcoatRoughness = 0.22;
-        roughness = 0.26;
-        sheen = 0.86;
-        sheenRoughness = 0.24;
-        sheenColorHex = '#C6C4DC';
-        envMapIntensity = 0.96;
+        // Photorealistic 40-denier polyamide/elastane sheer nylon hosiery (silky matte-satin micro-filament sheen, ZERO vinyl plastic glare!)
+        iridescence = 0.0;
+        clearcoat = 0.0;
+        clearcoatRoughness = 0.82;
+        roughness = 0.58;
+        sheen = 0.62;
+        sheenRoughness = 0.44;
+        sheenColorHex = '#2A2834';
+        envMapIntensity = 0.36;
       } else if (isLace) {
         // Velvety matte-silk Chantilly stretch lace (ZERO vinyl/latex clearcoat glare!)
         iridescence = 0.0;
@@ -306,7 +306,7 @@ export function createCoutureTextileMaps(
       }
       transparent = true;
       opacity = isHosiery
-        ? 0.44
+        ? 0.54
         : isLace
           ? 0.86
           : idLower.includes('tulle') || idLower.includes('mesh')

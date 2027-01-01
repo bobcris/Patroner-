@@ -172,6 +172,9 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
     if (skelFrame?.syncedPositions) {
       transfers.push(skelFrame.syncedPositions.buffer as ArrayBuffer);
     }
+    if (skelFrame?.conformalTargets) {
+      transfers.push(skelFrame.conformalTargets.buffer as ArrayBuffer);
+    }
     return this.requestFrame(
       requestId => ({ type: 'STEP', requestId, revisionId, dtSec, skelFrame }),
       k => {
@@ -361,6 +364,7 @@ export class WorkerClothSolverAdapter implements ClothSolverPort {
       const transfers: ArrayBuffer[] = [];
       if (frame?.surfaceContacts) transfers.push(frame.surfaceContacts.buffer as ArrayBuffer);
       if (frame?.syncedPositions) transfers.push(frame.syncedPositions.buffer as ArrayBuffer);
+      if (frame?.conformalTargets) transfers.push(frame.conformalTargets.buffer as ArrayBuffer);
       if (transfers.length > 0) {
         this.worker.postMessage({ type: 'SET_SKELETON_COLLIDERS', frame }, transfers);
       } else {

@@ -3408,10 +3408,10 @@ export function buildTailored2DPatternDocument(
     // True negative-ease circular-knit nylon hosiery taper: tight squeezing thigh welt + second-skin leg sleeve
     // drafted ~14–22% smaller than leg circumference so elastane stretches taut flush onto thigh/knee/calf/ankle
     // with zero loose side-seam fins and organic overhanging flesh pillow right above the cuff!
-    const thighHalf = Number((17.2 * thighScale).toFixed(1));
-    const kneeHalf = Number((12.4 * thighScale).toFixed(1));
-    const calfHalf = Number((11.8 * thighScale).toFixed(1));
-    const ankleHalf = Number((7.6 * thighScale).toFixed(1));
+    const thighHalf = Number((17.6 * thighScale).toFixed(1));
+    const kneeHalf = Number((13.8 * thighScale).toFixed(1));
+    const calfHalf = Number((13.0 * thighScale).toFixed(1));
+    const ankleHalf = Number((9.8 * thighScale).toFixed(1));
     const yKnee = Number((stockingLenCm * 0.41).toFixed(1));
     const yCalf = Number((stockingLenCm * 0.63).toFixed(1));
     const cx = Number((thighHalf * 0.5 + 2.5).toFixed(1));
@@ -3454,7 +3454,7 @@ export function buildTailored2DPatternDocument(
         0: {
           ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish,
           elasticEnabled: true,
-          elasticRatioPct: 84,
+          elasticRatioPct: 86,
           elasticStrength: 96,
           contactGrip: 100,
           foldEnabled: false,
@@ -3465,8 +3465,8 @@ export function buildTailored2DPatternDocument(
         4: {
           ...EDGE_FINISH_PRESETS['ankle-foot-cuff'].finish,
           elasticEnabled: true,
-          elasticRatioPct: 86,
-          elasticStrength: 90,
+          elasticRatioPct: 92,
+          elasticStrength: 88,
           contactGrip: 98
         }
       }

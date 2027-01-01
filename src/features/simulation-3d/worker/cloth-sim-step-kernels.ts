@@ -894,7 +894,8 @@ export function solveEdgeMidpointCapsulesPass(
   capMaxY: Float32Array,
   capKindCode: Uint8Array,
   capSideCode: Uint8Array,
-  bilateralLegSide?: Int8Array | null
+  bilateralLegSide?: Int8Array | null,
+  hasBvh = false
 ): void {
   const vRegLen = vertexRegion.length;
   const hasBilateralLegSide =
@@ -979,7 +980,13 @@ export function solveEdgeMidpointCapsulesPass(
       const dy = my - qy;
       const dz = mz - qz;
       const distSq = dx * dx + dy * dy + dz * dz;
-      const minR = capRadA[c] + capRadDelta[c] * t + edgeClearance;
+      const rawCapR = capRadA[c] + capRadDelta[c] * t;
+      // When exact GLB BVH is active on 2D leg tubes (stockings/leggings/trousers), circular leg capsules
+      // act strictly as an inner anti-tunneling bone core (0.82x) so they NEVER push medial/lateral side seams
+      // off an elliptical thigh/calf/ankle skin contour!
+      const effectiveCapR =
+        hasBvh && isPattern2DTopology && is2DLegEdge && capKind === 1 ? rawCapR * 0.82 : rawCapR;
+      const minR = effectiveCapR + edgeClearance;
       if (distSq < minR * minR) {
         const dist = Math.sqrt(distSq > 1e-10 ? distSq : 1e-10);
         let nx = dx / dist;
@@ -1743,15 +1750,15 @@ export function solveSkeletonCapsulesBatchPass(
       // When arm BVH already provides exact surface contact, arm capsule acts strictly as an inner anti-tunneling core (no extra ballooning!)
       const armSocketTaper = kindCode === 2 && t < 0.25 ? t / 0.25 : 1.0;
       const armMuscleBoost = isPattern2D && kindCode === 2 && !bvhHasValidHit ? 0.0065 * armSocketTaper : 0;
-      // Keep inner leg capsule core a solid anti-tunneling backstop (max 2.4mm yield):
-      // GPU Flesh-Wave PDE handles the full 10-15mm visual skindentation cleanly without letting swinging shins slice cloth!
-      let softLegYieldM = 0;
-      if (isPattern2D && is2DLegVert && kindCode === 1 && vLayerOff <= 0.001 && bvhHasValidHit) {
-        const gripHere = i < gripLen ? vertexContactGrip[i] : 0;
-        softLegYieldM = gripHere >= 1.7 ? 0.0024 : 0.0018;
-      }
+      // When exact GLB BVH already provides true elliptical surface contact on a 2D leg tube, circular leg
+      // capsules act strictly as an inner anti-tunneling bone core (0.80x) so circular capsules NEVER inflate
+      // medial/lateral side seams into 1–1.5cm vertical wings off the elliptical thigh/calf/ankle!
+      const effTaperedR =
+        isPattern2D && is2DLegVert && kindCode === 1 && vLayerOff <= 0.001 && bvhHasValidHit
+          ? taperedRadius * 0.80
+          : taperedRadius;
       const capLayerOff = kindCode === 0 ? vLayerOff * 0.72 : vLayerOff;
-      const minR = Math.max(0.022, taperedRadius - softLegYieldM) + skelClearance + armMuscleBoost + capLayerOff;
+      const minR = Math.max(0.022, effTaperedR) + skelClearance + armMuscleBoost + capLayerOff;
       const barrierR = minR + contactStickBand;
 
       if (distSq >= barrierR * barrierR) continue;

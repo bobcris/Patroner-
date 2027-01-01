@@ -1368,8 +1368,9 @@ function map2DPointToAvatar3D(
     let legR: number;
 
     if (isStockingTube) {
-      // Anatomically segmented Thigh -> Knee -> Calf -> Ankle cylinder so sheer hosiery hugs every contour
-      // with crisp skin clearance (+5.5mm) and real circumferential hoop tension (driving Boussinesq skindentation!)
+      // Anatomically segmented Thigh -> Knee -> Calf -> Ankle exterior shell strictly outside
+      // the measured leg skin cross-sections (+2.5mm initial clearance) so negative-ease hosiery
+      // contracts smoothly inward onto skin contours with zero inside-out folding or seam flaps!
       const thighTopY = thigh ? thigh.a[1] : hipY - 0.04;
       const kneeY = shin ? shin.a[1] : thigh ? thigh.b[1] : ankleY + (hipY - ankleY) * 0.48;
       const shinBotY = shin ? shin.b[1] : ankleY;
@@ -1382,8 +1383,8 @@ function map2DPointToAvatar3D(
         const bz = thigh ? thigh.b[2] : 0;
         legCx = ax + (bx - ax) * segT;
         legCz = az + (bz - az) * segT;
-        const rA = thigh ? thigh.radiusA : 0.088;
-        const rB = thigh ? thigh.radiusB : 0.056;
+        const rA = Math.max(0.064, thigh ? thigh.radiusA : 0.086);
+        const rB = Math.max(0.048, thigh ? thigh.radiusB : 0.058);
         baseRad = rA + (rB - rA) * segT;
       } else {
         const segT = Math.max(0, Math.min(1, (kneeY - y) / Math.max(0.15, kneeY - shinBotY)));
@@ -1393,11 +1394,11 @@ function map2DPointToAvatar3D(
         const bz = shin ? shin.b[2] : 0;
         legCx = ax + (bx - ax) * segT;
         legCz = az + (bz - az) * segT;
-        const rA = shin ? shin.radiusA : 0.056;
-        const rB = shin ? shin.radiusB : 0.036;
+        const rA = Math.max(0.048, shin ? shin.radiusA : 0.058);
+        const rB = Math.max(0.034, shin ? shin.radiusB : 0.040);
         baseRad = rA + (rB - rA) * segT;
       }
-      legR = baseRad + 0.0012 + layerEaseM + explodeRadialM;
+      legR = baseRad + 0.0025 + layerEaseM + explodeRadialM;
     } else {
       const legT = Math.max(0, Math.min(1, (hipY - y) / Math.max(0.25, hipY - ankleY)));
       legCx = topX + (botX - topX) * legT;
@@ -1557,11 +1558,37 @@ export function compilePattern2DDocumentTo3DMesh(
   arrangedExploded: boolean
 ): Compiled2DTo3DMesh {
   let totalGarmentAreaCm2 = 0;
+  let allPiecesAreStockings = doc.pieces.length > 0;
+  let allPiecesAreSecondSkin = doc.pieces.length > 0;
   for (const p of doc.pieces) {
     const b = getPieceLocalBoundsCm(p);
     totalGarmentAreaCm2 += Math.max(1, b.width * b.height * 0.78);
+    const z = p.arrangementZone;
+    const isStockingPiece =
+      p.customHeightM !== undefined &&
+      (z === 'leg-front-left' ||
+        z === 'leg-front-right' ||
+        z === 'leg-back-left' ||
+        z === 'leg-back-right');
+    if (!isStockingPiece) allPiecesAreStockings = false;
+    const code = p.code ?? '';
+    const isIntimateCode =
+      isStockingPiece ||
+      /^STK-|^LNG-|^BRA-/i.test(code) ||
+      /stocking|lingerie|bralette|panty/i.test(p.name ?? '');
+    if (!isIntimateCode) allPiecesAreSecondSkin = false;
   }
-  const hCm = resolveTargetSpacingCm(particleDistanceMm, doc.pieces.length, totalGarmentAreaCm2);
+  const archId = doc.archetypeId;
+  const isStockingDoc = archId === 'thigh-stockings' || allPiecesAreStockings;
+  const isSecondSkinDoc =
+    isStockingDoc ||
+    allPiecesAreSecondSkin ||
+    archId === 'lace-lingerie';
+  const effectivePdMm =
+    isSecondSkinDoc && totalGarmentAreaCm2 < 8500
+      ? Math.min(particleDistanceMm, isStockingDoc ? 6.5 : 7.0)
+      : particleDistanceMm;
+  const hCm = resolveTargetSpacingCm(effectivePdMm, doc.pieces.length, totalGarmentAreaCm2);
 
   // Collect per-(pieceId, edgeIndex) mandatory sewing split t values + sewn-edge lookup + 1:1 matched step counts!
   const pieceById = new Map<string, Pattern2DPiece>();

@@ -499,14 +499,16 @@ export function installReactiveSkinShader(
 
         // Legacy band fallback when non-PDE callers drive bands directly
         float bandDisp = 0.0;
-        for ( int b = 0; b < ${MAX_COMPRESSION_BANDS}; b++ ) {
-          vec4 sp = uCompBandSpan[b];
-          if ( sp.w < 0.5 ) continue;
-          vec3 res = rbEvalBand( p, uCompBandAxes[b], sp, uCompBandParams[b] );
-          float effD = res.x > 0.0 ? res.x * ( 1.0 - tearMask * 0.92 ) : res.x;
-          bandDisp += effD;
-          squeezeCov = max( squeezeCov, res.y * ( 1.0 - tearMask * 0.85 ) );
-          creaseSum = max( creaseSum, res.z * ( 1.0 - tearMask * 0.85 ) );
+        if ( uFleshTorsoYAndScale.w < 0.5 ) {
+          for ( int b = 0; b < ${MAX_COMPRESSION_BANDS}; b++ ) {
+            vec4 sp = uCompBandSpan[b];
+            if ( sp.w < 0.5 ) continue;
+            vec3 res = rbEvalBand( p, uCompBandAxes[b], sp, uCompBandParams[b] );
+            float effD = res.x > 0.0 ? res.x * ( 1.0 - tearMask * 0.92 ) : res.x;
+            bandDisp += effD;
+            squeezeCov = max( squeezeCov, res.y * ( 1.0 - tearMask * 0.85 ) );
+            creaseSum = max( creaseSum, res.z * ( 1.0 - tearMask * 0.85 ) );
+          }
         }
 
         // Smooth C-infinity bare Max-Relax baseline (ZERO step cliffs!)
@@ -983,13 +985,13 @@ export function installFabricTensionAndLadderShader(
           float radLen = length( radVec );
           if ( radLen > 0.008 ) {
             vec2 inDir = -radVec / radLen;
-            float inwardM = fieldNetIn * 0.985;
+            float inwardM = fieldNetIn * 0.92;
             totalOffset.x += inDir.x * inwardM;
             totalOffset.z += inDir.y * inwardM;
           } else {
-            totalOffset -= worldN * ( fieldNetIn * 0.97 );
+            totalOffset -= worldN * ( fieldNetIn * 0.90 );
           }
-          totalOffset += worldN * 0.00012;
+          totalOffset += worldN * 0.00035;
         } else if ( fieldNetIn < -0.0001 ) {
           // Overlying cloth lifts cleanly OVER overhanging flesh cushions & tear hernias
           outwardBulgeSum += -fieldNetIn * 1.05;
@@ -1008,51 +1010,53 @@ export function installFabricTensionAndLadderShader(
             tearMask = max( tearMask, g * twW );
           }
         }
-        for ( int b = 0; b < ${MAX_COMPRESSION_BANDS}; b++ ) {
-          vec4 sp = uCompBandSpan[b];
-          if ( sp.w < 0.5 ) continue;
-          vec4 ax = uCompBandAxes[b];
-          vec4 pr = uCompBandParams[b];
-          vec2 radVec = p.xz - ax.xy;
-          float radHoriz = length( radVec );
-          float capR = max( 0.04, ax.z );
-          float latFade = 1.0 - smoothstep( capR * 0.88, capR * 1.48, radHoriz );
-          if ( latFade <= 0.0001 || radHoriz < 0.005 ) continue;
-          float sideGuard = 1.0;
-          if ( sp.z > 0.5 && abs( ax.x ) > 0.03 ) {
-            float sameSide = ax.x > 0.0 ? p.x : -p.x;
-            sideGuard = smoothstep( -0.028, 0.008, sameSide );
-            if ( sideGuard <= 0.0001 ) continue;
-          }
-          float cuffY = sp.x;
-          float botY = sp.y;
-          float dy = p.y - cuffY;
-          float w = max( 0.018, ax.w );
-          float pinchEnv = exp( -( dy * dy ) / ( w * w ) );
-          float sleeveMask = 0.0;
-          if ( pr.y > 0.00001 && cuffY - botY > 0.02 ) {
-            float topRamp = smoothstep( w * 0.35, -w * 1.15, dy );
-            float botRamp = smoothstep( botY - 0.028, botY + 0.048, p.y );
-            sleeveMask = topRamp * botRamp;
-          }
-          float bulgeDisp = 0.0;
-          if ( dy > 0.0 && pr.z > 0.00001 ) {
-            float u = dy / ( w * 1.85 );
-            if ( u < 5.5 ) {
-              bulgeDisp = pr.z * ( 2.55 * u * exp( -u * 0.96 - 0.12 * u * u ) );
+        if ( uFleshTorsoYAndScale.w < 0.5 ) {
+          for ( int b = 0; b < ${MAX_COMPRESSION_BANDS}; b++ ) {
+            vec4 sp = uCompBandSpan[b];
+            if ( sp.w < 0.5 ) continue;
+            vec4 ax = uCompBandAxes[b];
+            vec4 pr = uCompBandParams[b];
+            vec2 radVec = p.xz - ax.xy;
+            float radHoriz = length( radVec );
+            float capR = max( 0.04, ax.z );
+            float latFade = 1.0 - smoothstep( capR * 0.88, capR * 1.48, radHoriz );
+            if ( latFade <= 0.0001 || radHoriz < 0.005 ) continue;
+            float sideGuard = 1.0;
+            if ( sp.z > 0.5 && abs( ax.x ) > 0.03 ) {
+              float sameSide = ax.x > 0.0 ? p.x : -p.x;
+              sideGuard = smoothstep( -0.028, 0.008, sameSide );
+              if ( sideGuard <= 0.0001 ) continue;
             }
-          }
-          float mask = latFade * sideGuard;
-          squeezeCov = max( squeezeCov, clamp( max( pinchEnv, sleeveMask ), 0.0, 1.0 ) * mask * ( 1.0 - tearMask * 0.85 ) );
-          float netBandIn = ( pr.x * pinchEnv + pr.y * sleeveMask - bulgeDisp ) * mask;
-          if ( netBandIn > 0.0 ) {
-            float inwardGain = sp.z > 0.5 ? 1.0 : 0.72;
-            float inwardM = netBandIn * ( 1.0 - tearMask * 0.92 ) * inwardGain;
-            vec2 inDir = -radVec / radHoriz;
-            totalOffset.x += inDir.x * inwardM;
-            totalOffset.z += inDir.y * inwardM;
-          } else if ( netBandIn < -0.0001 ) {
-            outwardBulgeSum += -netBandIn;
+            float cuffY = sp.x;
+            float botY = sp.y;
+            float dy = p.y - cuffY;
+            float w = max( 0.018, ax.w );
+            float pinchEnv = exp( -( dy * dy ) / ( w * w ) );
+            float sleeveMask = 0.0;
+            if ( pr.y > 0.00001 && cuffY - botY > 0.02 ) {
+              float topRamp = smoothstep( w * 0.35, -w * 1.15, dy );
+              float botRamp = smoothstep( botY - 0.028, botY + 0.048, p.y );
+              sleeveMask = topRamp * botRamp;
+            }
+            float bulgeDisp = 0.0;
+            if ( dy > 0.0 && pr.z > 0.00001 ) {
+              float u = dy / ( w * 1.85 );
+              if ( u < 5.5 ) {
+                bulgeDisp = pr.z * ( 2.55 * u * exp( -u * 0.96 - 0.12 * u * u ) );
+              }
+            }
+            float mask = latFade * sideGuard;
+            squeezeCov = max( squeezeCov, clamp( max( pinchEnv, sleeveMask ), 0.0, 1.0 ) * mask * ( 1.0 - tearMask * 0.85 ) );
+            float netBandIn = ( pr.x * pinchEnv + pr.y * sleeveMask - bulgeDisp ) * mask;
+            if ( netBandIn > 0.0 ) {
+              float inwardGain = sp.z > 0.5 ? 1.0 : 0.72;
+              float inwardM = netBandIn * ( 1.0 - tearMask * 0.92 ) * inwardGain;
+              vec2 inDir = -radVec / radHoriz;
+              totalOffset.x += inDir.x * inwardM;
+              totalOffset.z += inDir.y * inwardM;
+            } else if ( netBandIn < -0.0001 ) {
+              outwardBulgeSum += -netBandIn;
+            }
           }
         }
 

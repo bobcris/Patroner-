@@ -482,6 +482,13 @@ export interface SkeletonColliderFrame {
    * (used on stride-skipped frames so main-thread BVH queries run at 1/2 or 1/3 frequency).
    */
   readonly reuseSurfaceContacts?: boolean;
+  /**
+   * Intrinsic barycentric skin-bound conformal targets for hyperelastic second-skin garments
+   * (stockings, tight stretch lingerie, power lycra), stride 6 floats/vertex:
+   * [targetX, targetY, targetZ, smoothSkinNx, smoothSkinNy, smoothSkinNz].
+   * Vertices with zero normal length remain standard free cloth.
+   */
+  readonly conformalTargets?: Float32Array;
 }
 
 export interface RiggedAvatarRuntimeStatus {
@@ -1370,6 +1377,13 @@ export interface RendererPort {
   setLightingPreset(preset: SimulationLightingPreset): void;
   setStageEnvironment?(env: StageEnvironmentConfig): void;
   setGarmentLayerStyles?(styles: Readonly<Record<string, GarmentLayerRenderStyle>>): void;
+  primeConformalContext(
+    panels?: readonly GarmentPanelDescriptor[] | null,
+    fabric?: EnhancedFabricProperty | null,
+    indices?: Uint32Array | null,
+    lockedSeamPairs?: Uint32Array | null,
+    layerStyles?: Record<string, GarmentLayerRenderStyle> | null
+  ): void;
   setTurntableEnabled(enabled: boolean): void;
   setOrbitEnabled(enabled: boolean): void;
   setWindVisual(wind: WindVectorConfig): void;

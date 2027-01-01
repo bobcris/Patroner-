@@ -1294,6 +1294,14 @@ export class RiggedAvatarEngine {
           });
         }
 
+        // Update BVH surface in restored standing rest pose BEFORE measuring exterior leg skin cross-sections
+        this.surfaceBvh.updateAnimatedSurface(
+          this.hasRestHips
+            ? [this.restHipsWorld.x, this.restHipsWorld.y, this.restHipsWorld.z]
+            : undefined
+        );
+        const measuredLegs = this.surfaceBvh.measureExteriorLegSegments(this.boneByCanonical);
+
         // Capture exact rest-pose limb segment axes in the restored Idle pose (matches rest*Anchor quaternions 1:1)
         const findCapRadii = (
           bA: string,
@@ -1320,6 +1328,10 @@ export class RiggedAvatarEngine {
               radiusA: measured.radiusA,
               radiusB: measured.radiusB
             };
+          }
+          const measuredLeg = measuredLegs.get(`${bA}->${bB}`);
+          if (measuredLeg) {
+            return measuredLeg;
           }
           const boneA = this.boneByCanonical.get(bA);
           const boneB = this.boneByCanonical.get(bB);
@@ -2435,6 +2447,12 @@ export class RiggedAvatarEngine {
             const hit = this.calibratedCapsules.find(c => c.boneA === bA && c.boneB === bB);
             return hit ? [hit.radiusA, hit.radiusB] : [fbA, fbB];
           };
+          this.surfaceBvh.updateAnimatedSurface(
+            this.hasRestHips
+              ? [this.restHipsWorld.x, this.restHipsWorld.y, this.restHipsWorld.z]
+              : undefined
+          );
+          const measuredLegs = this.surfaceBvh.measureExteriorLegSegments(this.boneByCanonical);
           const buildSeg = (
             bA: string,
             bB: string,
@@ -2451,6 +2469,10 @@ export class RiggedAvatarEngine {
                 radiusA: measured.radiusA,
                 radiusB: measured.radiusB
               };
+            }
+            const measuredLeg = measuredLegs.get(`${bA}->${bB}`);
+            if (measuredLeg) {
+              return measuredLeg;
             }
             const boneA = this.boneByCanonical.get(bA);
             const boneB = this.boneByCanonical.get(bB);
@@ -2785,7 +2807,13 @@ export class RiggedAvatarEngine {
     clothPositions?: Float32Array | null,
     outwardDirs?: Float32Array | null,
     skipSurfaceContacts = false,
-    vertexLayers?: Float32Array | null
+    vertexLayers?: Float32Array | null,
+    conformalConfig?: {
+      readonly weights: Float32Array;
+      readonly bindingKey: string;
+      readonly indices?: Uint32Array | null;
+      readonly lockedSeamPairs?: Uint32Array | null;
+    } | null
   ): SkeletonColliderFrame | null {
     if (!this.currentRoot || this.presetId === 'dress-form' || !this.container.visible) {
       return null;
@@ -2996,6 +3024,7 @@ export class RiggedAvatarEngine {
     // Always keep the animated three-mesh-bvh surface 1:1 with the live skeleton, morphs, and bounce
     // (<0.6ms fast direct LBS + refit) even on stride-skipped contact frames or while cloth sim is paused!
     let surfaceContacts: Float32Array | undefined;
+    let conformalTargets: Float32Array | undefined;
     if (this.surfaceBvh) {
       if (this.surfaceDirty) {
         this.surfaceBvh.updateAnimatedSurface(pelvisCenter);
@@ -3011,6 +3040,20 @@ export class RiggedAvatarEngine {
           hipsYaw,
           vertexLayers
         );
+      }
+      if (conformalConfig && clothPositions && clothPositions.length > 0) {
+        conformalTargets = this.surfaceBvh.evaluateConformalElastomericTargets(
+          clothPositions,
+          conformalConfig.weights,
+          conformalConfig.bindingKey,
+          outwardDirs,
+          hipsYaw,
+          conformalConfig.indices,
+          conformalConfig.lockedSeamPairs,
+          vertexLayers
+        );
+      } else if (!conformalConfig && clothPositions && clothPositions.length > 0) {
+        this.surfaceBvh.clearConformalBindings();
       }
     }
 
@@ -3039,6 +3082,7 @@ export class RiggedAvatarEngine {
       rightArmAnchor: this.buildLiveBoneAnchor(this.restRightArmAnchor),
       rightForeArmAnchor: this.buildLiveBoneAnchor(this.restRightForeArmAnchor),
       surfaceContacts,
+      conformalTargets,
       pelvisFrameDelta,
       pelvisYawDelta
     };

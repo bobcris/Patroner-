@@ -543,13 +543,14 @@ export class AnatomicalFleshWaveField {
         const isLeftHere = vertLegSide[i] === 1 || (vertLegSide[i] === 0 && x >= 0);
         const legMax = isLeftHere ? lMaxY : rMaxY;
         const legSpan = isLeftHere ? lMaxY - lMinY : rMaxY - rMinY;
-        if (legSpan > 0.14 && tensionNorm > 0.005 && contactGate > 0.005) {
-          const cuffY = legMax - 0.014;
+        const hosieryContact = hasP ? smoothstep(0.08, 0.95, p) : 1.0;
+        if (legSpan > 0.14 && tensionNorm > 0.005 && hosieryContact > 0.005) {
+          const cuffY = legMax - 0.015;
           const dyCuff = y - cuffY;
-          const cuffEnv = Math.exp(-((dyCuff / 0.030) * (dyCuff / 0.030)));
-          const pScale = hasP ? clamp(0.90 + (p / 8.0) * 0.46, 0.84, 1.38) : 1.02;
-          const sleeveBase = 0.0082 * elast * tensionNorm * contactGate * pScale;
-          const cuffBoost = 0.0132 * elast * cuffEnv * tensionNorm * contactGate * pScale;
+          const cuffEnv = Math.exp(-((dyCuff / 0.032) * (dyCuff / 0.032)));
+          const pScale = hasP ? clamp(0.96 + (p / 5.5) * 0.46, 0.88, 1.42) : 1.04;
+          const sleeveBase = 0.0086 * elast * tensionNorm * hosieryContact * pScale;
+          const cuffBoost = 0.0168 * elast * cuffEnv * tensionNorm * hosieryContact * pScale;
           elasticIndentM = sleeveBase + cuffBoost;
         }
       } else if (elast >= 0.34 || cls === 1) {
@@ -707,9 +708,9 @@ export class AnatomicalFleshWaveField {
           // Smooth free unconstrained flesh mask: 1.0 on bare skin beside tight fabric, 0.0 under tight fabric
           const freeMask = 1.0 - smoothstep(0.0004, 0.0046, squeeze);
           const displacedFlow = Math.max(0, this.broadBuf[idx] - squeeze * 0.44);
-          // Volume-conserving rounded organic overhang pillow (Poisson nu ~ 0.49, zero angular wedge!)
-          const rawBulge = displacedFlow * 2.25 * freeMask * comp;
-          tBulge[idx] = clamp(rawBulge, 0, 0.0095);
+          // Volume-conserving rounded organic overhang pillow (Poisson nu ~ 0.49, sleek anatomical contour!)
+          const rawBulge = displacedFlow * 1.48 * freeMask * comp;
+          tBulge[idx] = clamp(rawBulge, 0, 0.0052);
         }
       }
 

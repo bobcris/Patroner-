@@ -529,6 +529,11 @@ export class ThreeRendererAdapter implements RendererPort {
   private vertexColorsDryWhite = false;
   private cachedVertexLayers: Float32Array | null = null;
   private cachedVertexLayersSig = '';
+  private cachedConformalWeights: Float32Array | null = null;
+  private cachedConformalSig = '';
+  private cachedActiveFabric: EnhancedFabricProperty | null = null;
+  private cachedLockedSeamPairs: Uint32Array | null = null;
+  private cachedConformalIndices: Uint32Array | null = null;
   private garmentInnerShellMesh: THREE.Mesh | null = null;
   private garmentInnerShellGeo: THREE.BufferGeometry | null = null;
   private garmentInnerShellMaterial: THREE.MeshPhysicalMaterial | null = null;
@@ -1766,8 +1771,20 @@ export class ThreeRendererAdapter implements RendererPort {
   ): void {
     if (this.disposed || !this.garmentGeo || !this.garmentMesh || !this.garmentMaterial) return;
     this.lastFrame = frame;
+    this.cachedActiveFabric = fabric;
+    if (frame.lockedSeamPairs) {
+      this.cachedLockedSeamPairs = frame.lockedSeamPairs;
+    }
     if (frame.softTissueFeedback !== undefined) {
       this.riggedAvatar.applyGarmentCompressionFeedback(frame.softTissueFeedback);
+    }
+    if (frame.indices) {
+      this.cachedConformalIndices = frame.indices;
+    }
+    if (frame.positions.length === 0) {
+      this.cachedConformalWeights = null;
+      this.cachedConformalSig = '';
+      this.cachedConformalIndices = null;
     }
     if (frame.panels) {
       this.panels = frame.panels;
@@ -2345,9 +2362,9 @@ export class ThreeRendererAdapter implements RendererPort {
           (gKey ? this.garmentLayerStyles[gKey] : undefined) ??
           (panel.garmentInstanceId ? this.garmentLayerStyles[panel.garmentInstanceId] : undefined);
         const pFab = layerStyle?.fabric ?? fallbackFabric;
-        const pKey = `${pFab.id} ${pFab.name} ${panel.pieceId} ${panel.name}`.toLowerCase();
-        const isHosieryPanel = /hosiery|stocking|nylon/.test(pKey);
-        const isLacePanel = !isHosieryPanel && (/lace/.test(pKey) || /lingerie/.test(pKey));
+        const pFabKey = `${pFab.id} ${pFab.name}`.toLowerCase();
+        const isHosieryPanel = /hosiery|stocking|nylon/.test(pFabKey);
+        const isLacePanel = !isHosieryPanel && /lace/.test(pFabKey);
         const optClass = isHosieryPanel ? 1.0 : isLacePanel ? 0.5 : 0.0;
 
         let panelMaxY = -1e9;
@@ -4474,11 +4491,15 @@ export class ThreeRendererAdapter implements RendererPort {
 
   public setGarmentLayerStyles(styles: Readonly<Record<string, GarmentLayerRenderStyle>>): void {
     this.garmentLayerStyles = styles;
+    this.cachedConformalSig = '';
     this.garmentGroupsSig = '';
     this.garmentVisualsDirty = true;
     this.applyGarmentVisualizationAndColors();
     this.garmentVisualsDirty = false;
     if (this.lastFrame) {
+      if (this.cachedActiveFabric) {
+        this.updateFabricTensionAttributes(this.lastFrame, this.cachedActiveFabric);
+      }
       this.updateThickInnerShell(this.lastFrame, false, true);
     }
     this.requestRender();
@@ -5760,16 +5781,121 @@ export class ThreeRendererAdapter implements RendererPort {
     this.requestRender();
   }
 
+  private rebuildCachedConformalWeights(vCount: number): {
+    readonly weights: Float32Array;
+    readonly bindingKey: string;
+  } | null {
+    if (vCount <= 0 || this.panels.length === 0 || this.appearance.arrangedExploded) {
+      this.cachedConformalWeights = null;
+      this.cachedConformalSig = '';
+      return null;
+    }
+    const defaultFab = this.cachedActiveFabric;
+    let sigParts = `${vCount}|`;
+    let anyElast = false;
+    const panelFlags: boolean[] = new Array(this.panels.length);
+    for (let p = 0; p < this.panels.length; p++) {
+      const panel = this.panels[p];
+      const gKey = panel.materialKey ?? panel.garmentInstanceId;
+      const layerStyle =
+        (gKey ? this.garmentLayerStyles[gKey] : undefined) ??
+        (panel.garmentInstanceId ? this.garmentLayerStyles[panel.garmentInstanceId] : undefined);
+      const panelFab = layerStyle?.fabric ?? defaultFab;
+      const fabId = panelFab?.id ?? '';
+      const code = panel.pieceCode ?? '';
+      const name = panel.name ?? '';
+      const isSecondSkinPanel =
+        /^STK-|^LNG-|^UW-|^LG-|^BR-|^BRA-|^BX-|^BDY-|^SBRA-/i.test(code) ||
+        /\b(stocking|hosiery|lingerie|underwear|panty|brief|bralette|bodysuit|sports\s*bra|boxer)\b/i.test(name);
+      const isElastomericFab =
+        fabId === 'sheer-hosiery' ||
+        fabId === 'power-lycra' ||
+        fabId === 'stretch-lace' ||
+        fabId === 'power-mesh-elastic' ||
+        (panelFab ? computeFabricElasticityFactor(panelFab) >= 0.48 : false);
+      const active = isSecondSkinPanel && isElastomericFab;
+      panelFlags[p] = active;
+      if (active) anyElast = true;
+      sigParts += `${panel.vertexStart}-${panel.vertexCount}-${active ? 1 : 0},`;
+    }
+    if (!anyElast) {
+      this.cachedConformalWeights = null;
+      this.cachedConformalSig = '';
+      return null;
+    }
+    if (
+      sigParts === this.cachedConformalSig &&
+      this.cachedConformalWeights &&
+      this.cachedConformalWeights.length === vCount
+    ) {
+      return { weights: this.cachedConformalWeights, bindingKey: sigParts };
+    }
+    this.cachedConformalSig = sigParts;
+    if (!this.cachedConformalWeights || this.cachedConformalWeights.length !== vCount) {
+      this.cachedConformalWeights = new Float32Array(vCount);
+    } else {
+      this.cachedConformalWeights.fill(0);
+    }
+    for (let p = 0; p < this.panels.length; p++) {
+      if (!panelFlags[p]) continue;
+      const panel = this.panels[p];
+      const start = Math.max(0, panel.vertexStart);
+      const end = Math.min(vCount, panel.vertexStart + panel.vertexCount);
+      if (end > start) {
+        this.cachedConformalWeights.fill(1.0, start, end);
+      }
+    }
+    return { weights: this.cachedConformalWeights, bindingKey: sigParts };
+  }
+
+  public primeConformalContext(
+    panels?: readonly GarmentPanelDescriptor[] | null,
+    fabric?: EnhancedFabricProperty | null,
+    indices?: Uint32Array | null,
+    lockedSeamPairs?: Uint32Array | null,
+    layerStyles?: Record<string, GarmentLayerRenderStyle> | null
+  ): void {
+    if (panels && panels.length > 0) {
+      this.panels = panels;
+    }
+    if (fabric) {
+      this.cachedActiveFabric = fabric;
+    }
+    if (indices !== undefined) {
+      this.cachedConformalIndices = indices;
+    }
+    if (lockedSeamPairs !== undefined) {
+      this.cachedLockedSeamPairs = lockedSeamPairs;
+    }
+    if (layerStyles) {
+      this.garmentLayerStyles = { ...layerStyles };
+    }
+    this.cachedConformalSig = '';
+  }
+
   public getSkeletonColliderFrame(
     clothPositions?: Float32Array | null,
     outwardDirs?: Float32Array | null,
     skipSurfaceContacts = false
   ): SkeletonColliderFrame | null {
+    const vCount = clothPositions ? Math.floor(clothPositions.length / 3) : 0;
+    const conformalSpec = vCount > 0 ? this.rebuildCachedConformalWeights(vCount) : null;
+    const triIndices =
+      this.cachedConformalIndices ??
+      (this.garmentGeo?.index?.array instanceof Uint32Array ? this.garmentGeo.index.array : null);
     const skel = this.riggedAvatar.extractSkeletonColliders(
       clothPositions,
       outwardDirs,
       skipSurfaceContacts,
-      this.cachedVertexLayers
+      this.cachedVertexLayers,
+      conformalSpec
+        ? {
+            weights: conformalSpec.weights,
+            bindingKey: conformalSpec.bindingKey,
+            indices: triIndices,
+            lockedSeamPairs: this.cachedLockedSeamPairs
+          }
+        : null
     );
     // Keep floating Arrangement Points locked to the live walking avatar pelvis & yaw
     if (skel && this.arrangementGroup) {
@@ -5798,6 +5924,9 @@ export class ThreeRendererAdapter implements RendererPort {
     panels?: readonly GarmentPanelDescriptor[] | null
   ): number {
     const vCount = positions.length / 3;
+    if (lockedSeamPairs) {
+      this.cachedLockedSeamPairs = lockedSeamPairs;
+    }
     if (panels && panels.length > 0 && vCount > 0) {
       this.rebuildCachedVertexLayers(vCount, panels, positions);
     }
