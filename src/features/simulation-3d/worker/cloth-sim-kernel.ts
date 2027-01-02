@@ -8374,7 +8374,7 @@ export class ClothSimKernel {
             (x - confTargets[o6]) * cnx +
             (y - confTargets[o6 + 1]) * cny +
             (z - confTargets[o6 + 2]) * cnz;
-          radialGapCm = Math.max(0, signedM + 0.00046) * 100;
+          radialGapCm = Math.max(0, signedM + 0.00018) * 100;
           const isLegVert =
             i < this.vertexRegion.length &&
             (this.vertexRegion[i] === GARMENT_REGION.LEFT_LEG ||

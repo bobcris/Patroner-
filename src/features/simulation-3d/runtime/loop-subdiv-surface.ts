@@ -62,7 +62,7 @@ export interface LoopSubdivBuffers {
  * Maximum base physics triangle count eligible for real-time 1-level (4x) subdivision.
  * Ultra-dense 5mm/3mm meshes already exceed 15k triangles and render smoothly directly.
  */
-export const LOOP_SUBDIV_MAX_BASE_TRIS = 14000;
+export const LOOP_SUBDIV_MAX_BASE_TRIS = 18000;
 
 /**
  * Precomputes the sparse 1-to-4 Loop/PN-Phong subdivision stencil once per topology change.

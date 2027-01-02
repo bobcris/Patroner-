@@ -355,7 +355,8 @@ export class RiggedAvatarEngine {
     outwardDirs?: Float32Array | null,
     fastMode = false,
     lockedSeamPairs?: Uint32Array | null,
-    vertexLayers?: Float32Array | null
+    vertexLayers?: Float32Array | null,
+    skipConformalMask?: Float32Array | null
   ): number {
     if (!this.surfaceBvh || !this.currentRoot || this.presetId === 'dress-form') return 0;
     if (this.surfaceDirty) {
@@ -371,7 +372,8 @@ export class RiggedAvatarEngine {
       this.prevHipsYaw,
       fastMode,
       lockedSeamPairs,
-      vertexLayers
+      vertexLayers,
+      skipConformalMask
     );
   }
 

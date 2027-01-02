@@ -2082,10 +2082,24 @@ export class AvatarSurfaceBVH {
     hipsYawRad = 0,
     fastMode = false,
     lockedSeamPairs?: Uint32Array | null,
-    vertexLayers?: Float32Array | null
+    vertexLayers?: Float32Array | null,
+    skipConformalMask?: Float32Array | null
   ): number {
     if (this.disposed) return 0;
     const nVerts = Math.floor(clothPositions.length / 3);
+    const hasConformalSkip = Boolean(skipConformalMask && skipConformalMask.length >= nVerts);
+    if (hasConformalSkip && skipConformalMask && nVerts > 0) {
+      let allSkipped = true;
+      for (let i = 0; i < nVerts; i++) {
+        if (skipConformalMask[i] < 0.5) {
+          allSkipped = false;
+          break;
+        }
+      }
+      if (allSkipped) {
+        return 0;
+      }
+    }
     const posAttr = this.bakedGeometry.attributes.position as THREE.BufferAttribute;
     const posArr = posAttr.array as Float32Array;
     const indexAttr = this.collisionGeometry.index;
@@ -2198,6 +2212,7 @@ export class AvatarSurfaceBVH {
     const armTriCountProj = this.armTriangleCount;
 
     const projectSingleVertex = (i: number, recordNear: boolean) => {
+      if (hasConformalSkip && skipConformalMask![i] >= 0.5) return;
       // Route sleeve vertices (lenSq < 0.04) directly to exact `armBvh` triangles!
       let isSleeveVert = false;
       let isLegTube = false;
@@ -2718,6 +2733,14 @@ export class AvatarSurfaceBVH {
         const ia = indices[t];
         const ib = indices[t + 1];
         const ic = indices[t + 2];
+        if (
+          hasConformalSkip &&
+          skipConformalMask![ia] >= 0.5 &&
+          skipConformalMask![ib] >= 0.5 &&
+          skipConformalMask![ic] >= 0.5
+        ) {
+          continue;
+        }
         if (!nearMask[ia] && !nearMask[ib] && !nearMask[ic]) {
           continue;
         }
@@ -3088,25 +3111,7 @@ export class AvatarSurfaceBVH {
       isLegTube: boolean,
       preferSideSign: number
     ): { faceIndex: number; u: number; v: number; w: number; hx: number; hy: number; hz: number } | null => {
-      let qx = vx;
-      let qz = vz;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        _pt.set(qx, vy, qz);
-        const hit = this.bvh.closestPointToPoint(_pt, _hitTarget, 0, 0.14);
-        if (!hit || hit.faceIndex < 0 || hit.faceIndex >= triCount) return null;
-        if (isLegTube && preferSideSign !== 0) {
-          const localHitX =
-            (hit.point.x - this.bodyCenterX) * cosYaw - (hit.point.z - this.bodyCenterZ) * sinYaw;
-          if ((localHitX * preferSideSign < 0.005 || Math.abs(hit.point.y - vy) > 0.065) && attempt < 2) {
-            // Shift query point laterally toward its own leg to strictly forbid cross-groin opposite-thigh binding
-            qx += cosYaw * preferSideSign * 0.026;
-            qz -= sinYaw * preferSideSign * 0.026;
-            continue;
-          }
-          if (localHitX * preferSideSign < 0.002) {
-            return null;
-          }
-        }
+      const makeResult = (hit: { faceIndex: number; point: THREE.Vector3 }) => {
         const f3 = hit.faceIndex * 3;
         const ia = indexArr ? indexArr[f3] : f3;
         const ib = indexArr ? indexArr[f3 + 1] : f3 + 1;
@@ -3138,6 +3143,58 @@ export class AvatarSurfaceBVH {
           hy: hit.point.y,
           hz: hit.point.z
         };
+      };
+
+      let qx = vx;
+      let qz = vz;
+      let bestFallbackFace = -1;
+      let bestFallbackX = 0;
+      let bestFallbackY = 0;
+      let bestFallbackZ = 0;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        _pt.set(qx, vy, qz);
+        const searchR = attempt < 3 ? 0.16 : 0.42;
+        const hit = this.bvh.closestPointToPoint(_pt, _hitTarget, 0, searchR);
+        if (!hit || hit.faceIndex < 0 || hit.faceIndex >= triCount) {
+          if (isLegTube && preferSideSign !== 0 && attempt < 3) {
+            qx += cosYaw * preferSideSign * 0.025;
+            qz -= sinYaw * preferSideSign * 0.025;
+            continue;
+          }
+          break;
+        }
+        if (bestFallbackFace < 0) {
+          bestFallbackFace = hit.faceIndex;
+          bestFallbackX = hit.point.x;
+          bestFallbackY = hit.point.y;
+          bestFallbackZ = hit.point.z;
+        }
+        if (isLegTube && preferSideSign !== 0) {
+          const localHitX =
+            (hit.point.x - this.bodyCenterX) * cosYaw - (hit.point.z - this.bodyCenterZ) * sinYaw;
+          if ((localHitX * preferSideSign < 0.005 || Math.abs(hit.point.y - vy) > 0.075) && attempt < 3) {
+            // Shift query point laterally toward its own leg to strictly forbid cross-groin opposite-thigh binding
+            qx += cosYaw * preferSideSign * 0.025;
+            qz -= sinYaw * preferSideSign * 0.025;
+            continue;
+          }
+          if (localHitX * preferSideSign >= 0.001) {
+            return makeResult(hit);
+          }
+        } else {
+          return makeResult(hit);
+        }
+      }
+      // Guarantee 100% binding so zero vertices ever drop back to loose cloth physics & flicker!
+      if (bestFallbackFace >= 0) {
+        _hitTarget.faceIndex = bestFallbackFace;
+        _hitTarget.point.set(bestFallbackX, bestFallbackY, bestFallbackZ);
+        return makeResult(_hitTarget);
+      }
+      _pt.set(vx, vy, vz);
+      const anyHit = this.bvh.closestPointToPoint(_pt, _hitTarget, 0, 0.85);
+      if (anyHit && anyHit.faceIndex >= 0 && anyHit.faceIndex < triCount) {
+        return makeResult(anyHit);
       }
       return null;
     };
@@ -3152,6 +3209,7 @@ export class AvatarSurfaceBVH {
       const boundPos = new Float32Array(nVerts * 3);
       const isLegMask = new Uint8Array(nVerts);
       const sideSign = new Int8Array(nVerts);
+      const crotchSplitY = this.pelvisY - 0.045;
 
       for (let i = 0; i < nVerts; i++) {
         if (conformalWeights[i] < 0.5) continue;
@@ -3163,16 +3221,19 @@ export class AvatarSurfaceBVH {
           if (lenSq < 0.04) continue; // skip sleeve sentinel
           isLegTube = lenSq < 0.55;
         }
-        isLegMask[i] = isLegTube ? 1 : 0;
         const i3 = i * 3;
         const vx = clothPositions[i3];
         const vy = clothPositions[i3 + 1];
         const vz = clothPositions[i3 + 2];
+        // Only enforce strict left/right thigh side-guard below the pelvis/crotch split;
+        // lingerie crotch/gusset vertices near centerline bind cleanly to the centerline pelvis skin!
+        const strictLegSide = isLegTube && vy < crotchSplitY;
+        isLegMask[i] = strictLegSide ? 1 : 0;
         const localVx = (vx - this.bodyCenterX) * cosYaw - (vz - this.bodyCenterZ) * sinYaw;
-        const sgn = isLegTube ? (localVx >= 0 ? 1 : -1) : 0;
+        const sgn = strictLegSide ? (localVx >= 0 ? 1 : -1) : 0;
         sideSign[i] = sgn;
 
-        const res = projectPointToSameSideSkin(vx, vy, vz, isLegTube, sgn);
+        const res = projectPointToSameSideSkin(vx, vy, vz, strictLegSide, sgn);
         if (res) {
           this.conformalFaceIdx[i] = res.faceIndex;
           this.conformalBary[i3] = res.u;
@@ -3263,7 +3324,7 @@ export class AvatarSurfaceBVH {
           }
         }
         const nextPos = new Float32Array(boundPos);
-        for (let pass = 0; pass < 3; pass++) {
+        for (let pass = 0; pass < 5; pass++) {
           for (let i = 0; i < nVerts; i++) {
             if (this.conformalFaceIdx[i] < 0) continue;
             if (canonVert(i) !== i) continue;
@@ -3285,7 +3346,7 @@ export class AvatarSurfaceBVH {
             }
             if (cnt === 0) continue;
             const i3 = i * 3;
-            const alpha = onOpen ? 0.22 : 0.42;
+            const alpha = onOpen ? 0.28 : 0.48;
             const tx = boundPos[i3] + (sx / cnt - boundPos[i3]) * alpha;
             // Preserve crisp horizontal cuff/hem elevation on open boundaries!
             const ty = onOpen
@@ -3324,7 +3385,8 @@ export class AvatarSurfaceBVH {
     const out = new Float32Array(nVerts * 6);
     const faces = this.conformalFaceIdx;
     const bary = this.conformalBary;
-    const baseOffsetM = this.proxySurfaceMarginM + 0.00046;
+    // True ~0mm flush second-skin offset (clip-space depth bias in shader prevents any z-fighting!)
+    const baseOffsetM = 0.00018;
 
     for (let i = 0; i < nVerts; i++) {
       if (conformalWeights[i] < 0.5) continue;

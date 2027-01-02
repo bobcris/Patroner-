@@ -278,12 +278,12 @@ export function createCoutureTextileMaps(
         // Photorealistic 40-denier polyamide/elastane sheer nylon hosiery (silky matte-satin micro-filament sheen, ZERO vinyl plastic glare!)
         iridescence = 0.0;
         clearcoat = 0.0;
-        clearcoatRoughness = 0.82;
-        roughness = 0.58;
-        sheen = 0.62;
-        sheenRoughness = 0.44;
+        clearcoatRoughness = 0.88;
+        roughness = 0.72;
+        sheen = 0.48;
+        sheenRoughness = 0.56;
         sheenColorHex = '#2A2834';
-        envMapIntensity = 0.36;
+        envMapIntensity = 0.18;
       } else if (isLace) {
         // Velvety matte-silk Chantilly stretch lace (ZERO vinyl/latex clearcoat glare!)
         iridescence = 0.0;

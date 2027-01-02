@@ -1574,19 +1574,19 @@ export function compilePattern2DDocumentTo3DMesh(
     const code = p.code ?? '';
     const isIntimateCode =
       isStockingPiece ||
-      /^STK-|^LNG-|^BRA-/i.test(code) ||
-      /stocking|lingerie|bralette|panty/i.test(p.name ?? '');
+      /^STK-|^LNG-|^UW-|^LG-|^BR-|^BRA-/i.test(code) ||
+      /stocking|lingerie|bralette|panty|underwear/i.test(p.name ?? '');
     if (!isIntimateCode) allPiecesAreSecondSkin = false;
   }
   const archId = doc.archetypeId;
   const isStockingDoc = archId === 'thigh-stockings' || allPiecesAreStockings;
   const isSecondSkinDoc =
-    isStockingDoc ||
-    allPiecesAreSecondSkin ||
-    archId === 'lace-lingerie';
+    archId !== 'boxer-briefs' &&
+    archId !== 'bralette-briefs' &&
+    (isStockingDoc || allPiecesAreSecondSkin || archId === 'lace-lingerie');
   const effectivePdMm =
     isSecondSkinDoc && totalGarmentAreaCm2 < 8500
-      ? Math.min(particleDistanceMm, isStockingDoc ? 6.5 : 7.0)
+      ? Math.min(particleDistanceMm, isStockingDoc ? 6.0 : 5.8)
       : particleDistanceMm;
   const hCm = resolveTargetSpacingCm(effectivePdMm, doc.pieces.length, totalGarmentAreaCm2);
 

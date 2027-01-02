@@ -1980,10 +1980,26 @@ export class ThreeRendererAdapter implements RendererPort {
         const deadbandSq = 0.00018 * 0.00018;
         const microJitterSq = 0.00125 * 0.00125;
         const oscJitterSq = 0.0034 * 0.0034;
+        const conformalWeights =
+          this.cachedConformalWeights && this.cachedConformalWeights.length === srcPos.length / 3
+            ? this.cachedConformalWeights
+            : null;
         for (let i = 0; i < srcPos.length; i += 3) {
           const sx = srcPos[i];
           const sy = srcPos[i + 1];
           const sz = srcPos[i + 2];
+          if (conformalWeights && conformalWeights[i / 3] >= 0.5) {
+            sPos[i] = sx;
+            sPos[i + 1] = sy;
+            sPos[i + 2] = sz;
+            pRaw[i] = sx;
+            pRaw[i + 1] = sy;
+            pRaw[i + 2] = sz;
+            sNorm[i] = srcNorm[i];
+            sNorm[i + 1] = srcNorm[i + 1];
+            sNorm[i + 2] = srcNorm[i + 2];
+            continue;
+          }
           const dx = sx - sPos[i];
           const dy = sy - sPos[i + 1];
           const dz = sz - sPos[i + 2];
@@ -4155,35 +4171,104 @@ export class ThreeRendererAdapter implements RendererPort {
 
   private evaluateAndUploadSubdivSurface(basePositions: Float32Array, baseNormals: Float32Array): void {
     if (!this.garmentSubdivGeo || !this.loopSubdivStencil || !this.loopSubdivBuffers) return;
+    const baseVertCount = Math.floor(basePositions.length / 3);
+    const cw =
+      this.cachedConformalWeights && this.cachedConformalWeights.length === baseVertCount
+        ? this.cachedConformalWeights
+        : null;
+    let conformalCount = 0;
+    if (cw) {
+      for (let i = 0; i < baseVertCount; i++) {
+        if (cw[i] >= 0.5) conformalCount++;
+      }
+    }
+    const allConformal = cw !== null && conformalCount === baseVertCount && baseVertCount > 0;
+    const anyConformal = conformalCount > 0;
+
+    // Second-skin elastomeric garments use gentle, flush PN-Phong curvature (zero outward ballooning)
+    // while loose woven garments keep fuller PN-Phong drape curvature.
     evaluateLoopSubdivSurface(
       basePositions,
       baseNormals,
       this.loopSubdivStencil,
       this.loopSubdivBuffers,
-      0.88,
-      0.22
+      allConformal ? 0.65 : 0.88,
+      allConformal ? 0.12 : 0.22
     );
+
     if (this.wrinkleFieldStencil) {
-      const wavelengthM = Math.max(0.042, Math.min(0.068, 0.044 + this.appearance.thicknessMm * 0.012));
-      evaluateWrinkleAndCreviceField(
-        basePositions,
-        this.wrinkleFieldStencil,
-        this.loopSubdivStencil,
-        this.loopSubdivBuffers,
-        {
-          wrinkleIntensity: 0.9,
-          wavelengthM,
-          creviceAoStrength: this.isCreviceAoModeActive() ? 0.9 : 0.0
+      if (allConformal) {
+        // Tight stretch nylon / elastane stockings & lingerie are under biaxial tension on skin —
+        // NEVER apply Pipkin-Steigmann woven-cloth compression wrinkle ribs (causes 4.5cm plastic ripples).
+        if (this.subdivBaseColorsScratch.length === this.loopSubdivBuffers.colors.length) {
+          this.loopSubdivBuffers.colors.set(this.subdivBaseColorsScratch);
+          const subColorAttr = this.garmentSubdivGeo.getAttribute('color') as THREE.BufferAttribute | undefined;
+          if (subColorAttr) subColorAttr.needsUpdate = true;
         }
-      );
-      if (this.isCreviceAoModeActive() && this.subdivBaseColorsScratch.length === this.loopSubdivBuffers.colors.length) {
-        applyCreviceAoToSubdivColors(
-          this.subdivBaseColorsScratch,
-          this.wrinkleFieldStencil.subCreviceAo,
-          this.loopSubdivBuffers.colors
+      } else {
+        let savedConformalPos: Float32Array | null = null;
+        let savedConformalNorm: Float32Array | null = null;
+        if (anyConformal && cw) {
+          savedConformalPos = new Float32Array(this.loopSubdivBuffers.positions);
+          savedConformalNorm = new Float32Array(this.loopSubdivBuffers.normals);
+        }
+        const wavelengthM = Math.max(0.042, Math.min(0.068, 0.044 + this.appearance.thicknessMm * 0.012));
+        evaluateWrinkleAndCreviceField(
+          basePositions,
+          this.wrinkleFieldStencil,
+          this.loopSubdivStencil,
+          this.loopSubdivBuffers,
+          {
+            wrinkleIntensity: 0.9,
+            wavelengthM,
+            creviceAoStrength: this.isCreviceAoModeActive() ? 0.9 : 0.0
+          }
         );
-        const subColorAttr = this.garmentSubdivGeo.getAttribute('color') as THREE.BufferAttribute | undefined;
-        if (subColorAttr) subColorAttr.needsUpdate = true;
+        if (anyConformal && cw && savedConformalPos && savedConformalNorm) {
+          // Restore smooth flush positions/normals on conformally skin-bound sub-vertices in mixed outfits
+          const posBuf = this.loopSubdivBuffers.positions;
+          const normBuf = this.loopSubdivBuffers.normals;
+          const aoBuf = this.wrinkleFieldStencil.subCreviceAo;
+          for (let v = 0; v < baseVertCount; v++) {
+            if (cw[v] >= 0.5) {
+              const i3 = v * 3;
+              posBuf[i3] = savedConformalPos[i3];
+              posBuf[i3 + 1] = savedConformalPos[i3 + 1];
+              posBuf[i3 + 2] = savedConformalPos[i3 + 2];
+              normBuf[i3] = savedConformalNorm[i3];
+              normBuf[i3 + 1] = savedConformalNorm[i3 + 1];
+              normBuf[i3 + 2] = savedConformalNorm[i3 + 2];
+              if (v < aoBuf.length) aoBuf[v] = 0;
+            }
+          }
+          const edgeCount = this.loopSubdivStencil.edgeCount;
+          const edgeA = this.loopSubdivStencil.edgeA;
+          const edgeB = this.loopSubdivStencil.edgeB;
+          for (let e = 0; e < edgeCount; e++) {
+            const a = edgeA[e];
+            const b = edgeB[e];
+            if ((a < baseVertCount && cw[a] >= 0.5) || (b < baseVertCount && cw[b] >= 0.5)) {
+              const sv = baseVertCount + e;
+              const i3 = sv * 3;
+              posBuf[i3] = savedConformalPos[i3];
+              posBuf[i3 + 1] = savedConformalPos[i3 + 1];
+              posBuf[i3 + 2] = savedConformalPos[i3 + 2];
+              normBuf[i3] = savedConformalNorm[i3];
+              normBuf[i3 + 1] = savedConformalNorm[i3 + 1];
+              normBuf[i3 + 2] = savedConformalNorm[i3 + 2];
+              if (sv < aoBuf.length) aoBuf[sv] = 0;
+            }
+          }
+        }
+        if (this.isCreviceAoModeActive() && this.subdivBaseColorsScratch.length === this.loopSubdivBuffers.colors.length) {
+          applyCreviceAoToSubdivColors(
+            this.subdivBaseColorsScratch,
+            this.wrinkleFieldStencil.subCreviceAo,
+            this.loopSubdivBuffers.colors
+          );
+          const subColorAttr = this.garmentSubdivGeo.getAttribute('color') as THREE.BufferAttribute | undefined;
+          if (subColorAttr) subColorAttr.needsUpdate = true;
+        }
       }
     }
     const subPosAttr = this.garmentSubdivGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
@@ -4431,9 +4516,11 @@ export class ThreeRendererAdapter implements RendererPort {
       const gId = panel.materialKey ?? panel.garmentInstanceId ?? '__default';
       const isHidden = instanceHidden.has(gId) || this.visibility.hiddenPieceIds.has(panel.pieceId);
       const mIdx = isHidden ? -1 : (instanceToMatIdx.get(gId) ?? 0);
-      const skipInner = isHidden || instanceSheer.has(gId) ? 1 : 0;
       const start = Math.max(0, panel.vertexStart);
       const end = Math.min(nVerts, panel.vertexStart + panel.vertexCount);
+      const isConformalPanel =
+        Boolean(this.cachedConformalWeights && start < this.cachedConformalWeights.length && this.cachedConformalWeights[start] >= 0.5);
+      const skipInner = isHidden || instanceSheer.has(gId) || isConformalPanel ? 1 : 0;
       vertMatIdx.fill(mIdx, start, end);
       vertSkipInner.fill(skipInner, start, end);
     }
@@ -5928,8 +6015,13 @@ export class ThreeRendererAdapter implements RendererPort {
       this.cachedLockedSeamPairs = lockedSeamPairs;
     }
     if (panels && panels.length > 0 && vCount > 0) {
+      if (this.panels.length === 0) {
+        this.panels = panels;
+        this.cachedConformalSig = '';
+      }
       this.rebuildCachedVertexLayers(vCount, panels, positions);
     }
+    const conformalSpec = vCount > 0 ? this.rebuildCachedConformalWeights(vCount) : null;
     const triIndices =
       indices ??
       (this.garmentGeo?.index?.array instanceof Uint32Array
@@ -5942,7 +6034,8 @@ export class ThreeRendererAdapter implements RendererPort {
       outwardDirs,
       fastMode,
       lockedSeamPairs,
-      this.cachedVertexLayers
+      this.cachedVertexLayers,
+      conformalSpec?.weights ?? null
     );
   }
 
