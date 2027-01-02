@@ -18,6 +18,10 @@ import {
   registerDynamicSimulationFabric,
   type SimulationFabricPreset
 } from '../../../engine/fabric/simulation-fabric-library';
+import {
+  ensureFsseGarmentFabricsRegistered,
+  FSSE_BRALETTE_BODY_FABRIC_ID
+} from '../../../engine/textile/garment-textile-assignments';
 import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types';
 import type { BodyMeasurements } from '../../../types';
 import { useProjectWorkspace } from '../../../state/ProjectWorkspaceContext';
@@ -1166,17 +1170,19 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       currentSpec.garmentCategory,
       currentSpec.silhouette
     );
+    ensureFsseGarmentFabricsRegistered();
     const initialMainFabricId =
-      EXTENDED_SIMULATION_FABRICS.find(f => f.id === currentSpec.fabric.id)?.id ??
+      getSimulationFabricById(currentSpec.fabric.id)?.id ??
       EXTENDED_SIMULATION_FABRICS[0].id;
     if (UNDERWEAR_ARCHETYPES.has(initialArch)) {
+      const uwMeta = GARMENT_ARCHETYPE_CATALOG.find(item => item.id === initialArch);
       return [
         {
           instanceId: 'g-uw',
           archetypeId: initialArch,
           label: getArchetypeShortLabel(initialArch),
           layerIndex: 0,
-          fabricId: 'rib-knit-2x2',
+          fabricId: uwMeta?.defaultFabricId ?? FSSE_BRALETTE_BODY_FABRIC_ID,
           colorHex: '#2C2A32',
           visible: true,
           frozen: false,
@@ -1190,7 +1196,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
         archetypeId: 'bralette-briefs',
         label: 'Bralette & Briefs',
         layerIndex: 0,
-        fabricId: 'rib-knit-2x2',
+        fabricId: FSSE_BRALETTE_BODY_FABRIC_ID,
         colorHex: '#2C2A32',
         visible: true,
         frozen: false,
@@ -1239,12 +1245,14 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       for (const layer of layers) {
         const layerMeta = GARMENT_ARCHETYPE_CATALOG.find(item => item.id === layer.archetypeId);
         const layerFabric =
-          EXTENDED_SIMULATION_FABRICS.find(f => f.id === layer.fabricId) ??
+          (layer.fabricId ? getSimulationFabricById(layer.fabricId) : undefined) ??
           (layerMeta?.defaultFabricId
-            ? EXTENDED_SIMULATION_FABRICS.find(f => f.id === layerMeta.defaultFabricId)
+            ? getSimulationFabricById(layerMeta.defaultFabricId)
             : undefined) ??
           (UNDERWEAR_ARCHETYPES.has(layer.archetypeId)
-            ? EXTENDED_SIMULATION_FABRICS.find(f => f.id === 'rib-knit-2x2') ?? fallbackFabric
+            ? getSimulationFabricById(FSSE_BRALETTE_BODY_FABRIC_ID) ??
+              getSimulationFabricById('rib-knit-2x2') ??
+              fallbackFabric
             : fallbackFabric);
         const layerSeamRec = resolveFabricSeamRecommendation(layerFabric);
         const layerOv: FabricPhysicsOverride = layer.physicsOverride
@@ -1294,12 +1302,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           ? layers.find(l => l.instanceId === piece.garmentInstanceId)
           : layers[0];
         const pieceFabric =
-          (piece.fabricId
-            ? EXTENDED_SIMULATION_FABRICS.find(f => f.id === piece.fabricId)
-            : undefined) ??
-          (hostLayer?.fabricId
-            ? EXTENDED_SIMULATION_FABRICS.find(f => f.id === hostLayer.fabricId)
-            : undefined) ??
+          (piece.fabricId ? getSimulationFabricById(piece.fabricId) : undefined) ??
+          (hostLayer?.fabricId ? getSimulationFabricById(hostLayer.fabricId) : undefined) ??
           fallbackFabric;
         const pieceSeamRec = resolveFabricSeamRecommendation(pieceFabric);
         const pieceKey = `piece:${piece.id}`;
@@ -1468,7 +1472,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           g => g.instanceId === matchedPiece.garmentInstanceId
         );
         if (layer?.fabricId) {
-          const matchedFab = EXTENDED_SIMULATION_FABRICS.find(f => f.id === layer.fabricId);
+          const matchedFab = getSimulationFabricById(layer.fabricId);
           if (matchedFab) setSelectedFabricIdState(matchedFab.id);
         }
         if (layer?.physicsOverride) {
@@ -2873,12 +2877,14 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     setSelectedGarmentInstanceIdState(instanceId);
     const layerMeta = GARMENT_ARCHETYPE_CATALOG.find(item => item.id === layer.archetypeId);
     const layerFabric =
-      EXTENDED_SIMULATION_FABRICS.find(f => f.id === layer.fabricId) ??
+      (layer.fabricId ? getSimulationFabricById(layer.fabricId) : undefined) ??
       (layerMeta?.defaultFabricId
-        ? EXTENDED_SIMULATION_FABRICS.find(f => f.id === layerMeta.defaultFabricId)
+        ? getSimulationFabricById(layerMeta.defaultFabricId)
         : undefined) ??
       (UNDERWEAR_ARCHETYPES.has(layer.archetypeId)
-        ? EXTENDED_SIMULATION_FABRICS.find(f => f.id === 'rib-knit-2x2') ?? selectedFabricRef.current
+        ? getSimulationFabricById(FSSE_BRALETTE_BODY_FABRIC_ID) ??
+          getSimulationFabricById('rib-knit-2x2') ??
+          selectedFabricRef.current
         : selectedFabricRef.current);
     setSelectedFabricIdState(layerFabric.id);
     const seamRec = resolveFabricSeamRecommendation(layerFabric);
@@ -2946,7 +2952,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
           setConstruction(prev => ({ ...prev, archetype: primary.archetypeId }));
         }
         if (primary.fabricId) {
-          const matchedFab = EXTENDED_SIMULATION_FABRICS.find(f => f.id === primary.fabricId);
+          const matchedFab = getSimulationFabricById(primary.fabricId);
           if (matchedFab) {
             selectedFabricRef.current = matchedFab;
             setSelectedFabricIdState(matchedFab.id);
@@ -5222,7 +5228,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       if (!found) return;
       setSelectedFabricIdState(found.fabricId);
       const fabricObj =
-        EXTENDED_SIMULATION_FABRICS.find(f => f.id === found.fabricId) ?? EXTENDED_SIMULATION_FABRICS[0];
+        getSimulationFabricById(found.fabricId) ?? EXTENDED_SIMULATION_FABRICS[0];
       setPhysicsOverride({ ...found.physicsOverride });
       solverRef.current?.updateFabric(fabricObj, found.physicsOverride);
       const nextCons: GarmentConstructionOverride = {

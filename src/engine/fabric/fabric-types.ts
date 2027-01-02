@@ -142,6 +142,54 @@ export interface EnhancedFabricProperty extends FabricProperty {
    * Optional notes on fabric handling, pressing temperature, and needle selection.
    */
   handlingNotes?: string[];
+  /**
+   * Optional Scale-2 Multiscale FSSE homogenized SI constitutive tensor payload.
+   * Serializes cleanly across Web Worker postMessage boundaries so ClothSimKernel
+   * simulates directly from the yarn-level RUC constitutive law without heuristic loss.
+   */
+  fsseConstitutive?: FsseHomogenizedPayload;
+}
+
+/**
+ * Worker-serializable Scale-2 FSSE homogenized SI constitutive tensor snapshot
+ * (already grain-rotated into Patroner's garment Warp/Y and Weft/X axes).
+ */
+export interface FsseHomogenizedPayload {
+  readonly profileId: string;
+  readonly family: 'woven' | 'knitted';
+  readonly subtype: string;
+  readonly grainAngleDeg: number;
+  readonly structuralHash: string;
+  /** Homogenized areal density ρ [kg/m²] */
+  readonly arealDensityKgM2: number;
+  /** Homogenized effective fabric thickness t [m] */
+  readonly thicknessM: number;
+  /** Grain-rotated membrane modulus along garment Warp/Vertical (Wale for knits) [N/m] */
+  readonly eWarpNM: number;
+  /** Grain-rotated membrane modulus along garment Weft/Circumferential (Course for knits) [N/m] */
+  readonly eWeftNM: number;
+  /** Grain-rotated in-plane shear modulus G_12 [N/m] */
+  readonly gShearNM: number;
+  /** Orthotropic Poisson ratio ν_12 (warp-to-weft contraction) */
+  readonly nu12: number;
+  /** Orthotropic flexural bending rigidity along Warp/Vertical [N·m] */
+  readonly bWarpNm: number;
+  /** Orthotropic flexural bending rigidity along Weft/Circumferential [N·m] */
+  readonly bWeftNm: number;
+  /** Generalized Maxwell viscoelastic hysteresis dissipation ratio [0..1] */
+  readonly hysteresisLossRatio: number;
+  /** Elastic recovery ratio after cyclic loading [0..1] */
+  readonly elasticRecoveryRatio: number;
+  /** Effective yarn-surface Coulomb friction coefficient μ */
+  readonly frictionCoeff: number;
+  /** Maximum physical stretch ratio before nonlinear yarn locking */
+  readonly maxStretchLimit: number;
+  /** Nonlinear cubic stiffening parameter along garment Warp/Vertical [N/m] */
+  readonly nonlinearWarpNM: number;
+  /** Nonlinear cubic stiffening parameter along garment Weft/Circumferential [N/m] */
+  readonly nonlinearWeftNM: number;
+  /** RUC calibration fit accuracy (%) */
+  readonly meanRelativeErrorPct: number;
 }
 
 export type FabricLookupResult =

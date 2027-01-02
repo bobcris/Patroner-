@@ -76,6 +76,11 @@ export function mapMaterialProfileToSimulationFabric(
   options?: {
     readonly grainAngleDeg?: number;
     readonly customIdSuffix?: string;
+    readonly overrideId?: string;
+    readonly overrideName?: string;
+    readonly overrideShortName?: string;
+    readonly overrideBaseHex?: string;
+    readonly overrideWeaveHex?: string;
   }
 ): SimulationFabricPreset {
   const { definition, constitutive, calibration } = profile;
@@ -89,6 +94,8 @@ export function mapMaterialProfileToSimulationFabric(
   const rawWeftE = isWoven ? constitutive.e2NM : constitutive.e1NM;
   const rawBendWarp = isWoven ? constitutive.b1Nm : constitutive.b2Nm;
   const rawBendWeft = isWoven ? constitutive.b2Nm : constitutive.b1Nm;
+  const rawNonlinearWarp = isWoven ? constitutive.alpha1NM : constitutive.alpha2NM;
+  const rawNonlinearWeft = isWoven ? constitutive.alpha2NM : constitutive.alpha1NM;
 
   const rotated = resolveGrainRotatedModuli(
     rawWarpE,
@@ -156,6 +163,14 @@ export function mapMaterialProfileToSimulationFabric(
             ? 'crisp'
             : 'structured';
 
+  const maxStretchLimit = Number(
+    clamp(
+      1 + (isWoven ? constitutive.validDomain.maxStrain1 * 1.3 : constitutive.validDomain.maxStrain1 * 1.5),
+      1.04,
+      1.62
+    ).toFixed(3)
+  );
+
   const cloPhysics: CloFabricPhysicsSpec = {
     stretchWarp,
     stretchWeft,
@@ -167,9 +182,7 @@ export function mapMaterialProfileToSimulationFabric(
     internalDamping: Number(clamp(0.68 + constitutive.hysteresisLossRatio * 1.35, 0.58, 1.50).toFixed(3)),
     skinFriction: Number(clamp(constitutive.frictionCoeff * 1.25, 0.14, 0.88).toFixed(3)),
     airDragMult: Number(clamp(220 / Math.max(70, gsm), 0.55, 2.2).toFixed(2)),
-    maxStretchLimit: Number(
-      clamp(1 + (isWoven ? constitutive.validDomain.maxStrain1 * 1.3 : constitutive.validDomain.maxStrain1 * 1.5), 1.04, 1.62).toFixed(3)
-    ),
+    maxStretchLimit,
     elasticRecovery: Number(clamp(constitutive.elasticRecoveryRatio, 0.4, 0.99).toFixed(3)),
     grabFlexibility: Number(clamp(isWoven ? 1.25 - drapeCoeff * 0.65 : 1.48 - drapeCoeff * 0.4, 0.48, 1.72).toFixed(2)),
     airPermeability: Number(clamp(1 - Math.min(0.88, gsm / 400), 0.08, 0.86).toFixed(2)),
@@ -200,8 +213,8 @@ export function mapMaterialProfileToSimulationFabric(
           : 'plain';
 
   const visual: SimulationFabricVisualSpec = {
-    baseHex: primaryYarn.colorHex,
-    weaveHex: secondaryYarn.colorHex,
+    baseHex: options?.overrideBaseHex ?? primaryYarn.colorHex,
+    weaveHex: options?.overrideWeaveHex ?? secondaryYarn.colorHex,
     roughness: isFilament ? 0.30 : definition.family === 'knitted' ? 0.84 : 0.72,
     metalness: isFilament ? 0.06 : 0.0,
     sheen: isFilament ? 0.85 : definition.family === 'knitted' ? 0.55 : 0.38,
@@ -221,17 +234,28 @@ export function mapMaterialProfileToSimulationFabric(
     creaseMemory: Number(clamp(1 - constitutive.elasticRecoveryRatio * 0.75, 0.1, 0.92).toFixed(2)),
     idealGarments: isWoven
       ? 'Structured tailoring, shirts, skirts, dresses & woven silhouettes'
-      : 'Fitted knitwear, tees, activewear, ribbed cuffs & contoured silhouettes'
+      : 'Fitted knitwear, bralettes, base layers, ribbed bands & contoured silhouettes'
   };
 
-  const fabricId = options?.customIdSuffix
-    ? `fsse-${profile.id}-${options.customIdSuffix}`
-    : `fsse-${profile.id}-g${Math.round(grainDeg)}`;
+  const fabricId =
+    options?.overrideId ??
+    (options?.customIdSuffix
+      ? `fsse-${profile.id}-${options.customIdSuffix}`
+      : `fsse-${profile.id}-g${Math.round(grainDeg)}`);
+
+  // Map Poisson ratio consistently with warp/weft axis convention
+  const rawNu12 = isWoven
+    ? constitutive.nu12
+    : Math.min(0.42, (constitutive.nu12 * Math.max(1, constitutive.e2NM)) / Math.max(1, constitutive.e1NM));
 
   return {
     id: fabricId,
-    shortName: `${definition.name.slice(0, 14)}${grainDeg !== 0 ? ` ${grainDeg}°` : ''}`,
-    name: `${definition.name} (FSSE v${profile.version}${grainDeg !== 0 ? `, Grain ${grainDeg}°` : ''})`,
+    shortName:
+      options?.overrideShortName ??
+      `${definition.name.slice(0, 14)}${grainDeg !== 0 ? ` ${grainDeg}°` : ''}`,
+    name:
+      options?.overrideName ??
+      `${definition.name} (FSSE v${profile.version}${grainDeg !== 0 ? `, Grain ${grainDeg}°` : ''})`,
     category: isWoven ? 'cotton-linen' : 'knit-jersey',
     composition: `${primaryYarn.fiber.fiberClass} · ${definition.family}/${definition.subtype} · ${gsm} g/m² (FSSE Homogenized)`,
     weight,
@@ -272,6 +296,28 @@ export function mapMaterialProfileToSimulationFabric(
       `Derived from Scale 1 3D yarn RUC (${calibration.yarnCount} yarns, ${calibration.segmentCount} rod segments).`,
       `Applied cutting grain orientation: ${grainDeg}°.`
     ],
+    fsseConstitutive: {
+      profileId: profile.id,
+      family: definition.family,
+      subtype: definition.subtype,
+      grainAngleDeg: grainDeg,
+      structuralHash: calibration.structuralHash,
+      arealDensityKgM2: constitutive.arealDensityKgM2,
+      thicknessM: constitutive.thicknessM,
+      eWarpNM: rotated.effectiveWarpE,
+      eWeftNM: rotated.effectiveWeftE,
+      gShearNM: rotated.effectiveShearG,
+      nu12: rawNu12,
+      bWarpNm: rotated.effectiveBendWarp,
+      bWeftNm: rotated.effectiveBendWeft,
+      hysteresisLossRatio: constitutive.hysteresisLossRatio,
+      elasticRecoveryRatio: constitutive.elasticRecoveryRatio,
+      frictionCoeff: constitutive.frictionCoeff,
+      maxStretchLimit,
+      nonlinearWarpNM: rawNonlinearWarp,
+      nonlinearWeftNM: rawNonlinearWeft,
+      meanRelativeErrorPct: calibration.meanRelativeErrorPct
+    },
     cloPhysics,
     visual,
     characteristics

@@ -16,3 +16,4 @@ export * from './reference-datasets';
 export * from './validation-suite';
 export * from './material-profile-store';
 export * from './garment-bridge';
+export * from './garment-textile-assignments';

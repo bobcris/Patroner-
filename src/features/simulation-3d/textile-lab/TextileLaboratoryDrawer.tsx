@@ -33,6 +33,7 @@ import {
   FIBER_COTTON_STAPLE,
   FIBER_POLYESTER_FILAMENT,
   generateTextileRuc,
+  getGarmentAssignedFsseProfiles,
   homogenizeTextileRuc,
   inspectRestContacts,
   mapMaterialProfileToSimulationFabric,
@@ -157,15 +158,28 @@ const TextileLaboratoryDrawerContent: React.FC = React.memo(() => {
   const sim = useSimulationRuntime();
   const storeRef = useRef<MaterialProfileStore | null>(null);
   if (!storeRef.current) {
-    storeRef.current = new MaterialProfileStore({ persistToLocalStorage: true, seedReferences: true });
+    const store = new MaterialProfileStore({ persistToLocalStorage: true, seedReferences: true });
+    for (const gp of getGarmentAssignedFsseProfiles()) {
+      if (!store.get(gp.id)) {
+        store.save(gp);
+      }
+    }
+    storeRef.current = store;
   }
 
   const [profiles, setProfiles] = useState<MaterialProfileRecord[]>(() =>
     storeRef.current ? storeRef.current.list() : []
   );
-  const [selectedProfileId, setSelectedProfileId] = useState<string>(
-    () => profiles[0]?.id ?? 'ref-woven-plain-cotton'
-  );
+  const [selectedProfileId, setSelectedProfileId] = useState<string>(() => {
+    const activeFsseProfileId = sim.selectedFabric?.fsseConstitutive?.profileId;
+    if (activeFsseProfileId && profiles.some(p => p.id === activeFsseProfileId)) {
+      return activeFsseProfileId;
+    }
+    if (sim.selectedGarmentLayer?.archetypeId === 'bralette-briefs') {
+      return 'garment-bralette-rib-2x2';
+    }
+    return profiles[0]?.id ?? 'ref-woven-plain-cotton';
+  });
   const [compareProfileId, setCompareProfileId] = useState<string>(
     () => profiles[3]?.id ?? 'ref-knitted-single-jersey-cotton'
   );

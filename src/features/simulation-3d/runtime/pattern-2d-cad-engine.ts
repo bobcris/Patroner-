@@ -13,6 +13,10 @@
  */
 
 import type { BodyMeasurements } from '../../../types';
+import {
+  FSSE_BRALETTE_BAND_FABRIC_ID,
+  FSSE_BRALETTE_BODY_FABRIC_ID
+} from '../../../engine/textile/garment-textile-assignments';
 import type {
   EquippedGarmentLayer,
   GarmentArchetypeId,
@@ -2713,7 +2717,8 @@ export function buildTailored2DPatternDocument(
       id: 'pat-uw-wb-f',
       name: 'Elastic Waistband Front',
       code: 'UW-WBF',
-      fillHex: bandFill,
+      fillHex: isBraletteSet ? '#222028' : bandFill,
+      fabricId: isBraletteSet ? FSSE_BRALETTE_BAND_FABRIC_ID : undefined,
       boardX: 10,
       boardY: isBodysuit ? 48 : 8,
       vertices: makeVerts([
@@ -2748,7 +2753,8 @@ export function buildTailored2DPatternDocument(
       id: 'pat-uw-wb-b',
       name: 'Elastic Waistband Back',
       code: 'UW-WBB',
-      fillHex: bandFill,
+      fillHex: isBraletteSet ? '#222028' : bandFill,
+      fabricId: isBraletteSet ? FSSE_BRALETTE_BAND_FABRIC_ID : undefined,
       boardX: 72,
       boardY: isBodysuit ? 48 : 8,
       vertices: makeVerts([
@@ -8820,6 +8826,7 @@ export const GARMENT_ARCHETYPE_CATALOG: readonly GarmentArchetypeCatalogMeta[] =
     category: 'underwear',
     defaultLayerIndex: 0,
     defaultColorHex: '#2F2C36',
+    defaultFabricId: FSSE_BRALETTE_BODY_FABRIC_ID,
     svgPath: 'M9 8l3 4l4-2l4 2l3-4v7c-3 1.5-11 1.5-14 0zM10 19h12l-1 4l-5 4l-5-4z'
   },
   {
@@ -9077,7 +9084,7 @@ export const MULTI_GARMENT_OUTFIT_PRESETS: readonly MultiGarmentOutfitPreset[] =
     id: 'underwear-tshirt-skirt',
     label: 'Bralette + Tee + Skirt',
     layers: [
-      { instanceId: 'g-uw', archetypeId: 'bralette-briefs', label: 'Bralette', layerIndex: 0, colorHex: '#2C2A32' },
+      { instanceId: 'g-uw', archetypeId: 'bralette-briefs', label: 'Bralette', layerIndex: 0, colorHex: '#2C2A32', fabricId: FSSE_BRALETTE_BODY_FABRIC_ID },
       { instanceId: 'g-top', archetypeId: 'crew-tshirt', label: 'T-Shirt', layerIndex: 1, colorHex: '#F2EFE8' },
       { instanceId: 'g-bot', archetypeId: 'midi-skirt', label: 'Midi', layerIndex: 2, colorHex: '#2A3F5A' }
     ]
@@ -9112,7 +9119,7 @@ export const MULTI_GARMENT_OUTFIT_PRESETS: readonly MultiGarmentOutfitPreset[] =
     id: 'algerian-karakou-ensemble',
     label: 'Karakou + Chelka',
     layers: [
-      { instanceId: 'g-uw', archetypeId: 'bralette-briefs', label: 'Bralette', layerIndex: 0, colorHex: '#2C2A32', fabricId: 'rib-knit-2x2' },
+      { instanceId: 'g-uw', archetypeId: 'bralette-briefs', label: 'Bralette', layerIndex: 0, colorHex: '#2C2A32', fabricId: FSSE_BRALETTE_BODY_FABRIC_ID },
       { instanceId: 'g-chelka', archetypeId: 'seroual-chelka', label: 'Chelka', layerIndex: 1, fabricId: 'kheyt-silk-satin', printFinish: 'solid' },
       { instanceId: 'g-karakou', archetypeId: 'algerian-karakou', label: 'Karakou', layerIndex: 2, fabricId: 'fetla-medjboud-velvet', printFinish: 'algerian-fetla' }
     ]
@@ -9121,7 +9128,7 @@ export const MULTI_GARMENT_OUTFIT_PRESETS: readonly MultiGarmentOutfitPreset[] =
     id: 'algerian-caftan-royal',
     label: 'Royal Caftan El Kadi',
     layers: [
-      { instanceId: 'g-uw', archetypeId: 'bralette-briefs', label: 'Bralette', layerIndex: 0, colorHex: '#2C2A32', fabricId: 'rib-knit-2x2' },
+      { instanceId: 'g-uw', archetypeId: 'bralette-briefs', label: 'Bralette', layerIndex: 0, colorHex: '#2C2A32', fabricId: FSSE_BRALETTE_BODY_FABRIC_ID },
       { instanceId: 'g-caftan', archetypeId: 'algerian-caftan', label: 'Caftan', layerIndex: 1, fabricId: 'fetla-medjboud-velvet', printFinish: 'algerian-fetla' }
     ]
   },
@@ -9137,7 +9144,7 @@ export const MULTI_GARMENT_OUTFIT_PRESETS: readonly MultiGarmentOutfitPreset[] =
     id: 'sculpted-tunic-look',
     label: 'Bralette + Tight Tunic',
     layers: [
-      { instanceId: 'g-uw', archetypeId: 'bralette-briefs', label: 'Bralette', layerIndex: 0, colorHex: '#26242C', fabricId: 'rib-knit-2x2' },
+      { instanceId: 'g-uw', archetypeId: 'bralette-briefs', label: 'Bralette', layerIndex: 0, colorHex: '#26242C', fabricId: FSSE_BRALETTE_BODY_FABRIC_ID },
       { instanceId: 'g-tunic', archetypeId: 'tight-tunic', label: 'Tight Tunic', layerIndex: 1, colorHex: '#2C262B', fabricId: 'ponte-roma' }
     ]
   },

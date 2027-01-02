@@ -115,6 +115,10 @@ export interface LiveConstitutiveMaterialSI {
  * Resolves the native CLO/textile profile for any fabric preset with safe physical fallback.
  */
 export function resolveNativeCloProfile(fabric: EnhancedFabricProperty): CloFabricPhysicsSpec {
+  const attachedClo = (fabric as { readonly cloPhysics?: CloFabricPhysicsSpec }).cloPhysics;
+  if (attachedClo) {
+    return attachedClo;
+  }
   const libPreset = getSimulationFabricById(fabric.id);
   if (libPreset) {
     return libPreset.cloPhysics;
@@ -240,8 +244,121 @@ export function resolveLiveConstitutiveMaterialSI(
   frozen = false,
   extraPressureKpa = 0
 ): LiveConstitutiveMaterialSI {
-  const calibrated = calibrateConstitutiveMaterial(fabric);
   const fProf = resolveNativeCloProfile(fabric);
+
+  // DIRECT SCALE-2 FSSE MULTISCALE PATH:
+  // When a garment or pattern piece is driven by an FSSE homogenized textile,
+  // bypass heuristic priors and feed the exact yarn-level homogenized orthotropic tensor
+  // directly into Patroner's XPBD/FEM cloth solver (respecting user overrides & reciprocity).
+  const fsse = fabric.fsseConstitutive;
+  if (fsse) {
+    const arealDensityKgM2 = Math.max(0.015, fsse.arealDensityKgM2 * Math.max(0.1, ov.weightScale));
+    const baseThicknessMm = Math.max(0.08, fabric.thicknessMm || fsse.thicknessM * 1000);
+    const effThicknessMm = Math.max(0.08, ov.thicknessMm || baseThicknessMm);
+    const thicknessM = effThicknessMm / 1000;
+    const thicknessScaleRatio = effThicknessMm / baseThicknessMm;
+
+    const recoveryMult = Math.min(3.0, Math.max(0.1, ov.elasticRecoveryScale ?? 1.0));
+    const recoveryMod = 0.7 + 0.3 * recoveryMult;
+
+    const warpStretchVal = Math.max(0.05, ov.warpStretch);
+    const weftStretchVal = Math.max(0.05, ov.weftStretch);
+    const userWarpScale = Math.pow(warpStretchVal, warpStretchVal < 1.0 ? 3.05 : 1.85);
+    const userWeftScale = Math.pow(weftStretchVal, weftStretchVal < 1.0 ? 3.05 : 1.85);
+
+    const eWarpNM = Math.max(
+      18,
+      fsse.eWarpNM *
+        userWarpScale *
+        Math.max(0.2, stretchGlobalMult) *
+        recoveryMod *
+        Math.pow(thicknessScaleRatio, 0.5)
+    );
+    const eWeftNM = Math.max(
+      16,
+      fsse.eWeftNM *
+        userWeftScale *
+        Math.max(0.2, stretchGlobalMult) *
+        recoveryMod *
+        Math.pow(thicknessScaleRatio, 0.5)
+    );
+
+    const isKnit = fsse.family === 'knitted';
+    const rawGShearNM = Math.max(
+      18,
+      fsse.gShearNM * Math.max(0.05, ov.shearStiffness) * Math.max(0.2, stretchGlobalMult)
+    );
+    const maxStableShearNM = Math.sqrt(eWarpNM * eWeftNM) * (isKnit ? 0.48 : 0.65);
+    const gShearNM = Math.max(12, Math.min(rawGShearNM, maxStableShearNM));
+
+    // Exact orthotropic Maxwell-Betti reciprocity: nu12 * E_2 = nu21 * E_1, 1 - nu12*nu21 > 0.15
+    const maxSafeNu12 = Math.min(0.42, 0.85 * Math.sqrt(eWarpNM / eWeftNM));
+    const nu12 = Math.max(0.02, Math.min(fsse.nu12, maxSafeNu12));
+    const nu21 = (nu12 * eWeftNM) / eWarpNM;
+    const denom = Math.max(0.15, 1.0 - nu12 * nu21);
+
+    const c11NM = eWarpNM / denom;
+    const c22NM = eWeftNM / denom;
+    const c12NM = (nu12 * eWeftNM) / denom;
+    const c66NM = gShearNM;
+
+    const thickBendScale = thicknessScaleRatio * thicknessScaleRatio * thicknessScaleRatio;
+    const bendGlobal = Math.max(0.05, ov.bendingStiffness);
+    const bWarpNm = Math.max(
+      2.5e-7,
+      fsse.bWarpNm * bendGlobal * Math.max(0.1, ov.bendWarpScale ?? 1.0) * thickBendScale
+    );
+    const bWeftNm = Math.max(
+      2.0e-7,
+      fsse.bWeftNm * bendGlobal * Math.max(0.1, ov.bendWeftScale ?? 1.0) * thickBendScale
+    );
+    const bBiasNm = 0.5 * (bWarpNm + bWeftNm) * 0.85;
+
+    const creaseMemory = Math.max(0, Math.min(1, 1 - fsse.elasticRecoveryRatio * 0.78));
+    const compLower = (fabric.composition || '').toLowerCase();
+    const absorptionRatio =
+      compLower.includes('polyester') || compLower.includes('nylon') || compLower.includes('elastane')
+        ? 0.95
+        : compLower.includes('silk')
+          ? 1.1
+          : 1.55;
+    const maxWaterCapacityKgM2 = arealDensityKgM2 * absorptionRatio;
+    const shrinkFactor = Math.max(0.65, Math.min(1.35, 1 - (ov.shrinkagePct ?? 0) / 100));
+    const seamTension = Math.max(0.6, Math.min(1.4, ov.seamTension));
+    const airPorosity = Math.max(0.01, Math.min(0.95, fProf.airPermeability ?? 0.42));
+    const airDragCoeff = Math.max(0.3, Math.min(2.2, 1.15 * (1 - airPorosity * 0.55)));
+
+    return {
+      fabricId: fabric.id,
+      evidenceTier: 'TIER_2_BENCHTOP',
+      isMeasuredKes: false,
+      arealDensityKgM2,
+      thicknessM,
+      eWarpNM,
+      eWeftNM,
+      gShearNM,
+      nu12,
+      nu21,
+      c11NM,
+      c22NM,
+      c12NM,
+      c66NM,
+      bWarpNm,
+      bWeftNm,
+      bBiasNm,
+      creaseMemory,
+      maxWaterCapacityKgM2,
+      airPorosity,
+      airDragCoeff,
+      maxStretchLimit: fsse.maxStretchLimit,
+      shrinkFactor,
+      seamTension,
+      frozen,
+      extraPressurePa: Math.max(-5, Math.min(25, extraPressureKpa)) * 1000
+    };
+  }
+
+  const calibrated = calibrateConstitutiveMaterial(fabric);
   const dna = FABRIC_CHARACTERISTICS_DNA[fabric.id];
 
   const effectiveGsm = Math.max(12, fabric.gsm * Math.max(0.1, ov.weightScale));

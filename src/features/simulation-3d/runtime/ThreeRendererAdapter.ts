@@ -2282,18 +2282,23 @@ export class ThreeRendererAdapter implements RendererPort {
         }
       }
     }
-    const isSheerOrKnit =
+    const isSheerTextile =
       hasSheerLayerStyle ||
       Boolean(this.activeFabricMaps?.transparent) ||
-      /knit|jersey|mesh|sheer|chiffon|organza|voile|lace|spandex|elastane|lycra|tulle|stocking|hosiery|nylon|rib/.test(fabKey);
-    const isHeavyStructured = !hasSheerLayerStyle && /denim|leather|canvas|tweed|wool-coat|heavy|felt|velvet/.test(fabKey);
+      /mesh|sheer|chiffon|organza|voile|lace|tulle|stocking|hosiery|nylon/.test(fabKey);
+    const isOpaqueRibOrKnit =
+      !isSheerTextile && /rib|knit|jersey|interlock|ponte|spandex|elastane|lycra/.test(fabKey);
+    const isHeavyStructured =
+      !isSheerTextile && /denim|leather|canvas|tweed|wool-coat|heavy|felt|velvet/.test(fabKey);
     this.fabricTensionUniforms.uTensionSheerGain.value = hasHosieryLayerStyle
       ? 1.12
-      : isSheerOrKnit
+      : isSheerTextile
         ? 0.94
-        : isHeavyStructured
-          ? 0.24
-          : 0.48;
+        : isOpaqueRibOrKnit
+          ? 0.18
+          : isHeavyStructured
+            ? 0.24
+            : 0.42;
     this.updateFabricTensionAttributes(frame, fabric);
 
     // Update true reversed-winding inner fabric shell + 3D open-edge rim thickness wall!
