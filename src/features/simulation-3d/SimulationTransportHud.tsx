@@ -29,7 +29,8 @@ import {
   Sparkles,
   SlidersHorizontal,
   Clapperboard,
-  ChevronDown
+  ChevronDown,
+  Microscope
 } from 'lucide-react';
 import type { SimulationVisualizationMode } from './ports/simulation-ports';
 import { useSimulationRuntime } from './runtime/SimulationRuntimeContext';
@@ -447,6 +448,21 @@ export const SimulationTransportHud: React.FC = React.memo(() => {
         >
           <LayoutGrid className="w-3 h-3" />
           <span>{compactSplit ? '2D' : '2D Pattern'}</span>
+        </button>
+
+        {/* Multiscale Fabric Structure & Textile Laboratory */}
+        <button
+          type="button"
+          data-testid="sim3d-open-textile-lab-btn"
+          aria-pressed={sim.textileLabOpen}
+          onClick={sim.toggleTextileLab}
+          title="Open Patroner Multiscale Textile Structure Laboratory (FSSE)"
+          className={`h-6 ${compactSplit ? 'px-1.5' : 'px-2'} rounded-xs text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+            sim.textileLabOpen ? 'bg-[#C2593F] text-white' : idleBtnCls
+          }`}
+        >
+          <Microscope className="w-3 h-3" />
+          <span>{compactSplit ? 'Lab' : 'Textile Lab'}</span>
         </button>
 
         {!compactSplit &&

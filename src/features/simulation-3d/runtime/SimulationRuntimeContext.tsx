@@ -12,7 +12,12 @@ import React, {
   useRef,
   useState
 } from 'react';
-import { EXTENDED_SIMULATION_FABRICS } from '../../../engine/fabric/simulation-fabric-library';
+import {
+  EXTENDED_SIMULATION_FABRICS,
+  getSimulationFabricById,
+  registerDynamicSimulationFabric,
+  type SimulationFabricPreset
+} from '../../../engine/fabric/simulation-fabric-library';
 import type { EnhancedFabricProperty } from '../../../engine/fabric/fabric-types';
 import type { BodyMeasurements } from '../../../types';
 import { useProjectWorkspace } from '../../../state/ProjectWorkspaceContext';
@@ -330,6 +335,7 @@ export interface SimulationRuntimeContextValue {
   readonly hasActiveProposalInAtelier: boolean;
   readonly proposalProvenance: ProposalMeshProvenance;
   readonly benchmarksDrawerOpen: boolean;
+  readonly textileLabOpen: boolean;
   readonly simulationSettings: SimulationSettingsConfig;
   readonly settingsMenuOpen: boolean;
   readonly settingsActiveTab: SimulationSettingsTab;
@@ -530,6 +536,8 @@ export interface SimulationRuntimeContextValue {
   readonly returnToBaseline: () => void;
   readonly setBenchmarksDrawerOpen: (open: boolean) => void;
   readonly toggleBenchmarksDrawer: () => void;
+  readonly toggleTextileLab: () => void;
+  readonly applyTextileLabFabric: (preset: SimulationFabricPreset, pieceId?: string) => void;
   readonly updateSimulationSettings: (patch: Partial<SimulationSettingsConfig>) => void;
   readonly resetSimulationSettings: () => void;
   readonly setSettingsMenuOpen: (open: boolean) => void;
@@ -947,6 +955,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
   } | null>(null);
 
   const [benchmarksDrawerOpen, setBenchmarksDrawerOpen] = useState(false);
+  const [textileLabOpen, setTextileLabOpen] = useState(false);
+  const [fsseFabricRevision, setFsseFabricRevision] = useState(0);
   const [capabilities, setCapabilities] = useState<RendererCapabilityReport>(DEFAULT_CAPABILITIES);
   const [metrics, setMetrics] = useState<SimulationMetrics>(DEFAULT_METRICS);
   const [simFps, setSimFps] = useState(0);
@@ -1033,9 +1043,11 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
   const selectedFabric = useMemo(() => {
     return (
-      EXTENDED_SIMULATION_FABRICS.find(f => f.id === selectedFabricId) ?? EXTENDED_SIMULATION_FABRICS[0]
+      getSimulationFabricById(selectedFabricId) ??
+      EXTENDED_SIMULATION_FABRICS.find(f => f.id === selectedFabricId) ??
+      EXTENDED_SIMULATION_FABRICS[0]
     );
-  }, [selectedFabricId]);
+  }, [selectedFabricId, fsseFabricRevision]);
   const selectedFabricRef = useRef(selectedFabric);
   selectedFabricRef.current = selectedFabric;
 
@@ -1757,7 +1769,9 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
 
   const setSelectedFabricId = useCallback(
     (fabricId: string) => {
-      const next = EXTENDED_SIMULATION_FABRICS.find(f => f.id === fabricId);
+      const next =
+        getSimulationFabricById(fabricId) ??
+        EXTENDED_SIMULATION_FABRICS.find(f => f.id === fabricId);
       if (!next) return;
       setSelectedFabricIdState(next.id);
       const seamRec = resolveFabricSeamRecommendation(next);
@@ -5298,6 +5312,30 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
     setBenchmarksDrawerOpen(prev => !prev);
   }, []);
 
+  const toggleTextileLab = useCallback(() => {
+    setTextileLabOpen(prev => !prev);
+  }, []);
+
+  const applyTextileLabFabric = useCallback(
+    (preset: SimulationFabricPreset, pieceId?: string) => {
+      registerDynamicSimulationFabric(preset);
+      setFsseFabricRevision(r => r + 1);
+      if (pieceId) {
+        const nextDoc = setPattern2DPieceMaterial(pattern2DDocumentRef.current, pieceId, {
+          fabricId: preset.id,
+          colorHex: preset.visual.baseHex
+        });
+        pattern2DDocumentRef.current = nextDoc;
+        setPattern2DDocumentState(nextDoc);
+        flashStudioNotice(`Assigned FSSE textile "${preset.shortName}" to pattern piece`);
+      } else {
+        setSelectedFabricId(preset.id);
+        flashStudioNotice(`Applied FSSE textile "${preset.shortName}" to active 3D garment`);
+      }
+    },
+    [setSelectedFabricId, flashStudioNotice]
+  );
+
   const setCameraPreset = useCallback((preset: SimulationCameraPreset) => {
     rendererRef.current?.setCameraPreset(preset);
   }, []);
@@ -5562,6 +5600,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       hasActiveProposalInAtelier,
       proposalProvenance,
       benchmarksDrawerOpen,
+      textileLabOpen,
       simulationSettings,
       settingsMenuOpen,
       settingsActiveTab,
@@ -5720,6 +5759,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       returnToBaseline,
       setBenchmarksDrawerOpen,
       toggleBenchmarksDrawer,
+      toggleTextileLab,
+      applyTextileLabFabric,
       updateSimulationSettings,
       resetSimulationSettings,
       setSettingsMenuOpen,
@@ -5885,6 +5926,7 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       hasActiveProposalInAtelier,
       proposalProvenance,
       benchmarksDrawerOpen,
+      textileLabOpen,
       simulationSettings,
       settingsMenuOpen,
       settingsActiveTab,
@@ -6016,6 +6058,8 @@ export const SimulationRuntimeProvider: React.FC<{ readonly children: React.Reac
       enterProposalPreview,
       returnToBaseline,
       toggleBenchmarksDrawer,
+      toggleTextileLab,
+      applyTextileLabFabric,
       updateSimulationSettings,
       resetSimulationSettings,
       openSettingsMenu,

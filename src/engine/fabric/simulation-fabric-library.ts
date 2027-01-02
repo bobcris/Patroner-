@@ -2153,7 +2153,21 @@ const SIMULATION_FABRIC_MAP: ReadonlyMap<string, SimulationFabricPreset> = new M
   EXTENDED_SIMULATION_FABRICS.map(f => [f.id, f])
 );
 
+const DYNAMIC_FSSE_FABRIC_MAP: Map<string, SimulationFabricPreset> = new Map();
+
+/**
+ * Registers a multiscale FSSE calibrated fabric preset at runtime so the 3D cloth solver,
+ * physical constitutive bridge, and PBR shader resolve it identically to built-in library fabrics.
+ */
+export function registerDynamicSimulationFabric(preset: SimulationFabricPreset): void {
+  DYNAMIC_FSSE_FABRIC_MAP.set(preset.id, preset);
+}
+
+export function getDynamicSimulationFabrics(): SimulationFabricPreset[] {
+  return Array.from(DYNAMIC_FSSE_FABRIC_MAP.values());
+}
+
 export function getSimulationFabricById(fabricId?: string): SimulationFabricPreset | null {
   if (!fabricId) return null;
-  return SIMULATION_FABRIC_MAP.get(fabricId) ?? null;
+  return DYNAMIC_FSSE_FABRIC_MAP.get(fabricId) ?? SIMULATION_FABRIC_MAP.get(fabricId) ?? null;
 }

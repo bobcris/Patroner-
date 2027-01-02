@@ -24,6 +24,7 @@ import { CloFitMapLegend, CloStudioBottomDock } from './CloStudioBottomDock';
 import { Clo2DPatternEditor } from './Clo2DPatternEditor';
 import { FitBenchmarksDrawer } from './FitBenchmarksDrawer';
 import { SimulationSettingsModal } from './SimulationSettingsModal';
+import { TextileLaboratoryDrawer } from './textile-lab/TextileLaboratoryDrawer';
 
 export interface Simulation3DWorkspaceProps {
   readonly compactSplitMode?: boolean;
@@ -1522,6 +1523,7 @@ export const Simulation3DWorkspace: React.FC<Simulation3DWorkspaceProps> = React
 
         <FitBenchmarksDrawer />
         <SimulationSettingsModal />
+        <TextileLaboratoryDrawer />
       </div>
     );
   }
